@@ -164,11 +164,23 @@ def test_inputs_digest_covers_every_feature_field(frozen) -> None:
 
 def test_default_decision_day_respects_the_close_and_sip_embargo() -> None:
     from datetime import UTC, date, datetime
-    assert ch.last_completed_session_day(datetime(2026, 11, 30, 18, 0, tzinfo=UTC)) == date(2026, 11, 29)  # 13:00 NY
+    assert ch.last_completed_session_day(datetime(2026, 11, 30, 18, 0, tzinfo=UTC)) == date(2026, 11, 27)  # 13:00 NY Mon -> Fri
     assert ch.last_completed_session_day(datetime(2026, 11, 30, 21, 25, tzinfo=UTC)) == date(2026, 11, 30)  # 16:25 NY
     assert ch.last_completed_session_day(datetime(2026, 7, 1, 20, 10, tzinfo=UTC)) == date(2026, 6, 30)     # 16:10 EDT
     # Early closes (13:00 NY): Black Friday 2026 is 27 Nov; Christmas Eve 2026 is a Thursday.
     assert ch.us_early_close(date(2026, 11, 27)) and ch.us_early_close(date(2026, 12, 24))
     assert not ch.us_early_close(date(2026, 11, 26)) and not ch.us_early_close(date(2026, 11, 30))
     assert ch.last_completed_session_day(datetime(2026, 11, 27, 18, 25, tzinfo=UTC)) == date(2026, 11, 27)  # 13:25 NY
-    assert ch.last_completed_session_day(datetime(2026, 11, 27, 18, 10, tzinfo=UTC)) == date(2026, 11, 26)  # 13:10 NY
+    assert ch.last_completed_session_day(datetime(2026, 11, 27, 18, 10, tzinfo=UTC)) == date(2026, 11, 25)  # 13:10 NY; 26th is Thanksgiving
+
+
+def test_decision_days_are_exchange_sessions() -> None:
+    """Report 18 review: 26 Nov 2026 was Thanksgiving. Holidays and weekends are never
+    decision days, and provider bars dated on non-sessions are excluded."""
+    from datetime import UTC, date, datetime
+    assert ch.last_completed_session_day(datetime(2026, 11, 26, 23, 0, tzinfo=UTC)) == date(2026, 11, 25)
+    assert ch.last_completed_session_day(datetime(2026, 11, 28, 15, 0, tzinfo=UTC)) == date(2026, 11, 27)
+    rows = {"AAA": [{"date": date(2026, 11, d)} for d in (24, 25, 26, 27, 28)]}
+    kept, excluded = ch.session_rows(rows)
+    assert [r["date"].day for r in kept["AAA"]] == [24, 25, 27]
+    assert excluded == ["AAA@2026-11-26", "AAA@2026-11-28"]

@@ -391,7 +391,11 @@ def last_completed_session_day(now_utc: datetime) -> date:
     from zoneinfo import ZoneInfo
     ny = now_utc.astimezone(ZoneInfo("America/New_York"))
     close = (13, 20) if us_early_close(ny.date()) else (16, 20)
-    return ny.date() if (ny.hour, ny.minute) >= close else ny.date() - timedelta(days=1)
+    d = ny.date() if (ny.hour, ny.minute) >= close else ny.date() - timedelta(days=1)
+    cal = us_calendar(d - timedelta(days=10), d)
+    while not cal.is_session(d):                 # weekends and NYSE holidays are never decision days
+        d -= timedelta(days=1)
+    return d
 
 
 def us_early_close(d: date) -> bool:
@@ -401,6 +405,76 @@ def us_early_close(d: date) -> bool:
     first_thu = 1 + (3 - date(d.year, 11, 1).weekday()) % 7
     thanksgiving = date(d.year, 11, first_thu + 21)
     return d in (thanksgiving + timedelta(days=1), date(d.year, 12, 24), date(d.year, 7, 3))
+
+
+def us_calendar(start: date, end: date) -> Any:
+    from app.historical_data.calendars import nyse_calendar
+    return nyse_calendar(start, end)
+
+
+def session_rows(rows_by_symbol: dict[str, list[dict[str, Any]]]
+                 ) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
+    """Drop provider bars dated on non-sessions of the NYSE calendar (holidays, weekends);
+    return the cleaned rows and the excluded "SYMBOL@date" labels for the record."""
+    all_days = [r["date"] for v in rows_by_symbol.values() for r in v]
+    if not all_days:
+        return rows_by_symbol, []
+    cal = us_calendar(min(all_days), max(all_days))
+    excluded = [f"{s}@{r['date'].isoformat()}" for s, v in rows_by_symbol.items() for r in v
+                if not cal.is_session(r["date"])]
+    return {s: [r for r in v if cal.is_session(r["date"])] for s, v in rows_by_symbol.items()}, excluded
+
+
+def corrections(base: str) -> dict[str, dict[str, Any]]:
+    out = {}
+    for uri in gcs_list(f"{base}/corrections/"):
+        got = gcs_read(uri)
+        if got is not None:
+            c = json.loads(got[0])
+            out[c["decision_date"]] = c
+    return out
+
+
+def cmd_audit_calendar(a: argparse.Namespace) -> None:
+    """Check every prospective record's decision date against the NYSE calendar and the
+    provider's bars for that date. A record dated on a non-session is invalidated by a
+    create-only correction record; the original is never modified."""
+    from app.historical_data.alpaca import AlpacaTradingHistoricalProvider
+    base = _base(a.out)
+    got = gcs_read(f"{base}/artifact.json")
+    if got is None:
+        raise SystemExit("no frozen artifact")
+    art = load_artifact(got[0])
+    prov = AlpacaTradingHistoricalProvider()
+    done = corrections(base)
+    for uri in sorted(gcs_list(f"{base}/forecasts/")):
+        blob = gcs_read(uri)
+        if blob is None:
+            continue
+        rec = json.loads(blob[0])
+        d = date.fromisoformat(rec["decision_date"])
+        session = us_calendar(d, d).is_session(d)
+        with_bar = []
+        for s in art["universe"]:
+            ser = prov.fetch_equity_history(s, d - timedelta(days=4), d + timedelta(days=4), adjustment="all",
+                                            feed="sip", force_refresh=True)
+            if any(r["date"] == d for r in rows_from_bars(ser.bars)):
+                with_bar.append(s)
+        status, wrote = "valid", None
+        if not session:
+            status = "invalid_non_session"
+            if rec["decision_date"] not in done:
+                corr = {"decision_date": rec["decision_date"], "status": status,
+                        "original_object": uri, "original_sha256": hashlib.sha256(blob[0]).hexdigest(),
+                        "reason": f"{d.isoformat()} ({d.strftime('%A')}) is not an XNYS session; "
+                                  f"provider bars dated that day: {len(with_bar)} of {len(art['universe'])}",
+                        "effect": "excluded from prospective evaluation and calibration pools; original retained",
+                        "corrected_at": datetime.now(UTC).isoformat(), "code_version": a.code_version}
+                wrote = gcs_write(f"{base}/corrections/{rec['decision_date']}.json", canonical(corr))
+        print("CRI_CHALLENGER_CALENDAR_AUDIT " + json.dumps({
+            "decision_date": rec["decision_date"], "weekday": d.strftime("%a"), "xnys_session": session,
+            "provider_bars_on_date": f"{len(with_bar)}/{len(art['universe'])}", "status": status,
+            "correction_written": wrote, "generated_at": rec.get("generated_at")}), flush=True)
 
 
 def cmd_forecast(a: argparse.Namespace) -> None:
@@ -417,12 +491,17 @@ def cmd_forecast(a: argparse.Namespace) -> None:
         ser = prov.fetch_equity_history(s, today - timedelta(days=FETCH_DAYS), today, adjustment="all", feed="sip",
                                         force_refresh=True)
         rows_by_symbol[s] = rows_from_bars(ser.bars)
+    rows_by_symbol, excluded = session_rows(rows_by_symbol)
     days = sorted({r["date"] for v in rows_by_symbol.values() for r in v if r["date"] <= today})
     decision = days[-1]
-    # Completed prospective outcomes from earlier records (create-only files).
+    corrected = corrections(base)
+    # Completed prospective outcomes from earlier records (create-only files), excluding
+    # records invalidated by a correction (the originals are kept for audit).
     prospective: list[tuple[int, str, float, float]] = []
     for uri in gcs_list(f"{base}/forecasts/"):
         rec = json.loads(gcs_read(uri)[0])                     # type: ignore[index]
+        if rec["decision_date"] in corrected:
+            continue
         d0 = date.fromisoformat(rec["decision_date"])
         for s, f in rec["instruments"].items():
             if "skipped" in f:
@@ -439,6 +518,7 @@ def cmd_forecast(a: argparse.Namespace) -> None:
     rec["inputs_sha256"] = inputs_digest(rows_by_symbol, decision)
     rec["inputs_fields"] = list(INPUT_FIELDS)
     rec["prospective_outcomes_in_pool"] = len(prospective) // 2
+    rec["calendar"] = {"name": "XNYS", "non_session_bars_excluded": excluded}
     wrote = gcs_write(f"{base}/forecasts/{decision.isoformat()}.json", canonical(rec))
     print("CRI_CHALLENGER_FORECAST " + json.dumps({"decision_date": decision.isoformat(), "written": wrote,
                                                    "instruments": len(rec["instruments"]),
@@ -455,8 +535,11 @@ def main() -> None:
     g = sub.add_parser("forecast")
     g.add_argument("--out", required=True)
     g.add_argument("--asof", default="")
+    c = sub.add_parser("audit-calendar")
+    c.add_argument("--out", required=True)
+    c.add_argument("--code-version", default="")
     a = ap.parse_args()
-    {"freeze": cmd_freeze, "forecast": cmd_forecast}[a.cmd](a)
+    {"freeze": cmd_freeze, "forecast": cmd_forecast, "audit-calendar": cmd_audit_calendar}[a.cmd](a)
 
 
 if __name__ == "__main__":
