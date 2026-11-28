@@ -82,6 +82,15 @@ RC1_SET = (DEFAULT_VARIANTS[0], DEFAULT_VARIANTS[1], DEFAULT_VARIANTS[2],
 POLICY_SET = (DEFAULT_VARIANTS[0], DEFAULT_VARIANTS[2]) + tuple(
     v for v in STRESS_VARIANTS if v.name in ("adaptive_headroom_cal", "adaptive_concentration_cal",
                                              "adaptive_suspension_value", "rc_candidate"))
+# External rule benchmarks (Report 18 review, section 5): transparent reference
+# implementations of public rules, each mapping stated in docs/research/BENCHMARK_SUITE.md.
+_SQ2 = math.sqrt(2.0)   # Basel CRE22: 10-day haircuts scaled to the 20-day secured-lending period
+BENCH_VARIANTS = (
+    Variant("bench_regT_finra4210", "fixed", fixed_ltv=0.50, maintenance_ltv=0.75),
+    Variant("bench_tims_pm15", "fixed", fixed_ltv=0.80, maintenance_ltv=0.85),
+    Variant("bench_basel_cre22_main_index", "fixed", fixed_ltv=1 - 0.15 * _SQ2, maintenance_ltv=0.85),
+    Variant("bench_basel_cre22_other_listed", "fixed", fixed_ltv=1 - 0.25 * _SQ2, maintenance_ltv=0.75),
+)
 CFG = CandidateConfig(n_paths=400)
 # Principal scales (multiples of RC1's approved credit under --variant-set rc1) for the
 # full-lifecycle frontier; --scales overrides.
@@ -276,7 +285,7 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
     for pname, weights in PORTFOLIOS[market].items():
         if any(s in missing for s in weights):
             continue
-        sizes = (("retail", "institutional") if mode in ("hist", "sim", "frontier2", "fstress", "workout")
+        sizes = (("retail", "institutional") if mode in ("hist", "sim", "frontier2", "fstress", "workout", "bench")
                  else ("retail",))
         for size in sizes:
             liq = 20 if market == "NGX" else None
@@ -340,6 +349,24 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                                       "labels": {**base_labels, "principal_scale": scale, "case": case,
                                                  "term": term, "maturity": mat, "cure": cure, "cohort_id": cid,
                                                  "settlement": "point_in_time", "ceiling": "enforced"}})
+                elif mode == "bench":
+                    cid = f"{market}|{pname}|{size}|{d.isoformat()}"
+                    cseed = 80_000_000 + int(hashlib.sha256(cid.encode()).hexdigest()[:7], 16)   # CRN
+                    rc1v = Variant("rc1", "adaptive", engine=tuple((k, v) for k, v in RC_OVERRIDES
+                                                                    if k != "capacity_utilisation"))
+                    util = dict(RC_OVERRIDES)["capacity_utilisation"]
+                    for case, mat, cure in (("base", "refinance", 0.5), ("adverse_zero_cure", "default", 0.0)):
+                        for omode in ("policy", "matched"):
+                            tasks.append({"holdings": hs, "bars": bars, "origination": d, "term": 63,
+                                          "rate": RATE[market], "variants": (rc1v, *BENCH_VARIANTS), "seed": cseed,
+                                          "priors": pri, "maturity": mat, "cure": cure, "scale": util,
+                                          "origination_mode": omode, "origination_engine": (),
+                                          "settlement": "point_in_time", "workout_policy": "sell_all",
+                                          "group": f"bench|{omode}|{case}|{pname}|{size}",
+                                          "labels": {**base_labels, "case": case, "maturity": mat, "cure": cure,
+                                                     "origination": omode, "cohort_id": cid,
+                                                     "exposure": "own rule LTV" if omode == "policy"
+                                                     else "RC1 approved credit for every method"}})
                 elif mode == "workout":
                     # RC2 maturity-workout optimisation: every policy on the same cohort, path and
                     # seed (common random numbers), point-in-time settlement, contractual ceiling.
@@ -453,7 +480,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("manifest")
     ap.add_argument("--part", required=True, choices=[f"{m}-{k}" for m in ("hist", "sens", "sim", "repay", "frontier",
-                                                                          "frontier2", "fstress", "workout")
+                                                                          "frontier2", "fstress", "workout",
+                                                                          "bench")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -469,7 +497,7 @@ def main() -> None:
     manifest = json.loads(Path(a.manifest).read_text())
     bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
-    if a.variant_set == "rc1":
+    if a.variant_set == "rc1" and not a.part.startswith("bench"):   # bench tasks define their own variants
         # Confirmation of the frozen RC: matched exposure at the RC's utilisation (0.925),
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]

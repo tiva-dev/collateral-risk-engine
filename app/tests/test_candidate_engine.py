@@ -814,3 +814,16 @@ def test_paydown_is_sized_jointly_and_never_chases_capacity() -> None:
                 if v["maturity_outcome"] == "paydown_refinance":
                     assert v["refinanced_amount"] <= v["refinance_capacity"] + 1e-6
                     assert not v["censored"]
+
+
+def test_external_rule_benchmarks_lend_their_own_ltv_and_call_at_absolute_maintenance() -> None:
+    from research.methodology_lab.candidate_validation import BENCH_VARIANTS
+    hs, bars, dates = _cohort_inputs()
+    kw: dict = {"holdings": hs, "bars": bars, "origination": dates[400], "term_sessions": 63, "seed": 3,
+                "config": CandidateConfig(n_paths=200), "workout_sessions": 40, "principal_scale": 0.925}
+    pol = run_cohort(**kw, origination_mode="policy", variants=BENCH_VARIANTS)
+    for v in BENCH_VARIANTS:
+        assert abs(pol["variants"][v.name]["initial_ltv"] - v.fixed_ltv) < 1e-9          # own rule, unscaled
+    mat = run_cohort(**kw, origination_mode="matched", variants=BENCH_VARIANTS)
+    ltvs = {round(x["initial_ltv"], 9) for x in mat["variants"].values()}
+    assert len(ltvs) == 1                                                              # matched exposure
