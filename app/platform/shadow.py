@@ -713,7 +713,7 @@ def summary(tenant_id: str, since: datetime) -> dict[str, Any]:
         m = instrument_market(r["instrument_key"])
         if m:
             acct_markets.setdefault(r["account_ref"], set()).add(m)
-    ok_ts = conn.fetchall("SELECT DISTINCT model_id, account_ref, evaluated_at FROM shadow_evaluations "
+    ok_ts = conn.fetchall("SELECT DISTINCT model_id, model_version, account_ref, evaluated_at FROM shadow_evaluations "
                           "WHERE tenant_id=%s AND error IS NULL AND NOT EXISTS (SELECT 1 FROM excluded_runs x "
                           "WHERE x.kind='shadow' AND x.run_id=shadow_evaluations.run_id "
                           "AND (x.model_id=shadow_evaluations.model_id OR x.model_id='*'))", (tenant_id,))
@@ -721,9 +721,10 @@ def summary(tenant_id: str, since: datetime) -> dict[str, Any]:
     first: dict[str, datetime] = {}
     for r in ok_ts:
         t = r["evaluated_at"] if isinstance(r["evaluated_at"], datetime) else datetime.fromisoformat(str(r["evaluated_at"]))
-        first[r["model_id"]] = min(first.get(r["model_id"], t), t)
+        key = f'{r["model_id"]} @ {r["model_version"]}'      # per version: a predecessor's sessions never count
+        first[key] = min(first.get(key, t), t)
         for m in acct_markets.get(r["account_ref"], ()):
-            by_model.setdefault(r["model_id"], {}).setdefault(m, []).append(t)
+            by_model.setdefault(key, {}).setdefault(m, []).append(t)
     sessions = {mid: {"first_evaluation": first[mid].isoformat(),
                       **{m: sessions_covered(by_model.get(mid, {}).get(m, []), m) for m in ("XNYS", "NGX")}}
                 for mid in first}
