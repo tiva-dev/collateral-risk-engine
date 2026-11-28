@@ -638,6 +638,34 @@ def disagreements(rows: list[dict[str, Any]], credit_tolerance: float = 0.10) ->
     return out
 
 
+_CLOSES = {"XNYS": ("America/New_York", 16, 0), "NGX": ("Africa/Lagos", 14, 30)}
+
+
+def sessions_covered(timestamps: list[datetime], market: str) -> dict[str, Any]:
+    """Genuine completed exchange sessions evaluated: sessions of the market's calendar
+    (holidays and weekends excluded) for which at least one error-free evaluation ran
+    after that session's close and before the next session's close."""
+    from datetime import time as dtime
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.historical_data.calendars import ngx_calendar, nyse_calendar
+    if not timestamps:
+        return {"market": market, "sessions": 0, "dates": []}
+    tz_name, hh, mm = _CLOSES[market]
+    tz = ZoneInfo(tz_name)
+    ts = sorted(t if t.tzinfo else t.replace(tzinfo=UTC) for t in timestamps)
+    start, end = ts[0].astimezone(tz).date() - timedelta(days=7), ts[-1].astimezone(tz).date()
+    cal = (nyse_calendar if market == "XNYS" else ngx_calendar)(start, end + timedelta(days=10))
+    days = cal.sessions(start, end + timedelta(days=10))
+    closes = [datetime.combine(d, dtime(hh, mm), tz) for d in days]
+    covered = [d for d, c0, c1 in zip(days, closes, closes[1:], strict=False)
+               if c0 >= ts[0] - timedelta(days=1) and any(c0 <= t < c1 for t in ts)]
+    return {"market": market, "sessions": len(covered), "dates": [d.isoformat() for d in covered],
+            "basis": "session evaluated after its close and before the next close; calendar from "
+                     "app/historical_data/calendars.py"}
+
+
 def summary(tenant_id: str, since: datetime) -> dict[str, Any]:
     conn = current_connection()
     rows = conn.fetchall(
@@ -664,6 +692,18 @@ def summary(tenant_id: str, since: datetime) -> dict[str, Any]:
             n_dis[d["model_id"]] = n_dis.get(d["model_id"], 0) + 1
     for r in rows:
         r["accounts_disagreeing_with_baseline_now"] = n_dis.get(r["model_id"], 0)
+    # Full history (not the summary window): genuine sessions per shadow model since its first evaluation.
+    ok_ts = conn.fetchall("SELECT DISTINCT model_id, evaluated_at FROM shadow_evaluations WHERE tenant_id=%s "
+                          "AND error IS NULL AND NOT EXISTS (SELECT 1 FROM excluded_runs x WHERE x.kind='shadow' "
+                          "AND x.run_id=shadow_evaluations.run_id AND (x.model_id=shadow_evaluations.model_id "
+                          "OR x.model_id='*'))", (tenant_id,))
+    by_model: dict[str, list[datetime]] = {}
+    for r in ok_ts:
+        t = r["evaluated_at"] if isinstance(r["evaluated_at"], datetime) else datetime.fromisoformat(str(r["evaluated_at"]))
+        by_model.setdefault(r["model_id"], []).append(t)
+    sessions = {mid: {"first_evaluation": min(ts).isoformat(),
+                      **{m: sessions_covered(ts, m) for m in ("XNYS", "NGX")}} for mid, ts in by_model.items()}
     return {"since": since.isoformat(), "runs": len(runs), "models": rows,
+            "exchange_sessions_evaluated": sessions,
             "excluded_runs": excluded,
             "note": "excluded runs are omitted from these figures and kept in the evaluation history"}
