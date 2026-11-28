@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import date
 
 import numpy as np
 import pytest
@@ -184,3 +185,18 @@ def test_decision_days_are_exchange_sessions() -> None:
     kept, excluded = ch.session_rows(rows)
     assert [r["date"].day for r in kept["AAA"]] == [24, 25, 27]
     assert excluded == ["AAA@2026-11-26", "AAA@2026-11-28"]
+
+
+def test_only_records_generated_before_the_next_close_are_prospective() -> None:
+    from app.intelligence.challenger import is_prospective, next_session_close_utc
+    # 25 Nov 2026: 26 Nov is Thanksgiving, 27 Nov closes early at 13:00 New York (18:00 UTC)
+    assert next_session_close_utc(date(2026, 11, 25)).isoformat() == "2026-11-27T18:00:00+00:00"
+    frozen = "2026-11-25T20:00:00+00:00"
+    rec = {"decision_date": "2026-11-25", "generated_at": "2026-11-25T22:45:00+00:00"}
+    assert is_prospective(rec, frozen)
+    # the backdated record actually written on 28 Nov, after the model was frozen that day
+    late = {"decision_date": "2026-11-25", "generated_at": "2026-11-28T12:55:40+00:00"}
+    assert not is_prospective(late, "2026-11-28T12:49:22+00:00")
+    # generated before the artifact existed, or with no timestamp: never prospective
+    assert not is_prospective(rec, "2026-11-26T00:00:00+00:00")
+    assert not is_prospective({"decision_date": "2026-11-25"}, frozen)

@@ -398,6 +398,30 @@ def last_completed_session_day(now_utc: datetime) -> date:
     return d
 
 
+def next_session_close_utc(d: date) -> datetime:
+    """Close (UTC) of the first XNYS session after ``d``: a forecast for decision day ``d`` is
+    prospective only if it was generated before then, when no part of its outcome window
+    had been observed."""
+    from zoneinfo import ZoneInfo
+    cal = us_calendar(d, d + timedelta(days=12))
+    n = d + timedelta(days=1)
+    while not cal.is_session(n):
+        n += timedelta(days=1)
+    hh = 13 if us_early_close(n) else 16
+    return datetime(n.year, n.month, n.day, hh, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(UTC)
+
+
+def is_prospective(rec: dict[str, Any], frozen_at: str | None) -> bool:
+    """Generated after the artifact was frozen and before the next session's close."""
+    g = rec.get("generated_at")
+    if not g:
+        return False
+    gen = datetime.fromisoformat(g)
+    if frozen_at and gen < datetime.fromisoformat(frozen_at):
+        return False
+    return gen < next_session_close_utc(date.fromisoformat(rec["decision_date"]))
+
+
 def us_early_close(d: date) -> bool:
     """NYSE 13:00 closes: the day after Thanksgiving, Christmas Eve and 3 July, when trading days."""
     if d.weekday() >= 5:
@@ -468,21 +492,28 @@ def cmd_audit_calendar(a: argparse.Namespace) -> None:
                                             feed="sip", force_refresh=True)
             if any(r["date"] == d for r in rows_from_bars(ser.bars)):
                 with_bar.append(s)
-        status, wrote = "valid", None
+        status, wrote, reason = "valid", None, ""
         if not session:
             status = "invalid_non_session"
-            if rec["decision_date"] not in done:
-                corr = {"decision_date": rec["decision_date"], "status": status,
-                        "original_object": uri, "original_sha256": hashlib.sha256(blob[0]).hexdigest(),
-                        "reason": f"{d.isoformat()} ({d.strftime('%A')}) is not an XNYS session; "
-                                  f"provider bars dated that day: {len(with_bar)} of {len(art['universe'])}",
-                        "effect": "excluded from prospective evaluation and calibration pools; original retained",
-                        "corrected_at": datetime.now(UTC).isoformat(), "code_version": a.code_version}
-                wrote = gcs_write(f"{base}/corrections/{rec['decision_date']}.json", canonical(corr))
+            reason = (f"{d.isoformat()} ({d.strftime('%A')}) is not an XNYS session; "
+                      f"provider bars dated that day: {len(with_bar)} of {len(art['universe'])}")
+        elif not is_prospective(rec, art.get("frozen_at")):
+            status = "retrospective_backfill"
+            reason = (f"generated {rec.get('generated_at')}, after the next session's close "
+                      f"({next_session_close_utc(d).isoformat()}) or before the artifact was frozen "
+                      f"({art.get('frozen_at')}): part of the outcome window was already observable")
+        if status != "valid" and rec["decision_date"] not in done:
+            corr = {"decision_date": rec["decision_date"], "status": status,
+                    "original_object": uri, "original_sha256": hashlib.sha256(blob[0]).hexdigest(),
+                    "reason": reason,
+                    "effect": "excluded from prospective evaluation and calibration pools; original retained",
+                    "corrected_at": datetime.now(UTC).isoformat(), "code_version": a.code_version}
+            wrote = gcs_write(f"{base}/corrections/{rec['decision_date']}.json", canonical(corr))
         print("CRI_PUBLIC_CHALLENGER_CALENDAR_AUDIT " + json.dumps({
             "decision_date": rec["decision_date"], "weekday": d.strftime("%a"), "xnys_session": session,
             "provider_bars_on_date": f"{len(with_bar)}/{len(art['universe'])}", "status": status,
-            "correction_written": wrote, "generated_at": rec.get("generated_at")}), flush=True)
+            "correction_written": wrote, "generated_at": rec.get("generated_at"),
+            "prospective": is_prospective(rec, art.get("frozen_at"))}), flush=True)
 
 
 def cmd_forecast(a: argparse.Namespace) -> None:
@@ -508,7 +539,7 @@ def cmd_forecast(a: argparse.Namespace) -> None:
     prospective: list[tuple[int, str, float, float]] = []
     for uri in gcs_list(f"{base}/forecasts/"):
         rec = json.loads(gcs_read(uri)[0])                     # type: ignore[index]
-        if rec["decision_date"] in corrected:
+        if rec["decision_date"] in corrected or not is_prospective(rec, art.get("frozen_at")):
             continue
         d0 = date.fromisoformat(rec["decision_date"])
         for s, f in rec["instruments"].items():
@@ -527,6 +558,7 @@ def cmd_forecast(a: argparse.Namespace) -> None:
     rec["inputs_fields"] = list(INPUT_FIELDS)
     rec["prospective_outcomes_in_pool"] = len(prospective) // 2
     rec["calendar"] = {"name": "XNYS", "non_session_bars_excluded": excluded}
+    rec["prospective"] = is_prospective(rec, art.get("frozen_at"))     # False for a backdated --asof
     wrote = gcs_write(f"{base}/forecasts/{decision.isoformat()}.json", canonical(rec))
     print("CRI_CHALLENGER_FORECAST " + json.dumps({"decision_date": decision.isoformat(), "written": wrote,
                                                    "instruments": len(rec["instruments"]),
