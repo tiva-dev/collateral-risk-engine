@@ -52,4 +52,16 @@ jobs:
                 --project ${{ steps.cfg.outputs.project }} --limit 60 --order asc --format='value(textPayload)' | cut -c1-400 || true
             fi
           fi
+          # Lines a job explicitly marks CRI_PUBLIC_ (calendar facts, hashes, statuses: never
+          # parameters, forecasts or results) are echoed here; all other output stays private.
+          ex=$(grep -oE "${{ inputs.job }}-[a-z0-9]{5}" exec.log | head -n 1)
+          if [ -n "$ex" ]; then
+            for i in 1 2 3 4 5 6; do
+              out=$(gcloud logging read "resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$ex\" AND textPayload:\"CRI_PUBLIC_\"" \
+                --project ${{ steps.cfg.outputs.project }} --limit 200 --order asc --format='value(textPayload)' || true)
+              [ -n "$out" ] && break
+              sleep 10
+            done
+            printf '%s\n' "$out" | grep -E '^CRI_PUBLIC_' | cut -c1-2000 || true
+          fi
           exit $rc
