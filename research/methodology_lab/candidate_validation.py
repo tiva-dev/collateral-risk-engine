@@ -283,15 +283,34 @@ def stale_trading_diagnostic(market: str, bars_by_symbol: dict[str, list[Any]]) 
     """Aggregate counts only: of sessions with no close-to-close price change ("stale"),
     how many had reported positive volume (trades occurred), on sessions where volume is
     reported. RC1 sets the no-fill probability to 0.5 x the stale share."""
+    from app.historical_data.calendars import ngx_calendar, nyse_calendar
     out: dict[str, Any] = {}
     tot = {"sessions": 0, "stale": 0, "stale_with_volume": 0, "nonstale_with_volume": 0, "nonstale": 0}
+    rows_quality = {"rows": 0, "weekend_rows": 0, "calendar_non_session_rows": 0, "zero_volume_rows": 0,
+                    "stale_on_non_session": 0, "stale_zero_volume_on_session": 0, "by_year_stale_share": {}}
+    by_year: dict[int, list[int]] = {}
     for s, bars in sorted(bars_by_symbol.items()):
         rows = []
-        for b in bars:
-            d = b.timestamp.date() if hasattr(b.timestamp, "date") else b.timestamp
+        ds = [b.timestamp.date() if hasattr(b.timestamp, "date") else b.timestamp for b in bars]
+        cal = (nyse_calendar if market == "US" else ngx_calendar)(min(ds), max(ds)) if ds else None
+        prev = None
+        for b, d in zip(bars, ds, strict=True):
+            px, vol = float(b.adjusted_close or b.close), float(b.volume or 0.0)
+            sess = cal.is_session(d) if cal else True
+            rows_quality["rows"] += 1
+            rows_quality["weekend_rows"] += int(d.weekday() >= 5)
+            rows_quality["calendar_non_session_rows"] += int(not sess)
+            rows_quality["zero_volume_rows"] += int(vol <= 0)
+            if prev is not None and abs(px - prev) < 1e-12:
+                rows_quality["stale_on_non_session"] += int(not sess)
+                rows_quality["stale_zero_volume_on_session"] += int(sess and vol <= 0)
+                by_year.setdefault(d.year, [0, 0])[0] += 1
+            if prev is not None:
+                by_year.setdefault(d.year, [0, 0])[1] += 1
+            prev = px
             if market == "NGX" and d < NGX_VOLUME_FROM:
                 continue
-            rows.append((float(b.adjusted_close or b.close), float(b.volume or 0.0)))
+            rows.append((px, vol))
         c = {"sessions": 0, "stale": 0, "stale_with_volume": 0, "nonstale_with_volume": 0, "nonstale": 0}
         for (p0, _), (p1, v1) in itertools.pairwise(rows):
             c["sessions"] += 1
@@ -306,6 +325,8 @@ def stale_trading_diagnostic(market: str, bars_by_symbol: dict[str, list[Any]]) 
                       "traded_share_of_stale": round(c["stale_with_volume"] / c["stale"], 4) if c["stale"] else None}
             for k in tot:
                 tot[k] += c[k]
+    rows_quality["by_year_stale_share"] = {y: round(a / max(1, n), 4) for y, (a, n) in sorted(by_year.items())}
+    out["_rows_quality"] = rows_quality
     out["_total"] = {**tot, "stale_share": round(tot["stale"] / max(1, tot["sessions"]), 4),
                      "traded_share_of_stale": round(tot["stale_with_volume"] / max(1, tot["stale"]), 4),
                      "window": f"volume reported from {NGX_VOLUME_FROM}" if market == "NGX" else "all"}
