@@ -641,6 +641,17 @@ def disagreements(rows: list[dict[str, Any]], credit_tolerance: float = 0.10) ->
 _CLOSES = {"XNYS": ("America/New_York", 16, 0), "NGX": ("Africa/Lagos", 14, 30)}
 
 
+def instrument_market(key: str) -> str | None:
+    """Session calendar of an instrument key (EXCHANGE:SYMBOL:CCY:TYPE:...): NGX listings follow
+    the NGX calendar, USD exchange listings the NYSE calendar; cash has no session calendar."""
+    parts = key.split(":")
+    if len(parts) < 3 or parts[0] == "CASH":
+        return None
+    if parts[0] == "NGX" or parts[2] == "NGN":
+        return "NGX"
+    return "XNYS" if parts[2] == "USD" else None
+
+
 def sessions_covered(timestamps: list[datetime], market: str) -> dict[str, Any]:
     """Genuine completed exchange sessions evaluated: sessions of the market's calendar
     (holidays and weekends excluded) for which at least one error-free evaluation ran
@@ -693,17 +704,29 @@ def summary(tenant_id: str, since: datetime) -> dict[str, Any]:
             n_dis[d["model_id"]] = n_dis.get(d["model_id"], 0) + 1
     for r in rows:
         r["accounts_disagreeing_with_baseline_now"] = n_dis.get(r["model_id"], 0)
-    # Full history (not the summary window): genuine sessions per shadow model since its first evaluation.
-    ok_ts = conn.fetchall("SELECT DISTINCT model_id, evaluated_at FROM shadow_evaluations WHERE tenant_id=%s "
-                          "AND error IS NULL AND NOT EXISTS (SELECT 1 FROM excluded_runs x WHERE x.kind='shadow' "
-                          "AND x.run_id=shadow_evaluations.run_id AND (x.model_id=shadow_evaluations.model_id "
-                          "OR x.model_id='*'))", (tenant_id,))
-    by_model: dict[str, list[datetime]] = {}
+    # Full history (not the summary window): genuine sessions per shadow model and market since its first
+    # evaluation. A session of a market counts only for successful evaluations of accounts that hold
+    # instruments in that market (instrument key EXCHANGE:SYMBOL:CCY:TYPE:...).
+    inst = conn.fetchall("SELECT account_ref, instrument_key FROM account_instruments WHERE tenant_id=%s", (tenant_id,))
+    acct_markets: dict[str, set[str]] = {}
+    for r in inst:
+        m = instrument_market(r["instrument_key"])
+        if m:
+            acct_markets.setdefault(r["account_ref"], set()).add(m)
+    ok_ts = conn.fetchall("SELECT DISTINCT model_id, account_ref, evaluated_at FROM shadow_evaluations "
+                          "WHERE tenant_id=%s AND error IS NULL AND NOT EXISTS (SELECT 1 FROM excluded_runs x "
+                          "WHERE x.kind='shadow' AND x.run_id=shadow_evaluations.run_id "
+                          "AND (x.model_id=shadow_evaluations.model_id OR x.model_id='*'))", (tenant_id,))
+    by_model: dict[str, dict[str, list[datetime]]] = {}
+    first: dict[str, datetime] = {}
     for r in ok_ts:
         t = r["evaluated_at"] if isinstance(r["evaluated_at"], datetime) else datetime.fromisoformat(str(r["evaluated_at"]))
-        by_model.setdefault(r["model_id"], []).append(t)
-    sessions = {mid: {"first_evaluation": min(ts).isoformat(),
-                      **{m: sessions_covered(ts, m) for m in ("XNYS", "NGX")}} for mid, ts in by_model.items()}
+        first[r["model_id"]] = min(first.get(r["model_id"], t), t)
+        for m in acct_markets.get(r["account_ref"], ()):
+            by_model.setdefault(r["model_id"], {}).setdefault(m, []).append(t)
+    sessions = {mid: {"first_evaluation": first[mid].isoformat(),
+                      **{m: sessions_covered(by_model.get(mid, {}).get(m, []), m) for m in ("XNYS", "NGX")}}
+                for mid in first}
     return {"since": since.isoformat(), "runs": len(runs), "models": rows,
             "exchange_sessions_evaluated": sessions,
             "excluded_runs": excluded,

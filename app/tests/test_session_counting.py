@@ -1,7 +1,7 @@
 """Genuine exchange sessions in prospective monitoring (Report 18 review, section 3)."""
 from datetime import UTC, datetime
 
-from app.platform.shadow import sessions_covered
+from app.platform.shadow import instrument_market, sessions_covered
 
 
 def test_thanksgiving_week_2026_counts_genuine_sessions_only() -> None:
@@ -26,3 +26,9 @@ def test_early_close_and_weekend_first_evaluation() -> None:
     assert sessions_covered([datetime(2026, 11, 27, 19, 0, tzinfo=UTC)], "XNYS")["dates"] == ["2026-11-27"]
     # First evaluation on Sunday noon UTC belongs to Friday's session interval.
     assert sessions_covered([datetime(2026, 11, 22, 12, 0, tzinfo=UTC)], "XNYS")["dates"] == ["2026-11-20"]
+
+
+def test_instrument_market_mapping() -> None:
+    assert instrument_market("NGX:MTNN:NGN:LISTED_EQUITY:-") == "NGX"
+    assert instrument_market("NASDAQ:AAPL:USD:LISTED_EQUITY:-") == "XNYS"
+    assert instrument_market("CASH:USD:USD:CASH") is None
