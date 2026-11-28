@@ -284,7 +284,13 @@ def stale_trading_diagnostic(market: str, bars_by_symbol: dict[str, list[Any]]) 
     how many had reported positive volume (trades occurred), on sessions where volume is
     reported. RC1 sets the no-fill probability to 0.5 x the stale share."""
     from app.historical_data.calendars import ngx_calendar, nyse_calendar
-    out: dict[str, Any] = {}
+    from app.simulations.config.official_validation_universe import (
+        NGX_UNIVERSE,
+        US_UNIVERSE,
+    )
+    universe = set(US_UNIVERSE if market == "US" else NGX_UNIVERSE)
+    bars_by_symbol = {s: v for s, v in bars_by_symbol.items() if s in universe}   # this market only
+    out: dict[str, Any] = {"_symbols": sorted(bars_by_symbol)}
     tot = {"sessions": 0, "stale": 0, "stale_with_volume": 0, "nonstale_with_volume": 0, "nonstale": 0}
     rows_quality = {"rows": 0, "weekend_rows": 0, "calendar_non_session_rows": 0, "zero_volume_rows": 0,
                     "stale_on_non_session": 0, "stale_zero_volume_on_session": 0, "by_year_stale_share": {}}
@@ -475,7 +481,10 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                             tasks.append({"holdings": hs, "bars": bars, "origination": d, "term": 63,
                                           "rate": RATE[market], "variants": (rc1v, *BENCH_VARIANTS), "seed": cseed,
                                           "priors": pri, "maturity": mat, "cure": cure, "scale": util,
-                                          "origination_mode": omode, "origination_engine": (),
+                                          "origination_mode": omode,
+                                          # matched exposure = RC1's approved credit: size it with RC1's engine
+                                          "origination_engine": tuple((k, v) for k, v in RC_OVERRIDES
+                                                                      if k != "capacity_utilisation"),
                                           "settlement": "point_in_time", "workout_policy": "sell_all",
                                           "group": f"bench|{omode}|{case}|{pname}|{size}",
                                           "labels": {**base_labels, "case": case, "maturity": mat, "cure": cure,
@@ -661,7 +670,7 @@ def main() -> None:
     summary = {}
     for g, rows in sorted(groups.items()):
         rows.sort(key=lambda x: x["origination"])
-        spacing = 21 if g.startswith(("hist", "sens", "cure", "f2")) else 63
+        spacing = 21 if g.startswith(("hist", "sens", "cure", "f2", "bench")) else 63
         term = next((x["term_sessions"] for x in rows if "term_sessions" in x), 63)
         summary[g] = {"labels": rows[0]["labels"], **aggregate(rows, spacing_sessions=spacing, term_sessions=term),
                       "window": [rows[0]["origination"], rows[-1]["origination"]],
@@ -701,7 +710,8 @@ def main() -> None:
         parts = r["group"].split("|")
         key = "|".join(parts[:2]) if parts[0] in ("sim", "simpolicy", "repay", "frontier", "f2", "fs") else \
             f"{parts[0]}|{parts[-1]}" if parts[0] in ("hist", "histpolicy") else \
-            "|".join(parts[:5]) if parts[0] == "wo" else parts[0]   # wo|case|refinance|workout|scale
+            "|".join(parts[:5]) if parts[0] == "wo" else \
+            "|".join(parts[:3]) if parts[0] == "bench" else parts[0]   # wo|case|refi|workout|scale; bench|mode|case
         pools.setdefault(key, []).append(r)
     # Compact per-cohort records (no event logs), gzip+base64, so partitioned jobs can be
     # pooled exactly in analysis: one COHORTS line per 200 cohorts.

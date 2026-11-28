@@ -36,6 +36,8 @@
 - realised interest;
 - for each of the above, matched differences against RC1 with quarter-clustered intervals.
 
+Paired differences are computed from the per-cohort records (COHORTS lines) by `research/methodology_lab/analysis/bench_an.py`, using the same cohort keys and common seeds. The runner's own RESULT/POOLED lines are marginal summaries pooled by mode and case.
+
 ## Planned reference implementations (not yet implemented)
 
 | Area | Public method | Use |
