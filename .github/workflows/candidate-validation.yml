@@ -43,6 +43,8 @@ jobs:
         - lvattr-NGX
         - diag-US
         - diag-NGX
+        - wstress-US
+        - wstress-NGX
         # Partitioned execution: a part runs as `shards` jobs (request field, default 1);
         # matrix entries beyond the requested count exit immediately.
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
