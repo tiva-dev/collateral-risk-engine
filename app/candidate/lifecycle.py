@@ -70,6 +70,8 @@ class Variant:
     confirm_sessions: int = 1                  # margin call only after this many breached sessions
     staged_fraction: float | None = None       # max share of the planned quantity sold per session
     urgent_first: bool = False                 # forced: sell only to below the forced level first
+    fixed_ltv: float | None = None             # fixed, policy origination: lend this LTV (external rule benchmarks)
+    maintenance_ltv: float | None = None       # fixed: absolute margin-call LTV (external rules); else psi x origination
 
 
 DEFAULT_VARIANTS = (
@@ -505,7 +507,10 @@ def run_cohort(
     for v in variants:
         cure_p = cure_probability if v.cure_probability is None else v.cure_probability
         p_v = p0
-        if origination_mode == "policy" and v.kind == "adaptive" and v.engine and principal is None:
+        if origination_mode == "policy" and v.kind == "fixed" and v.fixed_ltv is not None and principal is None:
+            # External rule benchmark: lends its own rule-based LTV of the collateral value.
+            p_v = float(v.fixed_ltv * v0)        # its own rule: not a multiple of RC credit
+        elif origination_mode == "policy" and v.kind == "adaptive" and v.engine and principal is None:
             # Policy-originated: the variant lends its own capacity (fixed policies and the
             # baseline candidate lend the baseline candidate capacity).
             b_v = evaluate(v.engine, q0, Loan(1.0, currency=ccy), origination, md0)
@@ -624,7 +629,7 @@ def run_cohort(
                     elif maturity == "refinance":
                         th_m = evaluate(v.engine, qty, loan, d, md).thresholds if v.kind == "adaptive" else None
                         cap_m = (min(th_m["initial_capacity_uncapped"], th_m["client_ceiling"]) if th_m
-                                 else ltv0 * value)
+                                 else ltv_v * value)
                         pay = bal if net_bal <= cap_m else 0.0
                         out.maturity_outcome = "refinanced" if pay > 0 else "refinance_refused"
                         if pay == 0.0 and refinance_policy == "paydown" and cap_m > 0:
@@ -663,7 +668,7 @@ def run_cohort(
                 if workout_policy == "sell_all" and workout_target == 0.0:
                     orders = {k: q for k, q in qty.items() if k not in cash_keys and q > 0}
                 elif workout_policy == "planner" and workout_target == 0.0:
-                    orders, _ = plan(v, qty, loan, d, md, MarginState.LIQUIDATION, ltv0, False, full_repayment=True)
+                    orders, _ = plan(v, qty, loan, d, md, MarginState.LIQUIDATION, ltv_v, False, full_repayment=True)
                     if not orders:
                         orders = {k: q for k, q in qty.items() if k not in cash_keys and q > 0}
                 else:
@@ -680,7 +685,7 @@ def run_cohort(
                         th_r = evaluate(v.engine, qty, loan, d, md).thresholds
                         cap_r = min(th_r["initial_capacity_uncapped"], th_r["client_ceiling"])
                     else:
-                        cap_r = ltv0 * value
+                        cap_r = ltv_v * value
                     out.refinance_capacity = cap_r
                     if loan.balance - cash_now > cap_r:
                         # No chasing a shrinking capacity: one joint-sized sale, then a full workout.
@@ -690,7 +695,7 @@ def run_cohort(
                         if workout_policy == "sell_all":
                             orders = {k: q for k, q in qty.items() if k not in cash_keys and q > 0}
                         elif workout_policy == "planner":
-                            orders, _ = plan(v, qty, loan, d, md, MarginState.LIQUIDATION, ltv0, False,
+                            orders, _ = plan(v, qty, loan, d, md, MarginState.LIQUIDATION, ltv_v, False,
                                              full_repayment=True)
                             orders = orders or {k: q for k, q in qty.items() if k not in cash_keys and q > 0}
                         submit_from = i + 1         # selective re-plans below every session
@@ -731,7 +736,8 @@ def run_cohort(
                                                             and net_bal <= te["margin_call"])
             else:
                 b0 = b_ew = target = ltv_v * value
-                b_mc, b_f, data_hold = v.psi * ltv_v * value, math.inf, False
+                b_mc, b_f, data_hold = ((v.maintenance_ltv if v.maintenance_ltv is not None else v.psi * ltv_v)
+                                        * value, math.inf, False)
             out.sessions += 1
             out.capacity_sum += b0
             state = (MarginState.LIQUIDATION if net_bal > b_f else MarginState.MARGIN_CALL if net_bal > b_mc
@@ -806,7 +812,7 @@ def run_cohort(
             # 6) Liquidation quantity and timing: decided now, executed from the next session.
             if episode == "selling" and sale_start < 0:
                 plan_state = state if state in BAD else MarginState.MARGIN_CALL
-                orders, review = plan(v, qty, loan, d, md, plan_state, ltv0, urgent)
+                orders, review = plan(v, qty, loan, d, md, plan_state, ltv_v, urgent)
                 if not orders:
                     out.events.append({"session": i, "date": d.isoformat(),
                                        "event": "data_review_hold" if review else "no_executable_plan"})
