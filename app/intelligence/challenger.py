@@ -398,28 +398,27 @@ def last_completed_session_day(now_utc: datetime) -> date:
     return d
 
 
-def next_session_close_utc(d: date) -> datetime:
-    """Close (UTC) of the first XNYS session after ``d``: a forecast for decision day ``d`` is
-    prospective only if it was generated before then, when no part of its outcome window
-    had been observed."""
+def next_session_open_utc(d: date) -> datetime:
+    """Open (09:30 New York, in UTC) of the first XNYS session after ``d``: a forecast for
+    decision day ``d`` is prospective only if it was generated before then, when no trading
+    in its close-to-close outcome window had occurred."""
     from zoneinfo import ZoneInfo
     cal = us_calendar(d, d + timedelta(days=12))
     n = d + timedelta(days=1)
     while not cal.is_session(n):
         n += timedelta(days=1)
-    hh = 13 if us_early_close(n) else 16
-    return datetime(n.year, n.month, n.day, hh, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(UTC)
+    return datetime(n.year, n.month, n.day, 9, 30, tzinfo=ZoneInfo("America/New_York")).astimezone(UTC)
 
 
 def is_prospective(rec: dict[str, Any], frozen_at: str | None) -> bool:
-    """Generated after the artifact was frozen and before the next session's close."""
+    """Generated after the artifact was frozen and before the next session's open."""
     g = rec.get("generated_at")
     if not g:
         return False
     gen = datetime.fromisoformat(g)
     if frozen_at and gen < datetime.fromisoformat(frozen_at):
         return False
-    return gen < next_session_close_utc(date.fromisoformat(rec["decision_date"]))
+    return gen < next_session_open_utc(date.fromisoformat(rec["decision_date"]))
 
 
 def us_early_close(d: date) -> bool:
@@ -499,8 +498,8 @@ def cmd_audit_calendar(a: argparse.Namespace) -> None:
                       f"provider bars dated that day: {len(with_bar)} of {len(art['universe'])}")
         elif not is_prospective(rec, art.get("frozen_at")):
             status = "retrospective_backfill"
-            reason = (f"generated {rec.get('generated_at')}, after the next session's close "
-                      f"({next_session_close_utc(d).isoformat()}) or before the artifact was frozen "
+            reason = (f"generated {rec.get('generated_at')}, after the next session's open "
+                      f"({next_session_open_utc(d).isoformat()}) or before the artifact was frozen "
                       f"({art.get('frozen_at')}): part of the outcome window was already observable")
         if status != "valid" and rec["decision_date"] not in done:
             corr = {"decision_date": rec["decision_date"], "status": status,

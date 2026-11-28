@@ -187,10 +187,13 @@ def test_decision_days_are_exchange_sessions() -> None:
     assert excluded == ["AAA@2026-11-26", "AAA@2026-11-28"]
 
 
-def test_only_records_generated_before_the_next_close_are_prospective() -> None:
-    from app.intelligence.challenger import is_prospective, next_session_close_utc
-    # 25 Nov 2026: 26 Nov is Thanksgiving, 27 Nov closes early at 13:00 New York (18:00 UTC)
-    assert next_session_close_utc(date(2026, 11, 25)).isoformat() == "2026-11-27T18:00:00+00:00"
+def test_only_records_generated_before_the_next_open_are_prospective() -> None:
+    from app.intelligence.challenger import is_prospective, next_session_open_utc
+    # 25 Nov 2026: 26 Nov is Thanksgiving; 27 Nov opens at 09:30 New York (14:30 UTC)
+    assert next_session_open_utc(date(2026, 11, 25)).isoformat() == "2026-11-27T14:30:00+00:00"
+    # a manual dispatch during the next session is not prospective, even before its close
+    assert not is_prospective({"decision_date": "2026-11-25", "generated_at": "2026-11-27T15:00:00+00:00"},
+                              "2026-11-25T20:00:00+00:00")
     frozen = "2026-11-25T20:00:00+00:00"
     rec = {"decision_date": "2026-11-25", "generated_at": "2026-11-25T22:45:00+00:00"}
     assert is_prospective(rec, frozen)
