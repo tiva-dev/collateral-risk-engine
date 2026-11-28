@@ -110,7 +110,8 @@ def workout_rows(cohorts):
         cens = bool(v.get("censored"))
         loss = float(v.get("outstanding_debt", 0.0) if cens else (v.get("lender_loss") or 0.0))
         out.append({
-            "key": (lab["cohort_id"], lab["principal_scale"], lab["case"]),
+            "key": (lab["cohort_id"], lab["principal_scale"], lab["case"], lab.get("scenario")),
+            "scenario": lab.get("scenario"),
             "policy": f'{lab["refinance_policy"]}/{lab["workout_policy"]}',
             "q": quarter(c["origination"]), "market": lab["market"], "size": lab["size"],
             "case": lab["case"], "scale": lab["principal_scale"], "P": P, "censored": cens, "loss": loss,
