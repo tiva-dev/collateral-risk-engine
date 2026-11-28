@@ -447,6 +447,13 @@ def cmd_audit_calendar(a: argparse.Namespace) -> None:
     art = load_artifact(got[0])
     prov = AlpacaTradingHistoricalProvider()
     done = corrections(base)
+    reg = gcs_read(f"{base}/registry/models.jsonl")
+    print("CRI_CHALLENGER_ARTIFACT " + json.dumps({
+        "challenger": art.get("challenger_id", CHALLENGER_ID), "version": art.get("version", VERSION),
+        "artifact_sha256": art["artifact_sha256"], "frozen_at": art.get("frozen_at"),
+        "code_version": art.get("code_version"), "training_dataset": art["training_data"]["dataset_id"],
+        "training_files_sha256": art["training_data"].get("files"),
+        "registry_log_sha256": hashlib.sha256(reg[0]).hexdigest() if reg else None}), flush=True)
     for uri in sorted(gcs_list(f"{base}/forecasts/")):
         blob = gcs_read(uri)
         if blob is None:
