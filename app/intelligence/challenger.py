@@ -447,7 +447,7 @@ def cmd_audit_calendar(a: argparse.Namespace) -> None:
     art = load_artifact(got[0])
     prov = AlpacaTradingHistoricalProvider()
     done = corrections(base)
-    reg = gcs_read(f"{base}/registry/models.jsonl")
+    reg = gcs_read(f"{a.out.rstrip('/')}/registry/models.jsonl")     # the store-wide registry, as in freeze
     print("CRI_PUBLIC_CHALLENGER_ARTIFACT " + json.dumps({
         "challenger": art.get("challenger_id", CHALLENGER_ID), "version": art.get("version", VERSION),
         "artifact_sha256": art["artifact_sha256"], "frozen_at": art.get("frozen_at"),
@@ -462,8 +462,9 @@ def cmd_audit_calendar(a: argparse.Namespace) -> None:
         d = date.fromisoformat(rec["decision_date"])
         session = us_calendar(d, d).is_session(d)
         with_bar = []
+        end = min(d + timedelta(days=4), last_completed_session_day(datetime.now(UTC)))   # SIP embargo
         for s in art["universe"]:
-            ser = prov.fetch_equity_history(s, d - timedelta(days=4), d + timedelta(days=4), adjustment="all",
+            ser = prov.fetch_equity_history(s, d - timedelta(days=4), end, adjustment="all",
                                             feed="sip", force_refresh=True)
             if any(r["date"] == d for r in rows_from_bars(ser.bars)):
                 with_bar.append(s)
