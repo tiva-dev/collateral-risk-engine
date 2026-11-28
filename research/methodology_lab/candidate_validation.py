@@ -275,9 +275,67 @@ def run_task(t: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+LVATTR_SPACING = 126
+
+
+def lvattr_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """RC2 lendable-value attribution: single securities and the runner's portfolios, retail
+    and institutional, one decision date every LVATTR_SPACING sessions after 250 warm-up."""
+    syms = sorted({s for p in PORTFOLIOS[market].values() for s in p})
+    positions = {f"single_{s}": {s: 1.0} for s in syms if bars_by_symbol.get(s)}
+    positions.update({k: v for k, v in PORTFOLIOS[market].items() if len(v) > 1
+                      and all(bars_by_symbol.get(s) for s in v)})
+    all_market = {s: to_bar_dicts(market, s, bars_by_symbol[s], None, 1.0) for s in syms if bars_by_symbol.get(s)}
+    tasks = []
+    for pname, weights in positions.items():
+        for size in ("retail", "institutional"):
+            def bars_with(liq: int | None, weights: dict[str, float] = weights, size: str = size) -> dict[str, Any]:
+                hs0 = holdings_for(market, weights, {s: 1.0 for s in weights}, size)
+                return {data_key(h): to_bar_dicts(market, h.asset_id, bars_by_symbol[h.asset_id], liq,
+                                                  POSITION[market][size] * weights[h.asset_id]) for h in hs0}
+            base = bars_with(20 if market == "NGX" else None)
+            alts = ({"ngx_volume_assumption_10d": bars_with(10), "ngx_volume_assumption_60d": bars_with(60),
+                     "ngx_observed_volume_only": bars_with(None)} if market == "NGX" else {})
+            hs0 = holdings_for(market, weights, {s: 1.0 for s in weights}, size)
+            refs = {h.asset_id: data_key(h) for h in hs0}
+            dates = sorted(set.intersection(*[{b["bar_date"] for b in base[refs[s]]} for s in weights]))
+            for oi in range(250, len(dates), LVATTR_SPACING):
+                d = dates[oi]
+                prices = {s: next(b["close"] for b in reversed(base[refs[s]]) if b["bar_date"] <= d) for s in weights}
+                hs = holdings_for(market, weights, prices, size)
+                window = [b for s in weights for b in base[refs[s]] if b["bar_date"] <= d][-60 * len(weights):]
+                assumed = sum(b.get("volume_source", "observed") != "observed" for b in window) / max(1, len(window))
+                cut = {k: [b for b in v if b["bar_date"] <= d] for k, v in base.items()}
+                alt_cut = {n: {k: [b for b in v if b["bar_date"] <= d] for k, v in ab.items()} for n, ab in alts.items()}
+                tasks.append({"kind": "lvattr", "holdings": hs, "bars": cut, "extra_bars": alt_cut, "prices": prices,
+                              "origination": d, "rate": RATE[market], "ccy": CCY[market],
+                              "priors": priors_at(market, all_market, d),
+                              "seed": 70_000_000 + int(hashlib.sha256(f"{market}|{pname}|{size}|{d}".encode())
+                                                       .hexdigest()[:7], 16),
+                              "group": f"lvattr|{pname}|{size}",
+                              "labels": {"market": market, "position": pname, "size": size,
+                                         "position_value": POSITION[market][size],
+                                         "single_security": pname.startswith("single_"),
+                                         "volume_assumed_share_60s": round(assumed, 3),
+                                         "volume_rule": ("missing NGX volume (and all before "
+                                                         f"{NGX_VOLUME_FROM}) = position sells in 20 sessions at 10%")
+                                         if market == "NGX" else "observed"}})
+    return tasks
+
+
+def run_lvattr(t: dict[str, Any]) -> dict[str, Any]:
+    from app.rc2.lendable_value import attribute
+    res = attribute(t["holdings"], t["bars"], t["prices"], t["origination"], t["priors"], t["rate"], t["ccy"],
+                    t["seed"], CFG.n_paths, extra_bars=t["extra_bars"])
+    return {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"],
+            "variants": res}
+
+
 def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     market = part.split("-")[1]
     mode = part.split("-")[0]
+    if mode == "lvattr":
+        return lvattr_tasks(market, bars_by_symbol), {"mode": "lvattr", "spacing_sessions": LVATTR_SPACING}
     syms = sorted({s for p in PORTFOLIOS[market].values() for s in p})
     missing = [s for s in syms if not bars_by_symbol.get(s)]
     tasks: list[dict[str, Any]] = []
@@ -481,7 +539,7 @@ def main() -> None:
     ap.add_argument("manifest")
     ap.add_argument("--part", required=True, choices=[f"{m}-{k}" for m in ("hist", "sens", "sim", "repay", "frontier",
                                                                           "frontier2", "fstress", "workout",
-                                                                          "bench")
+                                                                          "bench", "lvattr")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -522,6 +580,17 @@ def main() -> None:
     if a.limit:
         tasks = tasks[: a.limit]
     print(json.dumps({"part": a.part, "tasks": len(tasks), **info}, default=str)[:4000], flush=True)
+    if a.part.startswith("lvattr"):
+        import base64
+        import gzip
+        with Pool(a.workers) as pool:
+            att = pool.map(run_lvattr, tasks, chunksize=1)
+        Path(a.out).mkdir(parents=True, exist_ok=True)
+        (Path(a.out) / f"{a.part}_attribution.json").write_text(json.dumps(att, default=str))
+        for j in range(0, len(att), 100):
+            blob = base64.b64encode(gzip.compress(json.dumps(att[j:j + 100], default=str).encode())).decode()
+            print(f"COHORTS {a.part} {a.shard} {j} {blob}", flush=True)
+        return
     with Pool(a.workers) as pool:
         results = pool.map(run_task, tasks, chunksize=1)
     out = Path(a.out)
