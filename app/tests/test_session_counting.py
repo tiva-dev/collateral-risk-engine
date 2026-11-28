@@ -19,3 +19,10 @@ def test_session_without_a_post_close_evaluation_is_not_counted() -> None:
     # Only one evaluation, before the 24 Nov close: 23 Nov is covered (after its close), 24 Nov is not.
     stamps = [datetime(2026, 11, 24, 15, 0, tzinfo=UTC)]
     assert sessions_covered(stamps, "XNYS")["dates"] == ["2026-11-23"]
+
+
+def test_early_close_and_weekend_first_evaluation() -> None:
+    # Black Friday 2026 closes 13:00 New York (18:00 UTC): an evaluation at 19:00 UTC credits it.
+    assert sessions_covered([datetime(2026, 11, 27, 19, 0, tzinfo=UTC)], "XNYS")["dates"] == ["2026-11-27"]
+    # First evaluation on Sunday noon UTC belongs to Friday's session interval.
+    assert sessions_covered([datetime(2026, 11, 22, 12, 0, tzinfo=UTC)], "XNYS")["dates"] == ["2026-11-20"]

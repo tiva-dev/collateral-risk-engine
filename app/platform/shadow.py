@@ -658,9 +658,10 @@ def sessions_covered(timestamps: list[datetime], market: str) -> dict[str, Any]:
     start, end = ts[0].astimezone(tz).date() - timedelta(days=7), ts[-1].astimezone(tz).date()
     cal = (nyse_calendar if market == "XNYS" else ngx_calendar)(start, end + timedelta(days=10))
     days = cal.sessions(start, end + timedelta(days=10))
-    closes = [datetime.combine(d, dtime(hh, mm), tz) for d in days]
-    covered = [d for d, c0, c1 in zip(days, closes, closes[1:], strict=False)
-               if c0 >= ts[0] - timedelta(days=1) and any(c0 <= t < c1 for t in ts)]
+    from app.intelligence.challenger import us_early_close
+    closes = [datetime.combine(d, dtime(13, 0) if market == "XNYS" and us_early_close(d) else dtime(hh, mm), tz)
+              for d in days]
+    covered = [d for d, c0, c1 in zip(days, closes, closes[1:], strict=False) if any(c0 <= t < c1 for t in ts)]
     return {"market": market, "sessions": len(covered), "dates": [d.isoformat() for d in covered],
             "basis": "session evaluated after its close and before the next close; calendar from "
                      "app/historical_data/calendars.py"}
