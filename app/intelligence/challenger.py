@@ -448,7 +448,7 @@ def cmd_audit_calendar(a: argparse.Namespace) -> None:
     prov = AlpacaTradingHistoricalProvider()
     done = corrections(base)
     reg = gcs_read(f"{base}/registry/models.jsonl")
-    print("CRI_CHALLENGER_ARTIFACT " + json.dumps({
+    print("CRI_PUBLIC_CHALLENGER_ARTIFACT " + json.dumps({
         "challenger": art.get("challenger_id", CHALLENGER_ID), "version": art.get("version", VERSION),
         "artifact_sha256": art["artifact_sha256"], "frozen_at": art.get("frozen_at"),
         "code_version": art.get("code_version"), "training_dataset": art["training_data"]["dataset_id"],
@@ -478,7 +478,7 @@ def cmd_audit_calendar(a: argparse.Namespace) -> None:
                         "effect": "excluded from prospective evaluation and calibration pools; original retained",
                         "corrected_at": datetime.now(UTC).isoformat(), "code_version": a.code_version}
                 wrote = gcs_write(f"{base}/corrections/{rec['decision_date']}.json", canonical(corr))
-        print("CRI_CHALLENGER_CALENDAR_AUDIT " + json.dumps({
+        print("CRI_PUBLIC_CHALLENGER_CALENDAR_AUDIT " + json.dumps({
             "decision_date": rec["decision_date"], "weekday": d.strftime("%a"), "xnys_session": session,
             "provider_bars_on_date": f"{len(with_bar)}/{len(art['universe'])}", "status": status,
             "correction_written": wrote, "generated_at": rec.get("generated_at")}), flush=True)
