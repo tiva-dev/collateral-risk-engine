@@ -90,6 +90,8 @@ FRONTIER_SCALES: tuple[float, ...] = (0.85, 0.925, 1.0, 1.15)
 # common random numbers across scales and cases, contractual ceiling enforced,
 # point-in-time settlement, retail and institutional positions.
 WORKOUT_SCALES: tuple[float, ...] = (1.0, 1.25)
+WSTRESS_CASES = tuple(("default_zero_cure", "default", 0.0, "refuse", wp) for wp in ("sell_all", "planner", "selective")) \
+    + (("refinance", "refinance", 0.5, "refuse", "sell_all"), ("refinance", "refinance", 0.5, "refuse", "selective"))
 FRONTIER2_SCALES: tuple[float, ...] = (0.9, 1.0, 1.1, 1.2, 1.25, 1.3, 1.4, 1.5)
 FRONTIER2_TERM_SCALES: tuple[float, ...] = (1.0, 1.25)
 FRONTIER2_TERMS: tuple[int, ...] = (21, 126)
@@ -334,7 +336,7 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
     for pname, weights in PORTFOLIOS[market].items():
         if any(s in missing for s in weights):
             continue
-        sizes = (("retail", "institutional") if mode in ("hist", "sim", "frontier2", "fstress", "workout")
+        sizes = (("retail", "institutional") if mode in ("hist", "sim", "frontier2", "fstress", "workout", "wstress")
                  else ("retail",))
         for size in sizes:
             liq = 20 if market == "NGX" else None
@@ -431,7 +433,7 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                     tasks.append({"holdings": hs, "bars": bars, "origination": d, "term": 63, "rate": RATE[market],
                                   "variants": cure_sensitivity(), "seed": seed, "priors": pri, "maturity": "refinance",
                                   "group": f"cure|{pname}|{period}", "labels": base_labels})
-            if mode == "fstress":
+            if mode in ("fstress", "wstress"):
                 rng = np.random.default_rng(97 + 1000 * list(PORTFOLIOS[market]).index(pname)
                                             + (0 if size == "retail" else 1))
                 held = [oi for oi in orig_idx if dates[oi] < DEV_START]
@@ -451,6 +453,25 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                             prng = np.random.default_rng(path_seed)               # same base path for every overlay
                             r, vm = stress_paths(bars, keys, "base" if kind == "settlement_delay" else kind, 130, prng)
                             sb = {k: simulated_bars(bars[k], r[k], d, vm[k]) for k in keys}
+                            if mode == "wstress":
+                                # RC2 selective-recovery validation under stress (Report 18 review, s.1):
+                                # every policy on the same stressed path, seed and exposure (RC1 credit).
+                                for case, mat, cure, rp, wp in WSTRESS_CASES:
+                                    lab = {**base_labels, "period": "held_out_origination",
+                                           "data": "observed history + synthetic future", "scenario": kind,
+                                           "case": case, "path_seed": path_seed, "principal_scale": 1.0,
+                                           "cohort_id": cid, "workout_policy": wp, "refinance_policy": rp,
+                                           "settlement": "point_in_time", "ceiling": "enforced"}
+                                    tasks.append({"holdings": hs, "bars": sb, "origination": d, "term": 63,
+                                                  "rate": RATE[market], "variants": RC_SET, "seed": cseed,
+                                                  "priors": pri, "maturity": mat, "cure": cure, "scale": 1.0,
+                                                  "ceiling_cap": True, "settlement": "point_in_time",
+                                                  "settlement_delay": SETTLEMENT_DELAY_STRESS
+                                                  if kind == "settlement_delay" else 0,
+                                                  "workout_policy": wp, "refinance_policy": rp,
+                                                  "group": f"ws|{kind}|{case}|{rp}|{wp}|{pname}|{size}",
+                                                  "labels": lab})
+                                continue
                             for beh, mat, cure in (("refinance_cure50", "refinance", 0.5),
                                                    ("default_zero_cure", "default", 0.0)):
                                 for scale in FSTRESS_SCALES:
@@ -512,7 +533,7 @@ def main() -> None:
     ap.add_argument("manifest")
     ap.add_argument("--part", required=True, choices=[f"{m}-{k}" for m in ("hist", "sens", "sim", "repay", "frontier",
                                                                           "frontier2", "fstress", "workout",
-                                                                          "lvattr")
+                                                                          "lvattr", "wstress")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -533,7 +554,7 @@ def main() -> None:
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]
         rc_engine = tuple((k, v) for k, v in RC_OVERRIDES if k != "capacity_utilisation")
-        only_rc1 = a.part.startswith(("frontier2", "fstress", "workout"))        # v2: the RC1 variant alone
+        only_rc1 = a.part.startswith(("frontier2", "fstress", "workout", "wstress"))        # v2: the RC1 variant alone
         tasks = [dict(t, variants=(RC1_SET[-1],) if only_rc1 else RC1_SET, scale=t.get("scale", 1.0) * util,
                       origination_engine=rc_engine,
                       labels={**t["labels"], "scale_of_rc_credit": t.get("scale", 1.0),
@@ -614,7 +635,7 @@ def main() -> None:
         parts = r["group"].split("|")
         key = "|".join(parts[:2]) if parts[0] in ("sim", "simpolicy", "repay", "frontier", "f2", "fs") else \
             f"{parts[0]}|{parts[-1]}" if parts[0] in ("hist", "histpolicy") else \
-            "|".join(parts[:5]) if parts[0] == "wo" else parts[0]   # wo|case|refinance|workout|scale
+            "|".join(parts[:5]) if parts[0] in ("wo", "ws") else parts[0]   # wo|case|refinance|workout|scale
         pools.setdefault(key, []).append(r)
     # Compact per-cohort records (no event logs), gzip+base64, so partitioned jobs can be
     # pooled exactly in analysis: one COHORTS line per 200 cohorts.
