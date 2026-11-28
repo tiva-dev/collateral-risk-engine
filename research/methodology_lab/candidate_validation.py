@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -278,6 +279,39 @@ def run_task(t: dict[str, Any]) -> dict[str, Any]:
 LVATTR_SPACING = 126
 
 
+def stale_trading_diagnostic(market: str, bars_by_symbol: dict[str, list[Any]]) -> dict[str, Any]:
+    """Aggregate counts only: of sessions with no close-to-close price change ("stale"),
+    how many had reported positive volume (trades occurred), on sessions where volume is
+    reported. RC1 sets the no-fill probability to 0.5 x the stale share."""
+    out: dict[str, Any] = {}
+    tot = {"sessions": 0, "stale": 0, "stale_with_volume": 0, "nonstale_with_volume": 0, "nonstale": 0}
+    for s, bars in sorted(bars_by_symbol.items()):
+        rows = []
+        for b in bars:
+            d = b.timestamp.date() if hasattr(b.timestamp, "date") else b.timestamp
+            if market == "NGX" and d < NGX_VOLUME_FROM:
+                continue
+            rows.append((float(b.adjusted_close or b.close), float(b.volume or 0.0)))
+        c = {"sessions": 0, "stale": 0, "stale_with_volume": 0, "nonstale_with_volume": 0, "nonstale": 0}
+        for (p0, _), (p1, v1) in itertools.pairwise(rows):
+            c["sessions"] += 1
+            if abs(p1 - p0) < 1e-12:
+                c["stale"] += 1
+                c["stale_with_volume"] += int(v1 > 0)
+            else:
+                c["nonstale"] += 1
+                c["nonstale_with_volume"] += int(v1 > 0)
+        if c["sessions"]:
+            out[s] = {**c, "stale_share": round(c["stale"] / c["sessions"], 4),
+                      "traded_share_of_stale": round(c["stale_with_volume"] / c["stale"], 4) if c["stale"] else None}
+            for k in tot:
+                tot[k] += c[k]
+    out["_total"] = {**tot, "stale_share": round(tot["stale"] / max(1, tot["sessions"]), 4),
+                     "traded_share_of_stale": round(tot["stale_with_volume"] / max(1, tot["stale"]), 4),
+                     "window": f"volume reported from {NGX_VOLUME_FROM}" if market == "NGX" else "all"}
+    return out
+
+
 def lvattr_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
     """RC2 lendable-value attribution: single securities and the runner's portfolios, retail
     and institutional, one decision date every LVATTR_SPACING sessions after 250 warm-up."""
@@ -336,6 +370,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
     mode = part.split("-")[0]
     if mode == "lvattr":
         return lvattr_tasks(market, bars_by_symbol), {"mode": "lvattr", "spacing_sessions": LVATTR_SPACING}
+    if mode == "diag":
+        return [], {"mode": "diag", "stale_trading": stale_trading_diagnostic(market, bars_by_symbol)}
     syms = sorted({s for p in PORTFOLIOS[market].values() for s in p})
     missing = [s for s in syms if not bars_by_symbol.get(s)]
     tasks: list[dict[str, Any]] = []
@@ -539,7 +575,7 @@ def main() -> None:
     ap.add_argument("manifest")
     ap.add_argument("--part", required=True, choices=[f"{m}-{k}" for m in ("hist", "sens", "sim", "repay", "frontier",
                                                                           "frontier2", "fstress", "workout",
-                                                                          "bench", "lvattr")
+                                                                          "bench", "lvattr", "diag")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -580,6 +616,9 @@ def main() -> None:
     if a.limit:
         tasks = tasks[: a.limit]
     print(json.dumps({"part": a.part, "tasks": len(tasks), **info}, default=str)[:4000], flush=True)
+    if a.part.startswith("diag"):
+        print("DIAG " + json.dumps(info, default=str), flush=True)
+        return
     if a.part.startswith("lvattr"):
         import base64
         import gzip
