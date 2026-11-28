@@ -228,7 +228,8 @@ class _Feed:
         return out
 
 
-PAYDOWN_COST_ALLOWANCE = 0.05   # execution-cost allowance when sizing a paydown sale (conservative)
+PAYDOWN_COST_ALLOWANCE = 0.05
+SELECTIVE_TARGET_SESSIONS = 10   # selective workouts: count only what sells within this many sessions   # execution-cost allowance when sizing a paydown sale (conservative)
 
 
 def run_cohort(
@@ -458,7 +459,20 @@ def run_cohort(
         open orders cover ``need``. Instruments are taken cheapest expected cost first
         (half-spread + impact + execution cost at the participation cap); each unit's
         proceeds are haircut by 1.645 x 20-session volatility x sqrt(expected selling
-        sessions + settlement), floor 2%, for price risk while it is sold."""
+        sessions + settlement), floor 2%, for price risk while it is sold.
+
+        Time constraint (RC2, after the stress validation): only the quantity sellable within
+        SELECTIVE_TARGET_SESSIONS at the participation cap counts towards the need, so the
+        plan spreads sales across instruments instead of queueing an illiquid one; if even
+        that cannot cover the need, everything remaining is sold."""
+        def sellable(k: str) -> float:
+            dk = keys[k]
+            prof = profiles[k]
+            hist = [b for _, b in sorted_bars[dk] if _ <= d][-20:]
+            vols = [float(b["volume"]) for b in hist if b.get("volume_reported") and b.get("volume")]
+            part = min(prof.max_participation_rate, execution.max_participation_rate) if prof else 0.1
+            return part * (float(np.median(vols)) if vols else 0.0) * SELECTIVE_TARGET_SESSIONS
+
         def expect(k: str, q: float) -> tuple[float, float]:
             dk = keys[k]
             prof = profiles[k]
@@ -474,17 +488,21 @@ def run_cohort(
             days = (q / (part * adv) if adv > 0 else 60.0) + settle_at(d)
             buf = min(0.5, max(0.02, 1.645 * sig * math.sqrt(max(1.0, days))))
             return px * max(0.0, 1 - cost) * (1 - buf), cost
-        covered = sum(expect(k, q)[0] * q for k, q in existing.items() if q > 0)
+        cap = {k: sellable(k) for k in keys}
+        covered = sum(expect(k, min(q, cap[k]))[0] * min(q, cap[k]) for k, q in existing.items() if q > 0)
         short = need - covered
         add: dict[str, float] = {}
         if short <= 0:
             return add
         avail = {k: qty.get(k, 0.0) - existing.get(k, 0.0) for k in keys if qty.get(k, 0.0) - existing.get(k, 0.0) > 1e-9}
         for k in sorted(avail, key=lambda k: expect(k, avail[k])[1]):
-            unit, _ = expect(k, avail[k])
+            q_max = min(avail[k], max(0.0, cap[k] - existing.get(k, 0.0)))   # within the selling-time cap
+            if q_max <= 1e-12:
+                continue
+            unit, _ = expect(k, q_max)          # price risk over the time to sell the capped quantity
             if unit <= 0:
                 continue
-            q = min(avail[k], short / unit)
+            q = min(q_max, short / unit)
             add[k] = q
             short -= q * unit
             if short <= 1e-9:
