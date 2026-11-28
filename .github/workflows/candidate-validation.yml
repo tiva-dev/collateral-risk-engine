@@ -37,8 +37,12 @@ jobs:
         - fstress-NGX
         - workout-US
         - workout-NGX
+        - bench-US
+        - bench-NGX
         - lvattr-US
         - lvattr-NGX
+        - diag-US
+        - diag-NGX
         - wstress-US
         - wstress-NGX
         # Partitioned execution: a part runs as `shards` jobs (request field, default 1);

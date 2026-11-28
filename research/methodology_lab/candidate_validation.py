@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -82,6 +83,15 @@ RC1_SET = (DEFAULT_VARIANTS[0], DEFAULT_VARIANTS[1], DEFAULT_VARIANTS[2],
 POLICY_SET = (DEFAULT_VARIANTS[0], DEFAULT_VARIANTS[2]) + tuple(
     v for v in STRESS_VARIANTS if v.name in ("adaptive_headroom_cal", "adaptive_concentration_cal",
                                              "adaptive_suspension_value", "rc_candidate"))
+# External rule benchmarks (Report 18 review, section 5): transparent reference
+# implementations of public rules, each mapping stated in docs/research/BENCHMARK_SUITE.md.
+_SQ2 = math.sqrt(2.0)   # Basel CRE22: 10-day haircuts scaled to the 20-day secured-lending period
+BENCH_VARIANTS = (
+    Variant("bench_regT_finra4210", "fixed", fixed_ltv=0.50, maintenance_ltv=0.75),
+    Variant("bench_tims_pm15", "fixed", fixed_ltv=0.80, maintenance_ltv=0.85),
+    Variant("bench_basel_cre22_main_index", "fixed", fixed_ltv=1 - 0.15 * _SQ2, maintenance_ltv=0.85),
+    Variant("bench_basel_cre22_other_listed", "fixed", fixed_ltv=1 - 0.25 * _SQ2, maintenance_ltv=0.75),
+)
 CFG = CandidateConfig(n_paths=400)
 # Principal scales (multiples of RC1's approved credit under --variant-set rc1) for the
 # full-lifecycle frontier; --scales overrides.
@@ -271,6 +281,66 @@ def run_task(t: dict[str, Any]) -> dict[str, Any]:
 LVATTR_SPACING = 126
 
 
+def stale_trading_diagnostic(market: str, bars_by_symbol: dict[str, list[Any]]) -> dict[str, Any]:
+    """Aggregate counts only: of sessions with no close-to-close price change ("stale"),
+    how many had reported positive volume (trades occurred), on sessions where volume is
+    reported. RC1 sets the no-fill probability to 0.5 x the stale share."""
+    from app.historical_data.calendars import ngx_calendar, nyse_calendar
+    from app.simulations.config.official_validation_universe import (
+        NGX_UNIVERSE,
+        US_UNIVERSE,
+    )
+    universe = set(US_UNIVERSE if market == "US" else NGX_UNIVERSE)
+    bars_by_symbol = {s: v for s, v in bars_by_symbol.items() if s in universe}   # this market only
+    out: dict[str, Any] = {"_symbols": sorted(bars_by_symbol)}
+    tot = {"sessions": 0, "stale": 0, "stale_with_volume": 0, "nonstale_with_volume": 0, "nonstale": 0}
+    rows_quality = {"rows": 0, "weekend_rows": 0, "calendar_non_session_rows": 0, "zero_volume_rows": 0,
+                    "stale_on_non_session": 0, "stale_zero_volume_on_session": 0, "by_year_stale_share": {}}
+    by_year: dict[int, list[int]] = {}
+    for s, bars in sorted(bars_by_symbol.items()):
+        rows = []
+        ds = [b.timestamp.date() if hasattr(b.timestamp, "date") else b.timestamp for b in bars]
+        cal = (nyse_calendar if market == "US" else ngx_calendar)(min(ds), max(ds)) if ds else None
+        prev = None
+        for b, d in zip(bars, ds, strict=True):
+            px, vol = float(b.adjusted_close or b.close), float(b.volume or 0.0)
+            sess = cal.is_session(d) if cal else True
+            rows_quality["rows"] += 1
+            rows_quality["weekend_rows"] += int(d.weekday() >= 5)
+            rows_quality["calendar_non_session_rows"] += int(not sess)
+            rows_quality["zero_volume_rows"] += int(vol <= 0)
+            if prev is not None and abs(px - prev) < 1e-12:
+                rows_quality["stale_on_non_session"] += int(not sess)
+                rows_quality["stale_zero_volume_on_session"] += int(sess and vol <= 0)
+                by_year.setdefault(d.year, [0, 0])[0] += 1
+            if prev is not None:
+                by_year.setdefault(d.year, [0, 0])[1] += 1
+            prev = px
+            if market == "NGX" and d < NGX_VOLUME_FROM:
+                continue
+            rows.append((px, vol))
+        c = {"sessions": 0, "stale": 0, "stale_with_volume": 0, "nonstale_with_volume": 0, "nonstale": 0}
+        for (p0, _), (p1, v1) in itertools.pairwise(rows):
+            c["sessions"] += 1
+            if abs(p1 - p0) < 1e-12:
+                c["stale"] += 1
+                c["stale_with_volume"] += int(v1 > 0)
+            else:
+                c["nonstale"] += 1
+                c["nonstale_with_volume"] += int(v1 > 0)
+        if c["sessions"]:
+            out[s] = {**c, "stale_share": round(c["stale"] / c["sessions"], 4),
+                      "traded_share_of_stale": round(c["stale_with_volume"] / c["stale"], 4) if c["stale"] else None}
+            for k in tot:
+                tot[k] += c[k]
+    rows_quality["by_year_stale_share"] = {y: round(a / max(1, n), 4) for y, (a, n) in sorted(by_year.items())}
+    out["_rows_quality"] = rows_quality
+    out["_total"] = {**tot, "stale_share": round(tot["stale"] / max(1, tot["sessions"]), 4),
+                     "traded_share_of_stale": round(tot["stale_with_volume"] / max(1, tot["stale"]), 4),
+                     "window": f"volume reported from {NGX_VOLUME_FROM}" if market == "NGX" else "all"}
+    return out
+
+
 def lvattr_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
     """RC2 lendable-value attribution: single securities and the runner's portfolios, retail
     and institutional, one decision date every LVATTR_SPACING sessions after 250 warm-up."""
@@ -329,6 +399,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
     mode = part.split("-")[0]
     if mode == "lvattr":
         return lvattr_tasks(market, bars_by_symbol), {"mode": "lvattr", "spacing_sessions": LVATTR_SPACING}
+    if mode == "diag":
+        return [], {"mode": "diag", "stale_trading": stale_trading_diagnostic(market, bars_by_symbol)}
     syms = sorted({s for p in PORTFOLIOS[market].values() for s in p})
     missing = [s for s in syms if not bars_by_symbol.get(s)]
     tasks: list[dict[str, Any]] = []
@@ -336,7 +408,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
     for pname, weights in PORTFOLIOS[market].items():
         if any(s in missing for s in weights):
             continue
-        sizes = (("retail", "institutional") if mode in ("hist", "sim", "frontier2", "fstress", "workout", "wstress")
+        sizes = (("retail", "institutional") if mode in ("hist", "sim", "frontier2", "fstress", "workout", "bench",
+                                                       "wstress")
                  else ("retail",))
         for size in sizes:
             liq = 20 if market == "NGX" else None
@@ -400,6 +473,27 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                                       "labels": {**base_labels, "principal_scale": scale, "case": case,
                                                  "term": term, "maturity": mat, "cure": cure, "cohort_id": cid,
                                                  "settlement": "point_in_time", "ceiling": "enforced"}})
+                elif mode == "bench":
+                    cid = f"{market}|{pname}|{size}|{d.isoformat()}"
+                    cseed = 80_000_000 + int(hashlib.sha256(cid.encode()).hexdigest()[:7], 16)   # CRN
+                    rc1v = Variant("rc1", "adaptive", engine=tuple((k, v) for k, v in RC_OVERRIDES
+                                                                    if k != "capacity_utilisation"))
+                    util = dict(RC_OVERRIDES)["capacity_utilisation"]
+                    for case, mat, cure in (("base", "refinance", 0.5), ("adverse_zero_cure", "default", 0.0)):
+                        for omode in ("policy", "matched"):
+                            tasks.append({"holdings": hs, "bars": bars, "origination": d, "term": 63,
+                                          "rate": RATE[market], "variants": (rc1v, *BENCH_VARIANTS), "seed": cseed,
+                                          "priors": pri, "maturity": mat, "cure": cure, "scale": util,
+                                          "origination_mode": omode,
+                                          # matched exposure = RC1's approved credit: size it with RC1's engine
+                                          "origination_engine": tuple((k, v) for k, v in RC_OVERRIDES
+                                                                      if k != "capacity_utilisation"),
+                                          "settlement": "point_in_time", "workout_policy": "sell_all",
+                                          "group": f"bench|{omode}|{case}|{pname}|{size}",
+                                          "labels": {**base_labels, "case": case, "maturity": mat, "cure": cure,
+                                                     "origination": omode, "cohort_id": cid,
+                                                     "exposure": "own rule LTV" if omode == "policy"
+                                                     else "RC1 approved credit for every method"}})
                 elif mode == "workout":
                     # RC2 maturity-workout optimisation: every policy on the same cohort, path and
                     # seed (common random numbers), point-in-time settlement, contractual ceiling.
@@ -449,7 +543,9 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                         path_seed = int(rng.integers(0, 2**31))
                         cid = f"{market}|{pname}|{size}|{d.isoformat()}|rep{rep_}"
                         cseed = 60_000_000 + path_seed % 10**7                   # CRN per stress cohort
-                        for kind in FSTRESS_KINDS:
+                        kinds = FSTRESS_KINDS + (("liquidity_collapse",) if mode == "wstress"
+                                                 and "liquidity_collapse" not in FSTRESS_KINDS else ())
+                        for kind in kinds:
                             prng = np.random.default_rng(path_seed)               # same base path for every overlay
                             r, vm = stress_paths(bars, keys, "base" if kind == "settlement_delay" else kind, 130, prng)
                             sb = {k: simulated_bars(bars[k], r[k], d, vm[k]) for k in keys}
@@ -533,7 +629,7 @@ def main() -> None:
     ap.add_argument("manifest")
     ap.add_argument("--part", required=True, choices=[f"{m}-{k}" for m in ("hist", "sens", "sim", "repay", "frontier",
                                                                           "frontier2", "fstress", "workout",
-                                                                          "lvattr", "wstress")
+                                                                          "bench", "lvattr", "diag", "wstress")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -549,7 +645,7 @@ def main() -> None:
     manifest = json.loads(Path(a.manifest).read_text())
     bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
-    if a.variant_set == "rc1":
+    if a.variant_set == "rc1" and not a.part.startswith("bench"):   # bench tasks define their own variants
         # Confirmation of the frozen RC: matched exposure at the RC's utilisation (0.925),
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]
@@ -574,6 +670,9 @@ def main() -> None:
     if a.limit:
         tasks = tasks[: a.limit]
     print(json.dumps({"part": a.part, "tasks": len(tasks), **info}, default=str)[:4000], flush=True)
+    if a.part.startswith("diag"):
+        print("DIAG " + json.dumps(info, default=str), flush=True)
+        return
     if a.part.startswith("lvattr"):
         import base64
         import gzip
@@ -595,7 +694,7 @@ def main() -> None:
     summary = {}
     for g, rows in sorted(groups.items()):
         rows.sort(key=lambda x: x["origination"])
-        spacing = 21 if g.startswith(("hist", "sens", "cure", "f2")) else 63
+        spacing = 21 if g.startswith(("hist", "sens", "cure", "f2", "bench")) else 63
         term = next((x["term_sessions"] for x in rows if "term_sessions" in x), 63)
         summary[g] = {"labels": rows[0]["labels"], **aggregate(rows, spacing_sessions=spacing, term_sessions=term),
                       "window": [rows[0]["origination"], rows[-1]["origination"]],
@@ -635,7 +734,8 @@ def main() -> None:
         parts = r["group"].split("|")
         key = "|".join(parts[:2]) if parts[0] in ("sim", "simpolicy", "repay", "frontier", "f2", "fs") else \
             f"{parts[0]}|{parts[-1]}" if parts[0] in ("hist", "histpolicy") else \
-            "|".join(parts[:5]) if parts[0] in ("wo", "ws") else parts[0]   # wo|case|refinance|workout|scale
+            "|".join(parts[:5]) if parts[0] in ("wo", "ws") else \
+            "|".join(parts[:3]) if parts[0] == "bench" else parts[0]   # wo|case|refi|workout|scale; bench|mode|case
         pools.setdefault(key, []).append(r)
     # Compact per-cohort records (no event logs), gzip+base64, so partitioned jobs can be
     # pooled exactly in analysis: one COHORTS line per 200 cohorts.
