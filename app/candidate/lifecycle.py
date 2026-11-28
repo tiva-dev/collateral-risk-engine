@@ -496,12 +496,13 @@ def run_cohort(
             return add
         avail = {k: qty.get(k, 0.0) - existing.get(k, 0.0) for k in keys if qty.get(k, 0.0) - existing.get(k, 0.0) > 1e-9}
         for k in sorted(avail, key=lambda k: expect(k, avail[k])[1]):
-            unit, _ = expect(k, avail[k])
+            q_max = min(avail[k], max(0.0, cap[k] - existing.get(k, 0.0)))   # within the selling-time cap
+            if q_max <= 1e-12:
+                continue
+            unit, _ = expect(k, q_max)          # price risk over the time to sell the capped quantity
             if unit <= 0:
                 continue
-            q = min(avail[k], short / unit, max(0.0, cap[k] - existing.get(k, 0.0)))
-            if q <= 1e-12:
-                continue
+            q = min(q_max, short / unit)
             add[k] = q
             short -= q * unit
             if short <= 1e-9:
