@@ -93,6 +93,11 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
     # the volatility level is applied (it and explicit limit carry both create multi-session
     # dependence: testing them separately detects double counting).
     carry_on = bool(carry)
+    # Independent named streams per mechanism, so a variant that skips one mechanism (for
+    # example the tail swap under raw returns) leaves every other draw unchanged: common
+    # randomness across process variants.
+    (rng_z, rng_tail, rng_eta, rng_zero, rng_susp, rng_ratio) = (
+        np.random.default_rng(int(x)) for x in rng.integers(0, 2**63 - 1, size=6))
     if vol_dynamics == "ewma":
         reversion = 0.0
     if vol_dynamics == "constant":
@@ -113,18 +118,18 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
     if joint:
         pos = [{d: k for k, d in enumerate(ds)} for ds in res_dates]
         table = np.array([[srcs[j][pos[j][d]] for j, i in enumerate(ins)] for d in common])
-        idx = rng.integers(0, len(common), size=(m, horizon))
+        idx = rng_z.integers(0, len(common), size=(m, horizon))
         z[:] = table[idx]
         dates_drawn = idx
     else:
-        u = rng.random((m, horizon))
+        u = rng_z.random((m, horizon))
         for j, i in enumerate(ins):
             z[:, :, j] = np.quantile(srcs[j], u)
     for j, i in enumerate(ins):
         if i.est.tail_weight < 1.0 and z_mode != "raw":
             pool = np.sort(i.est.residuals)
             ranks = (np.searchsorted(pool, z[:, :, j], side="left") + 0.5) / pool.size
-            swap = rng.random((m, horizon)) >= i.est.tail_weight
+            swap = rng_tail.random((m, horizon)) >= i.est.tail_weight
             t = stats.t.ppf(np.clip(ranks, 1e-6, 1 - 1e-6), 4) * T4_SCALE
             z[:, :, j] = np.where(swap, t, z[:, :, j])
     # Volume innovations and zero-volume indicators, by the drawn date where available.
@@ -132,8 +137,8 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
     zero = np.zeros((m, horizon, n), dtype=bool)
     for j, i in enumerate(ins):
         pool = i.vol.eta_pool if i.vol.eta_pool.size else np.zeros(1)
-        eta[:, :, j] = pool[rng.integers(0, pool.size, size=(m, horizon))]
-        zero[:, :, j] = rng.random((m, horizon)) < i.vol.zero_share
+        eta[:, :, j] = pool[rng_eta.integers(0, pool.size, size=(m, horizon))]
+        zero[:, :, j] = rng_zero.random((m, horizon)) < i.vol.zero_share
         if joint and dates_drawn is not None and i.vol.eta_by_date:
             e_d = np.array([i.vol.eta_by_date.get(d, np.nan) for d in common])
             z_d = np.array([i.vol.zero_by_date.get(d, False) for d in common])
@@ -185,8 +190,8 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
         s = np.sqrt(var)
         r = (z[:, t] if z_mode == "raw" else s * z[:, t]) + cv
         cv = np.zeros((m, n))
-        start = (~suspended) & (rng.random((m, n)) < p_s)
-        remaining = np.where(start, rng.geometric(1.0 / s_mean, size=(m, n)).astype(float), remaining)
+        start = (~suspended) & (rng_susp.random((m, n)) < p_s)
+        remaining = np.where(start, rng_susp.geometric(1.0 / s_mean, size=(m, n)).astype(float), remaining)
         suspended = suspended | start
         cv = np.where(suspended, r, cv)
         r = np.where(suspended, 0.0, r)
@@ -210,7 +215,7 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
                 hit = dn_hit[:, j]
                 if hit.any():
                     pool = ratio_pool[j]
-                    mult[hit, j] = pool[rng.integers(0, pool.size, size=int(hit.sum()))]
+                    mult[hit, j] = pool[rng_ratio.integers(0, pool.size, size=int(hit.sum()))]
             base_v = base_v * mult
         volume[:, t + 1] = base_v
         susp_out[:, t + 1] = suspended

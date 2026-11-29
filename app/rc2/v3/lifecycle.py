@@ -310,9 +310,12 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         borrower: Borrower, policy: Policy, econ: Economics, settle: int, impact_k: float,
         surfaces: dict[int, RecoverySurface] | None, sigma0: np.ndarray, draws: dict[str, np.ndarray],
         max_sale_sessions: int = 120, trace_paths: list[int] | None = None,
-        censor_at_horizon: bool = False) -> LifecycleResult:
+        censor_at_horizon: bool = False, open_call_age: int | None = None) -> LifecycleResult:
     """``censor_at_horizon``: loans still open when the paths end are censored (historical
-    replay with history ending before the loan resolved) rather than written off."""
+    replay with history ending before the loan resolved) rather than written off.
+    ``open_call_age``: the loan starts with a formal call already open for this many sessions
+    (monitoring of an existing call: its remaining grace and the borrower's response are
+    modelled from now)."""
     surfaces = surfaces or {}
     need = required_delays(policy, c)
     missing = [d for d in need if d not in surfaces]
@@ -588,6 +591,11 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         mat[:] = np.where(mask & (mat == 9), 4, mat)
         status[:] = np.where(mask, 9, status)
 
+    if open_call_age is not None:
+        status[:] = 3
+        call_t[:] = -int(open_call_age)
+        calls[:] = 1
+        first["formal_call"][:] = 0
     R0_next = float(R(dl["next_observation"], 0, q[:1], cash[:1])[0]) if (
         policy.monitoring == "cri" and policy.origination_capacity is not None) else 1.0
     for t in range(1, H + 1):

@@ -517,7 +517,8 @@ def replay(m: Model, future: dict[str, list[dict[str, Any]]], market: str, start
 
 def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc.Borrower | None = None,
             econ: lc.Economics | None = None, origination_capacity: float | None = None,
-            origination_recoverable: float | None = None, open_call: bool = False) -> dict[str, Any]:
+            origination_recoverable: float | None = None, open_call: bool = False,
+            call_age_sessions: int = 0) -> dict[str, Any]:
     """Advisory monitoring of an existing loan at the model's decision date (the same policy,
     surfaces and lifecycle as origination). ``m`` is built from the current holdings with the
     contract's remaining term; ``debt`` is the current obligation. Returns the stage, the
@@ -559,7 +560,8 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
               "issue a formal call (external repayment or collateral)" if stage == 3 else
               "escalated advisory to borrower" if stage == 2 else
               "restrict new draws; advisory warning" if stage == 1 else "none")
-    r = run(m, debt, bor, pol, eco)
+    r = lc.run(m.sc, m.ins, m.qty, m.cash, debt, m.contract, bor, pol, eco, m.settle, m.impact_k,
+               m.surfaces_for(pol), m.sigma0, m.draws, open_call_age=(call_age_sessions if open_call else None))
     inc = r.incidence()
     return {"stage": stage, "stage_label": label, "recommended_action": action, "advisory_only": True,
             "debt": debt, "collateral_value": m.value,
@@ -573,6 +575,8 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
             "conditional_from_now": {k: inc[k] for k in ("escalation", "formal_call", "recovery_order", "first_sale",
                                                          "full_recovery", "loss")},
             "expected_loss_from_now": r.summary()["expected_loss_lifetime"],
+            "conditional_on": (f"an open formal call aged {call_age_sessions} sessions (remaining grace and borrower "
+                               "response modelled)") if open_call else "no open call",
             "paths": m.paths, "eligibility": m.eligibility, "mode": m.mode}
 
 

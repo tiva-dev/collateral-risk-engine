@@ -434,7 +434,8 @@ def v3_monitor(req: dict[str, Any]) -> dict[str, Any]:
     out = V3.monitor(m, debt, policy, borrower, econ,
                      None if cap in (None, "") else _num(cap, "origination_capacity", 0, 1e13),
                      None if rec0 in (None, "") else _num(rec0, "origination_recoverable", 0, 1e13),
-                     bool(req.get("open_call", False)))
+                     bool(req.get("open_call", False)),
+                     int(_num(req.get("call_age_sessions", 0), "call_age_sessions", 0, 250)))
     out["position"] = pos.data_notes
     out["advisory"] = "advisory research only: no orders are placed"
     return _sanitize(out)

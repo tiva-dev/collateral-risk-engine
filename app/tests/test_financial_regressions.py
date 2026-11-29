@@ -320,3 +320,39 @@ def test_attribution_switch_reproduces_the_v03_defect_and_is_never_a_default() -
     after = _first(tr, lambda x: x["status"] == 0 and x["sold_net_cum"] > 0 and x["pending_proceeds"] == 0)
     assert after is not None and after["sold_net_cum"] == pytest.approx(30.0, rel=1e-9)
     assert after["debt"] / after["value"] == pytest.approx(50 / 70, rel=1e-9)
+
+
+def test_monitoring_an_open_call_models_its_remaining_grace() -> None:
+    c = _contract(margin_call_grace_sessions=3)
+    pol = lc.Policy()
+    fr = {"urgent": 0.95, "call_and_grace": 0.9, "next_observation": 0.85, "escalation": 0.8, "warning": 0.6}
+    s = _cri_surfaces(c, pol, fr)
+    base = lc.run(_sc([[1.0]]), [_ins()], np.array([100.0]), 0.0, 88.0, c, _never_cure(), pol,
+                  lc.Economics(), 1, 0.0, s, np.array([1e-6]), _draws())
+    opened = lc.run(_sc([[1.0]]), [_ins()], np.array([100.0]), 0.0, 88.0, c, _never_cure(), pol,
+                    lc.Economics(), 1, 0.0, s, np.array([1e-6]), _draws(), open_call_age=2)
+    assert base.first["formal_call"][0] == 1 and base.first["recovery_order"][0] == 4
+    assert opened.first["formal_call"][0] == 0
+    assert opened.first["recovery_order"][0] == 1               # 2 of 3 grace sessions elapsed: due next session
+    # Below the call level at grace end, an open call closes without a sale (no sale on the timer alone).
+    safe = lc.run(_sc([[1.0]]), [_ins()], np.array([100.0]), 0.0, 84.0, c, _never_cure(), pol,
+                  lc.Economics(), 1, 0.0, s, np.array([1e-6]), _draws(), open_call_age=2)
+    assert safe.first["recovery_order"][0] < 0
+
+
+def test_common_randomness_across_process_variants() -> None:
+    from app.rc2.v3.scenarios import simulate
+    ins = [_ins()]
+    import numpy as _np
+    est = type("E", (), {})()
+    est.residuals = _np.random.default_rng(0).standard_normal(300)
+    est.returns = est.residuals * 0.02
+    est.dates = [date(2024, 1, 1)] * 300
+    est.dates = [date.fromordinal(738000 + k) for k in range(300)]
+    est.tail_weight = 0.5
+    est.sigma_used = 0.02
+    est.variance_ratio = 1.0
+    ins = [Instrument("A", est, ins[0].vol, None, 0.01, 5.0, 1.0, 0.0, 0.0, 1.0)]
+    a = simulate(ins, 50, 30, np.random.default_rng(9))
+    b = simulate(ins, 50, 30, np.random.default_rng(9), z_mode="raw")       # skips the tail-swap draws
+    assert np.array_equal(a.susp, b.susp)                       # suspension stream unaffected by the variant

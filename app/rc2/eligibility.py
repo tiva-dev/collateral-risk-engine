@@ -126,10 +126,14 @@ def check_instrument(instrument: str, market: str, bars: list[dict[str, Any]], d
         return res
     by_date = {b["bar_date"]: b for b in rows}
     latest = sess[-1]
-    lag = sum(1 for d in sess if d > rows[-1]["bar_date"])
+    # Freshness is measured on venue sessions: the latest session *with a close*, so an
+    # off-calendar row cannot stand in for a missing current-session close.
+    on_cal = [d for d in sess if d in by_date and by_date[d].get("close")]
+    last_on = on_cal[-1] if on_cal else None
+    lag = sum(1 for d in sess if last_on is None or d > last_on)
     res.counts["price_sessions_behind"] = lag
     if lag > MAX_PRICE_LAG_SESSIONS:
-        fail("stale_price", last_close=rows[-1]["bar_date"].isoformat(), latest_session=latest.isoformat(),
+        fail("stale_price", last_close=last_on.isoformat() if last_on else None, latest_session=latest.isoformat(),
              sessions_behind=lag, allowed=MAX_PRICE_LAG_SESSIONS)
     win = sess[-PRICE_WINDOW:]
     have = [d for d in win if d in by_date and by_date[d].get("close")]
