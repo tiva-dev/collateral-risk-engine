@@ -130,19 +130,28 @@ class RecoverySurface:
 
 def recoverable_direct(ins: list[Instrument], qty: np.ndarray, var_mult: np.ndarray, x0: np.ndarray,
                        susp0: np.ndarray, grace: int, settle: int, g_dist: np.ndarray, alpha: float, m_in: int,
-                       horizon: int, impact_k: float, rng: np.random.Generator, lam: float) -> float:
-    """Direct nested calculation at one state: share of current value recoverable at alpha ES."""
+                       horizon: int, impact_k: float, rng: np.random.Generator, lam: float,
+                       process: dict[str, Any] | None = None, susp_remaining: np.ndarray | None = None,
+                       carry0: np.ndarray | None = None, growth_from: int = 0) -> float:
+    """Direct nested calculation at one state: share of current value recoverable at alpha ES.
+    ``susp_remaining`` (default: the mean suspension length), ``carry0`` (outstanding limit
+    carry) and ``growth_from`` (sessions of debt growth already elapsed) describe a mid-path
+    state exactly, for validating the surface."""
+    rem = np.where(susp0, np.array([max(1.0, i.susp_mean) for i in ins]), 0.0) if susp_remaining is None \
+        else susp_remaining
     sc = simulate(ins, m_in, grace + horizon + 1, rng, var_mult=var_mult, x0=x0, susp0=susp0,
-                  susp_remaining=np.where(susp0, np.array([max(1.0, i.susp_mean) for i in ins]), 0.0), lam=lam)
+                  susp_remaining=rem, lam=lam, carry0=carry0, **(process or {}))
     ex = execute(sc, ins, qty, np.full(m_in, grace + 1), impact_k, None, horizon)
     v = float(qty @ np.array([i.price for i in ins]))
-    cover = ex.proceeds / growth_factor(g_dist, ex.last_sale + settle) / max(v, 1e-12)
+    g0 = g_dist[min(growth_from, g_dist.size - 1)]
+    cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v, 1e-12)
     k = max(1, math.ceil((1 - alpha) * cover.size))
     return float(np.sort(cover)[:k].mean())
 
 
 def build_surface(ins: list[Instrument], qty: np.ndarray, grace: int, settle: int, g_dist: np.ndarray, alpha: float,
-                  impact_k: float, seed: int, lam: float, m_in: int = 256, horizon: int = 120) -> RecoverySurface:
+                  impact_k: float, seed: int, lam: float, m_in: int = 256, horizon: int = 120,
+                  process: dict[str, Any] | None = None) -> RecoverySurface:
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
     gs = np.array([0.6, 0.85, 1.2, 1.7, 2.4, 3.4])
@@ -159,7 +168,8 @@ def build_surface(ins: list[Instrument], qty: np.ndarray, grace: int, settle: in
                 for c, qs in enumerate(gq):
                     sub = np.random.default_rng(rng.integers(2**62))
                     tab[si, a, b, c] = recoverable_direct(ins, qty * qs, np.full(len(ins), s), x0, susp0, grace,
-                                                          settle, g_dist, alpha, m_in, horizon, impact_k, sub, lam)
+                                                          settle, g_dist, alpha, m_in, horizon, impact_k, sub, lam,
+                                                          process)
     raw = tab.copy()
     # Shape constraints implied by the economics (Monte Carlo noise in a 99% ES can violate
     # them): recoverability never rises with volatility, never falls with more volume,
@@ -172,7 +182,7 @@ def build_surface(ins: list[Instrument], qty: np.ndarray, grace: int, settle: in
         tab = np.apply_along_axis(lambda y: -pav(-y), 3, tab)           # non-increasing in remaining share
         tab[1] = np.minimum(tab[1], tab[0])
     return RecoverySurface(gs, gdx, gq, tab, grace, alpha, m_in, time.perf_counter() - t0,
-                           {"sd_x": sd_x, "horizon": horizon,
+                           {"sd_x": sd_x, "horizon": horizon, "process": dict(process or {}),
                             "shape_adjustment_max": float(np.abs(tab - raw).max())})
 
 

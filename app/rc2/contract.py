@@ -77,6 +77,9 @@ class ContractTerms:
     # set before any borrower response; the Lab states this.
     refinancing_allowed: bool = True
     cure_probability: float = 0.5
+    # Contractual authority to start recovery before the margin-call grace ends when waiting
+    # is unsafe (urgent recovery). False: the grace right binds and is modelled.
+    immediate_recovery_allowed: bool = True
 
     def __post_init__(self) -> None:
         if self.interest_treatment not in INTEREST_TREATMENTS:

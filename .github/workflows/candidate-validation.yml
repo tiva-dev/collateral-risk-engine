@@ -23,12 +23,8 @@ jobs:
         part:
         - hist-US
         - hist-NGX
-        - sens-US
-        - sens-NGX
         - sim-US
         - sim-NGX
-        - repay-US
-        - repay-NGX
         - frontier-US
         - frontier-NGX
         - frontier2-US
@@ -49,8 +45,13 @@ jobs:
         - rc2orig-NGX
         - rc2matrix-US
         - rc2matrix-NGX
-        - rc2v3-US
-        - rc2v3-NGX
+        - rc2v31-US
+        - rc2v31-NGX
+        - rc2adm-US
+        - rc2adm-NGX
+        - procdiag-US
+        - procdiag-NGX
+        # Retired from the matrix to stay within 256 jobs (code kept, re-addable): sens-*, repay-*, rc2v3-*
         # Partitioned execution: a part runs as `shards` jobs (request field, default 1);
         # matrix entries beyond the requested count exit immediately.
         shard: [0, 1, 2, 3, 4, 5, 6, 7]

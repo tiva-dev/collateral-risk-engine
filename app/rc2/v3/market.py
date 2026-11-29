@@ -49,6 +49,7 @@ from app.rc2.bars import NGX_VOLUME_FROM
 MIN_VOLUME_EVIDENCE = 60            # traded or zero-volume sessions needed for an evidence-based model
 SUSPENSION_RUN = 3
 DATA_GAP_RUN = 61          # longer runs of missing sessions are data-coverage gaps, not suspensions
+LIMIT_TOL = 0.0025         # |log return| within 0.25% of the limit counts as a limit close
 
 
 @dataclass
@@ -63,7 +64,11 @@ class SessionAudit:
     suspected_suspension_spells: int = 0
     data_gap_sessions: int = 0
     data_gap_spells: int = 0
-    limit_events: int = 0
+    limit_events: int = 0              # over all consecutive kept rows (prices only)
+    limit_events_traded: int = 0       # consecutive sessions both with confirmed trading
+    limit_down_traded: int = 0
+    limit_up_traded: int = 0
+    traded_return_pairs: int = 0       # denominator for the three counts above
     off_calendar_traded: int = 0
     off_calendar_filler_dropped: int = 0
 
@@ -86,11 +91,14 @@ class VolumeModel:
     zero_share: float = 0.0
     x_last: float = 0.0
     se: dict[str, float] = field(default_factory=dict)
+    limit_down: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
+        ld = {k: v for k, v in self.limit_down.items() if k != "ratios"}
         return {"basis": self.basis, "evidence_sessions": self.evidence_sessions, "median_volume": self.median_volume,
                 "rho": self.rho, "beta_abs_return": self.beta, "eta_sd": float(np.std(self.eta_pool)),
-                "zero_volume_share": self.zero_share, "x_last": self.x_last, "standard_errors": self.se}
+                "zero_volume_share": self.zero_share, "x_last": self.x_last, "standard_errors": self.se,
+                "limit_down_evidence": ld}
 
 
 def calendar_for(market: str, start: date, end: date) -> Any:
@@ -149,17 +157,49 @@ def classify(market: str, bars: list[dict[str, Any]], limit: float | None) -> tu
         else:
             a.missing += len(run)
         run = []
+    traded_cls = ("traded", "off_calendar_traded")
+    for p, c in itertools.pairwise(kept):
+        if cls.get(p["bar_date"]) in traded_cls and cls.get(c["bar_date"]) in traded_cls:
+            a.traded_return_pairs += 1
     if limit:
         up, dn = math.log(1 + limit), math.log(1 - limit)
         for p, c in itertools.pairwise(kept):
             r = math.log(max(c["close"], 1e-12) / max(p["close"], 1e-12))
-            if r >= up - 0.0025 or r <= dn + 0.0025:
+            hit_up, hit_dn = r >= up - LIMIT_TOL, r <= dn + LIMIT_TOL
+            if hit_up or hit_dn:
                 a.limit_events += 1
+                if cls.get(p["bar_date"]) in traded_cls and cls.get(c["bar_date"]) in traded_cls:
+                    a.limit_events_traded += 1
+                    a.limit_up_traded += int(hit_up)
+                    a.limit_down_traded += int(hit_dn)
     return kept, a, cls
 
 
+def limit_down_evidence(bars: list[dict[str, Any]], cls: dict[date, str], limit: float | None,
+                        median_volume: float) -> dict[str, Any]:
+    """Executable-volume evidence on sessions that closed at the lower price limit: the
+    provider-reported volume on those sessions relative to the instrument's median traded
+    volume (0 for a reported zero). A close at the limit is not, by itself, evidence of zero
+    executable quantity; nor is a positive print a guaranteed fill (participation applies)."""
+    if not limit or median_volume <= 0:
+        return {"sessions": 0, "ratios": [], "basis": "no price limit" if not limit else "no volume evidence"}
+    dn = math.log(1 - limit)
+    ratios, dates_ = [], []
+    for p, c in itertools.pairwise(bars):
+        if cls.get(c["bar_date"]) not in ("traded", "zero_volume", "off_calendar_traded"):
+            continue
+        r = math.log(max(c["close"], 1e-12) / max(p["close"], 1e-12))
+        if r <= dn + LIMIT_TOL:
+            ratios.append(float(c["volume"]) / median_volume)
+            dates_.append(c["bar_date"].isoformat())
+    return {"sessions": len(ratios), "ratios": ratios, "dates": dates_,
+            "zero_share": (sum(1 for x in ratios if x <= 0) / len(ratios)) if ratios else None,
+            "median_ratio": float(np.median(ratios)) if ratios else None,
+            "basis": "observed limit-down sessions with reported volume"}
+
+
 def estimate_volume(market: str, bars: list[dict[str, Any]], cls: dict[date, str], z_by_date: dict[date, float],
-                    window: int = 500) -> VolumeModel:
+                    window: int = 500, limit: float | None = None) -> VolumeModel:
     """Volume dynamics from traded and zero-volume sessions only (see module docstring)."""
     rows = [b for b in bars if cls.get(b["bar_date"]) in ("traded", "zero_volume", "off_calendar_traded")]
     if market == "NGX":
@@ -190,8 +230,11 @@ def estimate_volume(market: str, bars: list[dict[str, Any]], cls: dict[date, str
     except np.linalg.LinAlgError:
         se = {"rho": float("nan"), "beta": float("nan")}
     eta_by_date = dict(zip(d_[1:], (float(e) for e in eta), strict=True))
-    return VolumeModel("observed", n, med, mu, rho, beta, az_m, eta_by_date, zero_by_date, eta.copy(),
-                       float(np.mean(list(zero_by_date.values()))), float(x[-1]), se)
+    vm = VolumeModel("observed", n, med, mu, rho, beta, az_m, eta_by_date, zero_by_date, eta.copy(),
+                     float(np.mean(list(zero_by_date.values()))), float(x[-1]), se)
+    ev_bars = [b for b in bars if market != "NGX" or b["bar_date"] >= NGX_VOLUME_FROM]
+    vm.limit_down = limit_down_evidence(ev_bars[-window - 1:], cls, limit, med)
+    return vm
 
 
 def scenario_volume(pooled: VolumeModel, median_volume_shares: float, description: str) -> VolumeModel:
