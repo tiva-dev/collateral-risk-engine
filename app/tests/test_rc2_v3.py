@@ -128,3 +128,35 @@ def test_positive_low_volume_is_partial_execution_not_zero(ngx) -> None:
     sc = replace(m.sc, volume=np.where(m.sc.volume > 0, 1.0, 0.0))     # one share a session
     ex = execute(sc, m.ins, m.qty, np.full(PATHS, 1), m.impact_k, None, 20)
     assert (ex.sold.sum(axis=1) > 0).mean() > 0.9 and not ex.complete.any()
+
+
+def test_feasible_region_below_the_first_grid_point_is_found(ngx) -> None:
+    m = _model(ngx)
+    s1 = E.evaluate(m, m.ceiling / 24, lc.Borrower(), lc.Policy(), lc.Economics())
+    tight = E.Appetite(expected_loss_lifetime=max(1e-9, 0.5 * s1["expected_loss_lifetime"]))
+    r = E.search(m, tight, lc.Borrower(), lc.Policy(), lc.Economics(), rounding=1.0)
+    small = E.evaluate(m, m.ceiling / 400, lc.Borrower(), lc.Policy(), lc.Economics())
+    if small["expected_loss_lifetime"] <= tight.expected_loss_lifetime:
+        assert r.sup > 0
+
+
+def test_cash_is_applied_before_any_write_off(ngx) -> None:
+    m = E.build(ngx, ContractTerms(annual_rate=0.25), LenderPolicy(), paths=PATHS, seed=11, cash=2e6,
+                surface_paths=300)
+    nopay = lc.Borrower(p_repay_maturity=0.0, p_refinance_maturity=0.0, p_paydown_refinance=0.0, p_cure_full=0.0,
+                        p_cure_partial=0.0)
+    s = E.evaluate(m, 1.5e6, nopay, lc.Policy(), lc.Economics())
+    assert s["expected_loss_lifetime"] == 0.0          # the loan is smaller than the pledged cash
+    assert s["reconciliation_max_error"] < 1e-9
+
+
+def test_unsupported_tenor_is_rejected_not_truncated(ngx) -> None:
+    with pytest.raises(ValueError, match="beyond the supported horizon"):
+        _model(ngx, tenor_days=1095)
+
+
+def test_execution_delay_changes_recovery(ngx) -> None:
+    a = _model(ngx)
+    b = _model(ngx, liquidation_delay_sessions=5)
+    assert b.surf_mc.grace == a.surf_mc.grace + 5
+    assert b.surf_mc.table.mean() <= a.surf_mc.table.mean() + 1e-9

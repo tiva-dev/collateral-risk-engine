@@ -222,6 +222,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     n_periods = max(1, int(np.ceil(c.tenor_days / period)))
     amort = principal0 / n_periods if c.amortisation == "linear" else 0.0
     rate = c.annual_rate + c.periodic_fee_rate
+    delay = int(c.liquidation_delay_sessions)
     if c.fee_financed:
         # The financed fee is part of principal; it is fee income only when it is repaid.
         fee_share = fee / max(principal0, 1e-12)
@@ -341,7 +342,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                 order_full[:] = np.where(dflt, True, order_full)
                 order_target[:] = np.where(dflt, np.inf, order_target)
                 order_got[:] = np.where(dflt, 0.0, order_got)
-                order_start[:] = np.where(dflt, t + c.margin_call_grace_sessions, order_start)
+                order_start[:] = np.where(dflt, t + c.margin_call_grace_sessions + delay, order_start)
                 recoveries += dflt
                 cause[:] = np.where(dflt, 3, cause)
             open_ = status != 9
@@ -361,7 +362,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             urgent = open_ & (status == 1) & (Ob > now_thr) & (now_thr > -np.inf)
             if urgent.any():
                 tgt = _restore_target(policy, Ob, V, cash, thr, B / v0)
-                _start_order(urgent, tgt, t + 1, policy, order_target, order_start, order_got, order_full)
+                _start_order(urgent, tgt, t + 1 + delay, policy, order_target, order_start, order_got, order_full)
                 status = np.where(urgent, 3 if policy.recovery == "sell_all" else 2, status)
                 recoveries += urgent
                 cause[:] = np.where(urgent, 2, cause)
@@ -391,7 +392,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             status = np.where(back, 0, status)
             if still.any():
                 tgt = np.maximum(0.0, Ob - tgt_debt)
-                _start_order(still, tgt, t + 1, policy, order_target, order_start, order_got, order_full)
+                _start_order(still, tgt, t + 1 + delay, policy, order_target, order_start, order_got, order_full)
                 status = np.where(still, 3 if policy.recovery == "sell_all" else 2, status)
                 recoveries += still
                 cause[:] = np.where(still, 1, cause)
@@ -432,8 +433,11 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             if close.any():
                 # Remaining collateral after a full recovery covers any remaining debt in kind; the
                 # rest is returned. A remaining obligation with no collateral is written off.
-                # Collateral unsold within the sale window has no recovery value (A-12): any
-                # obligation left at closure is written off.
+                # Pledged cash is applied to the obligation first. Collateral unsold within the
+                # sale window has no recovery value (A-12): any obligation left is written off.
+                used = np.where(close, np.minimum(cash, debt()), 0.0)
+                pay(used, close)
+                cash[:] = cash - used
                 Ob = debt()
                 wo = close & (Ob > 1e-9)
                 interest_wo += np.where(wo, A + C, 0.0)
@@ -458,6 +462,9 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     if unresolved.any():
         tail = pend[:, H + 1:].sum(axis=1)
         pay(tail, unresolved)
+        used = np.where(unresolved, np.minimum(cash, debt()), 0.0)
+        pay(used, unresolved)
+        cash[:] = cash - used
         Ob = debt()
         interest_wo += np.where(unresolved, A + C, 0.0)
         principal_wo += np.where(unresolved, P, 0.0)

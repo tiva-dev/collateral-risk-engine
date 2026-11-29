@@ -50,6 +50,7 @@ from app.rc2.v3.recovery import RecoverySurface, build_surface, validate
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
 ENGINE = "rc2-v0.3"
+MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
 FIXED_REFERENCES = {"fixed_50": (0.50, 0.75), "fixed_64.6": (1 - 0.25 * math.sqrt(2), 0.75),
@@ -173,14 +174,19 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
     base = lp.to_policy().base_ltv
     ceiling = (sum(h.quantity * p.prices[h.asset_id] * base.get(h.asset_type, 0.0) for h in p.holdings)
                + cash * base.get(AssetType.CASH, 1.0)) * lp.portfolio_cap
-    H = int(min(520, c.tenor_sessions + c.margin_call_grace_sessions + 120 + settle + 8))
+    tail = c.margin_call_grace_sessions + c.liquidation_delay_sessions + 120 + settle + 8
+    if c.tenor_sessions + tail > MAX_HORIZON:
+        raise ValueError(f"tenor of {c.tenor_days} days is beyond the supported horizon: at most "
+                         f"{int((MAX_HORIZON - tail) * 7 / 5)} days (the lifecycle must reach maturity and the "
+                         "recovery that may follow it)")
+    H = int(c.tenor_sessions + tail)
     rng = np.random.default_rng(seed)
     sc = simulate(ins, paths, H, rng, lam=cfg.ewma_lambda)
     t1 = time.perf_counter()
     gdist = obligation_path(c, H + 200, "distress")
-    s_mc = build_surface(ins, qty, c.margin_call_grace_sessions, settle, gdist, cfg.margin_call_confidence,
+    s_mc = build_surface(ins, qty, c.margin_call_grace_sessions + c.liquidation_delay_sessions, settle, gdist, cfg.margin_call_confidence,
                          cfg.impact_coefficient, seed + 11, cfg.ewma_lambda, m_in=surface_paths)
-    s_now = build_surface(ins, qty, 0, settle, gdist, cfg.margin_call_confidence, cfg.impact_coefficient, seed + 13,
+    s_now = build_surface(ins, qty, c.liquidation_delay_sessions, settle, gdist, cfg.margin_call_confidence, cfg.impact_coefficient, seed + 13,
                           cfg.ewma_lambda, m_in=surface_paths)
     t2 = time.perf_counter()
     m = Model(ins, qty, cash, value, np.array([i.est.sigma_used for i in ins]), settle, c.margin_call_grace_sessions,
@@ -245,7 +251,9 @@ def search(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Polic
     step = top / grid_points
     tol = max(tol_share * m.value, rounding)
     pts = [step * k for k in range(1, grid_points + 1)]
-    flags = [(b, feasible(b)) for b in pts]
+    # Zero is feasible by definition: including it brackets a feasible region below the
+    # first grid point (a tight appetite or weak recoverability).
+    flags = [(0.0, True)] + [(b, feasible(b)) for b in pts]
     best = max([b for b, f in flags if f], default=0.0)
     for (b1, f1), (b2, f2) in itertools.pairwise(flags):
         if f1 and not f2:
