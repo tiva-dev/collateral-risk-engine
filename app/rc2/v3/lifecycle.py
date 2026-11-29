@@ -123,6 +123,11 @@ class Policy:
     # flow, so it is set after the origination search. Without it, stage 1 uses the
     # recoverability after the warning horizon (stated fallback).
     origination_capacity: float | None = None
+    # ATTRIBUTION ONLY (never a decision setting): reproduces the v0.3 defect, where the
+    # external-cure amount was the collateral-sale target and a filled order returned the loan
+    # to performing without verification. Used to measure how much of v0.3's low capacity it
+    # caused (review #71 §2).
+    legacy_v03_restoration: bool = False
 
     def delays(self, c: ContractTerms) -> dict[str, int]:
         g, L, m = int(c.margin_call_grace_sessions), int(c.liquidation_delay_sessions), max(1, self.monitor_every)
@@ -529,7 +534,15 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             start_full(mask, t, why)
             return
         idx = np.flatnonzero(mask)
-        qq, ok = plan(t, idx, q[idx], debt()[idx], cash[idx], repay_full=False)
+        if policy.legacy_v03_restoration:
+            px = price0 * sc.level[idx, t]
+            unit = px * np.maximum(0.0, 1 - extra - impact_k * sc.sigma[idx, t] * np.sqrt(part))
+            ext = np.maximum(0.0, debt()[idx] - restore_level(t, q[idx], cash[idx], idx))
+            val = (q[idx] * unit).sum(axis=1)
+            frac = np.clip(ext / np.maximum(val, 1e-12), 0.0, 1.0)
+            qq, ok = q[idx] * frac[:, None], np.ones(idx.size, dtype=bool)
+        else:
+            qq, ok = plan(t, idx, q[idx], debt()[idx], cash[idx], repay_full=False)
         good, bad = idx[ok], idx[~ok]
         order[good] = qq[ok]
         order_mode[good] = 1
@@ -711,7 +724,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         # Re-planning of open restoration orders on the residual after open orders and pending
         # proceeds: top up when the market moved against the plan.
         working = (status == 4) & (order.sum(axis=1) > 1e-12)
-        if working.any() and observe:
+        if working.any() and observe and not policy.legacy_v03_restoration:
             idx = np.flatnonzero(working)
             px = price0 * sc.level[idx, t]
             sig = sc.sigma[idx, t]
@@ -753,7 +766,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         idle = (order.sum(axis=1) <= 1e-12) | (q.sum(axis=1) <= 1e-12)
         done4 = (status == 4) & settled & (idle | window_over)
         if done4.any():
-            ok = done4 & (debt() <= restore_level(t, q, cash) + 1e-9)
+            ok = done4 & ((debt() <= restore_level(t, q, cash) + 1e-9) | policy.legacy_v03_restoration)
             status[:] = np.where(ok, 0, status)
             order[ok] = 0.0
             rec_dur[:] = np.where(ok & (rec_dur < 0), t - rec_start, rec_dur)

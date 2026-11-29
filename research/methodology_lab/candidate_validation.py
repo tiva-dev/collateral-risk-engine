@@ -747,7 +747,8 @@ def run_rc2v31(t: dict[str, Any]) -> dict[str, Any]:
     pol = LC.Policy()
     ap = V3.Appetite()
     lp = LenderPolicy()
-    dec = V3.decision(m, ap, LC.Borrower(), pol, econ, lp, requested_amount=0.5 * m.value)
+    dec = V3.decision(m, ap, LC.Borrower(), pol, econ, lp, requested_amount=0.5 * m.value,
+                      escalate=t["mode"] == "admissible")
     rv = V3.recovery_validation(m, k=12, m_direct=3 * V31_SURFACE_PATHS, policy=pol)
     big = t["labels"]["position_value"] in (100e6, 25e6)
     dense = V3.dense_check(m, ap, LC.Borrower(), pol, econ, dec["risk_capacity_sup"], points=60) if big else None
@@ -828,6 +829,52 @@ def run_rc2adm(t: dict[str, Any]) -> dict[str, Any]:
     return {**base, "eligibility": "eligible", "results": res}
 
 
+def _attribution(t: dict[str, Any], factory: Any) -> list[dict[str, Any]]:
+    """Step-by-step attribution of the change from v0.3 to v0.3.1 on identical data and
+    common random paths: each step adds one correction and reports the capacity at the
+    provisional 10 bp lifetime EL appetite (and, at the last step, with the five-session
+    first-call limit). Step A reproduces the v0.3 defects (labelled; attribution only)."""
+    from app.markets.profiles import profile_for_exchange
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    market = t["market"]
+    static = profile_for_exchange(EXCH[market]).settlement_days
+    el_only = V3.Appetite(p_first_call_5_sessions=None)
+    legacy = LC.Policy(monitoring="cri_fixed_grace", legacy_v03_restoration=True)
+    fixed = LC.Policy(monitoring="cri_fixed_grace")
+    steps = [(("A: v0.3 (external-cure sale target, no verification; zero volume at limits; static settlement; "
+               "fixed grace)"), legacy, {"limit_volume": "zero"}, static, el_only),
+             ("B: + unified-planner restoration on the residual, verified", fixed, {"limit_volume": "zero"}, static,
+              el_only),
+             ("C: + empirical limit-down volume, upper limits unrestricted", fixed, {}, static, el_only),
+             ("D: + point-in-time settlement", fixed, {}, None, el_only),
+             ("E: + approved five-stage CRI policy (dynamic waiting, escalation-clear restoration)", LC.Policy(), {},
+              None, el_only),
+             ("F: + five-session first-formal-call limit 5% (v0.3.1 decision)", LC.Policy(), {}, None, V3.Appetite())]
+    rows = []
+    for label, pol, proc, settle, ap in steps:
+        pos, c, lp = factory(t["date"], t["size"])
+        try:
+            m = V3.build(pos, c, lp, paths=V31_PATHS, process=proc, policy=pol, settlement_override=settle,
+                         surface_paths=V31_SURFACE_PATHS)
+        except Exception as exc:  # noqa: BLE001 - reported per step
+            rows.append({"step": label, "error": str(exc)[:200]})
+            continue
+        econ = LC.Economics(funding_rate=0.20 if market == "NGX" else 0.05)
+        r = V3.search(m, ap, LC.Borrower(), pol, econ, lp.capacity_utilisation)
+        at = V3.evaluate(m, r.final, LC.Borrower(), pol, econ) if r.final > 0 else {}
+        probe = V3.evaluate(m, 0.3 * m.value, LC.Borrower(), pol, econ)
+        rows.append({"step": label, "settlement_days": m.settle, "final_ltv": r.final / m.value,
+                     "verified": r.verified["all_satisfied"],
+                     "at_final": {k: at.get(k) for k in ("expected_loss_lifetime", "p_first_call_5_sessions",
+                                                         "p_margin_call", "p_sale", "p_full_recovery",
+                                                         "p_restoration_failed", "loss_share_by_cause")},
+                     "at_30pct": {k: probe.get(k) for k in ("expected_loss_lifetime", "p_margin_call", "p_sale",
+                                                            "p_full_recovery", "p_restoration_failed", "mean_calls",
+                                                            "loss_share_by_cause")}})
+    return rows
+
+
 def procdiag_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
     syms = [s for s in PROC_SYMBOLS[market] if bars_by_symbol.get(s)]
     all_syms = sorted({s for p in PORTFOLIOS[market].values() for s in p} | set(syms))
@@ -842,6 +889,16 @@ def procdiag_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[di
         out.append({"kind": "procdiag", "symbol": s, "market": market, "full": full, "dates": cand,
                     "priors": {d.isoformat(): priors_at(market, all_market, d) for d in cand},
                     "group": f"procdiag|{s}", "labels": {"market": market, "symbol": s}})
+    attrib = {"NGX": (("DANGCEM", 100e6, date(2026, 7, 7)), ("DANGCEM", 100e6, date(2026, 11, 25)),
+                      ("GTCO", 100e6, date(2026, 7, 7)), ("UBA", 2e9, date(2026, 7, 7))),
+              "US": (("AAPL", 25e6, date(2026, 7, 7)), ("TSLA", 25e6, date(2026, 7, 7)))}[market]
+    for s, size, d in attrib:
+        if bars_by_symbol.get(s):
+            out.append({"kind": "attrib", "symbol": s, "market": market, "size": size,
+                        "full": _full_rc2_bars(market, bars_by_symbol, s), "date": d,
+                        "priors": priors_at(market, all_market, d),
+                        "group": f"attrib|{s}|{size:g}|{d}", "labels": {"market": market, "symbol": s, "size": size,
+                                                                       "date": d.isoformat()}})
     for s in ("DANGCEM", "GTCO") if market == "NGX" else ("TSLA",):
         if bars_by_symbol.get(s):
             out.append({"kind": "procvar", "symbol": s, "market": market,
@@ -870,6 +927,8 @@ def run_procdiag(t: dict[str, Any]) -> dict[str, Any]:
         return (Position([hh], {key: bars}, {sym: px}, d, pri, CCY[market]), ContractTerms(annual_rate=RATE[market]),
                 LenderPolicy())
     base = {"group": t["group"], "labels": t["labels"]}
+    if t["kind"] == "attrib":
+        return {**base, "attribution": _attribution(t, factory)}
     if t["kind"] == "procdiag":
         return {**base, "calibration": D.calibrate(lambda d: factory(d), sym, t["full"], t["dates"], h=63, paths=500)}
     # Decision sensitivity to each process variant, common randomness (same seed, same data).

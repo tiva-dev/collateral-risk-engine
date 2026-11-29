@@ -50,6 +50,8 @@ def test_insufficient_history_and_stale_price() -> None:
     assert "insufficient_price_history" in {x["code"] for x in short.reasons}
     stale = check_instrument("X", "US", _bars(end=date(2026, 6, 26)), D)
     assert "stale_price" in {x["code"] for x in stale.reasons}
+    prev = check_instrument("X", "US", _bars(end=date(2026, 7, 6)), D)    # the previous session's close
+    assert "stale_price" not in {x["code"] for x in prev.reasons} and prev.counts["price_sessions_behind"] == 1
 
 
 def test_holidays_are_not_gaps_and_long_provider_gaps_are_unsupported() -> None:

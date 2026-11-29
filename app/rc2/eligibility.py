@@ -19,7 +19,8 @@ settlement schedule    point-in-time settlement cycle (``app.rc2.settlement``)
 currency               collateral currency equals the loan currency (cross-currency lending
                        is unsupported until independently validated)
 fresh price            the last stored close is on the latest venue session on or before
-                       the decision date (a stale close is not a current price)
+                       the decision date, or the one before it (a decision during a session uses
+                       the previous close); anything older is a stale price
 price history          >= 250 venue sessions with a stored close in the 300 sessions before
                        the decision date: the return model uses a 252-session long-run
                        volatility, a 60-session EWMA burn-in and >= 60 standardised residuals
@@ -50,6 +51,7 @@ from app.rc2.settlement import SCHEDULES
 ELIGIBILITY_VERSION = "rc2-eligibility-1.0"
 UNSUPPORTED = "UNSUPPORTED_DATA"
 MIN_PRICE_SESSIONS = 250
+MAX_PRICE_LAG_SESSIONS = 1          # a decision during a session uses the previous session's close
 PRICE_WINDOW = 300
 GAP_WINDOW = 252
 MAX_GAP_RUN = 60
@@ -124,10 +126,11 @@ def check_instrument(instrument: str, market: str, bars: list[dict[str, Any]], d
         return res
     by_date = {b["bar_date"]: b for b in rows}
     latest = sess[-1]
-    if rows[-1]["bar_date"] < latest:
-        lag = sum(1 for d in sess if d > rows[-1]["bar_date"])
+    lag = sum(1 for d in sess if d > rows[-1]["bar_date"])
+    res.counts["price_sessions_behind"] = lag
+    if lag > MAX_PRICE_LAG_SESSIONS:
         fail("stale_price", last_close=rows[-1]["bar_date"].isoformat(), latest_session=latest.isoformat(),
-             sessions_behind=lag)
+             sessions_behind=lag, allowed=MAX_PRICE_LAG_SESSIONS)
     win = sess[-PRICE_WINDOW:]
     have = [d for d in win if d in by_date and by_date[d].get("close")]
     res.counts["price_sessions_in_window"] = len(have)

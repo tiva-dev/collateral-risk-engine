@@ -308,3 +308,15 @@ def test_open_restoration_order_is_topped_up_when_the_market_moves_against_it() 
     assert total_after > total_planned + 1e-6
     done = _first(tr, lambda x: x["status"] == 0 and x["sold_net_cum"] > 0 and x["pending_proceeds"] == 0)
     assert done is not None and done["debt"] / done["value"] <= 0.5 + 1e-9
+
+
+def test_attribution_switch_reproduces_the_v03_defect_and_is_never_a_default() -> None:
+    # The labelled attribution switch must reproduce the defect exactly (sale of the external
+    # cure, 30, leaving LTV 71.4% while the loan returns to performing), and must be off by default.
+    assert lc.Policy().legacy_v03_restoration is False
+    pol = lc.Policy(monitoring="conventional", maintenance_ltv=0.75, restore_ltv=0.5, legacy_v03_restoration=True)
+    r = _run(_sc([[1.0]]), [_ins()], [100.0], 80.0, _contract(), pol)
+    tr = r.details["trace"][0]
+    after = _first(tr, lambda x: x["status"] == 0 and x["sold_net_cum"] > 0 and x["pending_proceeds"] == 0)
+    assert after is not None and after["sold_net_cum"] == pytest.approx(30.0, rel=1e-9)
+    assert after["debt"] / after["value"] == pytest.approx(50 / 70, rel=1e-9)

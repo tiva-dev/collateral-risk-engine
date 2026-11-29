@@ -170,7 +170,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
           cash: float = 0.0, liquidity: dict[str, float] | None = None, cfg: CandidateConfig | None = None,
           surface_paths: int = 1000, mode: str = "admissible", allow_partial_collateral: bool = False,
           policy: lc.Policy | None = None, process: dict[str, Any] | None = None,
-          build_surfaces: bool = True) -> Model:
+          build_surfaces: bool = True, settlement_override: int | None = None) -> Model:
     """``mode="admissible"``: the data eligibility contract (``app.rc2.eligibility``, #69) is
     enforced; unsupported collateral raises ``UnsupportedData`` (or is excluded and listed when
     the institution permits partial collateral); explicit liquidity overrides are refused.
@@ -230,6 +230,8 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
         # Point-in-time settlement (app.rc2.settlement): the cycle in force on the decision
         # date, never the profile's static configuration.
         settle = max(settle, settlement_days(mk, p.decision_date))
+    if settlement_override is not None:          # attribution only (e.g. the stale static T+2)
+        settle = int(settlement_override)
     pooled = pool_models(vols)
     evidence: dict[str, Any] = {}
     for (h, est, prof, audit, est_all, return_basis), vm in zip(ests, vols, strict=True):
@@ -574,6 +576,23 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
             "paths": m.paths, "eligibility": m.eligibility, "mode": m.mode}
 
 
+def precision_escalation(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy,
+                         econ: lc.Economics, lp: LenderPolicy, rounding: float = 1000.0,
+                         factor: int | None = None) -> dict[str, Any]:
+    """When independent paths do not confirm the chosen amount, the decision is re-made on a
+    larger, independent path set (``factor`` x paths) and verified again on further
+    independent sets. Precision follows from the verification, not from a risk buffer: the
+    amount is the one whose constraints hold at a precision at which independent estimates
+    agree."""
+    k = factor or (4 if len(m.ins) <= 2 else 2)
+    big = resample(m, m.seed + 7_777_777, paths=m.paths * k)
+    r = search(big, appetite, borrower, policy, econ, lp.capacity_utilisation, rounding)
+    v = verify_independent(big, r.final, appetite, borrower, policy, econ, seeds=(11, 12))
+    return {"paths": big.paths, "final_amount": r.final, "final_ltv": r.final / max(m.value, 1e-12),
+            "verified_in_sample": r.verified["all_satisfied"], "independent_verification": v,
+            "confirmed": bool(v.get("all_satisfied_pooled", True))}
+
+
 def experience_frontier(m: Model, appetite: Appetite, borrower: lc.Borrower, econ: lc.Economics,
                         policies: dict[str, lc.Policy], el_grid: tuple[float, ...] = (0.00025, 0.001, 0.0025, 0.01),
                         five_session_grid: tuple[float | None, ...] = (0.01, 0.05, None),
@@ -764,22 +783,34 @@ def comparator_policies() -> dict[str, lc.Policy]:
 def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
              lp: LenderPolicy, rounding: float = 1000.0, with_frontier: bool = True,
              with_compare: bool = True, requested_amount: float | None = None,
-             with_comparators: bool = True, verify: bool = True) -> dict[str, Any]:
+             with_comparators: bool = True, verify: bool = True, escalate: bool = False) -> dict[str, Any]:
     """Lending decision under the institution-selected policy (default: the approved CRI
     five-stage policy). Comparators are reported, labelled, beside it; the decision never
     switches policy because a comparator lends more."""
     r = search(m, appetite, borrower, policy, econ, lp.capacity_utilisation, rounding)
-    at = evaluate(m, r.final, borrower, policy, econ, baseline=True) if r.final > 0 else {}
+    final = r.final
+    iv: dict[str, Any] | None = None
+    pe: dict[str, Any] | None = None
+    if verify:
+        iv = verify_independent(m, r.final, appetite, borrower, policy, econ)
+        if escalate and not iv.get("all_satisfied_pooled", True):
+            pe = precision_escalation(m, appetite, borrower, policy, econ, lp, rounding)
+            final = pe["final_amount"]
+    at = evaluate(m, final, borrower, policy, econ, baseline=True) if final > 0 else {}
     hypothetical = m.mode != "admissible"
-    out = {"engine": ENGINE, "mode": m.mode,
+    out: dict[str, Any] = {"engine": ENGINE, "mode": m.mode,
            "status": ("HYPOTHETICAL STRESS SCENARIO: not a lending decision" if hypothetical else
                       "decision under an approved appetite" if appetite.approved else
                       "conditional research assessment: no institutional appetite approved"),
            "collateral_value": m.value, "institutional_ceiling": m.ceiling,
            "institutional_ceiling_ltv": m.ceiling / max(m.value, 1e-12),
            "risk_capacity_sup": r.sup, "risk_capacity_ltv": r.sup / max(m.value, 1e-12),
-           "utilised_target": r.target, "final_amount": r.final, "final_ltv": r.final / max(m.value, 1e-12),
-           "constraint_satisfaction": r.verified, "appetite": asdict(appetite),
+           "utilised_target": r.target, "final_amount": final, "final_ltv": final / max(m.value, 1e-12),
+           "constraint_satisfaction": ({"amount": final, "constraints": appetite.check(at) if at else {},
+                                        "all_satisfied": final <= 0 or all(x["ok"] for x in appetite.check(at).values()),
+                                        "evaluated_at_final": final > 0, "paths": m.paths}
+                                       if pe else r.verified),
+           "appetite": asdict(appetite),
            "policy": asdict(policy), "policy_label": "institution-selected policy",
            "at_final": at, "search": {"evaluations": r.evaluations, "tolerance": r.tolerance,
                                       "grid_step": r.grid_step, "grid": r.grid,
@@ -797,7 +828,7 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
     # Advisory stage 1 measured against this loan's own origination capacity (no cash-flow effect).
     advisory = replace(policy, origination_capacity=r.sup) if policy.monitoring == "cri" else policy
     pols = {"selected": advisory, **comps}
-    amounts: dict[str, float | None] = {"recommended": r.final, "requested": requested_amount,
+    amounts: dict[str, float | None] = {"recommended": final, "requested": requested_amount,
                                         "institutional_ceiling": m.ceiling}
     out["profiles"] = profiles(m, amounts, borrower, pols, econ)
     if with_comparators:
@@ -817,14 +848,21 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
             "origination_recoverable": float(m.cash + V0[0] * m.surfaces_for(policy)[dn](s0, dx0, qs0, su0)[0]),
             "use": "pass both to the monitoring endpoint: stage 1 compares debt with the origination capacity "
                    "recalculated at the current state"}
-    if verify:
-        out["independent_verification"] = verify_independent(m, r.final, appetite, borrower, policy, econ)
-    if r.final < 0.05 * m.value:
+    if iv is not None:
+        out["independent_verification"] = iv
+    if pe is not None:
+        out["precision_escalation"] = pe
+        out["decision_before_escalation"] = {"final_amount": r.final, "final_ltv": r.final / max(m.value, 1e-12)}
+        out["status"] += ("; amount re-made on a larger independent path set because independent paths did not "
+                          "confirm the first estimate")
+        if pe["final_amount"] > 0 and not pe["verified_in_sample"]:
+            out["status"] += " (escalated amount not verified in sample)"
+    if final < 0.05 * m.value:
         out["low_ltv_explanation"] = explain_low(m, appetite, borrower, policy, econ, r)
     if with_frontier:
         out["frontier"] = frontier(m, borrower, policy, econ, lp.capacity_utilisation, rounding, base=appetite)
     if with_compare:
-        out["comparison"] = compare(m, borrower, econ, r.final, policy)
+        out["comparison"] = compare(m, borrower, econ, final, policy)
     return out
 
 
