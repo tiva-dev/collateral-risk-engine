@@ -541,12 +541,21 @@ def _loan(loan_id: str, lock: bool = False) -> dict[str, Any]:
     return r
 
 
+_LOAN_COLUMNS = frozenset({"state", "recommended_amount", "decision_status", "principal", "opened_on", "closed_on",
+                           "close_reason", "stage", "call_open", "call_opened_on", "last_monitored_on",
+                           "evaluation_job_id"})
+
+
 def _save(loan: dict[str, Any], **cols: Any) -> None:
     p = require_principal()
-    sets = ", ".join(f"{k}=%s" for k in cols)
-    args = list(cols.values())
+    bad = set(cols) - _LOAN_COLUMNS
+    if bad:
+        raise ValueError(f"not a loan column: {sorted(bad)}")
+    # Column names come only from the fixed allow-list above; values are bound parameters.
+    sets = "".join(f"{k}=%s, " for k in sorted(cols))
+    args = [cols[k] for k in sorted(cols)]
     current_connection().execute(
-        f"UPDATE product_loans SET {sets + ', ' if sets else ''}body=%s, version=version+1, updated_at=%s "
+        f"UPDATE product_loans SET {sets}body=%s, version=version+1, updated_at=%s "  # nosec B608
         "WHERE tenant_id=%s AND loan_id=%s", (*args, _dump(loan["body"]), _now(), p.tenant_id, loan["loan_id"]))
     loan.update(cols)
 
