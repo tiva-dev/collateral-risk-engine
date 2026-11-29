@@ -618,7 +618,7 @@ function labResults(out) {
   const inst = Object.entries(P.instruments || {}).map(([s, x]) => ({ s, ...x }));
   return h("div", {},
     h("h3", {}, `Results · decision date ${P.decision_date} · ${P.source}`),
-    card(cmp),
+    h("div", { class: "card lab-scroll" }, cmp),
     h("h3", {}, "Observed and assumed market data (last 60 sessions)"),
     table([{ t: "Security", k: "s" }, { t: "Price", n: 1, f: (r) => fmt(r.price, 2) }, { t: "Value", n: 1, f: (r) => fmt(r.market_value) },
       { t: "Observed volume", n: 1, k: "observed_volume_sessions_last60" }, { t: "Observed: no trade", n: 1, k: "observed_no_trade_sessions_last60" },

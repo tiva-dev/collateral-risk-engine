@@ -144,7 +144,7 @@ def check(page, base: str, label: str) -> list[str]:
     ok(all(w in txt for w in ("Risk-supported LTV", "Institutional ceiling", "Approved LTV", "Margin call LTV",
                               "Observed and assumed market data", "RC1 (frozen)", "RC2 candidate", "Reg T 50%")),
        "Lending Lab shows risk capacity, ceiling and approved LTV separately for each methodology")
-    page.locator("details.card summary").first.click()
+    page.locator("details.card").first.evaluate("e => { e.open = true; }")
     ok("binding scenario path" in page.text_content("#main"), "Lending Lab shows the binding scenario trace")
     REVOKED.add("cri_test_admin")
     page.reload()

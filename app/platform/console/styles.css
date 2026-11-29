@@ -39,3 +39,4 @@ pre.md{white-space:pre-wrap;background:var(--panel);border:1px solid var(--line)
 .lab-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
 .lab-field{display:flex;flex-direction:column;gap:3px}
 details.card{margin:10px 0}details summary{cursor:pointer}
+.lab-scroll{overflow-x:auto}

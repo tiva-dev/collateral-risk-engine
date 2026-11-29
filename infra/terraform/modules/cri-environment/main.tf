@@ -783,8 +783,7 @@ resource "google_cloud_run_v2_service" "api" {
 
   template {
     service_account                  = google_service_account.api.email
-    # Lending Lab Monte Carlo runs (operator only) take up to about a minute.
-    timeout                          = "300s"
+    timeout                          = "300s" # Lending Lab Monte Carlo runs (operator only) take up to a minute
     max_instance_request_concurrency = 8
     scaling {
       min_instance_count = var.api_min_instances
