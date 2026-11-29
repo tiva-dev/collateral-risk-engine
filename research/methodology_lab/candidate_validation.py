@@ -1355,7 +1355,8 @@ def main() -> None:
                                                                           "frontier2", "fstress", "workout",
                                                                           "bench", "lvattr", "diag", "wstress",
                                                                           "rc2orig", "rc2matrix", "rc2v3",
-                                                                          "rc2v31", "rc2adm", "procdiag")
+                                                                          "rc2v31", "rc2adm", "procdiag", "src1q",
+                                                                          "src1c")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -1400,7 +1401,7 @@ def main() -> None:
     if a.part.startswith("diag"):
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
-    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag")):
+    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c")):
         import base64
         import gzip
         fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix,
