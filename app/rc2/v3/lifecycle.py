@@ -76,7 +76,7 @@ class Economics:
     """Institution inputs for profitability (illustrative defaults, not approved)."""
     funding_rate: float = 0.0
     servicing_rate: float = 0.0025     # annual, on outstanding principal
-    recovery_cost_rate: float = 0.005  # on gross value sold in recovery
+    recovery_cost_rate: float = 0.005  # on recovery proceeds applied to the lender's claim
     label: str = "illustrative (not approved)"
 
 
@@ -303,6 +303,9 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             surplus = pay(arriving, arriving > 0)
             returned += surplus
             excess += surplus                    # sold beyond what the obligation needed
+            # The lender's recovery cost is on the amount it recovers against its claim, not on
+            # surplus sold for (and returned to) the borrower.
+            rec_cost += (arriving - surplus) * econ.recovery_cost_rate
         # Close loans fully repaid.
         repaid = open_ & (debt() <= 1e-9) & (status != 1)
         if repaid.any():
@@ -417,7 +420,6 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             order_got += netv
             sold_g += grossv
             sold_n += netv
-            rec_cost += grossv * econ.recovery_cost_rate
             pend[:, min(t + settle, pend.shape[1] - 1)] += netv
             last_sale = np.where(netv > 0, t, last_sale)
         # Order completion after settlement.

@@ -637,11 +637,13 @@ def run_rc2v3(t: dict[str, Any]) -> dict[str, Any]:
     for name, bor in V3.conservative_scenarios().items():
         if name == "base":
             continue
-        r = V3.search(m, V3.Appetite(), bor, LC.Policy(), econ)
+        sel = dec["policy_comparison"][dec["policy_selected"]]["policy"]
+        r = V3.search(m, V3.Appetite(), bor, LC.Policy(**sel), econ)
         alt[name] = {"final_ltv": r.final / m.value, "verified": r.verified["all_satisfied"]}
     keep = {k: dec[k] for k in ("collateral_value", "institutional_ceiling_ltv", "risk_capacity_ltv", "final_ltv",
                                 "final_amount", "binding", "status", "constraint_satisfaction", "at_final", "frontier",
-                                "comparison", "evidence", "session_audit")}
+                                "comparison", "evidence", "session_audit", "policy_selected", "policy_comparison")}
+    keep["low_ltv_explanation"] = dec.get("low_ltv_explanation")
     keep["search"] = {k: dec["search"][k] for k in ("evaluations", "tolerance", "grid_step")}
     return {**base, **keep, "recovery_validation": {k: rv[k] for k in ("by_state", "direct_seconds_per_state",
                                                                          "surface_build_seconds")},

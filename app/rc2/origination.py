@@ -477,9 +477,24 @@ class RC2Engine(CandidateEngine):
         model = FirstBreachModel(level_t / perf[1:term + 1][None, :], c_mat, d_mat, cure=spec.cure)
 
         def best_below(cap_b: float) -> float:
+            """Largest feasible amount <= cap_b, re-verified with the reporting function
+            (``profile``): an amount that fails verification is never returned; the search
+            continues strictly below it."""
             if cap_b <= 0:
                 return 0.0
-            return float(largest_feasible(model, cap_b, spec.el_budget, spec.max_p_intervention)["b"])
+            b = float(largest_feasible(model, cap_b, spec.el_budget, spec.max_p_intervention)["b"])
+            for _ in range(60):
+                if b <= 0:
+                    return 0.0
+                pr = profile(b)
+                if pr["expected_loss_share"] <= spec.el_budget + 1e-15 and (
+                        spec.max_p_intervention is None or pr["p_intervention_term"] <= spec.max_p_intervention + 1e-15):
+                    return b
+                verify_failures.append(b)
+                b = float(largest_feasible(model, b * (1 - 1e-6), spec.el_budget, spec.max_p_intervention)["b"])
+            return 0.0
+
+        verify_failures: list[float] = []
 
         hi = max(0.0, near_capacity)
         at_hi = profile(hi) if hi > 0 else None
@@ -491,7 +506,8 @@ class RC2Engine(CandidateEngine):
                                       else "engine margin-call level"),
                 "at_near_capacity": at_hi, "at_capacity": profile(cap) if cap > 0 else None,
                 "scenario_horizon_sessions": h_long, "start_grid_step": spec.grid_step,
-                "profile": profile, "best_below": best_below, "search": "exact breakpoint scan"}
+                "profile": profile, "best_below": best_below, "search": "exact breakpoint scan, re-verified",
+                "model": model, "verify_failures": verify_failures}
 
     def rule_call_profile(self, balance: float, maintenance_ltv: float,
                           horizons: tuple[int, ...] = (5, 21, 63)) -> dict[str, Any]:

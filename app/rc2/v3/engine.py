@@ -318,7 +318,7 @@ def compare(m: Model, borrower: lc.Borrower, econ: lc.Economics, cri_amount: flo
         b_fixed = min(m.ceiling, ltv * m.value)
         conv_simple = lc.Policy(monitoring="conventional", recovery="sell_all", maintenance_ltv=maint, restore_ltv=ltv)
         conv_cri = lc.Policy(monitoring="conventional", recovery="selective", maintenance_ltv=maint, restore_ltv=ltv)
-        cri_cri = cri
+        cri_cri = lc.Policy(monitoring="cri", recovery="selective")
         rows = {}
         for label, pol in (("fixed+conventional+simple", conv_simple), ("fixed+conventional+cri_recovery", conv_cri),
                            ("fixed+cri_monitoring+cri_recovery", cri_cri)):
@@ -326,7 +326,7 @@ def compare(m: Model, borrower: lc.Borrower, econ: lc.Economics, cri_amount: flo
         out["matched_exposure"][name] = {"amount": b_fixed, "ltv": b_fixed / m.value, "policies": rows}
         out["own_amounts"][name] = {"amount": b_fixed, **rows["fixed+conventional+simple"]}
     if cri_amount > 0:
-        out["own_amounts"]["cri+cri+cri"] = {"amount": cri_amount,
+        out["own_amounts"]["cri+cri+cri"] = {"amount": cri_amount, "policy": asdict(cri),
                                              **_slim(evaluate(m, cri_amount, borrower, cri, econ, baseline=True))}
     return out
 
@@ -374,16 +374,43 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000) -> dict[str
                     rc_config().ewma_lambda, m_direct)
 
 
+def candidate_policies(user: lc.Policy) -> dict[str, lc.Policy]:
+    """Monitoring and recovery policies evaluated jointly with the amount: the user's, CRI
+    recoverability monitoring, and conventional maintenance monitoring at 65/75/85%
+    restoring to the origination LTV, all with selective recovery. Each is judged by its
+    complete lifecycle consequences on the same paths; none is assumed better."""
+    out = {"selected": user, "cri_recoverability": lc.Policy(monitoring="cri", recovery="selective")}
+    for mt in (0.65, 0.75, 0.85):
+        out[f"maintenance_{int(mt * 100)}"] = lc.Policy(monitoring="conventional", recovery="selective",
+                                                        maintenance_ltv=mt)
+    return out
+
+
 def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
              lp: LenderPolicy, rounding: float = 1000.0, with_frontier: bool = True,
-             with_compare: bool = True) -> dict[str, Any]:
-    r = search(m, appetite, borrower, policy, econ, lp.capacity_utilisation, rounding)
+             with_compare: bool = True, optimise_policy: bool = True) -> dict[str, Any]:
+    policies = candidate_policies(policy) if optimise_policy else {"selected": policy}
+    results = {}
+    for name, pol in policies.items():
+        rr = search(m, appetite, borrower, pol, econ, lp.capacity_utilisation, rounding)
+        at_p = evaluate(m, rr.final, borrower, pol, econ, baseline=True) if rr.final > 0 else {}
+        results[name] = (rr, pol, at_p)
+    # Largest verified amount; ties broken by fewer avoidable interventions.
+    best_name = max(results, key=lambda k: (results[k][0].final if results[k][0].verified["all_satisfied"] else -1,
+                                            -(results[k][2].get("p_avoidable_intervention") or 0.0)))
+    r, policy, _ = results[best_name]
+    policy_table = {k: {"final_ltv": v[0].final / max(m.value, 1e-12), "verified": v[0].verified["all_satisfied"],
+                        "policy": asdict(v[1]), **{q: v[2].get(q) for q in (
+                            "expected_loss_lifetime", "loss_es", "p_margin_call", "p_avoidable_intervention",
+                            "net_income", "return_on_capital_annualised", "borrower_execution_cost")}}
+                    for k, v in results.items()}
     at = evaluate(m, r.final, borrower, policy, econ, baseline=True) if r.final > 0 else {}
     out = {"engine": ENGINE, "collateral_value": m.value, "institutional_ceiling": m.ceiling,
            "institutional_ceiling_ltv": m.ceiling / max(m.value, 1e-12),
            "risk_capacity_sup": r.sup, "risk_capacity_ltv": r.sup / max(m.value, 1e-12),
            "utilised_target": r.target, "final_amount": r.final, "final_ltv": r.final / max(m.value, 1e-12),
            "constraint_satisfaction": r.verified, "appetite": asdict(appetite),
+           "policy_selected": best_name, "policy_comparison": policy_table,
            "status": ("decision under an approved appetite" if appetite.approved else
                       "conditional research assessment: no institutional appetite approved"),
            "at_final": at, "search": {"evaluations": r.evaluations, "tolerance": r.tolerance,

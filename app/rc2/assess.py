@@ -283,10 +283,12 @@ def _life_out(life: dict[str, Any], v: float, final: float, e: Any) -> dict[str,
     if not life:
         return None
     out = {k: life.get(k) for k in ("capacity_share", "binding", "term_sessions", "budget_expected_loss_share",
+                                    "search",
                                     "cure_probability", "max_p_intervention", "intervention_rule",
                                     "scenario_horizon_sessions", "start_grid_step")}
     out["at_near_capacity"] = life.get("at_near_capacity")
     out["at_approved"] = life["profile"](final) if final > 0 and callable(life.get("profile")) else None
+    out["verification_step_downs"] = len(life.get("verify_failures") or [])
     return out
 
 
