@@ -48,7 +48,7 @@ from app.rc2.contract import (
     obligation_path,
 )
 from app.rc2.lendable_value import RELAXATIONS
-from app.rc2.origination import RC2Engine, RC2Options, contractual_growth
+from app.rc2.origination import LifetimeSpec, RC2Engine, RC2Options
 
 _SQ2 = math.sqrt(2.0)
 FIXED_RULES: dict[str, tuple[float, float, str]] = {
@@ -69,6 +69,12 @@ class LenderPolicy:
     portfolio_cap: float = 1.0
     max_participation_rate: float = 0.10
     capacity_utilisation: float = 0.925      # RC1's P-class buffer on risk capacity
+    # RC2 lifetime constraint (P-class, lender appetite): expected loss over the contractual
+    # term after interventions, cure and recovery, as a share of the drawdown obligation.
+    lifetime_el_budget: float = 0.001
+    # Optional appetite for interventions: the probability of at least one margin call
+    # within the term (None: not a constraint; the profile is always reported).
+    max_intervention_probability_term: float | None = None
 
     def to_policy(self) -> Policy:
         p = Policy.default()
@@ -127,10 +133,13 @@ def _run_engine(method: str, p: Position, c: ContractTerms, lp: LenderPolicy, n_
         e: CandidateEngine = RC2Engine(cfg, p.priors, RC2Options("instantaneous", trace=trace))  # == RC1, tested
         return e.evaluate("lab", p.holdings, Loan(1.0, currency=p.currency), lp.to_policy(), md, **kw), e
     mode = "none" if method == "rc2_no_liquidity_rescale" else "persistent"
-    e = RC2Engine(cfg, p.priors, RC2Options(mode, trace=trace))
-    with contractual_growth(obligation_path(c, 400)):
-        ev = e.evaluate("lab", p.holdings, Loan(1.0, currency=p.currency), lp.to_policy(), md, **kw)
-    return ev, e
+    r2 = RC2Engine(cfg, p.priors, RC2Options(mode, trace=trace, no_fill_model="evidence"))
+    r2.set_growth(obligation_path(c, 440, "distress"))
+    r2.lifetime_spec = LifetimeSpec(term_sessions=c.tenor_sessions, performing=obligation_path(c, 440, "performing"),
+                                    distress=obligation_path(c, 440, "distress"), cure=c.cure_probability,
+                                    el_budget=lp.lifetime_el_budget,
+                                    max_p_intervention=lp.max_intervention_probability_term)
+    return r2.evaluate("lab", p.holdings, Loan(1.0, currency=p.currency), lp.to_policy(), md, **kw), r2
 
 
 def _ratio(x: float | None, v: float) -> float | None:
@@ -174,13 +183,26 @@ def assess(p: Position, method: str, c: ContractTerms, lp: LenderPolicy, n_paths
         out["error"] = f"data_status={ev.data_status}: no lending value (material data missing, stale or unreliable)"
         out["reasons"] = ev.reasons[:8]
         return out
-    risk = max(0.0, th["initial_capacity_uncapped"]) * u
+    unc = max(0.0, th["initial_capacity_uncapped"])
     ceiling = th["client_ceiling"]
-    if method.startswith("fixed_"):
+    life: dict[str, Any] = {}
+    if method == "rc1":
+        # Frozen RC1: approved = min(uncapped capacity, ceiling) x utilisation.
+        risk = unc * u
+        final = min(unc, ceiling) * u
+    elif method.startswith("fixed_"):
         rule_ltv, maint, label = FIXED_RULES[method]
         risk = rule_ltv * v
         out["rule"] = {"label": label, "initial_ltv": rule_ltv, "maintenance_ltv": maint}
-    final = min(risk, ceiling)
+        final = min(risk, ceiling)
+        life = e.lifetime(final, maintenance_ltv=maint) if isinstance(e, RC2Engine) else {}
+    else:
+        # RC2 (deliberate policy change, documented): utilisation buffers risk capacity
+        # only; the institutional ceiling is a separate limit, applied after it.
+        life = e.lifetime(unc) if isinstance(e, RC2Engine) else {}
+        cap_life = life.get("capacity", unc) if life else unc
+        risk = min(unc, cap_life) * u
+        final = min(risk, ceiling)
     tr = getattr(e, "trace", None)
     prof = e.intervention_profile(final) if isinstance(e, RC2Engine) else {}
     if method.startswith("fixed_") and isinstance(e, RC2Engine):
@@ -193,8 +215,8 @@ def assess(p: Position, method: str, c: ContractTerms, lp: LenderPolicy, n_paths
     drift = drift_to_level(g_term if method != "rc1" else _rc1_term_growth(c), final / v, mc_ratio)
     out.update({
         "risk_supported_ltv": risk / v, "institutional_ceiling_ltv": ceiling / v, "approved_ltv": final / v,
-        "binding": "institutional ceiling" if ceiling < risk else ("rule" if method.startswith("fixed_")
-                                                                   else "risk capacity"),
+        "binding": _binding(method, final, risk, ceiling, unc, life),
+        "near_term_capacity_ltv": unc / v, "lifetime": _life_out(life, v, final, e),
         "lending_amount": final, "disbursement": disbursement(c, final),
         "thresholds_ltv": ({"early_warning": None, "margin_call": mc_ratio, "forced_recovery": None,
                             "restoration_target": FIXED_RULES[method][0],
@@ -221,6 +243,8 @@ def assess(p: Position, method: str, c: ContractTerms, lp: LenderPolicy, n_paths
                    for a in ev.asset_results],
         "instruments": ev.instruments,
         "scenario_liquidity": ev.parameters.get("scenario_liquidity"),
+        "no_fill": getattr(e, "no_fill", {}) or None,
+        "evidence_basis": p.data_notes.get("evidence_basis") or _basis(p.bars),
         "trace": asdict(tr) if tr is not None else None,
         "reproducibility": {"engine": ENGINE_VERSION, "rc1": RC_ID, "method": method, "seed": seed,
                             "n_paths": n_paths, "config_sha256": _hash(ev.parameters.get("config"))[:16],
@@ -228,6 +252,36 @@ def assess(p: Position, method: str, c: ContractTerms, lp: LenderPolicy, n_paths
                             "contract": c.to_dict(), "lender_policy": asdict(lp),
                             "data_sha256": data_digest(p.bars)[:16], "data_notes": p.data_notes},
     })
+    return out
+
+
+def _basis(bars: Bars) -> str:
+    from app.rc2.bars import volume_evidence
+    kinds = {volume_evidence(v)["evidence_basis"] for v in bars.values()}
+    return ("observed" if kinds == {"observed"} else "assumption scenario" if "assumption scenario" in kinds
+            else "insufficient volume evidence")
+
+
+def _binding(method: str, final: float, risk: float, ceiling: float, unc: float, life: dict[str, Any]) -> str:
+    if method.startswith("fixed_"):
+        return "institutional ceiling" if ceiling < risk else "rule"
+    if ceiling < risk - 1e-9 and method != "rc1":
+        return "institutional ceiling"
+    if method == "rc1":
+        return "institutional ceiling" if ceiling < unc else "near-term capacity (first passage)"
+    if life and life.get("binding"):
+        return "lifetime expected loss"
+    return "near-term capacity (first passage)"
+
+
+def _life_out(life: dict[str, Any], v: float, final: float, e: Any) -> dict[str, Any] | None:
+    if not life:
+        return None
+    out = {k: life.get(k) for k in ("capacity_share", "binding", "term_sessions", "budget_expected_loss_share",
+                                    "cure_probability", "max_p_intervention", "intervention_rule",
+                                    "scenario_horizon_sessions", "start_grid_step")}
+    out["at_near_capacity"] = life.get("at_near_capacity")
+    out["at_approved"] = life["profile"](final) if final > 0 and callable(life.get("profile")) else None
     return out
 
 

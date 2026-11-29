@@ -43,10 +43,12 @@ the exit. Everything else is RC1's.
 """
 from __future__ import annotations
 
+import contextvars
+import hashlib
 import math
-import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -56,19 +58,54 @@ import app.candidate.engine as _eng
 from app.candidate.engine import T4_SCALE, CandidateConfig, CandidateEngine, _Sim
 
 LIQUIDITY_STATES = ("instantaneous", "persistent", "none")
-_GROWTH_LOCK = threading.Lock()
+
+
+NO_FILL_MODELS = ("rc1_stale", "evidence")
 
 
 @dataclass
 class RC2Options:
     liquidity_state: str = "persistent"
     trace: bool = False
-    # Optional contractual obligation path G[t] (see app.rc2.contract); None: RC1's.
-    growth: np.ndarray | None = None
+    # No-fill probability per session. rc1_stale: RC1's 0.5 x share of unchanged closes.
+    # evidence: from observed sessions only (app/rc2/bars.py): the share of sessions whose
+    # reported volume is below thin_print_fraction x the median traded volume (zero
+    # included: a positive print is not by itself executable liquidity), as the
+    # no_fill_quantile of its Beta(0.5 + k, 0.5 + n - k) posterior, times no_fill_stress.
+    # With fewer than no_fill_min_sessions observed sessions the instrument has no
+    # evidence: RC1's mapping is used and the result is flagged as an assumption.
+    no_fill_model: str = "rc1_stale"
+    no_fill_window: int = 250
+    no_fill_quantile: float = 0.95
+    no_fill_stress: float = 1.5
+    thin_print_fraction: float = 0.2
+    no_fill_min_sessions: int = 40
 
     def __post_init__(self) -> None:
         if self.liquidity_state not in LIQUIDITY_STATES:
             raise ValueError(f"liquidity_state must be one of {LIQUIDITY_STATES}")
+        if self.no_fill_model not in NO_FILL_MODELS:
+            raise ValueError(f"no_fill_model must be one of {NO_FILL_MODELS}")
+
+
+def no_fill_evidence(bars: list[dict[str, Any]], opt: RC2Options) -> dict[str, Any]:
+    """Per-instrument no-fill estimate from observed sessions only."""
+    ev = [b for b in bars[-opt.no_fill_window:]
+          if b.get("volume_source", "observed" if b.get("volume_reported") else "missing")
+          in ("observed", "observed_no_trade")]
+    n = len(ev)
+    if n < opt.no_fill_min_sessions:
+        return {"basis": "insufficient observed sessions", "observed_sessions": n, "p_no_fill": None}
+    pos = sorted(float(b["volume"]) for b in ev if float(b["volume"]) > 0)
+    med = pos[len(pos) // 2] if pos else 0.0
+    thr = opt.thin_print_fraction * med
+    k = sum(1 for b in ev if float(b["volume"]) < thr or float(b["volume"]) <= 0)
+    zero = sum(1 for b in ev if float(b["volume"]) <= 0)
+    q = float(stats.beta.ppf(opt.no_fill_quantile, 0.5 + k, 0.5 + n - k))
+    return {"basis": "observed sessions", "observed_sessions": n, "no_trade_sessions": zero,
+            "thin_or_no_trade_sessions": k, "median_traded_volume": med, "thin_threshold": thr,
+            "share": k / n, "posterior_quantile": q, "stress": opt.no_fill_stress,
+            "p_no_fill": min(0.95, q * opt.no_fill_stress)}
 
 
 @dataclass
@@ -84,6 +121,18 @@ class FirstPassageTrace:
     shares: dict[str, float] = field(default_factory=dict)
 
 
+@dataclass
+class LifetimeSpec:
+    term_sessions: int
+    performing: np.ndarray            # G_p[t]: obligation with scheduled payments
+    distress: np.ndarray              # G_d[t]: obligation with no payments
+    cure: float = 0.5
+    el_budget: float = 0.001          # expected lifetime loss, share of the drawdown obligation
+    max_p_intervention: float | None = None   # optional appetite: P(intervention within the term)
+    grid_step: int = 5
+    max_sessions: int = 420
+
+
 class RC2Engine(CandidateEngine):
     model_id = "candidate_rc2"
 
@@ -96,6 +145,29 @@ class RC2Engine(CandidateEngine):
         self._exec_t0: float = 1.0
         self.trace: FirstPassageTrace | None = None
         self._ctx: tuple[_Sim, np.ndarray, float, float] | None = None
+        self.no_fill: dict[str, dict[str, Any]] = {}
+        self._growth: np.ndarray | None = None
+        self.lifetime_spec: LifetimeSpec | None = None
+        self._long: dict[str, Any] | None = None
+        self._grace = 1
+
+    def evaluate(self, *args: Any, **kw: Any) -> Any:
+        """RC1's evaluation, with this engine's no-fill estimates and, when set
+        (``set_growth``), its contractual obligation path, both local to this engine."""
+        bars = kw.get("bars") or {}
+        self.no_fill = ({k: no_fill_evidence(v, self.opt) for k, v in bars.items()}
+                        if self.opt.no_fill_model == "evidence" else {})
+        if self._growth is None:            # no contract of its own: the caller's context applies
+            return super().evaluate(*args, **kw)
+        token = _ACTIVE_GROWTH.set(self._growth)
+        try:
+            return super().evaluate(*args, **kw)
+        finally:
+            _ACTIVE_GROWTH.reset(token)
+
+    def set_growth(self, growth: np.ndarray | None) -> RC2Engine:
+        self._growth = None if growth is None else np.asarray(growth, dtype=float)
+        return self
         self._trace_target: tuple[int, float] | None = None
 
     # -------------------------------------------------- simulation (RC1, recorded)
@@ -104,7 +176,24 @@ class RC2Engine(CandidateEngine):
                   horizon: int, rng: np.random.Generator, susp_sessions: np.ndarray | None = None,
                   recent_weight: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool, dict[str, Any]]:
         """RC1's simulation, draw for draw (same random-number sequence), additionally
-        recording the persistent liquidity multiplier and the suspension state."""
+        recording the persistent liquidity multiplier and the suspension state. With a
+        lifetime specification, a second, independently seeded scenario set covers the
+        contractual term (the near-term scenarios, and so near-term capacity, are unchanged)."""
+        seed_long = int(hashlib.sha256(repr(rng.bit_generator.state).encode()).hexdigest()[:15], 16)
+        level, sigma, volume, joint, st, liq, susp = self._sim_core(est, limits, weights, horizon, rng,
+                                                                   susp_sessions, recent_weight)
+        self._liq, self._susp = liq, susp
+        self._long = None
+        if self.lifetime_spec is not None:
+            h_long = int(min(self.lifetime_spec.max_sessions, horizon + self.lifetime_spec.term_sessions))
+            lv, sg, vo, _, _, lq, su = self._sim_core(est, limits, weights, h_long, np.random.default_rng(seed_long),
+                                                     susp_sessions, recent_weight)
+            self._long = {"level": lv, "sigma": sg, "volume": vo, "liq": lq, "susp": su, "horizon": h_long}
+        return level, sigma, volume, joint, st
+
+    def _sim_core(self, est: list[Any], limits: list[float | None], weights: np.ndarray, horizon: int,
+                  rng: np.random.Generator, susp_sessions: np.ndarray | None, recent_weight: float
+                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool, dict[str, Any], np.ndarray, np.ndarray]:
         cfg = self.cfg
         m, n = cfg.n_paths, len(est)
         res_dates = [e.dates[-e.residuals.size:] for e in est]
@@ -141,7 +230,7 @@ class RC2Engine(CandidateEngine):
         liq = np.ones((m, horizon + 1, n))
         susp_all = np.zeros((m, horizon + 1, n), dtype=bool)
         a = np.zeros((m, n))
-        p_nf = np.array([cfg.no_fill_share_of_stale * e.stale_share for e in est])
+        p_nf = np.array([self._p_no_fill(e) for e in est])
         p_susp = np.array([max(cfg.suspension_floor, e.missing_share / max(cfg.suspension_mean_sessions, 1.0))
                            for e in est])
         suspended = np.zeros((m, n), dtype=bool)
@@ -182,8 +271,22 @@ class RC2Engine(CandidateEngine):
             var = cfg.ewma_lambda * var + (1 - cfg.ewma_lambda) * (s * z[:, t]) ** 2
         tot = m * horizon * max(n, 1)
         st = {k: v / tot for k, v in counts.items()}
-        self._liq, self._susp = liq, susp_all
-        return level, sigma, volume, joint, st
+        return level, sigma, volume, joint, st, liq, susp_all
+
+    def _p_no_fill(self, e: Any) -> float:
+        rc1 = self.cfg.no_fill_share_of_stale * e.stale_share
+        if self.opt.no_fill_model != "evidence":
+            return rc1
+        x = self.no_fill.get(e.key)
+        if not x or x.get("p_no_fill") is None:
+            if x is not None:
+                x["used"] = "rc1_stale (no observed evidence: assumption)"
+                x["p_used"] = rc1
+            return rc1
+        x["used"] = "evidence"
+        x["p_used"] = float(x["p_no_fill"])
+        x["rc1_stale_equivalent"] = rc1
+        return float(x["p_no_fill"])
 
     # -------------------------------------------------- thresholds and first passage
 
@@ -196,10 +299,12 @@ class RC2Engine(CandidateEngine):
         if headroom is not None:          # the final, capacity-setting call: keep its context
             b_mc_l, _, _ = self._coverage_es(sim, q, cash, 1 + grace, cfg.margin_call_confidence)
             self._ctx = (sim, q, cash, b_mc_l)
+            self._grace = grace
         self._trace_target = (min(headroom or cfg.headroom_sessions, sim.horizon), cfg.headroom_confidence)
         return super()._thresholds(sim, q, cash, grace, delay, headroom, delayed, addon, sim_restore, q_cov)
 
-    def _haircut_path(self, sim: _Sim, q: np.ndarray, h0: float, sessions: int, mode: str
+    def _haircut_path(self, sim: _Sim, q: np.ndarray, h0: float, sessions: int, mode: str,
+                      liq: np.ndarray | None = None, susp_arr: np.ndarray | None = None
                       ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """H(t) per path and session, and the liquidity factor and volatility ratio used."""
         v0 = float(q @ sim.price)
@@ -210,11 +315,14 @@ class RC2Engine(CandidateEngine):
         if mode == "instantaneous":                                   # RC1
             nu_t = np.maximum((sim.volume[:, 1:sessions + 1] * w).sum(axis=2), 0.05)
             liq_factor = np.sqrt(1.0 / nu_t)
-        elif mode == "persistent" and self._liq is not None and self._liq.shape[1] > sessions:
+        elif mode == "persistent" and (liq if liq is not None else self._liq) is not None \
+                and (liq if liq is not None else self._liq).shape[1] > sessions:    # type: ignore[union-attr]
+            lq = liq if liq is not None else self._liq
+            sp = susp_arr if susp_arr is not None else self._susp
             t0 = self._exec_t0
             s_rem = float(self.cfg.suspension_mean_sessions)
-            nu_p = self._liq[:, 1:sessions + 1]                       # (M, h, n)
-            susp = self._susp[:, 1:sessions + 1] if self._susp is not None else np.zeros_like(nu_p, bool)
+            nu_p = lq[:, 1:sessions + 1]                               # type: ignore[index]
+            susp = sp[:, 1:sessions + 1] if sp is not None else np.zeros_like(nu_p, bool)
             ratio = ((t0 / nu_p + s_rem * susp) / t0 * w).sum(axis=2)
             liq_factor = np.sqrt(np.maximum(ratio, 0.0))
         else:                                                         # "none", or no recorded state
@@ -266,10 +374,115 @@ class RC2Engine(CandidateEngine):
         mult = (sim.level[:, 1:n + 1] @ (q * sim.price)) / v0
         h_t, _, _ = self._haircut_path(sim, q, h0, n, self.opt.liquidity_state)
         level_t = c_part + v0 * mult * (1.0 - h_t)
-        breach = balance * sim.growth[1:n + 1][None, :] > level_t
+        g = sim.growth[1:n + 1]
+        if self.lifetime_spec is not None:            # interventions happen while the loan performs
+            perf = self.lifetime_spec.performing
+            g = np.array([perf[min(t, perf.size - 1)] for t in range(1, n + 1)])
+        breach = balance * g[None, :] > level_t
         first = np.where(breach.any(axis=1), breach.argmax(axis=1) + 1, n + 1)
         return {"p_margin_call_within": {str(h): float((first <= min(h, n)).mean()) for h in horizons},
                 "horizon_limit_sessions": n, "margin_call_level_share": b_mc / v0}
+
+    def lifetime(self, near_capacity: float, maintenance_ltv: float | None = None) -> dict[str, Any]:
+        """Lifetime risk over the contractual term (``lifetime_spec``) on the long scenario set.
+
+        Per path, at drawdown obligation B: the first session t <= term at which the
+        performing obligation B x Gp(t) exceeds the margin-call level L(t) (prices,
+        volatility and the persistent liquidity state move it, as in origination) is an
+        intervention. The borrower cures within grace with probability ``cure``;
+        otherwise recovery sells the lendable collateral from the end of grace (on a
+        grid of start sessions no earlier than the actual start), within participation
+        and costs, and settles; the obligation grows on the distress path from t. The
+        shortfall is the loss. Expected lifetime loss EL(B) is non-decreasing in B, so the
+        lifetime capacity, the largest B <= near_capacity with EL(B) <= budget, is found
+        by bisection; with an intervention appetite (``max_p_intervention``) the capacity
+        also keeps the probability of an intervention within the term at or below it.
+        ``maintenance_ltv``: a fixed rule's own price-based call (obligation above that
+        share of collateral value) replaces the engine's margin-call level.
+        Returns capacity and the intervention and loss profile at B."""
+        spec, lg = self.lifetime_spec, self._long
+        if spec is None or lg is None or self._ctx is None:
+            return {}
+        sim, q, cash, b_mc = self._ctx
+        v0 = float(q @ sim.price)
+        if v0 <= 0:
+            return {}
+        grace = self._grace
+        h_long = lg["horizon"]
+        term = int(min(spec.term_sessions, h_long - grace - 2))
+        if term < 1:
+            return {}
+        dist = np.ones(h_long + sim.settle + 3)
+        k = min(dist.size, spec.distress.size)
+        dist[:k] = spec.distress[:k]
+        dist[k:] = spec.distress[-1]
+        perf = np.ones(term + 1)
+        kp = min(perf.size, spec.performing.size)
+        perf[:kp] = spec.performing[:kp]
+        perf[kp:] = spec.performing[-1]
+        sim_l = replace(sim, level=lg["level"], sigma=lg["sigma"], volume=lg["volume"], horizon=h_long, growth=dist)
+        c_part = cash
+        h0 = float(np.clip(1.0 - (b_mc - cash / sim.growth[min(sim.growth.size - 1, 1 + sim.settle)]) / v0, 0.0, 0.99))
+        mult = (lg["level"][:, 1:term + 1] @ (q * sim.price)) / v0
+        h_t, _, _ = self._haircut_path(sim_l, q, h0, term, self.opt.liquidity_state, lg["liq"], lg["susp"])
+        level_t = c_part + v0 * mult * (1.0 - h_t)                                   # (M, term)
+        if maintenance_ltv is not None:
+            level_t = maintenance_ltv * (c_part + v0 * mult)
+        grid = list(range(1, term + 1, spec.grid_step))
+        if grid[-1] != term:
+            grid.append(term)
+        g_arr = np.array(grid)
+        proceeds = np.empty((len(grid), level_t.shape[0]))
+        due_idx = np.empty((len(grid), level_t.shape[0]), dtype=int)
+        for i, tau in enumerate(grid):
+            start = min(h_long - 1, tau + grace)
+            p, t_exec = self._proceeds(sim_l, q, start)
+            proceeds[i] = p
+            due_idx[i] = np.minimum(start + t_exec + sim.settle, dist.size - 1)
+
+        def profile(balance: float) -> dict[str, Any]:
+            breach = balance * perf[1:term + 1][None, :] > level_t
+            hit = breach.any(axis=1)
+            tau = np.where(hit, breach.argmax(axis=1) + 1, 0)
+            gi = np.clip(np.searchsorted(g_arr, tau, side="left"), 0, len(grid) - 1)
+            rows = np.arange(tau.size)
+            due = balance * perf[np.clip(tau, 0, term)] * dist[due_idx[gi, rows]] / dist[np.clip(tau, 0, dist.size - 1)]
+            loss = np.where(hit, np.maximum(0.0, due - cash - proceeds[gi, rows]), 0.0)
+            el = (1.0 - spec.cure) * float(loss.mean()) / max(balance, 1e-12)
+            first = np.where(hit, tau, term + 1)
+            return {"expected_loss_share": el, "p_intervention_term": float(hit.mean()),
+                    "p_loss": (1.0 - spec.cure) * float((loss > 0).mean()),
+                    "p_intervention_within": {str(h): float((first <= h).mean()) for h in (21, 63, 126, 252)
+                                              if h <= term},
+                    "loss_given_loss_mean_share": (float(loss[loss > 0].mean()) / balance if (loss > 0).any() else 0.0)}
+
+        def within(pr: dict[str, Any]) -> bool:
+            return pr["expected_loss_share"] <= spec.el_budget and (
+                spec.max_p_intervention is None or pr["p_intervention_term"] <= spec.max_p_intervention)
+
+        hi = max(0.0, near_capacity)
+        at_hi = profile(hi) if hi > 0 else None
+        if hi <= 0:
+            cap = 0.0
+        elif at_hi is not None and within(at_hi):
+            cap = hi
+        else:
+            lo_b, hi_b = 0.0, hi
+            for _ in range(28):
+                mid = 0.5 * (lo_b + hi_b)
+                if mid <= 0 or within(profile(mid)):
+                    lo_b = mid
+                else:
+                    hi_b = mid
+            cap = lo_b
+        return {"capacity": cap, "capacity_share": cap / v0, "binding": cap < hi - 1e-9,
+                "term_sessions": term, "budget_expected_loss_share": spec.el_budget, "cure_probability": spec.cure,
+                "max_p_intervention": spec.max_p_intervention,
+                "intervention_rule": ("fixed maintenance LTV" if maintenance_ltv is not None
+                                      else "engine margin-call level"),
+                "at_near_capacity": at_hi, "at_capacity": profile(cap) if cap > 0 else None,
+                "scenario_horizon_sessions": h_long, "start_grid_step": spec.grid_step,
+                "profile": profile}
 
     def rule_call_profile(self, balance: float, maintenance_ltv: float,
                           horizons: tuple[int, ...] = (5, 21, 63)) -> dict[str, Any]:
@@ -319,26 +532,36 @@ class RC2Engine(CandidateEngine):
                     "execution_sessions_median_mc": self._exec_t0})
 
 
-@contextmanager
-def contractual_growth(growth: np.ndarray | None):
-    """Use a contractual obligation path G[t] (app.rc2.contract) in place of RC1's
-    projection for evaluations inside the block. RC1's code is not modified: the
-    module-level projection is swapped under a lock and always restored."""
-    if growth is None:
-        yield
-        return
-    with _GROWTH_LOCK:
-        orig = _eng.obligation_growth
+# Contract-local obligation paths. RC1's ``evaluate`` calls the module-level
+# ``obligation_growth``; it is wrapped once by a dispatcher that returns the active
+# engine's contractual path when one is set in the *current context* (thread or task)
+# and otherwise calls RC1's own projection unchanged. Concurrent evaluations, RC1's
+# included, never see another request's contract.
+_ACTIVE_GROWTH: contextvars.ContextVar[np.ndarray | None] = contextvars.ContextVar("rc2_growth", default=None)
+_RC1_GROWTH = getattr(_eng.obligation_growth, "__wrapped_rc1__", _eng.obligation_growth)
 
-        def g(_loan: Any, _ip: Any, _as_of: Any, max_sessions: int) -> np.ndarray:
-            out = np.ones(max_sessions + 1)
-            k = min(out.size, growth.size)
-            out[:k] = growth[:k]
-            if out.size > k:
-                out[k:] = growth[-1]
-            return out
-        _eng.obligation_growth = g    # type: ignore[assignment]
-        try:
-            yield
-        finally:
-            _eng.obligation_growth = orig    # type: ignore[assignment]
+
+def _dispatch_growth(loan: Any, interest_policy: Any, as_of: Any, max_sessions: int) -> np.ndarray:
+    g = _ACTIVE_GROWTH.get()
+    if g is None:
+        return _RC1_GROWTH(loan, interest_policy, as_of, max_sessions)
+    out = np.ones(max_sessions + 1)
+    k = min(out.size, g.size)
+    out[:k] = g[:k]
+    if out.size > k:
+        out[k:] = g[-1]
+    return out
+
+
+_dispatch_growth.__wrapped_rc1__ = _RC1_GROWTH       # type: ignore[attr-defined]
+_eng.obligation_growth = _dispatch_growth            # type: ignore[assignment]
+
+
+@contextmanager
+def contractual_growth(growth: np.ndarray | None) -> Iterator[None]:
+    """Context-local contractual path for evaluations inside the block (tests, tools)."""
+    token = _ACTIVE_GROWTH.set(None if growth is None else np.asarray(growth, dtype=float))
+    try:
+        yield
+    finally:
+        _ACTIVE_GROWTH.reset(token)

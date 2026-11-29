@@ -97,7 +97,7 @@ def test_contract_paths() -> None:
     serviced = obligation_path(ContractTerms(annual_rate=0.25, tenor_days=365, interest_treatment="serviced"))
     prepaid = obligation_path(ContractTerms(annual_rate=0.25, tenor_days=365, interest_treatment="prepaid"))
     assert 1.27 < cap[-1] < 1.30 and 1.24 < simple[-1] < 1.26 and cap[-1] > simple[-1]
-    assert serviced.max() < 1.025 and np.all(prepaid == 1.0)
+    assert serviced.max() < 1.025 and prepaid.max() < 1.003      # prepaid: covered to maturity
     # serviced interest resets at each period: no drift to a margin call at unchanged prices
     assert drift_to_level(serviced, 0.75, 0.7957) is None
     assert drift_to_level(cap, 0.75, 0.7957) is not None
@@ -118,3 +118,67 @@ def test_intervention_profile_is_monotone_in_balance() -> None:
     for h in ("5", "21", "63"):
         assert lo["p_margin_call_within"][h] <= hi["p_margin_call_within"][h]
     assert lo["p_margin_call_within"]["5"] <= lo["p_margin_call_within"]["63"]
+
+
+def test_contract_paths_are_request_local_under_concurrency() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    hs, md, bars, asof = _inputs(stale_bars(13, stale=0.1))
+    cfg = rc_config(n_paths=400)
+    steep = np.cumprod(np.full(500, 1.02))
+
+    def rc1() -> float:
+        return _run(CandidateEngine(cfg), hs, md, bars, asof).thresholds["margin_call"]
+
+    def rc2_steep() -> float:
+        return _run(RC2Engine(cfg).set_growth(steep), hs, md, bars, asof).thresholds["margin_call"]
+    base, steep_alone = rc1(), rc2_steep()
+    assert steep_alone < base
+    with ThreadPoolExecutor(8) as pool:
+        futs = [pool.submit(rc1 if i % 2 else rc2_steep) for i in range(24)]
+        got = [f.result() for f in futs]
+    assert all(g == (base if i % 2 else steep_alone) for i, g in enumerate(got))
+
+
+def test_no_trade_is_evidence_and_missing_is_not() -> None:
+    from app.rc2.bars import engine_bars, volume_evidence
+    from app.rc2.origination import no_fill_evidence
+    rows = [{"date": date(2025, 9, 1) + timedelta(days=i), "open": 10, "high": 10.1, "low": 9.9, "close": 10,
+             "adj_close": 10, "volume": (0.0 if i % 10 == 0 else 1e5), "volume_reported": True} for i in range(200)]
+    rows += [{"date": date(2026, 4, 1) + timedelta(days=i), "open": 10, "high": 10.1, "low": 9.9, "close": 10,
+              "adj_close": 10, "volume": None, "volume_reported": False} for i in range(50)]
+    b = engine_bars("NGX", rows, None, 1e6)
+    kinds = {x["volume_source"] for x in b}
+    assert kinds == {"observed", "observed_no_trade", "missing"}
+    nf = no_fill_evidence(b, RC2Options(no_fill_model="evidence"))
+    assert nf["observed_sessions"] == 200 and nf["no_trade_sessions"] == 20
+    assert 0.1 < nf["posterior_quantile"] < 0.2 and nf["p_no_fill"] == min(0.95, nf["posterior_quantile"] * 1.5)
+    assert volume_evidence(b, 60)["evidence_basis"] == "insufficient volume evidence"
+    pre = engine_bars("NGX", [dict(r, date=date(2025, 1, 2)) for r in rows[:5]], 20, 1e6)
+    assert {x["volume_source"] for x in pre} == {"assumption_liq20d"}
+
+
+def test_distress_path_ignores_scheduled_payments() -> None:
+    from app.rc2.contract import ContractTerms, obligation_path
+    c = ContractTerms(interest_treatment="serviced", amortisation="linear", tenor_days=360)
+    perf, dist = obligation_path(c, 300, "performing"), obligation_path(c, 300, "distress")
+    assert perf[-1] < 0.1 and dist.min() >= 1.0 and np.all(np.isfinite(dist))
+    assert np.all(obligation_path(ContractTerms(interest_treatment="prepaid"), 240, "distress")[:240] < 1.01)
+
+
+def test_rc1_parity_when_the_ceiling_binds() -> None:
+    from app.rc2.assess import LenderPolicy, Position, assess
+    from app.rc2.contract import ContractTerms
+    hs, md, bars, asof = _inputs(stale_bars(17, stale=0.0))
+    lp = LenderPolicy(listed_equity_ltv=0.10)
+    cfg = rc_config(n_paths=400)
+    ev = CandidateEngine(cfg).evaluate("t", hs, Loan(1.0), lp.to_policy(), md, bars=bars,
+                                       execution_policy=LiquidationExecutionPolicy(),
+                                       interest_policy=InterestPolicy(0.25, accrual_frequency="monthly",
+                                                                      compounding="compound"),
+                                       as_of=asof, seed=7, plan=False)
+    th, v = ev.thresholds, ev.portfolio_market_value
+    want = min(th["initial_capacity_uncapped"], th["client_ceiling"]) * cfg.capacity_utilisation / v
+    pos = Position(hs, bars, {"GTX": bars[next(iter(bars))][-1]["close"]}, asof.date(), {}, "USD")
+    got = assess(pos, "rc1", ContractTerms(annual_rate=0.25), lp, n_paths=400, seed=7)
+    assert got["approved_ltv"] == want and got["binding"] == "institutional ceiling"

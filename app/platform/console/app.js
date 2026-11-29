@@ -483,7 +483,7 @@ async function renderInfra() {
 // Advisory research workspace on the actual engines (/admin/lab/*). Every figure is
 // returned by the engine; the console only formats it.
 const L = { meta: null, inst: {}, market: "NGX", positions: [{ symbol: "GTCO", market_value: 50000000 }],
-  as_of: "2026-07-07", volume: "assume_20d", methods: ["rc1", "rc2", "fixed_regT_50"], paths: 1000, seed: "",
+  as_of: "2026-07-07", volume: "observed_only", methods: ["rc1", "rc2", "fixed_regT_50"], paths: 1000, seed: "",
   contract: { template: "one_year_capitalised" }, policy: {}, out: null, att: null, sens: null, busy: false, err: null };
 
 const LAB_CONTRACT = [
@@ -496,7 +496,9 @@ const LAB_CONTRACT = [
   ["cure_probability", "Borrower cure probability (lifecycle only)"], ["refinancing_allowed", "Refinancing allowed (lifecycle only)"]];
 const LAB_POLICY = [["listed_equity_ltv", "Institutional ceiling, listed equity"], ["etf_ltv", "Institutional ceiling, ETFs"],
   ["portfolio_cap", "Portfolio LTV cap"], ["max_participation_rate", "Max participation in daily volume"],
-  ["capacity_utilisation", "Capacity utilisation buffer"]];
+  ["capacity_utilisation", "Capacity utilisation buffer"],
+  ["lifetime_el_budget", "Lifetime expected-loss budget (share of obligation)"],
+  ["max_intervention_probability_term", "Max probability of a margin call within the term (blank: none)"]];
 const METHOD_LABEL = { rc1: "RC1 (frozen)", rc2: "RC2 candidate", rc2_no_liquidity_rescale: "RC2, no liquidity rescale (diagnostic)",
   fixed_regT_50: "Reg T 50%", fixed_tims_80: "TIMS 80%", fixed_basel_main: "Basel main index", fixed_basel_other: "Basel other listed" };
 
@@ -566,8 +568,8 @@ async function renderLab() {
       Object.keys(M.markets).map((m) => h("option", { value: m, selected: m === L.market }, m)))),
       field("Decision date (point in time)", h("input", { type: "text", value: L.as_of, placeholder: "YYYY-MM-DD or latest", onchange: (e) => { L.as_of = e.target.value.trim(); } })),
       field("Missing-volume treatment", h("select", { onchange: (e) => { L.volume = e.target.value; } },
-        [["observed_only", "Observed volume only"], ["assume_10d", "Assume: sells in 10 sessions at 10%"], ["assume_20d", "Assume: sells in 20 sessions at 10% (validation default)"],
-          ["assume_60d", "Assume: sells in 60 sessions at 10%"]].map(([v, t]) => h("option", { value: v, selected: v === L.volume }, t)))),
+        [["observed_only", "Observed volume only (evidence)"], ["assume_10d", "Scenario: missing volume sells in 10 sessions at 10%"],
+          ["assume_20d", "Scenario: missing volume sells in 20 sessions at 10%"], ["assume_60d", "Scenario: missing volume sells in 60 sessions at 10%"]].map(([v, t]) => h("option", { value: v, selected: v === L.volume }, t)))),
       field("Scenario paths", numIn(L, "paths", 100)), field("Seed (blank: derived from inputs)", h("input", { type: "number", value: L.seed, onchange: (e) => { L.seed = e.target.value; } }))),
     h("h3", {}, "Collateral"), posRows, h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => { L.positions.push({ symbol: syms[0], market_value: mk.sizes[2] }); go("lab"); } }, "Add security")),
     presets, sizes,
@@ -594,12 +596,18 @@ function labResults(out) {
   const P = out.position || {};
   const pm = (r, h_) => { const x = r.intervention || {}; const p = x.p_margin_call_within || x.p_rule_maintenance_call_within || {}; return pct(p[h_]); };
   const rows = [
+    ["Evidence basis", (r) => r.evidence_basis || "—"],
+    ["Near-term capacity (first passage, before utilisation)", (r) => pct(r.near_term_capacity_ltv, 2)],
+    ["Lifetime capacity (term risk limits)", (r) => r.lifetime ? pct(r.lifetime.capacity_share, 2) : "—"],
     ["Risk-supported LTV", (r) => pct(r.risk_supported_ltv, 2)], ["Institutional ceiling", (r) => pct(r.institutional_ceiling_ltv, 1)],
     ["Approved LTV", (r) => h("b", {}, pct(r.approved_ltv, 2))], ["Binding", (r) => r.binding],
     ["Lending amount (obligation)", (r) => fmt(r.lending_amount)], ["Cash disbursed", (r) => fmt((r.disbursement || {}).cash_disbursed)],
     ["Early warning LTV", (r) => pct((r.thresholds_ltv || {}).early_warning, 1)], ["Margin call LTV", (r) => pct((r.thresholds_ltv || {}).margin_call, 1)],
     ["Forced recovery LTV", (r) => pct((r.thresholds_ltv || {}).forced_recovery, 1)],
     ["P(margin call) ≤ 5 sessions", (r) => pm(r, "5")], ["P(margin call) ≤ 21 sessions", (r) => pm(r, "21")], ["P(margin call) ≤ 63 sessions", (r) => pm(r, "63")],
+    ["Lifetime: P(margin call within term) at approved", (r) => r.lifetime && r.lifetime.at_approved ? pct(r.lifetime.at_approved.p_intervention_term) : "—"],
+    ["Lifetime: expected loss at approved", (r) => r.lifetime && r.lifetime.at_approved ? pct(r.lifetime.at_approved.expected_loss_share, 3) : "—"],
+    ["Lifetime: intervention rule", (r) => r.lifetime ? r.lifetime.intervention_rule : "—"],
     ["Sessions to margin call on obligation growth alone", (r) => (r.intervention || {}).sessions_to_margin_call_on_obligation_growth_alone ?? "never within term"],
     ["Obligation growth over term", (r) => `×${((r.intervention || {}).obligation_growth_over_term || 1).toFixed(4)}`],
     ["Exit sessions at margin call, median / p95", (r) => `${fmt((r.execution || {}).sessions_median_at_margin_call)} / ${fmt((r.execution || {}).sessions_p95_at_margin_call)}`],
@@ -613,8 +621,9 @@ function labResults(out) {
     card(cmp),
     h("h3", {}, "Observed and assumed market data (last 60 sessions)"),
     table([{ t: "Security", k: "s" }, { t: "Price", n: 1, f: (r) => fmt(r.price, 2) }, { t: "Value", n: 1, f: (r) => fmt(r.market_value) },
-      { t: "Observed-volume sessions", n: 1, k: "observed_volume_sessions_last60" }, { t: "Assumed-volume sessions", n: 1, k: "assumed_volume_sessions_last60" },
-      { t: "No-volume sessions", n: 1, k: "no_volume_sessions_last60" }, { t: "Median observed volume", n: 1, f: (r) => fmt(r.median_observed_volume_last60) },
+      { t: "Observed volume", n: 1, k: "observed_volume_sessions_last60" }, { t: "Observed: no trade", n: 1, k: "observed_no_trade_sessions_last60" },
+      { t: "Missing", n: 1, k: "missing_volume_sessions_last60" }, { t: "Assumed (scenario)", n: 1, k: "assumed_volume_sessions_last60" },
+      { t: "Evidence", f: (r) => r.evidence_basis }, { t: "Median observed volume", n: 1, f: (r) => fmt(r.median_observed_volume_last60) },
       { t: "Unchanged-close sessions", n: 1, k: "unchanged_close_sessions_last60" }], inst),
     ok.map((r) => labDetail(r)));
 }
@@ -638,6 +647,13 @@ function labDetail(r) {
       table([{ t: "Instrument", k: "key" }, { t: "Annual vol used", n: 1, f: (x) => pct(x.annual_vol_used) }, { t: "Unchanged-close share", n: 1, f: (x) => pct(x.stale_share) },
         { t: "Missing share", n: 1, f: (x) => pct(x.missing_share) }, { t: "Volume reported", n: 1, f: (x) => pct(x.volume_reported_share) },
         { t: "ADV (shares)", n: 1, f: (x) => fmt(x.adv_shares) }, { t: "Spread", n: 1, f: (x) => pct(x.spread, 2) }, { t: "Lending value", f: (x) => pill(x.eligible_for_lending_value ? "ok" : "bad") }], ins)) : null,
+    r.no_fill ? h("div", {}, h("h3", {}, "No-fill probability per session (execution evidence)"),
+      table([{ t: "Instrument", k: "k" }, { t: "Basis", k: "basis" }, { t: "Observed sessions", n: 1, k: "observed_sessions" },
+        { t: "No-trade", n: 1, k: "no_trade_sessions" }, { t: "Thin or no trade", n: 1, k: "thin_or_no_trade_sessions" },
+        { t: "Used", n: 1, f: (x) => pct(x.p_used, 1) }, { t: "RC1 equivalent", n: 1, f: (x) => pct(x.rc1_stale_equivalent, 1) }, { t: "Source", k: "used" }],
+        Object.entries(r.no_fill).map(([k, x]) => ({ k, ...x })))) : null,
+    r.lifetime && r.lifetime.at_approved ? h("div", {}, h("h3", {}, "Lifetime profile at the approved amount"),
+      h("div", { class: "small" }, `Term ${r.lifetime.term_sessions} sessions · P(margin call) within ${Object.entries(r.lifetime.at_approved.p_intervention_within || {}).map(([k, v]) => `${k}: ${pct(v)}`).join(", ")} · P(loss) ${pct(r.lifetime.at_approved.p_loss, 2)} · mean loss given loss ${pct(r.lifetime.at_approved.loss_given_loss_mean_share, 1)} · budget ${pct(r.lifetime.budget_expected_loss_share, 2)} · cure ${pct(r.lifetime.cure_probability, 0)} · binding: ${r.lifetime.binding}`)) : null,
     h("h3", {}, "Reproducibility"), h("pre", { class: "md" }, JSON.stringify(r.reproducibility, null, 2)),
     h("div", { class: "small muted" }, `Disbursement: ${JSON.stringify(r.disbursement)}`));
 }

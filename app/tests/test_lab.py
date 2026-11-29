@@ -57,19 +57,39 @@ def test_evaluate_is_reproducible(lab_data) -> None:
     assert a["approved_ltv"] == b["approved_ltv"] and a["reproducibility"] == b["reproducibility"]
 
 
-def test_contract_changes_term_profile_not_capacity(lab_data) -> None:
-    cap = service.evaluate(_req(methods=["rc2"], contract={"template": "one_year_capitalised"}))["results"][0]
-    svc = service.evaluate(_req(methods=["rc2"], contract={"template": "short_term_serviced"}))["results"][0]
-    assert abs(cap["risk_supported_ltv"] - svc["risk_supported_ltv"]) < 0.02
-    assert cap["intervention"]["obligation_growth_over_term"] > 1.2 > svc["intervention"]["obligation_growth_over_term"]
+def test_contract_terms_change_origination(lab_data) -> None:
+    # Lifetime constraints make the contract part of origination: with an appetite for
+    # interventions over the term, a one-year capitalised loan gets less credit than a
+    # three-month serviced loan on the same collateral and date.
+    pol = {"max_intervention_probability_term": 0.3}
+    cap = service.evaluate(_req(methods=["rc2"], contract={"template": "one_year_capitalised"}, policy=pol))
+    svc = service.evaluate(_req(methods=["rc2"], contract={"template": "short_term_serviced"}, policy=pol))
+    a, b = cap["results"][0], svc["results"][0]
+    assert a["approved_ltv"] < b["approved_ltv"]
+    assert a["lifetime"]["term_sessions"] > b["lifetime"]["term_sessions"]
+    assert a["intervention"]["obligation_growth_over_term"] > 1.2 > b["intervention"]["obligation_growth_over_term"]
+    tight = service.evaluate(_req(methods=["rc2"], policy={"lifetime_el_budget": 1e-6}))["results"][0]
+    assert tight["binding"] == "lifetime expected loss"
+    assert tight["approved_ltv"] < service.evaluate(_req(methods=["rc2"]))["results"][0]["approved_ltv"]
     pre = service.evaluate(_req(methods=["rc2"], contract={"template": "one_year_prepaid"}))["results"][0]
     assert pre["disbursement"]["cash_disbursed"] < pre["lending_amount"]
+
+
+def test_assumed_volume_is_labelled_as_a_scenario(lab_data) -> None:
+    obs = service.evaluate(_req(methods=["rc2"]))
+    assert obs["position"]["evidence_basis"] == "observed"
+    sc = service.evaluate(_req(methods=["rc2"], as_of="2025-03-03", volume_assumption="assume_20d"))
+    assert sc["position"]["evidence_basis"] == "assumption scenario"
+    assert sc["results"][0]["evidence_basis"] == "assumption scenario"
 
 
 def test_sensitivity_and_attribution(lab_data) -> None:
     s = service.sensitivity(_req(knob="position_value", values=[1e6, 2e9], methods=["rc1"]))
     small, large = (r["rc1"]["risk_supported_ltv"] for r in s["rows"])
     assert large <= small
+    with pytest.raises(LabDataError):
+        service.sensitivity(_req(knob="position_value", values=[1e6],
+                                 positions=[{"symbol": "S1", "market_value": 1e6}, {"symbol": "S2", "quantity": 10}]))
     a = service.run_attribution(_req(method="rc1", n_paths=300))["attribution"]
     assert {r["relaxation"] for r in a["rows"]} >= {"no_stale_suspension_limits", "price_risk_horizon_1"}
 

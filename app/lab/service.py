@@ -119,7 +119,8 @@ def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
 def parse_policy(d: dict[str, Any] | None) -> LenderPolicy:
     d = dict(d or {})
     lp = LenderPolicy()
-    for k in ("listed_equity_ltv", "etf_ltv", "portfolio_cap", "capacity_utilisation"):
+    for k in ("listed_equity_ltv", "etf_ltv", "portfolio_cap", "capacity_utilisation", "lifetime_el_budget",
+              "max_intervention_probability_term"):
         if d.get(k) not in (None, ""):
             lp = replace(lp, **{k: _num(d[k], k, 0, 1)})
     if d.get("max_participation_rate") not in (None, ""):
@@ -140,7 +141,7 @@ def _common(req: dict[str, Any]) -> tuple[str, Any, ContractTerms, LenderPolicy,
     market = str(req.get("market", "")).upper()
     if market not in DATASETS:
         raise LabDataError(f"market must be one of {sorted(DATASETS)}")
-    va = str(req.get("volume_assumption", "assume_20d"))
+    va = str(req.get("volume_assumption", "observed_only"))
     if va != "observed_only" and not (va.startswith("assume_") and va.endswith("d")
                                        and va[7:-1].isdigit() and 1 <= int(va[7:-1]) <= 250):
         raise LabDataError("volume_assumption must be observed_only or assume_<N>d (N sessions at 10%)")
@@ -207,9 +208,12 @@ def sensitivity(req: dict[str, Any]) -> dict[str, Any]:
         cfg_over: dict[str, Any] = {}
         scale = 1.0
         if knob == "position_value":
-            base = sum(float(p.get("market_value") or 0) for p in req.get("positions") or [])
+            legs = list(req.get("positions") or [])
+            if not legs or any(p.get("market_value") in (None, "") for p in legs):
+                raise LabDataError("position_value sensitivity needs every security given by market value")
+            base = sum(float(p["market_value"]) for p in legs)
             if base <= 0:
-                raise LabDataError("position_value sensitivity needs positions given by market value")
+                raise LabDataError("position_value sensitivity needs positive market values")
             scale = _num(x, knob, 1, 1e13) / base
         elif knob in ("annual_rate", "tenor_days"):
             r["contract"][knob] = x
@@ -230,7 +234,7 @@ def sensitivity(req: dict[str, Any]) -> dict[str, Any]:
         if scale != 1.0:
             pos = build_position(_market, [dict(p, market_value=float(p["market_value"]) * scale)
                                            for p in req["positions"]], _date(req.get("as_of")),
-                                 str(req.get("volume_assumption", "assume_20d")),
+                                 str(req.get("volume_assumption", "observed_only")),
                                  float(r.get("volume_multiplier", 1.0)))
         row: dict[str, Any] = {"value": x}
         for m in methods:

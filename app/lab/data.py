@@ -7,16 +7,16 @@ uses the platform's own ingested daily bars when every instrument has enough of
 them; the response always states which source was used.
 
 Observed and assumed data are kept apart: NGX volume is reported only from
-1 August 2025. Where volume is missing the Lab, like the validation runs, can
-apply a stated assumption (the position sells in N sessions at 10% of volume);
-each bar carries ``volume_source`` and the assessment reports the share of the
-last 60 sessions that used it. "observed_only" applies no assumption: such
-instruments then have no executable-volume estimate and no lending value.
+1 August 2025. Each session's volume is observed, an observed session without
+trades, missing, or (only if requested) a stated assumption scenario
+(``app/rc2/bars.py``). The default is observed volume only; a result that uses an
+assumption is labelled "assumption scenario", never evidence.
 """
 from __future__ import annotations
 
 import math
 import os
+import shutil
 import tempfile
 import threading
 from datetime import UTC, date, datetime
@@ -29,6 +29,7 @@ from app.candidate.estimation import group_prior, raw_daily_vol
 from app.core.enums import AssetType
 from app.core.models import Holding
 from app.rc2.assess import Position
+from app.rc2.bars import engine_bars, volume_evidence
 
 DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-4715f9503c941403"}
 CCY = {"US": "USD", "NGX": "NGN"}
@@ -56,9 +57,21 @@ def _dataset_dir(market: str) -> Path:
     if not bucket:
         raise LabDataError("no research dataset is configured for the Lab on this service")
     from app.intelligence.benchmark import _gcs_download
-    dest = Path(tempfile.gettempdir()) / "cri-lab" / market
-    if not (dest / "DATASET.json").exists():
-        _gcs_download(f"gs://{bucket}/{DATASETS[market]}", dest)
+    root = Path(tempfile.gettempdir()) / "cri-lab"
+    dest = root / market
+    if not all((dest / n).exists() for n in ("DATASET.json", "bars.csv.gz", "fx.csv.gz")):
+        # Download into a fresh directory and promote it only when complete: a failed
+        # download never leaves a partial cache that later requests would trust.
+        root.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=f"{market}-", dir=root))
+        try:
+            _gcs_download(f"gs://{bucket}/{DATASETS[market]}", tmp)
+            if dest.exists():
+                shutil.rmtree(dest, ignore_errors=True)
+            tmp.rename(dest)
+        finally:
+            if tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
     return dest
 
 
@@ -85,24 +98,6 @@ def instruments(market: str) -> list[dict[str, Any]]:
     return out
 
 
-def _bar_dicts(market: str, rows: list[dict[str, Any]], assume_sessions: int | None, position_value: float,
-               volume_multiplier: float = 1.0) -> list[dict[str, Any]]:
-    out = []
-    for r in rows:
-        close = float(r["adj_close"] or r["close"])
-        vol = float(r["volume"] or 0.0) * volume_multiplier
-        reported = vol > 0 and not (market == "NGX" and r["date"] < NGX_VOLUME_FROM)
-        src = "observed"
-        if not reported and assume_sessions:
-            vol = position_value / close / (assume_sessions * 0.10)
-            reported, src = True, f"assumption_liq{assume_sessions}d"
-        hi, lo = float(r["high"] or close), float(r["low"] or close)
-        out.append({"bar_date": r["date"], "open": float(r["open"] or close), "high": hi, "low": lo, "close": close,
-                    "volume": vol, "volume_reported": reported, "range_reported": hi > lo > 0,
-                    "volume_source": src})
-    return out
-
-
 def _priors(market: str, all_rows: dict[str, list[dict[str, Any]]], d: date) -> dict[str, Any]:
     lv = []
     for rows in all_rows.values():
@@ -115,7 +110,7 @@ def _priors(market: str, all_rows: dict[str, list[dict[str, Any]]], d: date) -> 
 
 
 def build_position(market: str, legs: list[dict[str, Any]], decision_date: date | None,
-                   volume_assumption: str = "assume_20d", volume_multiplier: float = 1.0,
+                   volume_assumption: str = "observed_only", volume_multiplier: float = 1.0,
                    value_scale: float = 1.0) -> Position:
     """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}]. decision_date None:
     the latest session common to every leg."""
@@ -163,19 +158,27 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                              "instruments": {}}
     for h in holdings:
         rows = [r for r in bars_all[h.asset_id] if r["date"] <= d]
-        b = _bar_dicts(market, rows, assume, qty[h.asset_id] * prices[h.asset_id], volume_multiplier)
+        b = engine_bars(market, rows, assume, qty[h.asset_id] * prices[h.asset_id], volume_multiplier)
         bars[data_key(h)] = b
         last60 = b[-60:]
-        obs = [x for x in last60 if x["volume_source"] == "observed" and x["volume_reported"]]
+        obs = [x for x in last60 if x["volume_source"] == "observed"]
         stale = sum(1 for a, c in zip(b[-61:-1], b[-60:], strict=False) if abs(a["close"] - c["close"]) < 1e-12)
+        ve = volume_evidence(b)
         notes["instruments"][h.asset_id] = {
             "last_bar": b[-1]["bar_date"].isoformat(), "price": prices[h.asset_id],
             "market_value": qty[h.asset_id] * prices[h.asset_id],
-            "observed_volume_sessions_last60": len(obs),
-            "assumed_volume_sessions_last60": sum(1 for x in last60 if x["volume_source"] != "observed"),
-            "no_volume_sessions_last60": sum(1 for x in last60 if not x["volume_reported"]),
+            "observed_volume_sessions_last60": ve["observed"],
+            "observed_no_trade_sessions_last60": ve["observed_no_trade"],
+            "missing_volume_sessions_last60": ve["missing"],
+            "assumed_volume_sessions_last60": ve["assumption"],
+            "evidence_basis": ve["evidence_basis"],
             "median_observed_volume_last60": (sorted(x["volume"] for x in obs)[len(obs) // 2] if obs else None),
             "unchanged_close_sessions_last60": stale}
+    notes["evidence_basis"] = ("observed" if all(x["evidence_basis"] == "observed"
+                                                 for x in notes["instruments"].values())
+                               else "assumption scenario" if any(x["evidence_basis"] == "assumption scenario"
+                                                                 for x in notes["instruments"].values())
+                               else "insufficient volume evidence")
     return Position(holdings=holdings, bars=bars, prices=prices, decision_date=d,
                     priors=_priors(market, {s: bars_all[s] for s in PRIOR_UNIVERSE[market] if s in bars_all}, d),
                     currency=CCY[market],

@@ -20,13 +20,21 @@ at servicing dates when the borrower pays as scheduled.
 
 Which inputs matter, and where:
 
+* Recovery happens when the borrower is not paying, so the margin-call level and
+  origination use the ``distress`` path (no servicing, no amortisation); scheduled
+  servicing and repayment enter only the ``performing`` path used for the term
+  intervention profile and the drift to a margin call.
 * Origination capacity depends on the obligation path in two places: over the
   5-session first-passage horizon (a 25% capitalised rate moves the obligation
   by about 0.5%, a small effect), and inside the margin-call level, which
   discounts recovery proceeds by obligation growth until the exit and settlement
   are complete. For a fast exit that is also small; for a slow exit (a large or
-  thin position selling for many sessions) capitalised interest and higher rates
-  lower capacity materially, and serviced interest raises it.
+  thin position selling for many sessions) higher rates and capitalisation lower
+  capacity materially.
+* Lifetime origination (``app/rc2/lifetime.py``): over the contractual term, the
+  probability of an intervention and the expected loss after recovery depend on
+  the term, the performing obligation path and borrower cure; RC2 capacity is
+  limited so that expected lifetime loss stays within the lender's budget.
 * The intervention profile over the term (probability of a margin call within
   1 and 3 months, and the date a margin call is reached on obligation growth
   alone at unchanged prices) depends strongly on the contract: a one-year loan
@@ -92,10 +100,23 @@ class ContractTerms:
         return asdict(self)
 
 
-def obligation_path(c: ContractTerms, sessions: int | None = None) -> np.ndarray:
+def obligation_path(c: ContractTerms, sessions: int | None = None, path: str = "performing") -> np.ndarray:
     """G[t], t = 0..sessions (default: the term): obligation after t sessions over the
-    obligation at drawdown, under the contract's interest, fee and repayment terms."""
+    obligation at drawdown.
+
+    ``performing``: the borrower pays as scheduled (servicing at ``servicing_reliability``,
+    amortisation). Used for the term intervention profile and the drift to a margin call.
+    ``distress``: the borrower pays nothing from drawdown (the state in which recovery
+    happens): no servicing and no amortisation; unpaid interest accrues (compounding if
+    the contract capitalises, simple otherwise); periodic fees accrue. Prepaid interest
+    covers the term; after maturity interest accrues at the contract rate (stated
+    assumption, no default-rate uplift). Used for recovery coverage and origination.
+    The path is never below the obligation at drawdown when nothing is paid, and never
+    below 1e-9 in any case, so ratios are always finite."""
     n = c.tenor_sessions if sessions is None else sessions
+    distress = path == "distress"
+    if path not in ("performing", "distress"):
+        raise ValueError("path must be performing or distress")
     rate = c.annual_rate + c.periodic_fee_rate
     principal = 1.0
     capitalised = 0.0          # interest added to the balance
@@ -104,21 +125,25 @@ def obligation_path(c: ContractTerms, sessions: int | None = None) -> np.ndarray
     last_day = 0.0
     period = float(c.accrual_period_days)
     n_periods = max(1, math.ceil(c.tenor_days / period))
+    compounding = c.interest_treatment == "capitalised"
     for t in range(1, n + 1):
         day = calendar_days(t)
-        if c.interest_treatment != "prepaid":
-            base = principal + (capitalised if c.interest_treatment == "capitalised" else 0.0)
-            accrued += base * rate * (day - last_day) / 365.0
+        covered = c.interest_treatment == "prepaid" and day <= c.tenor_days + 1e-9
+        r = c.periodic_fee_rate if covered else rate
+        base = principal + (capitalised if compounding else 0.0)
+        accrued += base * r * (day - last_day) / 365.0
         if int(day // period) > int(last_day // period):          # a period boundary passed
-            if c.interest_treatment == "capitalised":
+            if compounding:
                 capitalised += accrued
                 accrued = 0.0
-            elif c.interest_treatment == "serviced":
+            elif c.interest_treatment == "serviced" and not distress:
                 accrued *= 1.0 - c.servicing_reliability
-            if c.amortisation == "linear" and day <= c.tenor_days + 1e-9:
+            if c.amortisation == "linear" and not distress and day <= c.tenor_days + 1e-9:
                 principal = max(0.0, principal - c.servicing_reliability / n_periods)
         last_day = day
-        g[t] = principal + capitalised + accrued
+        g[t] = max(1e-9, principal + capitalised + accrued)
+    if not np.all(np.isfinite(g)):
+        raise ValueError("non-finite obligation path")
     return g
 
 

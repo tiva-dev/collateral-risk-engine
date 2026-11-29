@@ -408,7 +408,15 @@ MATRIX_CONTRACTS = {
 def _slim(r: dict[str, Any], keep_path: bool) -> dict[str, Any]:
     out = {k: r.get(k) for k in ("method", "error", "data_status", "collateral_value", "risk_supported_ltv",
                                  "institutional_ceiling_ltv", "approved_ltv", "binding", "thresholds_ltv",
-                                 "intervention", "first_passage")}
+                                 "intervention", "first_passage", "near_term_capacity_ltv", "reasons",
+                                 "evidence_basis")}
+    life = r.get("lifetime") or {}
+    out["lifetime"] = {k: life.get(k) for k in ("capacity_share", "binding", "intervention_rule", "at_approved",
+                                                "term_sessions")} if life else None
+    out["no_fill"] = {k: {kk: v.get(kk) for kk in ("basis", "observed_sessions", "no_trade_sessions",
+                                                   "thin_or_no_trade_sessions", "share", "p_used",
+                                                   "rc1_stale_equivalent", "used")}
+                      for k, v in (r.get("no_fill") or {}).items()} or None
     ex = r.get("execution") or {}
     out["execution"] = {k: ex.get(k) for k in ("sessions_median_at_margin_call", "sessions_p95_at_margin_call",
                                                "headroom_sessions")}
@@ -425,19 +433,46 @@ def _slim(r: dict[str, Any], keep_path: bool) -> dict[str, Any]:
     return out
 
 
+_RC2_BARS: dict[tuple[str, str, int | None, float], list[dict[str, Any]]] = {}
+
+
+def _rc2_bars(market: str, bars_by_symbol: dict[str, list[Any]], holdings: list[Holding], prices: dict[str, float],
+              assume: int | None, d: date) -> dict[str, list[dict[str, Any]]]:
+    """RC2 bars (app/rc2/bars.py: observed, observed no-trade, missing, assumption kept
+    apart) for the same holdings, cut at the decision date."""
+    from app.rc2.bars import engine_bars, rows_from_historical
+    out = {}
+    for h in holdings:
+        val = round(h.quantity * prices[h.asset_id], 2)
+        key = (market, h.asset_id, assume, val)
+        if key not in _RC2_BARS:
+            _RC2_BARS.clear() if len(_RC2_BARS) > 64 else None
+            _RC2_BARS[key] = engine_bars(market, rows_from_historical(market, bars_by_symbol[h.asset_id]), assume, val)
+        out[data_key(h)] = [b for b in _RC2_BARS[key] if b["bar_date"] <= d]
+    return out
+
+
 def rc2orig_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
-    """Exactly the Report 19 attribution positions, dates, sizes, data and seeds."""
-    return [dict(t, kind="rc2orig", group=t["group"].replace("lvattr|", "rc2orig|")) for t in
-            lvattr_tasks(market, bars_by_symbol)]
+    """Exactly the Report 19 attribution positions, dates, sizes, data and seeds (RC1 on
+    its own bars); RC2 methods on RC2 bars with the same volume scenario."""
+    out = []
+    for t in lvattr_tasks(market, bars_by_symbol):
+        assume = 20 if market == "NGX" else None
+        out.append(dict(t, kind="rc2orig", group=t["group"].replace("lvattr|", "rc2orig|"),
+                        bars_rc2=_rc2_bars(market, bars_by_symbol, t["holdings"], t["prices"], assume,
+                                           t["origination"]),
+                        extra_bars={}))
+    return out
 
 
 def run_rc2orig(t: dict[str, Any]) -> dict[str, Any]:
     from app.rc2.assess import LenderPolicy, Position, assess
     from app.rc2.contract import ContractTerms
-    pos = Position(t["holdings"], t["bars"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    pos1 = Position(t["holdings"], t["bars"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    pos2 = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
     c = ContractTerms(annual_rate=t["rate"])
-    res = [_slim(assess(pos, m, c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"], trace=True),
-                 keep_path=m in ("rc1", "rc2")) for m in RC2_ORIG_METHODS]
+    res = [_slim(assess(pos1 if m == "rc1" else pos2, m, c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"],
+                        trace=True), keep_path=m in ("rc1", "rc2")) for m in RC2_ORIG_METHODS]
     return {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"],
             "seed": t["seed"], "results": res}
 
@@ -474,6 +509,7 @@ def rc2matrix_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[d
                     window = [b for k in cut for b in cut[k][-60:]]
                     observed = sum(b["volume_source"] == "observed" and b["volume_reported"] for b in window)
                     tasks.append({"kind": "rc2matrix", "holdings": hs, "bars": cut, "prices": prices,
+                                  "bars_rc2": _rc2_bars(market, bars_by_symbol, hs, prices, liq, d),
                                   "origination": d, "rate": RATE[market], "ccy": CCY[market],
                                   "priors": priors_at(market, all_market, d),
                                   "seed": 80_000_000 + int(hashlib.sha256(f"{market}|{pname}|{size}|{vlabel}|{d}"
@@ -491,13 +527,14 @@ def run_rc2matrix(t: dict[str, Any]) -> dict[str, Any]:
     from app.rc2.assess import LenderPolicy, Position, assess
     from app.rc2.contract import ContractTerms
     pos = Position(t["holdings"], t["bars"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    pos2 = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
     base = ContractTerms(annual_rate=t["rate"])
     res = [_slim(assess(pos, "rc1", base, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False),
-           _slim(assess(pos, "fixed_regT_50", base, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False)]
+           _slim(assess(pos2, "fixed_regT_50", base, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False)]
     for name, spec in MATRIX_CONTRACTS.items():
         spec = dict(spec)
         c = _replace(base, annual_rate=t["rate"] * spec.pop("rate_x", 1.0), **spec)
-        r = _slim(assess(pos, "rc2", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False)
+        r = _slim(assess(pos2, "rc2", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False)
         r["contract"] = name
         res.append(r)
     return {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"],
