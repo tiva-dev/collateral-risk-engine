@@ -46,10 +46,10 @@ from app.rc2.v3.market import (
     pool_models,
     scenario_volume,
 )
-from app.rc2.v3.recovery import RecoverySurface, build_surface
+from app.rc2.v3.recovery import RecoverySurface, build_surfaces
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.3"
+ENGINE = "rc2-v0.3.2"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -121,22 +121,77 @@ class Model:
     eligibility: list[dict[str, Any]] = field(default_factory=list)
     excluded: list[dict[str, Any]] = field(default_factory=list)
     mode: str = "admissible"
+    surface_fingerprints: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def sd_x(self) -> np.ndarray:
+        """Stationary standard deviation of each instrument's log-volume state (the surface
+        volume coordinate unit), from the volume model itself (no surface needed)."""
+        return np.array([float(np.std(i.vol.eta_pool)) / math.sqrt(max(1e-6, 1 - i.vol.rho ** 2)) for i in self.ins])
 
     @property
     def surf_mc(self) -> RecoverySurface:
         return self.surfaces[self.contract.margin_call_grace_sessions + self.contract.liquidation_delay_sessions]
 
     def surfaces_for(self, policy: lc.Policy) -> dict[int, RecoverySurface]:
-        """Recovery surfaces at the delays the policy needs, built on first use (cached)."""
-        for d in lc.required_delays(policy, self.contract):
-            if d not in self.surfaces:
-                a = self.surface_args
-                t0 = time.perf_counter()
-                self.surfaces[d] = build_surface(self.ins, self.qty, d, self.settle, a["gdist"], a["alpha"],
-                                                 self.impact_k, self.seed + 11 + 7 * d, a["lam"], m_in=a["m_in"],
-                                                 process=a["process"])
-                self.timings[f"surface_delay_{d}"] = time.perf_counter() - t0
+        """Recovery surfaces at the delays the policy needs. Missing delays are built together
+        in one shared-path build (``build_surfaces``) and cached by a fingerprint of every
+        input, so identical models (same data, contract, seed and process) reuse them."""
+        missing = [d for d in lc.required_delays(policy, self.contract) if d not in self.surfaces]
+        if missing:
+            a = self.surface_args
+            inner_seed = self.seed + 11 + int(a.get("inner_seed_offset", 0))
+            key = _surface_key(self, missing, inner_seed)
+            t0 = time.perf_counter()
+            got = _SURFACE_CACHE.get(key)
+            if got is None:
+                got = build_surfaces(self.ins, self.qty, missing, self.settle, a["gdist"], a["alpha"], self.impact_k,
+                                     inner_seed, a["lam"], m_in=a["m_in"], process=a["process"])
+                _SURFACE_CACHE.put(key, got)
+                self.timings["surface_build_" + "_".join(map(str, missing))] = time.perf_counter() - t0
+            else:
+                self.timings["surface_cache_hit_" + "_".join(map(str, missing))] = time.perf_counter() - t0
+            self.surfaces.update(got)
+            self.surface_fingerprints[",".join(map(str, missing))] = key
         return self.surfaces
+
+
+class _LRU:
+    def __init__(self, size: int = 24) -> None:
+        self.size, self.data = size, {}  # type: ignore[var-annotated]
+
+    def get(self, k: str) -> Any:
+        v = self.data.pop(k, None)
+        if v is not None:
+            self.data[k] = v
+        return v
+
+    def put(self, k: str, v: Any) -> None:
+        self.data.pop(k, None)
+        self.data[k] = v
+        while len(self.data) > self.size:
+            self.data.pop(next(iter(self.data)))
+
+
+_SURFACE_CACHE = _LRU()
+SURFACE_VERSION = "surfaces-2 (shared-path delays, carry, extended grid)"
+
+
+def _surface_key(m: Model, delays: list[int], inner_seed: int) -> str:
+    h = hashlib.sha256()
+    h.update(SURFACE_VERSION.encode())
+    for i in m.ins:
+        h.update(repr((i.key, i.est.sigma_used, i.limit, i.price, i.extra_cost, i.participation, i.p_susp_start,
+                       i.susp_mean, i.vol.median_volume, i.vol.mu, i.vol.rho, i.vol.beta, i.vol.abs_z_mean,
+                       i.vol.zero_share)).encode())
+        h.update(np.asarray(i.est.residuals, dtype=float).tobytes())
+        h.update(np.asarray(i.vol.eta_pool, dtype=float).tobytes())
+        h.update(repr(sorted((i.vol.limit_down or {}).get("ratios") or [])).encode())
+    a = m.surface_args
+    h.update(repr((m.qty.tolist(), m.settle, a["alpha"], a["m_in"], a["lam"], sorted(a["process"].items()),
+                   tuple(delays), inner_seed, m.impact_k)).encode())
+    h.update(np.asarray(a["gdist"], dtype=float).tobytes())
+    return h.hexdigest()[:24]
 
 
 MIN_TRADED_RETURN_SESSIONS = 250
@@ -170,7 +225,8 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
           cash: float = 0.0, liquidity: dict[str, float] | None = None, cfg: CandidateConfig | None = None,
           surface_paths: int = 1000, mode: str = "admissible", allow_partial_collateral: bool = False,
           policy: lc.Policy | None = None, process: dict[str, Any] | None = None,
-          build_surfaces: bool = True, settlement_override: int | None = None) -> Model:
+          build_surfaces: bool = True, settlement_override: int | None = None,
+          inner_seed_offset: int = 0) -> Model:
     """``mode="admissible"``: the data eligibility contract (``app.rc2.eligibility``, #69) is
     enforced; unsupported collateral raises ``UnsupportedData`` (or is excluded and listed when
     the institution permits partial collateral); explicit liquidity overrides are refused.
@@ -288,12 +344,14 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
               cfg.impact_coefficient, ceiling, sc, lc.draws_for(paths, seed + 17), {}, c,
               {k: v.as_dict() for k, v in audits.items()}, evidence, seed, paths)
     m.surface_args = {"gdist": gdist, "alpha": cfg.margin_call_confidence, "lam": cfg.ewma_lambda,
-                      "m_in": surface_paths, "process": proc}
+                      "m_in": surface_paths, "process": proc, "inner_seed_offset": inner_seed_offset}
     m.eligibility = [e.as_dict() for e in elig]
     m.excluded = [e.as_dict() for e in elig if not e.eligible] if mode == "admissible" else []
     m.mode = mode
     if build_surfaces:
-        m.surfaces_for(pol)
+        # One shared build for the selected policy and the labelled comparators.
+        union = lc.Policy(monitoring="cri", wait_grid=tuple(sorted(set(pol.wait_grid))))
+        m.surfaces_for(union if pol.monitoring != "cri" else pol)
         m.surfaces_for(lc.Policy(monitoring="cri_fixed_grace"))
     m.timings.update({"estimate_and_scenarios": t1 - t0, "recovery_surfaces": time.perf_counter() - t1})
     return m
@@ -510,74 +568,205 @@ def replay(m: Model, future: dict[str, list[dict[str, Any]]], market: str, start
             **{q: s.get(q) for q in ("expected_loss_lifetime", "p_loss", "p_first_call_5_sessions",
                                      "p_margin_call", "p_sale", "p_full_recovery", "borrower_execution_cost",
                                      "retained_collateral_value", "maturity", "incidence")},
+            "observed_so_far": {k: s["incidence"][e]["ever_observed"] for k, e in
+                                (("p_margin_call", "formal_call"), ("p_sale", "first_sale"),
+                                 ("p_full_recovery_order", "full_recovery"), ("p_loss", "loss"),
+                                 ("p_settled_repayment", "settled_repayment"))},
+            "horizon_note": ("lifetime and horizon probabilities beyond the observed sessions are not reported "
+                             "(None) when the history is shorter than the term; 'observed_so_far' counts events "
+                             "within the observed sessions only"),
             "price_path_min": float(sc1.level[0].min()), "price_path_end": float(sc1.level[0, -1].mean()),
             "note": "one realised market path (dependent across overlapping decisions); borrower behaviour "
                     "sampled from the stated scenario; previously examined history (category A)"}
 
 
+STAGE_LABELS = {0: "performing", 1: "warning: restrict new borrowing", 2: "escalated advisory",
+                3: "formal margin call", 4: "urgent recovery"}
+
+
 def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc.Borrower | None = None,
             econ: lc.Economics | None = None, origination_capacity: float | None = None,
             origination_recoverable: float | None = None, open_call: bool = False,
-            call_age_sessions: int = 0) -> dict[str, Any]:
-    """Advisory monitoring of an existing loan at the model's decision date (the same policy,
-    surfaces and lifecycle as origination). ``m`` is built from the current holdings with the
-    contract's remaining term; ``debt`` is the current obligation. Returns the stage, the
-    recoverable obligation at each feasible action delay, the safe waiting duration, and the
-    conditional distribution of time to formal call and to sale from the current state.
-    Advisory only: no order is placed."""
+            call_age_sessions: int = 0, pending_proceeds: float = 0.0, current_capacity: float | None = None,
+            current_capacity_as_of: str | None = None, estimator: str = "direct",
+            m_direct: int = 4000, conditional: bool = True) -> dict[str, Any]:
+    """Advisory monitoring of an existing loan, using the same decision rule as the lifecycle
+    (``lifecycle.cri_decision`` and ``lifecycle.safe_wait``).
+
+    ``m`` is built from the loan's current holdings at the monitoring date with the
+    contract's remaining term. The obligation used is the debt less sale proceeds already
+    executed but not yet settled. Recoverability at every action delay is computed
+    **directly** at the loan's exact state (``estimator="direct"``, one nested simulation for
+    all delays) rather than read from the surface, so out-of-grid states are handled exactly;
+    the surface value and its domain flag are reported beside it. With an open call, the
+    remaining enforceable grace is ``g - call_age``. Stage 1 compares the obligation with
+    ``current_capacity`` (the origination search re-run at the current state) when supplied;
+    otherwise with the R-scaled approximation, labelled as such. Advisory only."""
+    from app.rc2.v3.recovery import recoverable_direct_multi
     pol = policy or lc.Policy()
     bor, eco = borrower or lc.Borrower(), econ or lc.Economics()
     if pol.monitoring != "cri":
         raise ValueError("monitoring advice is defined for the approved CRI policy")
     c = m.contract
     d = pol.delays(c)
-    surfs = m.surfaces_for(pol)
-    st = lc._State(m.sc, m.ins, m.qty, m.sigma0, np.array(m.surf_mc.meta["sd_x"]))
-    q0 = m.qty[None, :]
-    V, s_, dx, sus, qs = st(0, q0, np.array([0]))
-    rec = {k: float(m.cash + V[0] * surfs[v](s_, dx, qs, sus)[0]) for k, v in d.items()}
-    by_delay = sorted(((v, rec[k]) for k, v in d.items()), key=lambda x: x[0])
-    safe = [v for v, r in by_delay if debt <= r]
-    if origination_capacity is not None and origination_recoverable:
-        warn_level = origination_capacity * rec["next_observation"] / origination_recoverable
-        warn_basis = "origination capacity recalculated at the current state (capacity x R_now / R_origination)"
+    g = int(c.margin_call_grace_sessions)
+    if estimator != "direct" and not conditional:
+        raise ValueError("the surface estimator needs the surfaces; use estimator='direct'")
+    need_surfaces = conditional or estimator != "direct"
+    surfs = m.surfaces_for(pol) if need_surfaces else {}
+    st = lc._State(m.sc, m.ins, m.qty, m.sigma0, m.sd_x)
+    V, s_, dx, sus, qs = st(0, m.qty[None, :], np.array([0]))
+    qmin = st.last_qmin
+    car = np.zeros(1)
+    delays = sorted(set(d.values()))
+    surf_val: dict[int, float | None] = {dd: (float(m.cash + V[0] * surfs[dd](s_, dx, qs, sus, car)[0])
+                                              if need_surfaces else None) for dd in delays}
+    in_dom = bool(m.surf_mc.in_domain(s_, dx, qs, qmin, sus, car)[0]) if need_surfaces else None
+    if estimator == "direct":
+        a = m.surface_args
+        dm = recoverable_direct_multi(m.ins, m.qty, np.ones(len(m.ins)), np.array([i.vol.x_last for i in m.ins]),
+                                      np.zeros(len(m.ins), dtype=bool), delays, m.settle, a["gdist"], a["alpha"],
+                                      m_direct, 120, m.impact_k, np.random.default_rng(m.seed + 404), a["lam"],
+                                      a["process"])
+        rec_val = {dd: float(m.cash + V[0] * dm[dd]) for dd in delays}
+        # Waiting longer never helps (same inner paths; enforce against noise).
+        prev = np.inf
+        for dd in delays:
+            rec_val[dd] = min(rec_val[dd], prev)
+            prev = rec_val[dd]
+    else:
+        rec_val = {dd: float(v) for dd, v in surf_val.items() if v is not None}
+    ob = max(0.0, float(debt) - float(pending_proceeds))
+    Rd = {dd: np.array([v]) for dd, v in rec_val.items()}
+    if current_capacity is not None:
+        warn_level = float(current_capacity)
+        warn_basis = f"origination capacity re-computed at the current state ({current_capacity_as_of or 'date n/a'})"
+    elif origination_capacity is not None and origination_recoverable:
+        warn_level = origination_capacity * rec_val[d["next_observation"]] / origination_recoverable
+        warn_basis = ("APPROXIMATION: origination capacity scaled by current / origination recoverability "
+                      "(no re-computed capacity supplied)")
     elif origination_capacity is not None:
         warn_level, warn_basis = origination_capacity, "origination capacity (no origination state supplied)"
     else:
-        warn_level, warn_basis = rec["warning"], f"recoverable after the {pol.warning_horizon}-session warning horizon"
-    if debt > rec["next_observation"] or open_call:
-        stage, label = 3, "formal margin call"
-    elif debt > rec["escalation"]:
-        stage, label = 2, "escalated advisory"
-    elif debt > warn_level:
-        stage, label = 1, "warning: restrict new borrowing"
+        warn_level = rec_val[d["warning"]]
+        warn_basis = f"recoverable after the {pol.warning_horizon}-session warning horizon"
+    restore = rec_val[d[{"call_clear": "next_observation", "escalation_clear": "escalation",
+                         "warning_clear": "warning"}[pol.restore_to]]]
+    immediate = bool(pol.immediate_threshold and c.immediate_recovery_allowed)
+    dec = lc.cri_decision(np.array([ob]), Rd, d, np.array([bool(open_call)]), np.array([int(call_age_sessions)]), g,
+                          immediate, np.array([restore]), np.array([warn_level]))
+    stage = int(dec["stage"][0])
+    g_rem = int(dec["remaining_grace"][0])
+    waiting_unsafe = ob > rec_val[d["call_and_grace"]]
+    if stage == 4:
+        action = "urgent recovery now (contractual immediate authority; remaining grace unsafe)"
+    elif (open_call or bool(dec["new_call"][0])) and bool(dec["cancel"][0]):
+        action = "cancel the open call: the obligation is back within the restoration level"
+    elif stage == 3 and waiting_unsafe and not immediate:
+        action = "formal call; the grace right binds (no immediate authority) although waiting is unsafe"
+    elif stage == 3:
+        action = ("keep the open call; recovery at grace end if not restored" if open_call
+                  else "issue a formal call (external repayment or additional collateral)")
     else:
-        stage, label = 0, "performing"
-    urgent = debt > rec["call_and_grace"]
-    action = ("urgent recovery (contractual immediate authority)" if (urgent and c.immediate_recovery_allowed
-                                                                       and pol.immediate_threshold) else
-              "formal call; grace right binds (no immediate authority)" if urgent else
-              "issue a formal call (external repayment or collateral)" if stage == 3 else
-              "escalated advisory to borrower" if stage == 2 else
-              "restrict new draws; advisory warning" if stage == 1 else "none")
-    r = lc.run(m.sc, m.ins, m.qty, m.cash, debt, m.contract, bor, pol, eco, m.settle, m.impact_k,
-               m.surfaces_for(pol), m.sigma0, m.draws, open_call_age=(call_age_sessions if open_call else None))
-    inc = r.incidence()
-    return {"stage": stage, "stage_label": label, "recommended_action": action, "advisory_only": True,
-            "debt": debt, "collateral_value": m.value,
-            "recoverable_by_action_delay": {k: {"delay_sessions": d[k], "recoverable_obligation": v}
-                                            for k, v in rec.items()},
-            "safe_waiting_sessions": ((max(safe) - d["call_and_grace"]) if safe and max(safe) >= d["call_and_grace"]
-                                      else 0),
-            "safe_waiting_basis": "largest delay on the surface grid whose recovery still covers the obligation, "
-                                  "beyond the contractual grace and latency; grid points only (not exact timing)",
-            "warning_level": warn_level, "warning_basis": warn_basis,
-            "conditional_from_now": {k: inc[k] for k in ("escalation", "formal_call", "recovery_order", "first_sale",
-                                                         "full_recovery", "loss")},
-            "expected_loss_from_now": r.summary()["expected_loss_lifetime"],
+        action = {2: "escalated advisory to the borrower", 1: "restrict new draws; advisory warning",
+                  0: "none"}[stage]
+    sw = int(lc.safe_wait(np.array([ob]), Rd, d, pol.wait_grid)[0])
+    cond: dict[str, Any] | None = None
+    el_now: float | None = None
+    if conditional:
+        r = lc.run(m.sc, m.ins, m.qty, m.cash, ob, m.contract, bor, pol, eco, m.settle, m.impact_k,
+                   surfs, m.sigma0, m.draws, open_call_age=(call_age_sessions if open_call else None))
+        inc = r.incidence()
+        cond = {k: inc[k] for k in ("escalation", "formal_call", "recovery_order", "first_sale", "full_recovery",
+                                     "loss", "complete_liquidation", "settled_repayment")}
+        el_now = r.summary()["expected_loss_lifetime"]
+    names = {v: k for k, v in d.items()}
+    return {"stage": stage, "stage_label": STAGE_LABELS[stage], "recommended_action": action, "advisory_only": True,
+            "debt": float(debt), "pending_proceeds": float(pending_proceeds), "obligation_used": ob,
+            "collateral_value": m.value,
+            "open_call": bool(open_call), "call_age_sessions": int(call_age_sessions) if open_call else None,
+            "remaining_grace_sessions": g_rem if (open_call or bool(dec["new_call"][0])) else None,
+            "estimator": estimator,
+            "recoverable_by_action_delay": {names.get(dd, f"delay_{dd}"): {
+                "delay_sessions": dd, "recoverable_obligation": rec_val[dd], "surface_value": surf_val[dd]}
+                for dd in delays},
+            "surface_in_domain_at_this_state": in_dom,
+            "safe_waiting_sessions": sw,
+            "safe_waiting_basis": ("largest further wait on the grid " + str(list(pol.wait_grid)) + " such that "
+                                   "calling after it, and after every smaller grid wait, still leaves the recovery "
+                                   "adequate; -1 = calling now is already inadequate; never beyond the grid"),
+            "warning_level": warn_level, "warning_basis": warn_basis, "restoration_level": restore,
+            "conditional_from_now": cond, "expected_loss_from_now": el_now,
             "conditional_on": (f"an open formal call aged {call_age_sessions} sessions (remaining grace and borrower "
                                "response modelled)") if open_call else "no open call",
+            "decision_rule": "lifecycle.cri_decision (identical to the lifecycle simulation)",
             "paths": m.paths, "eligibility": m.eligibility, "mode": m.mode}
+
+
+def recovery_plan(m: Model, debt: float, policy: lc.Policy | None = None, kind: str = "restore",
+                  pending_proceeds: float = 0.0) -> dict[str, Any]:
+    """The order the lifecycle's unified planner would place now, and its execution on the
+    central path (prices unchanged from the monitoring date, volatility at its current level,
+    executable volume at the recent observed median). ``kind``: ``restore`` (sell what restores
+    the obligation to the restoration level, as at urgent recovery or grace end) or ``full``
+    (sell what repays the whole obligation). Sizing includes the planner's price-risk buffer;
+    the central-path schedule shows timing and proceeds absent further price moves, and the
+    product executes the approved order against observed (sandbox) market data, never this
+    schedule. Advisory only: no order is placed."""
+    pol = policy or lc.Policy()
+    if kind not in ("restore", "full"):
+        raise ValueError("kind must be restore or full")
+    n = len(m.ins)
+    H = m.sc.horizon
+    one = np.ones((1, H + 1, n))
+    sig = np.broadcast_to(m.sc.sigma[:1, :1, :], (1, H + 1, n)).copy()
+    vol = np.broadcast_to(np.array([i.vol.median_volume for i in m.ins]), (1, H + 1, n)).copy()
+    xs = np.broadcast_to(np.array([i.vol.mu for i in m.ins]), (1, H + 1, n)).copy()
+    nb = np.zeros((1, H + 1, n), dtype=bool)
+    sc = Scenarios(one, sig, vol, nb, nb.copy(), xs, H, True, nb.copy(), {"central_path": True})
+    g = int(m.contract.margin_call_grace_sessions)
+    never = lc.Borrower(p_miss_payment=0.0, p_cure_full=0.0, p_cure_partial=0.0)
+    pol_k = replace(pol, recovery="sell_all") if kind == "full" else pol
+    ob = max(0.0, float(debt) - float(pending_proceeds))
+    r = lc.run(sc, m.ins, m.qty, m.cash, ob, m.contract, never, pol_k, lc.Economics(servicing_rate=0.0,
+               recovery_cost_rate=0.0), m.settle, m.impact_k, m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1),
+               trace_paths=[0], open_call_age=g)
+    tr = r.details["trace"][0]
+    start = next((x for x in tr if x["status"] in (4, 5)), None)
+    keys = [i.key for i in m.ins]
+    if start is None:
+        return {"order_needed": False, "kind": kind, "obligation_used": ob,
+                "reason": "on the central path the obligation is within the call level at grace end: no sale",
+                "advisory_only": True}
+    sched: list[dict[str, Any]] = []
+    prev_q, prev_net = np.asarray(start["holdings"], dtype=float), 0.0
+    for x in tr:
+        if x["t"] < start["t"]:
+            prev_net = x["sold_net_cum"]
+            continue
+        q = np.asarray(x["holdings"], dtype=float)
+        fills = np.maximum(prev_q - q, 0.0)
+        net = x["sold_net_cum"] - prev_net
+        if fills.sum() > 0:
+            sched.append({"session_offset": int(x["t"] - start["t"]), "fills": dict(zip(keys, fills.tolist(),
+                                                                                      strict=True)),
+                          "net_proceeds": float(net), "settles_after_sessions": int(m.settle)})
+        prev_q, prev_net = q, x["sold_net_cum"]
+        if x["status"] == 9:
+            break
+    order = dict(zip(keys, np.asarray(start["open_order"], dtype=float).tolist(), strict=True))
+    return {"order_needed": True, "kind": kind, "obligation_used": ob, "order_session": int(start["t"]),
+            "order_quantity": order, "order_mode": {1: "restore", 2: "repay in full", 3: "sell all"}.get(
+                int(start["order_mode"]), str(start["order_mode"])),
+            "expected_schedule_central_path": sched,
+            "expected_net_proceeds_central_path": float(sum(float(x["net_proceeds"]) for x in sched)),
+            "loss_on_central_path": float(r.loss[0]),
+            "execution_parameters": {i.key: {"participation": i.participation, "extra_cost": i.extra_cost,
+                                             "impact_k": m.impact_k, "sigma": float(m.sc.sigma[0, 0, j]),
+                                             "settlement_sessions": m.settle, "price": i.price}
+                                     for j, i in enumerate(m.ins)},
+            "basis": "unified planner sizing at the monitoring state (price-risk buffer included); schedule on the "
+                     "central path only", "advisory_only": True}
 
 
 def precision_escalation(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy,
@@ -702,23 +891,30 @@ def _slim(s: dict[str, Any]) -> dict[str, Any]:
 
 def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.Policy | None = None
                         ) -> dict[str, Any]:
-    """Surface against direct nested recovery at states taken from the simulated paths, for
-    the call surface and the urgent surface: half at random, half stressed (top-decile
-    volatility or bottom-decile volume state); residual holdings are heterogeneous (each
-    instrument's remaining share drawn independently in [0.25, 1]); the direct calculation
-    starts from the exact state, including outstanding limit carry, a suspension in
-    progress and the debt growth already elapsed. The surface sees only its summary state
-    (weighted volatility and volume state, suspended share, largest remaining share), so the
-    error includes what the summary omits. Reports bias, mean and maximum absolute error
-    and, near a threshold, the share of debts within +/-5% of the direct recoverable amount
-    that the surface classifies differently."""
-    from app.rc2.v3.recovery import recoverable_direct
+    """Acceptance measurement for the recoverable value used in decisions (SRC-1 F2.1-F2.3).
+
+    States come from the simulated paths: half at random, half stressed (top-decile
+    volatility or bottom-decile volume state). Residual holdings are heterogeneous (each
+    leg's remaining share drawn independently in [0.25, 1]). The direct calculation starts
+    from the exact state: per-leg quantities, current prices, outstanding limit carry, a
+    suspension in progress, and the debt growth already elapsed. For each state and for the
+    call and urgent delays:
+
+    * ``direct_a``, ``direct_b``: direct nested recovery on two independent inner seeds;
+    * ``surface``: the tabulated value (what the lifecycle simulation uses);
+    * ``decision``: the surface inside its domain, otherwise a direct computation on a third
+      seed (what the advisory monitor uses).
+
+    Errors are against ``direct_a``. Near-threshold classification: for debts at
+    direct_a x (1 + b), b in [-5%, +5%], the share classified differently from direct_a, for
+    the decision estimate and, as the Monte Carlo noise baseline, for direct_b."""
+    from app.rc2.v3.recovery import recoverable_direct_multi
     pol = policy or lc.Policy()
     d = pol.delays(m.contract)
     surfs = m.surfaces_for(pol)
     rng = np.random.default_rng(m.seed + 23)
     mu = np.array([i.vol.mu for i in m.ins])
-    sdx = np.array(m.surf_mc.meta["sd_x"])
+    sdx = m.sd_x
     price = np.array([i.price for i in m.ins])
     n = len(m.ins)
     tmax = min(m.contract.tenor_sessions, m.sc.horizon - 1)
@@ -726,50 +922,77 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
     s_all = (m.sc.sigma[:, 1:tmax] / np.maximum(m.sigma0, 1e-12) * w0).sum(axis=2)
     x_all = ((m.sc.x[:, 1:tmax] - mu) * w0).sum(axis=2)
     stressed = np.argwhere((s_all >= np.quantile(s_all, 0.9)) | (x_all <= np.quantile(x_all, 0.1)))
-    out: dict[str, Any] = {}
+    a_ = m.surface_args
+    labels = {"call": d["next_observation"], "urgent": d["urgent"]}
+    dl = sorted(set(labels.values()))
+    rows: dict[str, list[dict[str, Any]]] = {lab: [] for lab in labels}
     t0 = time.perf_counter()
-    for label, delay in (("call", d["next_observation"]), ("urgent", d["urgent"])):
-        rows = []
-        for j in range(k):
-            if j % 2 and stressed.size:
-                i, t = (int(v) for v in stressed[int(rng.integers(len(stressed)))])
-                t += 1
-            else:
-                i, t = int(rng.integers(m.sc.level.shape[0])), int(rng.integers(1, tmax))
-            u = rng.uniform(0.25, 1.0, size=n) if n > 1 else np.array([rng.uniform(0.25, 1.0)])
-            qres = m.qty * u
-            lvl = m.sc.level[i, t]
-            vm = m.sc.sigma[i, t] / np.maximum(m.sigma0, 1e-12)
-            x0 = m.sc.x[i, t]
-            su = m.sc.susp[i, t]
-            car = m.sc.carry[i, t] if m.sc.carry is not None else np.zeros(n)
-            ins_t = [replace(ins, price=ins.price * float(lv)) for ins, lv in zip(m.ins, lvl, strict=True)]
-            direct = recoverable_direct(ins_t, qres, vm, x0, su, delay, m.settle, m.surface_args["gdist"],
-                                        m.surface_args["alpha"], m_direct, surfs[delay].meta["horizon"], m.impact_k,
-                                        np.random.default_rng(rng.integers(2**62)), m.surface_args["lam"],
-                                        m.surface_args["process"], carry0=car, growth_from=t)
-            val = qres * price * lvl
-            w = val / max(val.sum(), 1e-12)
-            s_ = float((w * vm).sum())
-            dx_ = float((w * (x0 - mu) / np.maximum(sdx, 1e-9)).sum())
-            sus_ = float((w * su).sum())
-            qs_ = float(u.max())
-            sur = float(surfs[delay](np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([sus_]))[0])
-            rows.append({"direct": direct, "surface": sur, "stressed": bool(j % 2), "s": s_, "dx": dx_,
-                         "susp_frac": sus_, "qshare_max": qs_, "qshare_min": float(u.min()),
-                         "carry_abs": float(np.abs(car).max()), "session": t})
-        e = np.array([r["surface"] - r["direct"] for r in rows])
-        band = np.linspace(-0.05, 0.05, 21)
-        mis = [float(np.mean([(r["direct"] * (1 + b) > r["surface"]) != (r["direct"] * (1 + b) > r["direct"])
-                              for r in rows])) for b in band]
-        out[label] = {"delay_sessions": delay, "states": len(rows),
-                      "error": {"mean": float(e.mean()), "mean_abs": float(np.abs(e).mean()),
-                                "p90_abs": float(np.quantile(np.abs(e), 0.9)), "max_abs": float(np.abs(e).max())},
-                      "stressed_max_abs": float(max([abs(r["surface"] - r["direct"]) for r in rows if r["stressed"]],
-                                                    default=0.0)),
-                      "near_threshold_misclassification": float(np.mean(mis)), "rows": rows}
+    for j in range(k):
+        if j % 2 and stressed.size:
+            i, t = (int(v) for v in stressed[int(rng.integers(len(stressed)))])
+            t += 1
+        else:
+            i, t = int(rng.integers(m.sc.level.shape[0])), int(rng.integers(1, tmax))
+        u = rng.uniform(0.25, 1.0, size=n)
+        qres = m.qty * u
+        lvl = m.sc.level[i, t]
+        vm = m.sc.sigma[i, t] / np.maximum(m.sigma0, 1e-12)
+        x0 = m.sc.x[i, t]
+        su = m.sc.susp[i, t]
+        car = m.sc.carry[i, t] if m.sc.carry is not None else np.zeros(n)
+        ins_t = [replace(ins, price=ins.price * float(lv)) for ins, lv in zip(m.ins, lvl, strict=True)]
+
+        def direct(seed: int, ins_t: list[Any] = ins_t, qres: np.ndarray = qres, vm: np.ndarray = vm,
+                   x0: np.ndarray = x0, su: np.ndarray = su, car: np.ndarray = car, t: int = t) -> dict[int, float]:
+            return recoverable_direct_multi(ins_t, qres, vm, x0, su, dl, m.settle, a_["gdist"], a_["alpha"], m_direct,
+                                            surfs[dl[0]].meta["horizon"], m.impact_k, np.random.default_rng(seed),
+                                            a_["lam"], a_["process"], carry0=car, growth_from=t)
+        da, db = direct(int(rng.integers(2**62))), direct(int(rng.integers(2**62)))
+        val = qres * price * lvl
+        w = val / max(val.sum(), 1e-12)
+        s_ = float((w * vm).sum())
+        dx_ = float((w * (x0 - mu) / np.maximum(sdx, 1e-9)).sum())
+        sus_ = float((w * su).sum())
+        car_ = float(min((w * car).sum(), 0.0))
+        qs_, qmin_ = float(u.max()), float(u.min())
+        dom = bool(surfs[dl[0]].in_domain(np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([qmin_]),
+                                          np.array([sus_]), np.array([car_]))[0])
+        dc = None if dom else direct(int(rng.integers(2**62)))
+        for lab, dd in labels.items():
+            sur = float(surfs[dd](np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([sus_]),
+                                  np.array([car_]))[0])
+            rows[lab].append({"direct_a": da[dd], "direct_b": db[dd], "surface": sur,
+                              "decision": sur if dom else (dc or {}).get(dd, sur), "in_domain": dom,
+                              "stressed": bool(j % 2), "s": s_, "dx": dx_, "susp_frac": sus_, "carry": car_,
+                              "qshare_max": qs_, "qshare_min": qmin_, "session": t})
+    out: dict[str, Any] = {}
+    band = np.linspace(-0.05, 0.05, 21)
+
+    def mis(rs: list[dict[str, Any]], key: str) -> float:
+        return float(np.mean([[(r["direct_a"] * (1 + b) > r[key]) != (r["direct_a"] * (1 + b) > r["direct_a"])
+                               for b in band] for r in rs]))
+    for lab, rs in rows.items():
+        def err(key: str, rs: list[dict[str, Any]] = rs) -> dict[str, float]:
+            e = np.array([r[key] - r["direct_a"] for r in rs])
+            return {"mean": float(e.mean()), "mean_abs": float(np.abs(e).mean()),
+                    "max_overestimate": float(max(e.max(), 0.0)), "max_underestimate": float(max(-e.min(), 0.0)),
+                    "max_abs": float(np.abs(e).max())}
+        dec_e, sur_e, noise = err("decision"), err("surface"), err("direct_b")
+        mis_dec, mis_noise = mis(rs, "decision"), mis(rs, "direct_b")
+        out[lab] = {"delay_sessions": labels[lab], "states": len(rs),
+                    "out_of_domain_states": int(sum(not r["in_domain"] for r in rs)),
+                    "decision_error": dec_e, "surface_error": sur_e, "direct_noise": noise,
+                    "near_threshold_misclassification": {"decision": mis_dec, "surface": mis(rs, "surface"),
+                                                         "direct_b_noise": mis_noise},
+                    "criteria": {"F2.1_max_overestimate_le_5pp": dec_e["max_overestimate"] <= 0.05,
+                                 "F2.1_max_underestimate_le_10pp": dec_e["max_underestimate"] <= 0.10,
+                                 "F2.1_mean_abs_le_2pp": dec_e["mean_abs"] <= 0.02,
+                                 "F2.2_misclassification_within_noise_plus_3pp": mis_dec <= mis_noise + 0.03},
+                    "rows": rs}
+        out[lab]["passes"] = all(out[lab]["criteria"].values())
     out["seconds"] = time.perf_counter() - t0
     out["direct_paths"] = m_direct
+    out["passes"] = all(out[lab]["passes"] for lab in labels)
     return out
 
 
@@ -787,7 +1010,7 @@ def comparator_policies() -> dict[str, lc.Policy]:
 def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
              lp: LenderPolicy, rounding: float = 1000.0, with_frontier: bool = True,
              with_compare: bool = True, requested_amount: float | None = None,
-             with_comparators: bool = True, verify: bool = True, escalate: bool = False) -> dict[str, Any]:
+             with_comparators: bool = True, verify: bool = True, escalate: bool = True) -> dict[str, Any]:
     """Lending decision under the institution-selected policy (default: the approved CRI
     five-stage policy). Comparators are reported, labelled, beside it; the decision never
     switches policy because a comparator lends more."""
@@ -844,7 +1067,7 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
                          "label": "comparator capacity under the same appetite (research reference, not the decision)"}
         out["comparator_capacity"] = cap
     if policy.monitoring == "cri":
-        st0 = lc._State(m.sc, m.ins, m.qty, m.sigma0, np.array(m.surf_mc.meta["sd_x"]))
+        st0 = lc._State(m.sc, m.ins, m.qty, m.sigma0, m.sd_x)
         V0, s0, dx0, su0, qs0 = st0(0, m.qty[None, :], np.array([0]))
         dn = policy.delays(m.contract)["next_observation"]
         out["monitoring_reference"] = {
@@ -861,6 +1084,20 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
                           "confirm the first estimate")
         if pe["final_amount"] > 0 and not pe["verified_in_sample"]:
             out["status"] += " (escalated amount not verified in sample)"
+    # Decision status (SRC-1 F5.2): an amount is CONFIRMED only when independent path sets
+    # confirm its constraints, directly or after precision escalation.
+    if not verify:
+        out["decision_status"] = "UNVERIFIED"
+    elif pe is not None:
+        out["decision_status"] = "CONFIRMED_AFTER_ESCALATION" if pe["confirmed"] else "UNCONFIRMED"
+    elif iv is not None and not iv.get("all_satisfied_pooled", True):
+        out["decision_status"] = "UNCONFIRMED"
+    else:
+        out["decision_status"] = "CONFIRMED"
+    if out["decision_status"] in ("UNCONFIRMED", "UNVERIFIED"):
+        out["status"] += ("; UNCONFIRMED: independent paths do not confirm this amount, so it is not a lending "
+                          "recommendation" if out["decision_status"] == "UNCONFIRMED" else
+                          "; UNVERIFIED: independent verification was not run")
     if final < 0.05 * m.value:
         out["low_ltv_explanation"] = explain_low(m, appetite, borrower, policy, econ, r)
     if with_frontier:

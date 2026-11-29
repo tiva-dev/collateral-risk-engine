@@ -123,7 +123,8 @@ class PlatformMiddleware(BaseHTTPMiddleware):
                     append_audit("operator_acted_as_tenant", {"tenant_id": act_as, "method": method, "path": path},
                                  tenant_id="*", actor=principal.actor)
             principal = Principal(tenant_id=act_as, role="admin", key_id=principal.key_id, tenant_kind=t["kind"])
-        if path.startswith("/admin") and principal.role != "admin":
+        if path.startswith("/admin") and (principal.role != "admin" or principal.tenant_kind != "internal"):
+            # Administration is for Tiva operator keys of the internal tenant only.
             return _json_error(403, "admin role required")
         if principal.role == "readonly" and mutating and not path.startswith(("/risk/", "/portfolio/", "/market-data/normalize")):
             return _json_error(403, "read-only key")
@@ -635,6 +636,9 @@ def build_router(p: Platform) -> APIRouter:
         conn = current_connection()
         if not conn.fetchone("SELECT tenant_id FROM tenants WHERE tenant_id=%s", (tenant_id,)):
             raise HTTPException(404, "tenant not found")
+        kind = conn.fetchone("SELECT kind FROM tenants WHERE tenant_id=%s", (tenant_id,))
+        if req.role == "admin" and (kind or {}).get("kind") != "internal":
+            raise HTTPException(422, "admin keys are issued to the internal operator tenant only")
         key_id, raw = keymod.issue_key(conn, tenant_id, req.role, req.label, p.settings.api_key_pepper,
                                        p.settings.environment)
         append_audit("api_key_issued", {"tenant_id": tenant_id, "key_id": key_id, "role": req.role}, tenant_id="*")
@@ -891,7 +895,29 @@ def build_internal_router(p: Platform) -> APIRouter:
         if not _controls()["monitoring_enabled"]:
             return {"skipped": "monitoring_enabled is false"}
         results = _per_tenant(lambda svc: svc.tick_all())
-        return {"tenants": len(results), "results": results}
+        return {"tenants": len(results), "results": results, "product": _launch_product_pass()}
+
+    def _launch_product_pass() -> dict[str, Any]:
+        """Recurring RC2 advisory monitoring of product loans and queued product jobs run on
+        the Cloud Run job runner (long computations do not belong in this request)."""
+        c = _controls()
+        if not c.get("rc2_advisory_monitoring", True):
+            return {"skipped": "rc2_advisory_monitoring is off"}
+        with p.db.transaction("*") as conn:
+            n = conn.fetchone("SELECT (SELECT COUNT(*) FROM product_loans WHERE state IN ('active','in_recovery')) + "
+                              "(SELECT COUNT(*) FROM product_jobs WHERE status='queued') AS n")
+        if not n or not int(n["n"]):
+            return {"skipped": "no active product loans or queued jobs"}
+        if not p.settings.gcp_project:
+            return {"skipped": "no job runner configured (run app.platform.cli product-pass)"}
+        from app.platform import gcp
+
+        try:
+            op = gcp.run_job(p.settings.gcp_project, p.settings.gcp_region, "cri-backtest",
+                             ["-m", "app.platform.cli", "product-pass"])
+            return {"launched": (op.get("metadata") or {}).get("name") or op.get("name")}
+        except Exception as exc:  # noqa: BLE001 - reported; the next tick retries
+            return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
     @r.post("/market-data/ingest")
     def ingest() -> dict[str, Any]:
@@ -993,8 +1019,17 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
         console_dir = Path(__file__).parent / "console"
         if console_dir.exists():
             application.mount("/console", StaticFiles(directory=console_dir, html=True), name="console")
+    from app.product.routes import (
+        build_product_admin_router,
+        build_product_internal_router,
+        build_product_router,
+    )
+
     application.include_router(build_router(platform))
+    application.include_router(build_product_router(platform))
+    application.include_router(build_product_admin_router())
     application.include_router(build_internal_router(platform))
+    application.include_router(build_product_internal_router(platform))
     application.include_router(engine_routes.router)
     application.add_middleware(PlatformMiddleware, platform=platform)
     application.state.platform = platform

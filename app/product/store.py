@@ -1,0 +1,189 @@
+"""Product tables (migration 9). Every table carries ``tenant_id`` and is covered by the
+Postgres row-level security policy used for the platform's tenant tables."""
+
+from __future__ import annotations
+
+PRODUCT_TABLES = (
+    "product_portfolios",
+    "product_loans",
+    "product_jobs",
+    "product_ledger",
+    "product_monitoring",
+    "product_recommendations",
+    "product_market_overlays",
+    "product_key_roles",
+    "product_clock",
+    "product_events",
+)
+
+M9 = """
+CREATE TABLE IF NOT EXISTS product_portfolios (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  portfolio_id TEXT NOT NULL,
+  borrower_ref TEXT NOT NULL,
+  market TEXT NOT NULL,
+  holdings TEXT NOT NULL,
+  cash DOUBLE PRECISION NOT NULL DEFAULT 0,
+  status TEXT NOT NULL CHECK (status IN ('active','archived')),
+  created_by TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  version {BIGINT} NOT NULL DEFAULT 1,
+  PRIMARY KEY (tenant_id, portfolio_id)
+);
+CREATE TABLE IF NOT EXISTS product_loans (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  loan_id TEXT NOT NULL,
+  portfolio_id TEXT NOT NULL,
+  policy_id TEXT NOT NULL,
+  policy_version INTEGER NOT NULL,
+  market TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('proposed','evaluating','evaluated','declined','active','in_recovery',
+                                          'closed')),
+  requested_amount DOUBLE PRECISION,
+  recommended_amount DOUBLE PRECISION,
+  decision_status TEXT,
+  principal DOUBLE PRECISION,
+  opened_on TEXT,
+  closed_on TEXT,
+  close_reason TEXT,
+  stage INTEGER,
+  call_open INTEGER NOT NULL DEFAULT 0,
+  call_opened_on TEXT,
+  last_monitored_on TEXT,
+  evaluation_job_id TEXT,
+  sandbox INTEGER NOT NULL DEFAULT 1,
+  body TEXT NOT NULL,
+  version {BIGINT} NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  updated_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, loan_id)
+);
+CREATE INDEX IF NOT EXISTS product_loans_state ON product_loans(tenant_id, state);
+CREATE TABLE IF NOT EXISTS product_jobs (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  job_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan')),
+  loan_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed')),
+  request TEXT NOT NULL,
+  request_sha256 TEXT NOT NULL,
+  result TEXT,
+  error TEXT,
+  engine TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  lease_until {TS},
+  execution TEXT,
+  created_by TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  started_at {TS},
+  finished_at {TS},
+  PRIMARY KEY (tenant_id, job_id)
+);
+CREATE INDEX IF NOT EXISTS product_jobs_status ON product_jobs(status, created_at);
+CREATE TABLE IF NOT EXISTS product_ledger (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  entry_id TEXT NOT NULL,
+  loan_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('disbursement','interest','borrower_payment','sale','settlement',
+                                      'write_off','collateral_release')),
+  amount DOUBLE PRECISION NOT NULL,
+  instrument TEXT,
+  quantity DOUBLE PRECISION,
+  price DOUBLE PRECISION,
+  value_date TEXT NOT NULL,
+  settles_on TEXT,
+  settled INTEGER NOT NULL DEFAULT 0,
+  ref TEXT,
+  simulated INTEGER NOT NULL DEFAULT 1,
+  created_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, entry_id)
+);
+CREATE INDEX IF NOT EXISTS product_ledger_loan ON product_ledger(tenant_id, loan_id, value_date);
+CREATE TABLE IF NOT EXISTS product_monitoring (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  run_id TEXT NOT NULL,
+  loan_id TEXT NOT NULL,
+  as_of TEXT NOT NULL,
+  stage INTEGER,
+  status TEXT NOT NULL,
+  recommended_action TEXT,
+  body TEXT NOT NULL,
+  seconds DOUBLE PRECISION,
+  created_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS product_monitoring_loan ON product_monitoring(tenant_id, loan_id, as_of);
+CREATE TABLE IF NOT EXISTS product_recommendations (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  rec_id TEXT NOT NULL,
+  loan_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('issue_formal_call','cancel_call','urgent_recovery','recovery_at_grace_end',
+                                      'maturity_recovery','data_review','restrict_new_borrowing')),
+  status TEXT NOT NULL CHECK (status IN ('open','approved','rejected','executed','superseded')),
+  approvals_required INTEGER NOT NULL,
+  approvals TEXT NOT NULL DEFAULT '[]',
+  as_of TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  decided_at {TS},
+  PRIMARY KEY (tenant_id, rec_id)
+);
+CREATE INDEX IF NOT EXISTS product_recommendations_open ON product_recommendations(tenant_id, status);
+CREATE TABLE IF NOT EXISTS product_market_overlays (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  overlay_id TEXT NOT NULL,
+  market TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  effective_on TEXT NOT NULL,
+  multiplier DOUBLE PRECISION NOT NULL,
+  reason TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, overlay_id)
+);
+CREATE TABLE IF NOT EXISTS product_key_roles (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  key_id TEXT NOT NULL,
+  product_role TEXT NOT NULL CHECK (product_role IN ('approver')),
+  granted_by TEXT NOT NULL,
+  granted_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, key_id, product_role)
+);
+CREATE TABLE IF NOT EXISTS product_events (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  event_id TEXT NOT NULL,
+  loan_id TEXT,
+  event_type TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  as_of TEXT,
+  body TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS product_events_time ON product_events(tenant_id, created_at);
+CREATE TABLE IF NOT EXISTS product_clock (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  market TEXT NOT NULL,
+  as_of TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, market)
+);
+"""
+
+
+def rls() -> str:
+    out = []
+    for table in PRODUCT_TABLES:
+        out.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        out.append(f"DROP POLICY IF EXISTS tenant_isolation ON {table};")
+        out.append(
+            f"CREATE POLICY tenant_isolation ON {table} USING ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true)) WITH CHECK ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true));"
+        )
+    return "\n".join(out)

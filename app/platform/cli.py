@@ -66,6 +66,28 @@ def main(argv: list[str]) -> int:
 
             platform = Platform(s, db)
             print(json.dumps(backtest.run(db, platform.services, argv[2]), default=str)[:4000])
+        elif cmd == "product-job":
+            from app.product import service as PS
+
+            with db.transaction("*") as conn:
+                row = conn.fetchone("SELECT p.tenant_id, p.job_id, t.kind AS tenant_kind FROM product_jobs p JOIN "
+                                    "tenants t ON t.tenant_id=p.tenant_id WHERE p.tenant_id=%s AND p.job_id=%s",
+                                    (argv[2], argv[3]))
+            if row is None:
+                print(json.dumps({"error": "job not found"}))
+                return 1
+            print(json.dumps(PS.run_job(db, row["tenant_id"], row["job_id"], PS.principal_for_job(row)),
+                             default=str)[:4000])
+        elif cmd == "product-pass":
+            # Recurring advisory monitoring of product loans, then any queued product jobs
+            # (recovery plans raised by the pass, evaluations not started on request).
+            from app.platform.app import Platform
+            from app.product import routes as PR
+
+            platform = Platform(s, db)
+            out = {"monitoring": PR.monitor_all_tenants(platform, budget_seconds=1500.0),
+                   "jobs": PR.run_pending(platform, budget_seconds=1500.0)}
+            print(json.dumps(out, default=str)[:8000])
         elif cmd == "backtest-pending":
             from app.platform import backtest
             from app.platform.app import Platform

@@ -210,7 +210,8 @@ def test_profiles_and_incidence(ngx) -> None:
         for ev in ("warning", "escalation", "formal_call", "recovery_order", "first_sale", "full_recovery", "loss"):
             row = inc[ev]
             assert row["5_sessions"] <= row["1_month"] <= row["3_months"] <= row["ever"] + 1e-12
-            assert row["paths_with_event"] + row["paths_without_event_censored"] == PATHS
+            assert (row["paths_with_event"] + row["paths_without_event_censored"]
+                + row["paths_without_event_closed"]) == PATHS
         assert inc["first_sale"]["ever"] <= inc["recovery_order"]["ever"] + 1e-12
         assert set(pr[label]["policies"]) == set(pols)
     assert pr["requested"]["policies"]["selected"]["p_margin_call"] >= pr["recommended"]["policies"]["selected"][

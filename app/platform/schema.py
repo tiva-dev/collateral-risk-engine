@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.platform.db import Database
+from app.product import store as _product
 
 _TYPES = {
     "postgres": {"TS": "TIMESTAMPTZ", "SERIAL_PK": "BIGSERIAL PRIMARY KEY", "BIGINT": "BIGINT"},
@@ -371,6 +372,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (6, "operational drill records", {"postgres": _M6 + _grants(), "sqlite": _M6}),
     (7, "defective or superseded model runs excluded from summaries", {"postgres": _M7 + _grants(), "sqlite": _M7}),
     (8, "approved LTV and uncapped risk capacity reported separately", {"postgres": _M8_POSTGRES, "sqlite": _M8_SQLITE}),
+    (9, "institutional product: portfolios, loans, jobs, simulated ledger, monitoring, recommendations",
+     {"postgres": _product.M9 + _product.rls() + _grants(), "sqlite": _product.M9}),
 ]
 
 
