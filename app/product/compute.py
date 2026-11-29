@@ -70,6 +70,22 @@ def values(market: str, holdings: list[dict[str, Any]], on: date,
     return out
 
 
+def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
+                overlay: dict[str, tuple[date, float]] | None) -> list[dict[str, Any]]:
+    """Per-holding eligibility under the data contract (rc2-eligibility-1.0) at ``on``."""
+    from app.candidate.engine import data_key
+    from app.lab.service import LabDataError
+    from app.rc2.eligibility import check_instrument
+    try:
+        pos = labdata.build_position(market, [{"symbol": h["symbol"], "quantity": h["quantity"]} for h in holdings],
+                                     on, price_overlay=overlay or None)
+    except LabDataError as exc:
+        return [{"instrument": h["symbol"], "eligible": False, "reasons": [{"code": "no_data", "detail": str(exc)}]}
+                for h in holdings]
+    return [check_instrument(h.asset_id, market, pos.bars.get(data_key(h), []), pos.decision_date, h.currency,
+                             pos.currency).as_dict() for h in pos.holdings]
+
+
 def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, Any]], cash: float, as_of: date,
                  mode: str) -> dict[str, Any]:
     sim = policy.get("simulation") or {}
@@ -78,7 +94,8 @@ def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, A
             "policy": dict(policy.get("lender_policy") or {}), "monitoring": dict(policy.get("monitoring") or {}),
             "borrower": dict(policy.get("borrower") or {}), "economics": dict(policy.get("economics") or {}),
             "appetite": dict(policy.get("appetite") or {}), "n_paths": int(sim.get("paths", 1000)),
-            "seed": int(sim.get("seed", 20261129)), "cash": cash, "mode": mode}
+            "seed": int(sim.get("seed", 20261129)), "cash": cash, "mode": mode,
+            "allow_partial_collateral": bool(policy.get("allow_partial_collateral", False))}
 
 
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:

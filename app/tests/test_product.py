@@ -55,6 +55,8 @@ def env() -> Iterator[dict]:
                                    tenant_kind="sandbox" if tenant == "sbx" else "client")
         rid, _ = issue_key(conn, "sbx", "readonly", "ro", PEPPER, "test")
         keys["ro"] = Principal(tenant_id="sbx", role="readonly", key_id=rid, tenant_kind="sandbox")
+        conn.execute("INSERT INTO webhook_endpoints (endpoint_id, tenant_id, url, signing_secret, event_types, active, "
+                     "created_at) VALUES ('ep1','sbx','https://receiver.example/hook','s','[\"loan.*\"]',1,'2026-11-29')")
     yield {"db": db, "keys": keys}
     db.close()
     labdata._CACHE.clear()
@@ -206,7 +208,12 @@ def test_end_to_end_sandbox_workflow(env) -> None:
         ev = {e["type"] for e in S.list_events("loan-1")}
         assert {"loan.evaluated", "loan.booked", "loan.stage_changed", "loan.recommendation",
                 "loan.recovery_order_approved"} <= ev, ev
-    with db.transaction("*"):
+    with db.transaction("*") as conn:
+        # P7: every product event is queued for the subscribed endpoint, signed at delivery.
+        n_ev = conn.fetchone("SELECT COUNT(*) AS n FROM product_events WHERE tenant_id='sbx'")["n"]
+        n_del = conn.fetchone("SELECT COUNT(*) AS n FROM webhook_deliveries WHERE tenant_id='sbx' AND "
+                              "endpoint_id='ep1'")["n"]
+        assert n_ev > 0 and n_del == n_ev
         token = set_principal(Principal("sbx", "system", "w", "sandbox"))
         try:
             assert verify_chain("sbx")["valid"]
@@ -233,3 +240,18 @@ def test_kill_switch_stops_recurring_monitoring(env) -> None:
                             "admin:test")
         finally:
             reset_principal(token)
+
+
+def test_portfolio_eligibility_update_and_overlay_isolation(env) -> None:
+    with as_(env, "op"):
+        pf = S.create_portfolio("pf-upd", "b2", "NGX", [{"symbol": "S1", "quantity": 1000.0}])
+        assert pf["eligibility"] and "eligible" in pf["eligibility"][0]
+        up = S.update_portfolio("pf-upd", [{"symbol": "S1", "quantity": 2000.0}, {"symbol": "S2", "quantity": 10.0}],
+                                5.0)
+        assert {h["symbol"] for h in up["holdings"]} == {"S1", "S2"} and up["cash"] == 5.0
+    with as_(env, "cop"):
+        # S7: overlays exist only for sandbox tenants; a client tenant cannot create one and
+        # never sees another tenant's.
+        with pytest.raises(S.Forbidden):
+            S.create_overlay("NGX", "S1", date(2026, 3, 2), 0.5, "client tenants cannot shock prices")
+        assert S.list_overlays() == [] and S.overlays("NGX") == {}

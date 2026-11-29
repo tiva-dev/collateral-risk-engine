@@ -247,7 +247,7 @@ def _symbols(market: str) -> set[str]:
 # ------------------------------------------------------------------ policies
 
 _POLICY_KEYS = {"label", "market", "lender_policy", "contract", "monitoring", "borrower", "economics", "appetite",
-                "simulation", "recovery"}
+                "simulation", "recovery", "allow_partial_collateral"}
 
 
 def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
@@ -298,6 +298,8 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
     for k, allowed in (("borrower_cures_calls", (True, False)), ("borrower_at_maturity", ("repay", "default"))):
         if k in rec and rec[k] not in allowed:
             raise ProductError(f"recovery.{k} must be one of {list(allowed)}")
+    if "allow_partial_collateral" in body and not isinstance(body["allow_partial_collateral"], bool):
+        raise ProductError("allow_partial_collateral must be true or false")
     rec.setdefault("borrower_cures_calls", False)
     rec.setdefault("borrower_at_maturity", "repay")
     out = {**{k: v for k, v in body.items() if k in _POLICY_KEYS}, "market": market, "simulation": sim,
@@ -405,10 +407,10 @@ def create_portfolio(portfolio_id: str, borrower_ref: str, market: str, holdings
                  (p.tenant_id, portfolio_id, borrower_ref, market, _dump(norm), float(cash), p.actor, _now()))
     append_audit("product_portfolio_registered", {"portfolio_id": portfolio_id, "market": market,
                                                   "instruments": [h["symbol"] for h in norm]})
-    return get_portfolio(portfolio_id)
+    return get_portfolio(portfolio_id, with_eligibility=True)
 
 
-def get_portfolio(portfolio_id: str) -> dict[str, Any]:
+def get_portfolio(portfolio_id: str, with_eligibility: bool = False) -> dict[str, Any]:
     p = require_principal()
     r = current_connection().fetchone("SELECT * FROM product_portfolios WHERE tenant_id=%s AND portfolio_id=%s",
                                       (p.tenant_id, portfolio_id))
@@ -424,7 +426,34 @@ def get_portfolio(portfolio_id: str) -> dict[str, Any]:
     r["loans"] = current_connection().fetchall(
         "SELECT loan_id, state, principal, recommended_amount, stage FROM product_loans WHERE tenant_id=%s AND "
         "portfolio_id=%s ORDER BY created_at", (p.tenant_id, portfolio_id))
+    if with_eligibility:
+        r["eligibility"] = compute.eligibility(r["market"], r["holdings"], as_of, ov)
+    r["scope"] = scope.check(r["market"], r["holdings"], vals, None)
     return r
+
+
+def update_portfolio(portfolio_id: str, holdings: list[dict[str, Any]], cash: float) -> dict[str, Any]:
+    """Replace the holdings and cash of a portfolio whose collateral is not committed to a
+    loan (an open loan's collateral changes only through simulated execution)."""
+    p = require("operator")
+    pf = get_portfolio(portfolio_id)
+    if any(x["state"] in ("evaluating", "evaluated", "active", "in_recovery") for x in pf["loans"]):
+        raise Conflict("the portfolio's collateral is committed to an open loan")
+    # The registration validation, applied to the new holdings.
+    syms = _symbols(pf["market"])
+    norm = []
+    for h in holdings:
+        s = str(h.get("symbol", "")).upper()
+        q = h.get("quantity")
+        if s not in syms or isinstance(q, bool) or not isinstance(q, (int, float)) or not (q > 0 and math.isfinite(q)):
+            raise ProductError(f"invalid holding {h}")
+        norm.append({"symbol": s, "quantity": float(q)})
+    if len({h["symbol"] for h in norm}) != len(norm) or not norm or len(norm) > 12:
+        raise ProductError("a portfolio holds 1 to 12 distinct securities")
+    _set_holdings(portfolio_id, norm, float(cash))
+    append_audit("product_portfolio_updated", {"portfolio_id": portfolio_id, "instruments": [h["symbol"] for h in norm],
+                                               "by": p.actor})
+    return get_portfolio(portfolio_id, with_eligibility=True)
 
 
 def list_portfolios() -> list[dict[str, Any]]:
@@ -1090,6 +1119,9 @@ def _execute_session(loan: dict[str, Any], on: date, ov: dict[str, tuple[date, f
     order = loan["body"].get("order")
     if not order or on < date.fromisoformat(order["first_executable_on"]):
         return out
+    if order.get("last_session") == on.isoformat():
+        return out                                   # one execution per session (a forced re-run never refills)
+    order["last_session"] = on.isoformat()
     pf = get_portfolio(loan["portfolio_id"])
     hold = {h["symbol"]: h for h in pf["holdings"]}
     pending = _pending(loan["loan_id"])
@@ -1157,6 +1189,7 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
         _close(loan, as_of, "repaid_from_recovery" if loan["state"] == "in_recovery" else "repaid")
         return {"loan_id": loan_id, "as_of": as_of.isoformat(), "closed": True, "execution": ex}
     if loan["state"] == "in_recovery" and not loan["body"].get("order") and _pending(loan_id) <= 1e-9:
+        loan["body"]["post_sale_verification_due"] = as_of.isoformat()
         _save(loan, state="active")
     pf = get_portfolio(loan["portfolio_id"])
     held = [h for h in pf["holdings"] if h["quantity"] > 1e-9]
@@ -1225,6 +1258,13 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
     rd = res.get("recoverable_by_action_delay") or {}
     call_level = float((rd.get("next_observation") or {}).get("recoverable_obligation") or 0.0)
     restore = float(res.get("restoration_level") or 0.0)
+    if loan["body"].pop("post_sale_verification_due", None):
+        # P6: after the order has executed and settled, verify the result at the current state.
+        ver = {"obligation": ob, "restoration_level": restore, "call_level": call_level,
+               "restored": ob <= restore + 1e-6, "within_call_level": ob <= call_level + 1e-6}
+        loan["body"]["last_post_sale_verification"] = {"as_of": as_of.isoformat(), **ver}
+        out["post_sale_verification"] = ver
+        emit("loan.recovery_verified", loan_id, ver, "info" if ver["restored"] else "warning", as_of.isoformat())
     in_order = bool(loan["body"].get("order"))
     if not in_order:
         if matured:

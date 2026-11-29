@@ -680,16 +680,16 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
         cond = {k: inc[k] for k in ("escalation", "formal_call", "recovery_order", "first_sale", "full_recovery",
                                      "loss", "complete_liquidation", "settled_repayment")}
         el_now = r.summary()["expected_loss_lifetime"]
-    names = {v: k for k, v in d.items()}
     return {"stage": stage, "stage_label": STAGE_LABELS[stage], "recommended_action": action, "advisory_only": True,
             "debt": float(debt), "pending_proceeds": float(pending_proceeds), "obligation_used": ob,
             "collateral_value": m.value,
             "open_call": bool(open_call), "call_age_sessions": int(call_age_sessions) if open_call else None,
             "remaining_grace_sessions": g_rem if (open_call or bool(dec["new_call"][0])) else None,
             "estimator": estimator,
-            "recoverable_by_action_delay": {names.get(dd, f"delay_{dd}"): {
-                "delay_sessions": dd, "recoverable_obligation": rec_val[dd], "surface_value": surf_val[dd]}
-                for dd in delays},
+            # Every named action (names sharing a delay share the value, e.g. call_and_grace and
+            # the last remaining-grace delay).
+            "recoverable_by_action_delay": {k: {"delay_sessions": dd, "recoverable_obligation": rec_val[dd],
+                                                "surface_value": surf_val[dd]} for k, dd in d.items()},
             "surface_in_domain_at_this_state": in_dom,
             "safe_waiting_sessions": sw,
             "safe_waiting_basis": ("largest further wait on the grid " + str(list(pol.wait_grid)) + " such that "

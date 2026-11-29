@@ -536,9 +536,10 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         car = np.minimum(st.last_carry, 0.0)
         ds = sorted(set(delays))
         sfs = [surfaces[x] for x in ds]
+        live = V > 1e-12                              # paths still holding collateral
         dom = sfs[0].in_domain(s, dx, qs, st.last_qmin, sus, car)
-        ood[0] += int((~dom).sum())
-        ood[1] += int(dom.size)
+        ood[0] += int((~dom & live).sum())
+        ood[1] += int(live.sum())
         vals = stack_eval(sfs, s, dx, qs, sus, car)
         return {x: cm + V * vals[i] for i, x in enumerate(ds)}
 

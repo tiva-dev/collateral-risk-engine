@@ -43,6 +43,11 @@ class PortfolioIn(BaseModel):
     cash: float = Field(default=0.0, ge=0)
 
 
+class PortfolioUpdate(BaseModel):
+    holdings: list[Holding]
+    cash: float = Field(default=0.0, ge=0)
+
+
 class LoanIn(BaseModel):
     loan_id: str = Field(pattern=ID)
     portfolio_id: str = Field(pattern=ID)
@@ -145,13 +150,17 @@ def build_product_router(platform: Any) -> APIRouter:
         return _call(S.create_portfolio, req.portfolio_id, req.borrower_ref, req.market.upper(),
                      [h.model_dump() for h in req.holdings], req.cash)
 
+    @r.put("/portfolios/{portfolio_id}")
+    def update_portfolio(portfolio_id: str, req: PortfolioUpdate) -> dict[str, Any]:
+        return _call(S.update_portfolio, portfolio_id, [h.model_dump() for h in req.holdings], req.cash)
+
     @r.get("/portfolios")
     def list_portfolios() -> dict[str, Any]:
         return {"portfolios": _call(S.list_portfolios)}
 
     @r.get("/portfolios/{portfolio_id}")
     def get_portfolio(portfolio_id: str) -> dict[str, Any]:
-        return _call(S.get_portfolio, portfolio_id)
+        return _call(S.get_portfolio, portfolio_id, True)
 
     # loans
     @r.post("/loans", status_code=202)

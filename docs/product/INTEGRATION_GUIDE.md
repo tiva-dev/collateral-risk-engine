@@ -1,0 +1,196 @@
+# CRI sandbox integration guide (SRC-1)
+
+This guide is for institutions that integrate with the CRI sandbox. It covers the full workflow:
+
+1. Configure and approve a lending policy.
+2. Register collateral portfolios.
+3. Evaluate proposed loans.
+4. Book simulated loans.
+5. Receive monitoring stages and recovery recommendations.
+6. Approve recommendations.
+7. Follow simulated execution and settlement.
+
+**Advisory only.** The sandbox never lends, never places an order and never moves money:
+- loans, sales, settlements and borrower payments are simulated ledger entries;
+- production lending, institutional data access and autonomous liquidation need separate approval and are not enabled.
+
+The API reference (OpenAPI) is served at `/docs` and `/openapi.json` on the API service. Supported markets, instruments, contracts and known limitations are in [SUPPORTED_SCOPE.md](SUPPORTED_SCOPE.md). Data requirements are in [DATA_REQUIREMENTS.md](DATA_REQUIREMENTS.md). Event types are in [WEBHOOKS.md](WEBHOOKS.md).
+
+## 1. Access
+
+Tiva creates a **sandbox tenant** for you and issues API keys. Send each key as `Authorization: Bearer <key>`. Keys are shown once, at issue, and stored only as hashes.
+
+| Key or role | What it can do |
+|---|---|
+| `client` key | The **operator** role: create policies, register portfolios, propose and book loans, run monitoring, use the sandbox clock and market overlays, and accept non-recovery recommendations |
+| `readonly` key | Read everything in your tenant. Cannot change anything |
+| **approver** (a product role Tiva grants to a `client` key) | Approve lending policies and recovery orders |
+
+Four-eyes rules:
+- a policy version cannot be approved by its author;
+- a recovery order needs two different approvers (or three, if your policy says so);
+- the same key can never approve twice.
+
+`GET /product/whoami` returns your tenant, its kind and your product roles.
+
+Every `POST`, `PUT` and `DELETE` accepts an `Idempotency-Key` header:
+- a retried request with the same key and body returns the original response, with `Idempotent-Replayed: true`;
+- the same key with a different body is rejected with `422`.
+
+## 2. Lending policy (`/product/policies`)
+
+A policy fixes everything a decision depends on. Every field is validated against its declared domain; `GET /product/scope` returns the machine-readable domains. Unknown fields, out-of-range values, non-integer counts and attribution-only switches are rejected.
+
+```json
+{"policy_id": "margin-ngx", "body": {
+  "label": "NGX margin lending",
+  "market": "NGX",
+  "contract": {"tenor_days": 91, "annual_rate": 0.25, "interest_treatment": "capitalised",
+               "margin_call_grace_sessions": 2, "liquidation_delay_sessions": 0, "settlement_days": 2},
+  "lender_policy": {"listed_equity_ltv": 0.5},
+  "monitoring": {"monitoring": "cri", "restore_to": "escalation_clear"},
+  "appetite": {"expected_loss_lifetime": 0.001, "p_first_call_5_sessions": 0.05},
+  "simulation": {"paths": 2000, "surface_paths": 1000, "seed": 20261129},
+  "recovery": {"approvals_required": 2, "borrower_cures_calls": false, "borrower_at_maturity": "repay"},
+  "allow_partial_collateral": false}}
+```
+
+Field groups:
+- **`lender_policy`** holds your ceilings: LTV by asset class, portfolio cap and participation limit. CRI never recommends an amount above the institutional ceiling.
+- **`appetite`** is your risk appetite. CRI does not choose it: the defaults are research references, not approvals.
+- **`monitoring`** must be the approved CRI five-stage policy. `restore_to` is one of `call_clear`, `escalation_clear` or `warning_clear`.
+- **`recovery`** sets the number of approvers and the sandbox borrower behaviour: whether calls are cured, and what happens at maturity (`repay` or `default`).
+
+To use a policy:
+1. Create it with `POST /product/policies`. It starts as a `draft`, version 1, 2, …; versions are immutable.
+2. An approver who did not author it approves it with `POST /product/policies/{id}/{version}/approve` and `{"reason": "..."}`. Approving a version retires the previous approved one.
+3. Loans pin the approved version current when they are proposed.
+
+## 3. Collateral portfolio (`/product/portfolios`)
+
+`POST /product/portfolios` registers a portfolio:
+
+```json
+{"portfolio_id": "pf-001", "borrower_ref": "B-7781", "market": "NGX",
+ "holdings": [{"symbol": "GTCO", "quantity": 1000000}], "cash": 0}
+```
+
+`GET /product/portfolios/{id}` returns:
+- the valuation at your current date;
+- per-holding eligibility under the data contract (`rc2-eligibility-1.0`);
+- any out-of-scope reasons.
+
+`PUT /product/portfolios/{id}` replaces the holdings, but only while no open loan uses the collateral. A portfolio backs at most one open loan.
+
+## 4. Loan evaluation (`/product/loans`)
+
+`POST /product/loans` with `{"loan_id", "portfolio_id", "policy_id", "requested_amount"}` returns `202` and an evaluation **job**. Poll `GET /product/jobs/{job_id}` until its status is `succeeded` or `failed`; the loan is then `evaluated` or `declined`.
+
+`GET /product/loans/{id}` returns the assessment:
+
+| Field | Meaning |
+|---|---|
+| `decision_status` | `CONFIRMED`, `CONFIRMED_AFTER_ESCALATION`, `UNCONFIRMED`, `UNSUPPORTED_DATA` or `OUT_OF_SCOPE`. Only a confirmed decision carries a positive recommendation |
+| `recommended_amount`, `recommended_ltv` | The confirmed lending amount |
+| `institutional_ceiling`, `risk_capacity` | Your ceiling, and the largest amount the risk appetite supports. The recommendation is the lower of the two after utilisation |
+| `binding_constraint`, `explanation` | Why the amount is what it is, in plain language |
+| `constraints_at_recommendation` | Each appetite constraint: its value, its limit and whether it holds |
+| `profile_at_recommendation`, `profile_at_requested`, `profile_at_ceiling` | Expected loss, first-call probability within 5 sessions, sale, loss, borrower execution cost |
+| `requested_within_recommendation` | Whether the requested amount fits |
+| `reproducibility` | Engine version, seed, path counts and surface delays |
+
+A decision is made only on eligible data. Ineligible data returns `UNSUPPORTED_DATA` with the reasons and no number.
+
+`POST /product/loans/{id}/evaluate` re-evaluates at the current date.
+
+## 5. Simulated booking
+
+`POST /product/loans/{id}/book` with `{"amount", "reason"}` books a simulated drawdown (sandbox tenants only). The amount may not exceed the confirmed recommendation, and the evaluation must be for the current date. The ledger (`GET /product/loans/{id}/ledger`) records:
+- the drawdown;
+- interest, accrued by calendar day and capitalised at period ends (serviced contracts: scheduled interest is simulated as paid);
+- borrower payments;
+- sales and settlements;
+- write-offs and collateral releases.
+
+## 6. Monitoring
+
+Each open loan is monitored under the CRI policy at every new session, behind the kill switch `rc2_advisory_monitoring`. You can also run it on demand:
+- `POST /product/loans/{id}/monitor` for one loan;
+- `POST /product/monitoring/run` for all of them.
+
+Each run records:
+- the stage: 0 performing, 1 warning, 2 escalated, 3 formal call, 4 urgent recovery;
+- the recommended action;
+- the recoverable obligation at every action delay, computed directly at the loan's exact state;
+- the safe waiting time on the reported grid (never extrapolated);
+- the obligation, net of sale proceeds not yet settled;
+- the warning level and its basis;
+- the restoration level.
+
+Two special cases:
+- **Data outage.** Data that fails the eligibility contract never triggers a sale: it raises a `data_review` recommendation (restrict new borrowing and review).
+- **Warning stage.** Stage 1 uses a refreshed origination capacity when you have requested one with `POST /product/loans/{id}/refresh-capacity` within the last 21 sessions. Otherwise it uses a labelled approximation.
+
+## 7. Recommendations and approval
+
+`GET /product/recommendations?status=open` lists the open recommendations.
+
+| Kind | When | Approvals |
+|---|---|---|
+| `restrict_new_borrowing` | Warning or escalated stage | 1 (operator or approver) |
+| `issue_formal_call` | Waiting to the next observation would leave the call-plus-grace recovery inadequate | 1 |
+| `cancel_call` | The obligation is back within the restoration level | 1 |
+| `urgent_recovery` | The remaining grace is unsafe and the contract grants immediate authority | Four-eyes approvers |
+| `recovery_at_grace_end` | Grace ended with the obligation above the call level | Four-eyes approvers |
+| `maturity_recovery` | Maturity without repayment or refinancing | Four-eyes approvers |
+| `data_review` | Ineligible data or a monitoring failure | 1 |
+
+A recovery recommendation carries the unified planner's order (quantity per holding) with:
+- the expected central-path schedule;
+- the expected net proceeds;
+- the execution parameters.
+
+The plan is computed by a job. Approval is possible only once `plan_status` is `ready`.
+
+Decide with `POST /product/recommendations/{rec_id}/decision` and `{"approve": true|false, "reason": "..."}`.
+
+## 8. Simulated execution and settlement
+
+An approved recovery order executes against the recorded market data at each later session:
+- fills are limited by your participation limit times the session's reported volume;
+- the price is the session close, net of execution cost and market impact;
+- proceeds settle on the market's settlement cycle;
+- the order stops when the pending proceeds cover the obligation.
+
+After settlement, the next monitoring run verifies the result against the restoration level (`loan.recovery_verified`). A loan closes when it is repaid in full, with the remaining collateral released. A remaining claim, if any, is written off.
+
+## 9. Sandbox clock and market overlays
+
+Sandbox tenants run on a simulated clock over the recorded market history:
+- `PUT /product/sandbox/clock` with `{"market", "as_of"}` sets it;
+- `POST /product/sandbox/clock/advance` with `{"market", "sessions"}` moves it forward;
+- it cannot move backwards while loans are active.
+
+`POST /product/sandbox/market-overlays` with `{"market", "symbol", "effective_on", "multiplier", "reason"}` applies a labelled hypothetical price move from a date, to test interventions. Rules for overlays:
+- they exist only for sandbox tenants;
+- they never change real market data;
+- results computed under them are labelled as simulated prices, run in hypothetical-stress mode and are never evidence;
+- remove one with `DELETE /product/sandbox/market-overlays/{id}`.
+
+## 10. Webhooks
+
+`POST /webhooks/endpoints` with `{"url", "event_types": ["loan.*"]}` registers an endpoint. Deliveries are HMAC-signed with retries. [WEBHOOKS.md](WEBHOOKS.md) lists the event types and the payload. In staging, the signature-verifying sandbox receiver at `/sandbox/webhook-receiver/{tenant_id}` records receipts; `GET /sandbox/webhook-receipts` lists them.
+
+## 11. Audit
+
+Every change is recorded in your tenant's hash-chained audit log:
+- policies, portfolios, proposals and evaluations;
+- bookings and payments;
+- recommendations, approvals and executions;
+- clock and overlay changes.
+
+`GET /platform/audit/verify` recomputes the chain.
+
+## 12. Reference walk-through
+
+`infra/scripts/src1_e2e.py` runs the complete workflow against staging. Its JSON output is the evidence for acceptance item S6.

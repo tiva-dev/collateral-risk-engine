@@ -904,8 +904,14 @@ def build_internal_router(p: Platform) -> APIRouter:
         if not c.get("rc2_advisory_monitoring", True):
             return {"skipped": "rc2_advisory_monitoring is off"}
         with p.db.transaction("*") as conn:
-            n = conn.fetchone("SELECT (SELECT COUNT(*) FROM product_loans WHERE state IN ('active','in_recovery')) + "
-                              "(SELECT COUNT(*) FROM product_jobs WHERE status='queued') AS n")
+            # Work exists when a queued job waits, or an active loan has not been monitored at its
+            # tenant's current date (sandbox clock) or has never been monitored.
+            n = conn.fetchone(
+                "SELECT (SELECT COUNT(*) FROM product_loans l LEFT JOIN product_clock c ON c.tenant_id=l.tenant_id "
+                "AND c.market=l.market WHERE l.state IN ('active','in_recovery') AND (l.last_monitored_on IS NULL "
+                "OR (c.as_of IS NOT NULL AND l.last_monitored_on < c.as_of))) + "
+                "(SELECT COUNT(*) FROM product_jobs WHERE status='queued' OR (status='running' AND lease_until < %s)) "
+                "AS n", (datetime.now(UTC).isoformat(),))
         if not n or not int(n["n"]):
             return {"skipped": "no active product loans or queued jobs"}
         if not p.settings.gcp_project:
