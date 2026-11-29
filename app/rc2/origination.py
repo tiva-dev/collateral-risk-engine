@@ -188,6 +188,10 @@ class RC2Engine(CandidateEngine):
             h_long = int(min(self.lifetime_spec.max_sessions, horizon + self.lifetime_spec.term_sessions))
             lv, sg, vo, _, _, lq, su = self._sim_core(est, limits, weights, h_long, np.random.default_rng(seed_long),
                                                      susp_sessions, recent_weight)
+            # Over a full term a few extreme paths can overflow; bound them so that unsold
+            # quantities (zero) never multiply an infinite price (0 x inf = nan).
+            lv = np.nan_to_num(np.clip(lv, 0.0, 1e6), nan=0.0, posinf=1e6)
+            sg = np.nan_to_num(np.clip(sg, 0.0, 10.0), nan=10.0, posinf=10.0)
             self._long = {"level": lv, "sigma": sg, "volume": vo, "liq": lq, "susp": su, "horizon": h_long}
         return level, sigma, volume, joint, st
 
@@ -448,6 +452,8 @@ class RC2Engine(CandidateEngine):
             rows = np.arange(tau.size)
             due = balance * perf[np.clip(tau, 0, term)] * dist[due_idx[gi, rows]] / dist[np.clip(tau, 0, dist.size - 1)]
             loss = np.where(hit, np.maximum(0.0, due - cash - proceeds[gi, rows]), 0.0)
+            if not np.all(np.isfinite(loss)):
+                raise FloatingPointError("non-finite lifetime loss")
             el = (1.0 - spec.cure) * float(loss.mean()) / max(balance, 1e-12)
             first = np.where(hit, tau, term + 1)
             return {"expected_loss_share": el, "p_intervention_term": float(hit.mean()),

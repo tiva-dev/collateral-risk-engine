@@ -182,3 +182,14 @@ def test_rc1_parity_when_the_ceiling_binds() -> None:
     pos = Position(hs, bars, {"GTX": bars[next(iter(bars))][-1]["close"]}, asof.date(), {}, "USD")
     got = assess(pos, "rc1", ContractTerms(annual_rate=0.25), lp, n_paths=400, seed=7)
     assert got["approved_ltv"] == want and got["binding"] == "institutional ceiling"
+
+
+def test_lifetime_is_finite_on_extreme_paths() -> None:
+    from app.rc2.assess import LenderPolicy, Position, assess
+    from app.rc2.contract import ContractTerms
+    hs, _md, bars, asof = _inputs(stale_bars(21, stale=0.0, vol=0.08))
+    pos = Position(hs, bars, {"GTX": bars[next(iter(bars))][-1]["close"]}, asof.date(), {}, "USD")
+    for m in ("rc2", "fixed_regT_50"):
+        r = assess(pos, m, ContractTerms(annual_rate=0.25, tenor_days=540), LenderPolicy(), n_paths=600, seed=3)
+        a = r["lifetime"]["at_approved"]
+        assert a is not None and np.isfinite(a["expected_loss_share"]), (m, a)
