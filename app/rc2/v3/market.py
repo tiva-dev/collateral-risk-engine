@@ -11,8 +11,11 @@ Session classes (per instrument, on the exchange's rule calendar):
 * ``zero_volume``        volume field reported and zero: a genuine session without trades;
 * ``volume_missing``     a price row whose volume is not reported (NGX before 1 Aug 2025);
 * ``missing``            a calendar session with no row for the instrument;
-* ``suspected_suspension`` a run of >= 3 consecutive missing sessions (no confirmed source
+* ``suspected_suspension`` a run of 3 to 60 consecutive missing sessions (no confirmed source
                          of suspensions is available: these are *suspected*);
+* ``data_gap``           a run of more than 60 missing sessions: a gap in data coverage (for
+                         example SPY's 433-session gap in the validation snapshot), reported as
+                         market-data quality and never treated as a suspension;
 * ``limit_event``        |log return| within 0.25% of the daily price limit;
 * ``off_calendar_traded`` a row with positive volume on a rule-calendar holiday: kept, and
                          flagged as a calendar discrepancy (the rule calendar omits ad hoc
@@ -45,6 +48,7 @@ from app.rc2.bars import NGX_VOLUME_FROM
 
 MIN_VOLUME_EVIDENCE = 60            # traded or zero-volume sessions needed for an evidence-based model
 SUSPENSION_RUN = 3
+DATA_GAP_RUN = 61          # longer runs of missing sessions are data-coverage gaps, not suspensions
 
 
 @dataclass
@@ -57,6 +61,8 @@ class SessionAudit:
     missing: int = 0
     suspected_suspension_sessions: int = 0
     suspected_suspension_spells: int = 0
+    data_gap_sessions: int = 0
+    data_gap_spells: int = 0
     limit_events: int = 0
     off_calendar_traded: int = 0
     off_calendar_filler_dropped: int = 0
@@ -130,9 +136,14 @@ def classify(market: str, bars: list[dict[str, Any]], limit: float | None) -> tu
         if d is not None and d not in by_date:
             run.append(d)
             continue
+        kind = ("data_gap" if len(run) >= DATA_GAP_RUN else "suspected_suspension" if len(run) >= SUSPENSION_RUN
+                else "missing")
         for x in run:
-            cls[x] = "suspected_suspension" if len(run) >= SUSPENSION_RUN else "missing"
-        if len(run) >= SUSPENSION_RUN:
+            cls[x] = kind
+        if kind == "data_gap":
+            a.data_gap_spells += 1
+            a.data_gap_sessions += len(run)
+        elif kind == "suspected_suspension":
             a.suspected_suspension_spells += 1
             a.suspected_suspension_sessions += len(run)
         else:

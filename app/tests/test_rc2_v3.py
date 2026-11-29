@@ -160,3 +160,16 @@ def test_execution_delay_changes_recovery(ngx) -> None:
     b = _model(ngx, liquidation_delay_sessions=5)
     assert b.surf_mc.grace == a.surf_mc.grace + 5
     assert b.surf_mc.table.mean() <= a.surf_mc.table.mean() + 1e-9
+
+
+def test_long_data_gap_is_not_a_suspension() -> None:
+    bars, d, k = [], date(2024, 1, 2), 0
+    while len(bars) < 400:
+        if d.weekday() < 5:
+            k += 1
+            if not (100 <= k < 300):                     # a 200-session coverage gap
+                bars.append({"bar_date": d, "open": 10, "high": 10.1, "low": 9.9, "close": 10 + 0.001 * k,
+                             "volume": 1e5, "volume_reported": True, "volume_source": "observed"})
+        d += timedelta(days=1)
+    _, audit, _ = classify("US", bars, None)
+    assert audit.data_gap_spells == 1 and audit.suspected_suspension_spells == 0

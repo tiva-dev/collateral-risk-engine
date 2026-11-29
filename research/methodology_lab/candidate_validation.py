@@ -623,7 +623,7 @@ def run_rc2v3(t: dict[str, Any]) -> dict[str, Any]:
     base = {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"],
             "seed": t["seed"]}
     try:
-        m = V3.build(pos, ContractTerms(annual_rate=t["rate"]), LenderPolicy(), paths=1000, seed=t["seed"],
+        m = V3.build(pos, ContractTerms(annual_rate=t["rate"]), LenderPolicy(), paths=3000, seed=t["seed"],
                      cash=t["cash"], liquidity=t["liquidity"])
     except ValueError as exc:
         return {**base, "error": str(exc)[:400]}

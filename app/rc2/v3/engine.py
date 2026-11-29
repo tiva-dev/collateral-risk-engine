@@ -154,7 +154,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
                                  "dynamics and no zero-volume sessions (no instrument in the position has volume "
                                  "evidence; stated scenario, not evidence)", 0, float(liq), 0.0, 0.0, 0.0, 0.8)
         a: SessionAudit = audit
-        p_s = max(1e-4, a.suspected_suspension_spells / max(1, a.calendar_sessions))
+        p_s = max(1e-4, a.suspected_suspension_spells / max(1, a.calendar_sessions - a.data_gap_sessions))
         s_mean = a.suspected_suspension_sessions / a.suspected_suspension_spells if a.suspected_suspension_spells else 5.0
         part = min(prof.max_participation_rate, lp.max_participation_rate)
         px = p.prices[h.asset_id] * (1 - est.spread / 2)
@@ -165,7 +165,8 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
                                                  "tail_weight": est.tail_weight, "spread": est.spread,
                                                  "spread_source": est.spread_source},
                                 "suspension": {"p_start_per_session": p_s, "mean_sessions": s_mean,
-                                               "basis": "suspected (runs of >= 3 missing calendar sessions)"},
+                                               "basis": "suspected (runs of 3-60 missing calendar sessions; longer "
+                                                        "runs are data gaps)"},
                                 "price_data_quality": {"missing_share": est.missing_share,
                                                        "unchanged_close_share": est.stale_share,
                                                        "note": "quality is reported, not converted into risk"}}
