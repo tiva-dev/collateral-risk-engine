@@ -249,3 +249,86 @@ def sensitivity(req: dict[str, Any]) -> dict[str, Any]:
             "note": "Each value is a full engine re-evaluation with the same seed and data; "
                     "engine parameters changed here are experiments, not RC1 or RC2 settings."}
 
+
+
+# ------------------------------------------------------------------ RC2 v0.3 decision
+
+def _sanitize(x: Any) -> Any:
+    import numpy as np
+    if isinstance(x, dict):
+        return {str(k): _sanitize(v) for k, v in x.items()}
+    if isinstance(x, list | tuple):
+        return [_sanitize(v) for v in x]
+    if isinstance(x, np.bool_):
+        return bool(x)
+    if isinstance(x, np.integer):
+        return int(x)
+    if isinstance(x, np.floating):
+        v = float(x)
+        return v if math.isfinite(v) else None
+    if isinstance(x, float) and not math.isfinite(x):
+        return None
+    if isinstance(x, np.ndarray):
+        return _sanitize(x.tolist())
+    if isinstance(x, date):
+        return x.isoformat()
+    return x
+
+
+def _dc(cls: Any, d: dict[str, Any] | None, name: str) -> Any:
+    d = dict(d or {})
+    names = {f.name for f in fields(cls)}
+    bad = set(d) - names
+    if bad:
+        raise LabDataError(f"unknown {name} inputs: {sorted(bad)}")
+    out: dict[str, Any] = {}
+    for f in fields(cls):
+        if f.name not in d or d[f.name] in ("", None):
+            continue
+        v = d[f.name]
+        if f.name in ("label", "monitoring", "recovery"):
+            out[f.name] = str(v)
+        elif f.name in ("approved", "immediate_threshold"):
+            out[f.name] = bool(v)
+        elif f.name == "monitor_every":
+            out[f.name] = int(_num(v, f.name, 1, 21))
+        else:
+            out[f.name] = _num(v, f.name, 0, 1)        # probabilities, shares, LTVs and annual rates
+    try:
+        return cls(**out)
+    except (TypeError, ValueError) as exc:
+        raise LabDataError(str(exc)) from exc
+
+
+def v3_decision(req: dict[str, Any]) -> dict[str, Any]:
+    """RC2 v0.3 lending decision: recoverability-based monitoring, integrated lifecycle,
+    discontinuity-aware search verified at the final rounded amount, appetite frontier,
+    controlled comparisons with fixed references, recovery validation."""
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    market, pos, c, lp, n_paths, seed = _common(req)
+    appetite = _dc(V3.Appetite, req.get("appetite"), "appetite")
+    borrower = _dc(LC.Borrower, req.get("borrower"), "borrower")
+    policy = _dc(LC.Policy, req.get("monitoring"), "monitoring")
+    if policy.monitoring not in ("cri", "conventional", "none") or policy.recovery not in ("selective", "sell_all"):
+        raise LabDataError("monitoring must be cri|conventional|none; recovery selective|sell_all")
+    econ = _dc(LC.Economics, req.get("economics") or {"funding_rate": 0.20 if market == "NGX" else 0.05},
+               "economics")
+    liquidity = {str(k).upper(): _num(v, f"liquidity[{k}]", 1, 1e13) for k, v in (req.get("liquidity") or {}).items()}
+    cash = _num(req.get("cash", 0.0), "cash", 0, 1e13)
+    opts = dict(req.get("options") or {})
+    try:
+        m = V3.build(pos, c, lp, paths=min(n_paths, MAX_PATHS), seed=seed, cash=cash, liquidity=liquidity or None)
+    except ValueError as exc:
+        raise LabDataError(str(exc)) from exc
+    out = V3.decision(m, appetite, borrower, policy, econ, lp, rounding=_num(req.get("rounding", 1000), "rounding",
+                                                                             1, 1e9),
+                      with_frontier=bool(opts.get("frontier", True)), with_compare=bool(opts.get("compare", True)))
+    if opts.get("recovery_validation", True):
+        rv = V3.recovery_validation(m, k=12, m_direct=2000)
+        out["recovery_validation"] = {k: rv[k] for k in ("by_state", "direct_seconds_per_state",
+                                                          "surface_build_seconds")}
+    out["position"] = pos.data_notes
+    out["liquidity_scenario"] = liquidity or None
+    out["advisory"] = "advisory research only: no lending, no liquidation"
+    return _sanitize(out)

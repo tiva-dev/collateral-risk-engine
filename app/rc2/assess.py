@@ -203,6 +203,11 @@ def assess(p: Position, method: str, c: ContractTerms, lp: LenderPolicy, n_paths
         cap_life = life.get("capacity", unc) if life else unc
         risk = min(unc, cap_life) * u
         final = min(risk, ceiling)
+        if life and callable(life.get("best_below")):
+            # Re-evaluate the lifetime constraint at the actual final amount: after utilisation
+            # and the ceiling a lower amount can violate it (non-monotone); take the largest
+            # feasible amount at or below the target instead.
+            final = life["best_below"](final)
     tr = getattr(e, "trace", None)
     prof = e.intervention_profile(final) if isinstance(e, RC2Engine) else {}
     if method.startswith("fixed_") and isinstance(e, RC2Engine):

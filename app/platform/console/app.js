@@ -587,6 +587,7 @@ async function renderLab() {
   return h("div", {}, h("h2", {}, "Lending Lab"),
     h("div", { class: "notice" }, `${M.status}. RC1 is frozen; RC2 is an unapproved research candidate. Data: ${L.market} examined dataset ${mk.dataset}.`),
     form, effects, L.err ? h("div", { class: "notice" }, `Error: ${L.err}`) : null,
+    v3Panel(),
     L.out ? labResults(L.out) : null, L.out ? labTools() : null,
     L.att ? labAttribution(L.att) : null, L.sens ? labSensitivity(L.sens) : null);
 }
@@ -687,6 +688,96 @@ function labSensitivity(s) {
       { t: `${METHOD_LABEL[m] || m}: approved`, n: 1, f: (r) => r[m].error ? r[m].error : pct(r[m].approved_ltv, 2) },
       { t: "risk-supported", n: 1, f: (r) => pct(r[m].risk_supported_ltv, 2) },
       { t: "P(call) ≤ 21", n: 1, f: (r) => pct((r[m].p_margin_call_within || {})["21"]) }])], s.rows));
+}
+
+// ---------------------------------------------------------------- Lending decision (RC2 v0.3)
+const V3 = { appetite: { expected_loss_lifetime: 0.001, approved: false }, borrower: {}, monitoring: { monitoring: "cri", recovery: "selective" },
+  economics: {}, liquidity: {}, cash: "", out: null, busy: false, err: null };
+const V3_APPETITE = [["expected_loss_lifetime", "Max lifetime expected loss (share of obligation)"], ["loss_es", "Max 99% tail loss (share)"],
+  ["p_margin_call", "Max probability of any margin call in the term"], ["p_avoidable_intervention", "Max probability of an avoidable intervention"]];
+const V3_BORROWER = [["p_miss_payment", "P(missed scheduled payment)"], ["p_cure_full", "P(full cure of a margin call)"], ["p_cure_partial", "P(partial cure)"],
+  ["partial_fraction", "Share paid in a partial cure"], ["p_repay_maturity", "P(repay at maturity)"], ["p_refinance_maturity", "P(refinance at maturity)"],
+  ["p_paydown_refinance", "P(partial paydown and refinance)"], ["paydown_fraction", "Paydown share"]];
+const V3_POLICY = [["maintenance_ltv", "Conventional maintenance LTV"], ["restore_ratio", "CRI restoration ratio"], ["monitor_every", "Monitor every N sessions"]];
+const V3_ECON = [["funding_rate", "Funding rate (annual)"], ["servicing_rate", "Servicing cost (annual, on principal)"], ["recovery_cost_rate", "Recovery cost (on value sold)"]];
+
+async function v3Run() {
+  V3.busy = true; V3.err = null; go("lab");
+  const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v !== null && v !== undefined));
+  try {
+    V3.out = await api("/admin/lab/v3/decision", { method: "POST", body: { ...labRequest(), methods: undefined, appetite: clean(V3.appetite),
+      borrower: clean(V3.borrower), monitoring: clean(V3.monitoring), economics: clean(V3.economics), liquidity: clean(V3.liquidity),
+      cash: V3.cash === "" ? 0 : Number(V3.cash) } });
+  } catch (e) { V3.err = e.message; }
+  V3.busy = false; go("lab");
+}
+
+function v3Panel() {
+  const grid = (obj, spec) => h("div", { class: "lab-grid" }, spec.map(([k, t]) => field(t, numIn(obj, k))));
+  const sel = (obj, k, opts) => h("select", { onchange: (e) => { obj[k] = e.target.value; } }, opts.map((o) => h("option", { value: o, selected: obj[k] === o }, o)));
+  const liq = h("input", { type: "text", size: 50, placeholder: "e.g. DANGCEM=350000 (median executable shares per session)",
+    value: Object.entries(V3.liquidity).map(([k, v]) => `${k}=${v}`).join(", "),
+    onchange: (e) => { V3.liquidity = Object.fromEntries(e.target.value.split(",").map((x) => x.split("=").map((y) => y.trim())).filter((p) => p[0] && p[1]).map(([k, v]) => [k.toUpperCase(), Number(v)])); } });
+  return card(h("h3", {}, "Lending decision: RC2 v0.3 (recoverability and full lifecycle)"),
+    h("div", { class: "small muted" }, "Uses the collateral, date, contract and institutional policy above. The decision is the largest amount within the ceiling whose complete lifecycle meets the appetite, verified at the final rounded amount."),
+    h("h3", {}, "Risk appetite"), grid(V3.appetite, V3_APPETITE),
+    h("label", { class: "small" }, h("input", { type: "checkbox", checked: !!V3.appetite.approved, onchange: (e) => { V3.appetite.approved = e.target.checked; } }),
+      " This appetite has been approved by the institution (otherwise results are conditional research assessments)"),
+    h("h3", {}, "Borrower scenario (conditional: no borrower data)"), grid(V3.borrower, V3_BORROWER),
+    h("h3", {}, "Monitoring and recovery"), h("div", { class: "row" }, field("Monitoring", sel(V3.monitoring, "monitoring", ["cri", "conventional", "none"])),
+      field("Recovery", sel(V3.monitoring, "recovery", ["selective", "sell_all"]))), grid(V3.monitoring, V3_POLICY),
+    h("h3", {}, "Profitability inputs (illustrative unless supplied)"), grid(V3.economics, V3_ECON),
+    h("div", { class: "row" }, field("Cash collateral", h("input", { type: "number", value: V3.cash, onchange: (e) => { V3.cash = e.target.value; } })),
+      field("Liquidity scenario for securities without volume evidence", liq)),
+    h("div", { class: "row" }, h("button", { disabled: V3.busy, onclick: v3Run }, V3.busy ? "Running (about a minute)…" : "Run lending decision")),
+    V3.err ? h("div", { class: "notice" }, `Error: ${V3.err}`) : null, V3.out ? v3Results(V3.out) : null);
+}
+
+function v3Results(o) {
+  const a = o.at_final || {}, cs = o.constraint_satisfaction || {};
+  const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, v)))));
+  const bp = (x) => (x === null || x === undefined ? "—" : `${(1e4 * x).toFixed(1)} bp`);
+  const fr = o.frontier || [];
+  const cmp = o.comparison || {};
+  const ev = Object.entries(o.evidence || {});
+  return h("div", {},
+    h("div", { class: "notice" }, `${o.status}. ${o.advisory}.`),
+    kv([["Collateral value", fmt(o.collateral_value)], ["Institutional ceiling", `${fmt(o.institutional_ceiling)} (${pct(o.institutional_ceiling_ltv, 1)})`],
+      ["Risk capacity (largest feasible amount found)", `${fmt(o.risk_capacity_sup)} (${pct(o.risk_capacity_ltv, 2)})`], ["After utilisation", fmt(o.utilised_target)],
+      [h("b", {}, "Final lending amount"), h("b", {}, `${fmt(o.final_amount)} (${pct(o.final_ltv, 2)})`)], ["Binding", o.binding],
+      ["Appetite satisfied at the final amount", pill(cs.all_satisfied ? "ok" : "bad")]]),
+    table([{ t: "Constraint", k: "k" }, { t: "Limit", n: 1, f: (r) => pct(r.limit, 3) }, { t: "Value at final", n: 1, f: (r) => pct(r.value, 3) }, { t: "OK", f: (r) => pill(r.ok ? "ok" : "bad") }],
+      Object.entries(cs.constraints || {}).map(([k, v]) => ({ k, ...v }))),
+    h("h3", {}, "Lifecycle at the final amount"),
+    kv([["Cash disbursed", fmt(a.cash_disbursed)], ["Expected loss: lifetime / annualised", `${bp(a.expected_loss_lifetime)} / ${bp(a.expected_loss_annualised)}`],
+      ["99% tail loss (ES)", pct(a.loss_es, 2)], ["P(loss)", pct(a.p_loss, 2)], ["Interest + fee income received", fmt((a.interest_income || 0) + (a.fee_income || 0))],
+      ["Funding / servicing / recovery cost", `${fmt(a.funding_cost)} / ${fmt(a.servicing_cost)} / ${fmt(a.recovery_cost)}`], ["Net income", fmt(a.net_income)],
+      ["Unexpected-loss capital (ES − EL, standalone)", fmt(a.unexpected_loss_capital)], ["Return on capital (annualised)", pct(a.return_on_capital_annualised, 1)],
+      ["P(margin call) / mean calls / repeated", `${pct(a.p_margin_call)} / ${(a.mean_calls || 0).toFixed(2)} / ${pct(a.p_repeated_call)}`],
+      ["Interventions: necessary / avoidable (vs no monitoring, same paths)", `${pct(a.p_necessary_intervention)} / ${pct(a.p_avoidable_intervention)}`],
+      ["Borrower execution cost / excess collateral sold", `${fmt(a.borrower_execution_cost)} / ${fmt(a.excess_collateral_sold)}`],
+      ["Sessions restricted (mean) / retained collateral value", `${(a.restricted_sessions_mean || 0).toFixed(1)} / ${fmt(a.retained_collateral_value)}`],
+      ["Maturity outcomes", Object.entries(a.maturity || {}).map(([k, v]) => `${k} ${pct(v)}`).join(", ")],
+      ["Unresolved paths / reconciliation error", `${a.unresolved_paths ?? "—"} / ${a.reconciliation_max_error ?? "—"}`]]),
+    fr.length ? h("div", {}, h("h3", {}, "Risk-capacity and profitability frontier (each row verified at its amount)"),
+      table([{ t: "Appetite (lifetime EL)", f: (r) => bp(r.appetite_expected_loss_lifetime) }, { t: "LTV", n: 1, f: (r) => pct(r.ltv, 1) },
+        { t: "Cash", n: 1, f: (r) => fmt(r.cash_disbursed) }, { t: "EL life", n: 1, f: (r) => bp(r.expected_loss_lifetime) }, { t: "ES99", n: 1, f: (r) => pct(r.loss_es, 1) },
+        { t: "Net income", n: 1, f: (r) => fmt(r.net_income) }, { t: "RoC p.a.", n: 1, f: (r) => pct(r.return_on_capital_annualised, 0) },
+        { t: "P(call)", n: 1, f: (r) => pct(r.p_margin_call) }, { t: "P(avoidable)", n: 1, f: (r) => pct(r.p_avoidable_intervention) },
+        { t: "Retained", n: 1, f: (r) => fmt(r.retained_collateral_value) }], fr)) : null,
+    cmp.matched_exposure ? h("div", {}, h("h3", {}, "Controlled comparison (identical paths, contract, borrower draws, ceilings)"),
+      table([{ t: "Reference", k: "ref" }, { t: "Policy", k: "pol" }, { t: "LTV", n: 1, f: (r) => pct(r.ltv, 1) }, { t: "EL life", n: 1, f: (r) => bp(r.expected_loss_lifetime) },
+        { t: "ES99", n: 1, f: (r) => pct(r.loss_es, 1) }, { t: "Net income", n: 1, f: (r) => fmt(r.net_income) }, { t: "P(call)", n: 1, f: (r) => pct(r.p_margin_call) },
+        { t: "Avoidable share", n: 1, f: (r) => pct(r.share_of_calls_avoidable) }, { t: "Borrower cost", n: 1, f: (r) => fmt(r.borrower_execution_cost) }],
+        [...Object.entries(cmp.matched_exposure).flatMap(([ref, v]) => Object.entries(v.policies).map(([pol, x]) => ({ ref, pol, ltv: v.ltv, ...x }))),
+          ...(cmp.own_amounts && cmp.own_amounts["cri+cri+cri"] ? [{ ref: "CRI origination", pol: "cri+cri+cri", ...cmp.own_amounts["cri+cri+cri"] }] : [])])) : null,
+    h("h3", {}, "Evidence"), table([{ t: "Security", k: "s" }, { t: "Volume basis", f: (r) => r.volume_model.basis }, { t: "Evidence sessions", n: 1, f: (r) => r.volume_model.evidence_sessions },
+      { t: "ρ", n: 1, f: (r) => (r.volume_model.rho ?? 0).toFixed(2) }, { t: "β |z|", n: 1, f: (r) => (r.volume_model.beta_abs_return ?? 0).toFixed(2) },
+      { t: "Zero-volume share", n: 1, f: (r) => pct(r.volume_model.zero_volume_share, 1) }, { t: "Session audit", f: (r) => JSON.stringify(r.sessions) }], ev.map(([s, x]) => ({ s, ...x }))),
+    o.recovery_validation ? h("div", {}, h("h3", {}, "Recovery validation: direct nested recovery vs surface vs RC1 formula"),
+      h("pre", { class: "md" }, JSON.stringify(o.recovery_validation.by_state, null, 2))) : null,
+    h("details", {}, h("summary", { class: "small" }, "Search, inputs and reproducibility"), h("pre", { class: "md" }, JSON.stringify({ search: o.search, reproducibility: o.reproducibility,
+      appetite: o.appetite, borrower: o.borrower_scenario, policy: o.policy, economics: o.economics, contract: o.contract, liquidity: o.liquidity_scenario }, null, 2))));
 }
 
 // ---------------------------------------------------------------- session

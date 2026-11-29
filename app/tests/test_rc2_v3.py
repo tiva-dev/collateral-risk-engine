@@ -1,0 +1,130 @@
+"""RC2 v0.3: lifecycle reconciliation, contract terms, search verification, evidence classes."""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date, timedelta
+
+import numpy as np
+import pytest
+
+import app.lab.data as labdata
+from app.lab.data import build_position
+from app.rc2.assess import LenderPolicy
+from app.rc2.contract import ContractTerms
+from app.rc2.v3 import engine as E
+from app.rc2.v3 import lifecycle as lc
+from app.rc2.v3.market import classify, estimate_volume
+from app.tests.test_intelligence import write_dataset
+
+PATHS = 300
+
+
+@pytest.fixture(scope="module")
+def ngx(tmp_path_factory):
+    d = tmp_path_factory.mktemp("v3")
+    write_dataset(d / "NGX", market="NGX", n_sym=3, start=date(2024, 1, 2), stale=0.3, seed=7)
+    import os
+    old = os.environ.get("CRI_LAB_DATASET_DIR")
+    os.environ["CRI_LAB_DATASET_DIR"] = str(d)
+    labdata._CACHE.clear()
+    pos = build_position("NGX", [{"symbol": "S1", "market_value": 5e6}], date(2026, 7, 7), "observed_only")
+    yield pos
+    labdata._CACHE.clear()
+    if old is None:
+        os.environ.pop("CRI_LAB_DATASET_DIR", None)
+    else:
+        os.environ["CRI_LAB_DATASET_DIR"] = old
+
+
+def _model(pos, **c):
+    return E.build(pos, ContractTerms(annual_rate=0.25, **c), LenderPolicy(), paths=PATHS, seed=11, surface_paths=300)
+
+
+@pytest.mark.parametrize("terms", [{"interest_treatment": "capitalised"}, {"interest_treatment": "serviced"},
+                                   {"interest_treatment": "serviced", "amortisation": "linear"},
+                                   {"interest_treatment": "prepaid"}, {"interest_treatment": "accrued_simple"},
+                                   {"upfront_fee_rate": 0.02, "fee_financed": True, "periodic_fee_rate": 0.01},
+                                   {"tenor_days": 90}])
+def test_lifecycle_cash_flows_reconcile(ngx, terms) -> None:
+    m = _model(ngx, **terms)
+    s = E.evaluate(m, 0.4 * m.value, lc.Borrower(), lc.Policy(), lc.Economics(funding_rate=0.2))
+    assert s["reconciliation_max_error"] < 1e-9
+    assert s["unresolved_paths"] == 0
+    assert 0.0 <= s["expected_loss_lifetime"] <= 1.5
+    assert abs(sum(s["maturity"].values()) - 1.0) < 1e-9
+
+
+def test_borrower_and_contract_change_the_lifecycle_on_identical_paths(ngx) -> None:
+    m = _model(ngx)
+    b = 0.4 * m.value
+    base = E.evaluate(m, b, lc.Borrower(), lc.Policy(), lc.Economics())
+    weak = E.evaluate(m, b, lc.Borrower(p_miss_payment=0.3, p_cure_full=0.0, p_cure_partial=0.0,
+                                        p_repay_maturity=0.1), lc.Policy(), lc.Economics())
+    assert weak["expected_loss_lifetime"] >= base["expected_loss_lifetime"]
+    assert weak["missed_payments_mean"] >= base["missed_payments_mean"]
+    sv = _model(ngx, interest_treatment="serviced")
+    assert np.array_equal(sv.sc.level, m.sc.level)              # common random paths across contracts
+    assert E.evaluate(sv, b, lc.Borrower(), lc.Policy(), lc.Economics())["interest_income"] != base["interest_income"]
+
+
+def test_maturity_default_without_a_prior_margin_call_is_modelled(ngx) -> None:
+    m = _model(ngx)
+    s = E.evaluate(m, 0.05 * m.value, lc.Borrower(p_repay_maturity=0.0, p_refinance_maturity=0.0,
+                                                  p_paydown_refinance=0.0), lc.Policy(), lc.Economics())
+    assert s["maturity"]["default"] > 0.8 and s["p_recovery"] > 0.8
+
+
+def test_final_amount_is_verified_and_feasible(ngx) -> None:
+    m = _model(ngx)
+    ap = E.Appetite(expected_loss_lifetime=0.002)
+    r = E.search(m, ap, lc.Borrower(), lc.Policy(), lc.Economics(), utilisation=0.925, rounding=1000.0)
+    assert r.final <= m.ceiling and r.final % 1000 == 0
+    assert r.verified["evaluated_at_final"] and r.verified["all_satisfied"]
+    assert r.final <= 0.925 * r.sup + 1e-6
+    dense = E.dense_check(m, ap, lc.Borrower(), lc.Policy(), lc.Economics(), r.sup, points=60)
+    assert dense["missed_share_of_value"] <= r.grid_step / m.value + 1e-9
+
+
+def test_frontier_and_comparison_on_common_paths(ngx) -> None:
+    m = _model(ngx)
+    rows = E.frontier(m, lc.Borrower(), lc.Policy(), lc.Economics(funding_rate=0.2), appetites=(0.001, 0.01))
+    assert all(r["verified"] for r in rows)
+    cmp = E.compare(m, lc.Borrower(), lc.Economics(), rows[-1]["amount"])
+    assert set(cmp["matched_exposure"]) == {"fixed_50", "fixed_64.6", "fixed_78.8", "fixed_80"}
+    for v in cmp["matched_exposure"].values():
+        assert set(v["policies"]) == {"fixed+conventional+simple", "fixed+conventional+cri_recovery",
+                                      "fixed+cri_monitoring+cri_recovery"}
+
+
+def test_cash_collateral(ngx) -> None:
+    m = E.build(ngx, ContractTerms(annual_rate=0.25), LenderPolicy(), paths=PATHS, seed=11, cash=1e6,
+                surface_paths=300)
+    assert m.ceiling > 0.95 * 1e6
+    s = E.evaluate(m, 0.9e6, lc.Borrower(), lc.Policy(), lc.Economics())
+    assert s["reconciliation_max_error"] < 1e-9
+
+
+def test_session_classes_keep_zero_volume_apart_from_missing() -> None:
+    d0 = date(2025, 9, 1)
+    bars, d = [], d0
+    while len(bars) < 200:
+        if d.weekday() < 5:
+            k = len(bars)
+            src = "observed_no_trade" if k % 9 == 0 else ("missing" if k % 13 == 0 else "observed")
+            vol = 0.0 if src != "observed" else 1e5 * (1 + 0.5 * np.sin(k))
+            bars.append({"bar_date": d, "open": 10, "high": 10.2, "low": 9.8, "close": 10 + 0.01 * k,
+                         "volume": vol, "volume_reported": src != "missing", "volume_source": src})
+        d += timedelta(days=1)
+    kept, audit, cls = classify("NGX", bars, 0.10)
+    assert audit.zero_volume > 0 and audit.volume_missing > 0
+    vm = estimate_volume("NGX", kept, cls, {})
+    assert vm.basis == "observed" and 0 < vm.zero_share < 0.2
+    assert all(cls[b["bar_date"]] != "zero_volume" for b in kept if b["volume_source"] == "missing")
+
+
+def test_positive_low_volume_is_partial_execution_not_zero(ngx) -> None:
+    from app.rc2.v3.recovery import execute
+    m = _model(ngx)
+    sc = replace(m.sc, volume=np.where(m.sc.volume > 0, 1.0, 0.0))     # one share a session
+    ex = execute(sc, m.ins, m.qty, np.full(PATHS, 1), m.impact_k, None, 20)
+    assert (ex.sold.sum(axis=1) > 0).mean() > 0.9 and not ex.complete.any()

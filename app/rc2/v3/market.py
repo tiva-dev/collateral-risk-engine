@@ -1,0 +1,207 @@
+"""Market-data model for RC2 v0.3: evidence classes, calendar, returns, volume dynamics.
+
+Market-data *quality* (what is observed, missing or inconsistent) is kept apart from
+*economic* collateral risk (how prices and executable volume behave). Quality never
+silently becomes risk: an instrument with insufficient execution evidence is evaluated
+only under an explicit, labelled liquidity scenario.
+
+Session classes (per instrument, on the exchange's rule calendar):
+
+* ``traded``             reported volume > 0;
+* ``zero_volume``        volume field reported and zero: a genuine session without trades;
+* ``volume_missing``     a price row whose volume is not reported (NGX before 1 Aug 2025);
+* ``missing``            a calendar session with no row for the instrument;
+* ``suspected_suspension`` a run of >= 3 consecutive missing sessions (no confirmed source
+                         of suspensions is available: these are *suspected*);
+* ``limit_event``        |log return| within 0.25% of the daily price limit;
+* ``off_calendar_traded`` a row with positive volume on a rule-calendar holiday: kept, and
+                         flagged as a calendar discrepancy (the rule calendar omits ad hoc
+                         and lunar closures and may misplace moved holidays);
+* ``off_calendar_filler`` a row without volume on a rule-calendar holiday: dropped.
+
+Volume dynamics (traded sessions only, never inferred from collateral size):
+
+    x_t = log(V_t / median traded volume)
+    x_t - mu = rho (x_{t-1} - mu) + beta (|z_t| - E|z|) + eta_t
+
+estimated by least squares on consecutive traded sessions, with the dated residuals eta
+kept for a joint bootstrap with returns (so the empirical return-volume-stress
+relationship, cross-instrument dependence and fat tails are preserved). Zero-volume
+sessions are kept by date and reproduced when their date is drawn. A positive but low
+print is partial execution (participation x volume), never zero.
+"""
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
+
+import numpy as np
+
+from app.historical_data.calendars import ngx_calendar, nyse_calendar
+from app.rc2.bars import NGX_VOLUME_FROM
+
+MIN_VOLUME_EVIDENCE = 60            # traded or zero-volume sessions needed for an evidence-based model
+SUSPENSION_RUN = 3
+
+
+@dataclass
+class SessionAudit:
+    calendar_sessions: int = 0
+    rows: int = 0
+    traded: int = 0
+    zero_volume: int = 0
+    volume_missing: int = 0
+    missing: int = 0
+    suspected_suspension_sessions: int = 0
+    suspected_suspension_spells: int = 0
+    limit_events: int = 0
+    off_calendar_traded: int = 0
+    off_calendar_filler_dropped: int = 0
+
+    def as_dict(self) -> dict[str, int]:
+        return dict(self.__dict__)
+
+
+@dataclass
+class VolumeModel:
+    basis: str                       # "observed" | "scenario: <description>" | "none"
+    evidence_sessions: int
+    median_volume: float             # shares; scale of executable volume
+    mu: float
+    rho: float
+    beta: float
+    abs_z_mean: float
+    eta_by_date: dict[date, float] = field(default_factory=dict)
+    zero_by_date: dict[date, bool] = field(default_factory=dict)
+    eta_pool: np.ndarray = field(default_factory=lambda: np.zeros(1))
+    zero_share: float = 0.0
+    x_last: float = 0.0
+    se: dict[str, float] = field(default_factory=dict)
+
+    def summary(self) -> dict[str, Any]:
+        return {"basis": self.basis, "evidence_sessions": self.evidence_sessions, "median_volume": self.median_volume,
+                "rho": self.rho, "beta_abs_return": self.beta, "eta_sd": float(np.std(self.eta_pool)),
+                "zero_volume_share": self.zero_share, "x_last": self.x_last, "standard_errors": self.se}
+
+
+def calendar_for(market: str, start: date, end: date) -> Any:
+    return ngx_calendar(start, end) if market == "NGX" else nyse_calendar(start, end)
+
+
+def classify(market: str, bars: list[dict[str, Any]], limit: float | None) -> tuple[list[dict[str, Any]], SessionAudit,
+                                                                                 dict[date, str]]:
+    """Return the bars kept (on calendar sessions, plus traded off-calendar rows), the audit
+    and a per-date class map including missing calendar sessions."""
+    a = SessionAudit()
+    if not bars:
+        return [], a, {}
+    bars = sorted(bars, key=lambda b: b["bar_date"])
+    cal = calendar_for(market, bars[0]["bar_date"], bars[-1]["bar_date"])
+    by_date = {b["bar_date"]: b for b in bars}
+    sessions = cal.sessions(bars[0]["bar_date"], bars[-1]["bar_date"])
+    a.calendar_sessions = len(sessions)
+    cls: dict[date, str] = {}
+    kept = []
+    for b in bars:
+        d = b["bar_date"]
+        src = b.get("volume_source", "observed" if b.get("volume_reported") else "missing")
+        on = cal.is_session(d)
+        if not on:
+            if src == "observed" and float(b.get("volume") or 0) > 0:
+                a.off_calendar_traded += 1
+                cls[d] = "off_calendar_traded"
+                kept.append(b)
+            else:
+                a.off_calendar_filler_dropped += 1
+            continue
+        kept.append(b)
+        if src == "observed" and float(b.get("volume") or 0) > 0:
+            cls[d], a.traded = "traded", a.traded + 1
+        elif src == "observed_no_trade":
+            cls[d], a.zero_volume = "zero_volume", a.zero_volume + 1
+        else:
+            cls[d], a.volume_missing = "volume_missing", a.volume_missing + 1
+    a.rows = len(kept)
+    run: list[date] = []
+    for d in sessions + [None]:      # type: ignore[list-item]
+        if d is not None and d not in by_date:
+            run.append(d)
+            continue
+        for x in run:
+            cls[x] = "suspected_suspension" if len(run) >= SUSPENSION_RUN else "missing"
+        if len(run) >= SUSPENSION_RUN:
+            a.suspected_suspension_spells += 1
+            a.suspected_suspension_sessions += len(run)
+        else:
+            a.missing += len(run)
+        run = []
+    if limit:
+        up, dn = math.log(1 + limit), math.log(1 - limit)
+        for p, c in itertools.pairwise(kept):
+            r = math.log(max(c["close"], 1e-12) / max(p["close"], 1e-12))
+            if r >= up - 0.0025 or r <= dn + 0.0025:
+                a.limit_events += 1
+    return kept, a, cls
+
+
+def estimate_volume(market: str, bars: list[dict[str, Any]], cls: dict[date, str], z_by_date: dict[date, float],
+                    window: int = 500) -> VolumeModel:
+    """Volume dynamics from traded and zero-volume sessions only (see module docstring)."""
+    rows = [b for b in bars if cls.get(b["bar_date"]) in ("traded", "zero_volume", "off_calendar_traded")]
+    if market == "NGX":
+        rows = [b for b in rows if b["bar_date"] >= NGX_VOLUME_FROM]
+    rows = rows[-window:]
+    n = len(rows)
+    pos = np.array([float(b["volume"]) for b in rows if float(b["volume"]) > 0])
+    if n < MIN_VOLUME_EVIDENCE or pos.size < MIN_VOLUME_EVIDENCE // 2:
+        return VolumeModel("none", n, float(np.median(pos)) if pos.size else 0.0, 0.0, 0.0, 0.0, 0.8)
+    med = float(np.median(pos))
+    zero_by_date = {b["bar_date"]: float(b["volume"]) <= 0 for b in rows}
+    xs = [(b["bar_date"], math.log(float(b["volume"]) / med)) for b in rows if float(b["volume"]) > 0]
+    d_ = [d for d, _ in xs]
+    x = np.array([v for _, v in xs])
+    az = np.array([abs(z_by_date.get(d, 0.0)) for d in d_])
+    mu = float(x.mean())
+    az_m = float(az.mean()) if az.size else 0.8
+    y, x1, a1 = x[1:] - mu, x[:-1] - mu, az[1:] - az_m
+    X = np.column_stack([x1, a1])
+    coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+    rho, beta = float(np.clip(coef[0], -0.2, 0.99)), float(coef[1])
+    eta = y - X @ np.array([rho, beta])
+    dof = max(1, y.size - 2)
+    s2 = float(eta @ eta) / dof
+    try:
+        cov = s2 * np.linalg.inv(X.T @ X)
+        se = {"rho": float(math.sqrt(max(cov[0, 0], 0))), "beta": float(math.sqrt(max(cov[1, 1], 0)))}
+    except np.linalg.LinAlgError:
+        se = {"rho": float("nan"), "beta": float("nan")}
+    eta_by_date = dict(zip(d_[1:], (float(e) for e in eta), strict=True))
+    return VolumeModel("observed", n, med, mu, rho, beta, az_m, eta_by_date, zero_by_date, eta.copy(),
+                       float(np.mean(list(zero_by_date.values()))), float(x[-1]), se)
+
+
+def scenario_volume(pooled: VolumeModel, median_volume_shares: float, description: str) -> VolumeModel:
+    """An explicit liquidity scenario for an instrument without execution evidence: the
+    median executable volume is given independently (never from the collateral size), and
+    the dynamics are borrowed from a pooled market model. Labelled as a scenario."""
+    return VolumeModel(f"scenario: {description}", 0, float(median_volume_shares), pooled.mu, pooled.rho,
+                       pooled.beta, pooled.abs_z_mean, {}, {}, pooled.eta_pool.copy(), pooled.zero_share,
+                       pooled.mu, pooled.se)
+
+
+def pool_models(models: list[VolumeModel]) -> VolumeModel | None:
+    ok = [m for m in models if m.basis == "observed"]
+    if not ok:
+        return None
+    w = np.array([m.evidence_sessions for m in ok], dtype=float)
+    w /= w.sum()
+    return VolumeModel("pooled", int(sum(m.evidence_sessions for m in ok)), float("nan"),
+                       float(sum(wi * m.mu for wi, m in zip(w, ok, strict=True))),
+                       float(sum(wi * m.rho for wi, m in zip(w, ok, strict=True))),
+                       float(sum(wi * m.beta for wi, m in zip(w, ok, strict=True))),
+                       float(sum(wi * m.abs_z_mean for wi, m in zip(w, ok, strict=True))), {}, {},
+                       np.concatenate([m.eta_pool for m in ok]),
+                       float(sum(wi * m.zero_share for wi, m in zip(w, ok, strict=True))))
