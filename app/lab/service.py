@@ -323,7 +323,8 @@ def v3_decision(req: dict[str, Any]) -> dict[str, Any]:
         raise LabDataError(str(exc)) from exc
     out = V3.decision(m, appetite, borrower, policy, econ, lp, rounding=_num(req.get("rounding", 1000), "rounding",
                                                                              1, 1e9),
-                      with_frontier=bool(opts.get("frontier", True)), with_compare=bool(opts.get("compare", True)))
+                      with_frontier=bool(opts.get("frontier", True)), with_compare=bool(opts.get("compare", True)),
+                      optimise_policy=bool(opts.get("optimise_policy", True)))
     if opts.get("recovery_validation", True):
         rv = V3.recovery_validation(m, k=12, m_direct=2000)
         out["recovery_validation"] = {k: rv[k] for k in ("by_state", "direct_seconds_per_state",

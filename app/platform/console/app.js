@@ -699,7 +699,7 @@ const V3_BORROWER = [["p_miss_payment", "P(missed scheduled payment)"], ["p_cure
   ["partial_fraction", "Share paid in a partial cure"], ["p_repay_maturity", "P(repay at maturity)"], ["p_refinance_maturity", "P(refinance at maturity)"],
   ["p_paydown_refinance", "P(partial paydown and refinance)"], ["paydown_fraction", "Paydown share"]];
 const V3_POLICY = [["maintenance_ltv", "Conventional maintenance LTV"], ["restore_ratio", "CRI restoration ratio"], ["monitor_every", "Monitor every N sessions"]];
-const V3_ECON = [["funding_rate", "Funding rate (annual)"], ["servicing_rate", "Servicing cost (annual, on principal)"], ["recovery_cost_rate", "Recovery cost (on value sold)"]];
+const V3_ECON = [["funding_rate", "Funding rate (annual)"], ["servicing_rate", "Servicing cost (annual, on principal)"], ["recovery_cost_rate", "Recovery cost (on proceeds applied to the claim)"]];
 
 async function v3Run() {
   V3.busy = true; V3.err = null; go("lab");
@@ -748,6 +748,12 @@ function v3Results(o) {
       ["Appetite satisfied at the final amount", pill(cs.all_satisfied ? "ok" : "bad")]]),
     table([{ t: "Constraint", k: "k" }, { t: "Limit", n: 1, f: (r) => pct(r.limit, 3) }, { t: "Value at final", n: 1, f: (r) => pct(r.value, 3) }, { t: "OK", f: (r) => pill(r.ok ? "ok" : "bad") }],
       Object.entries(cs.constraints || {}).map(([k, v]) => ({ k, ...v }))),
+    o.policy_comparison ? h("div", {}, h("h3", {}, `Monitoring policy searched jointly with the amount (selected: ${o.policy_selected})`),
+      h("div", { class: "small muted" }, "Each row is the largest verified amount under that policy on the same paths. More capacity usually means more margin calls; the institution's intervention appetite decides between them."),
+      table([{ t: "Policy", k: "k" }, { t: "LTV", n: 1, f: (r) => pct(r.final_ltv, 1) }, { t: "EL life", n: 1, f: (r) => bp(r.expected_loss_lifetime) },
+        { t: "ES99", n: 1, f: (r) => pct(r.loss_es, 1) }, { t: "P(call)", n: 1, f: (r) => pct(r.p_margin_call) }, { t: "P(avoidable)", n: 1, f: (r) => pct(r.p_avoidable_intervention) },
+        { t: "Net income", n: 1, f: (r) => fmt(r.net_income) }, { t: "Borrower cost", n: 1, f: (r) => fmt(r.borrower_execution_cost) }, { t: "Verified", f: (r) => pill(r.verified ? "ok" : "bad") }],
+        Object.entries(o.policy_comparison).map(([k, v]) => ({ k, ...v })))) : null,
     h("h3", {}, "Lifecycle at the final amount"),
     kv([["Cash disbursed", fmt(a.cash_disbursed)], ["Expected loss: lifetime / annualised", `${bp(a.expected_loss_lifetime)} / ${bp(a.expected_loss_annualised)}`],
       ["99% tail loss (ES)", pct(a.loss_es, 2)], ["P(loss)", pct(a.p_loss, 2)], ["Interest + fee income received", fmt((a.interest_income || 0) + (a.fee_income || 0))],
@@ -773,7 +779,9 @@ function v3Results(o) {
           ...(cmp.own_amounts && cmp.own_amounts["cri+cri+cri"] ? [{ ref: "CRI origination", pol: "cri+cri+cri", ...cmp.own_amounts["cri+cri+cri"] }] : [])])) : null,
     h("h3", {}, "Evidence"), table([{ t: "Security", k: "s" }, { t: "Volume basis", f: (r) => r.volume_model.basis }, { t: "Evidence sessions", n: 1, f: (r) => r.volume_model.evidence_sessions },
       { t: "ρ", n: 1, f: (r) => (r.volume_model.rho ?? 0).toFixed(2) }, { t: "β |z|", n: 1, f: (r) => (r.volume_model.beta_abs_return ?? 0).toFixed(2) },
-      { t: "Zero-volume share", n: 1, f: (r) => pct(r.volume_model.zero_volume_share, 1) }, { t: "Session audit", f: (r) => JSON.stringify(r.sessions) }], ev.map(([s, x]) => ({ s, ...x }))),
+      { t: "Zero-volume share", n: 1, f: (r) => pct(r.volume_model.zero_volume_share, 1) },
+      { t: "Return basis", f: (r) => (r.return_model || {}).basis || "—" }, { t: "Daily σ used (all-sessions estimator)", n: 1,
+        f: (r) => `${pct((r.return_model || {}).sigma_used, 2)} (${pct(((r.return_model || {}).all_sessions_estimator || {}).sigma_used, 2)})` }, { t: "Session audit", f: (r) => JSON.stringify(r.sessions) }], ev.map(([s, x]) => ({ s, ...x }))),
     o.recovery_validation ? h("div", {}, h("h3", {}, "Recovery validation: direct nested recovery vs surface vs RC1 formula"),
       h("pre", { class: "md" }, JSON.stringify(o.recovery_validation.by_state, null, 2))) : null,
     h("details", {}, h("summary", { class: "small" }, "Search, inputs and reproducibility"), h("pre", { class: "md" }, JSON.stringify({ search: o.search, reproducibility: o.reproducibility,
