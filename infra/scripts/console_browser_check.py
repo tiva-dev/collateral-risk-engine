@@ -93,6 +93,8 @@ class Stub(BaseHTTPRequestHandler):
             return self._json(200, LAB["evaluate"])
         if self.path == "/admin/lab/v3/decision" and body.get("market") and "appetite" in body:
             return self._json(200, LAB["v3"])
+        if self.path == "/admin/lab/v3/monitor" and body.get("market") and "debt" in body:
+            return self._json(200, LAB["v3_monitor"])
         return self._json(422, {"detail": "unexpected request"})
 
 
@@ -153,8 +155,15 @@ def check(page, base: str, label: str) -> list[str]:
     txt = page.text_content("#main")
     ok(all(w in txt for w in ("Appetite satisfied at the final amount", "Lifecycle at the final amount",
                               "Risk-capacity and profitability frontier", "Controlled comparison", "Recovery validation",
-                              "conditional research assessment")),
-       "Lending Lab shows the v0.3 decision, its verification, lifecycle, frontier and comparison")
+                              "conditional research assessment", "Comparators under the same appetite",
+                              "Lender risk profile on common paths", "Independent-path verification",
+                              "P(first formal call ≤ 5 sessions)")),
+       "Lending Lab shows the v0.3.1 decision, comparators, profiles, verification, lifecycle, frontier and comparison")
+    page.get_by_text("Assess current loan", exact=True).first.evaluate("e => e.click()")
+    page.wait_for_function("document.querySelector('#main').textContent.includes('Recommended action')")
+    txt = page.text_content("#main")
+    ok(all(w in txt for w in ("Stage", "Safe waiting", "Recoverable obligation", "From now")),
+       "Lending Lab shows advisory monitoring: stage, safe waiting, recoverability by delay, conditional events")
     REVOKED.add("cri_test_admin")
     page.reload()
     page.wait_for_function("getComputedStyle(document.querySelector('#login')).display !== 'none'")

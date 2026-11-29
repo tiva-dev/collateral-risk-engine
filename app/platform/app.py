@@ -809,6 +809,12 @@ def build_router(p: Platform) -> APIRouter:
 
         return _lab(lab.v3_decision, body, "lab_v3_decision")
 
+    @r.post("/admin/lab/v3/monitor")
+    def lab_v3_monitor(body: dict[str, Any]) -> dict[str, Any]:
+        from app.lab import service as lab
+
+        return _lab(lab.v3_monitor, body, "lab_v3_monitor")
+
     @r.post("/admin/lab/sensitivity")
     def lab_sensitivity(body: dict[str, Any]) -> dict[str, Any]:
         from app.lab import service as lab

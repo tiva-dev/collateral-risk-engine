@@ -35,7 +35,7 @@ import itertools
 import json
 import math
 import os
-from datetime import date
+from datetime import date, timedelta
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Any
@@ -651,6 +651,307 @@ def run_rc2v3(t: dict[str, Any]) -> dict[str, Any]:
             "timings": m.timings}
 
 
+# ------------------------------------------------- RC2 v0.3.1 (review #71, gate #69)
+
+PROC_SYMBOLS = {"NGX": ("DANGCEM", "GTCO", "MTNN", "ZENITHBANK", "UBA", "ACCESSCORP"),
+                "US": ("TSLA", "AAPL", "SPY", "QQQ")}
+TRACE_CASES = ("DANGCEM", "GTCO")
+V31_PATHS = int(os.environ.get("CRI_V31_PATHS", "2000"))
+V31_SURFACE_PATHS = int(os.environ.get("CRI_V31_SURFACE_PATHS", "1000"))
+
+
+def _full_rc2_bars(market: str, bars_by_symbol: dict[str, list[Any]], sym: str) -> list[dict[str, Any]]:
+    from app.rc2.bars import engine_bars, rows_from_historical
+    return engine_bars(market, rows_from_historical(market, bars_by_symbol[sym]), None, 1.0)
+
+
+def rc2v31_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """The v0.3 case set, observed data only (admissible: gate #69 enforced inside the engine),
+    plus the review's 2020 DANGCEM case as a separately labelled hypothetical stress run.
+    Seeds: the engine's common seed (instruments and date only), identical across sizes."""
+    syms = sorted({s for p in PORTFOLIOS[market].values() for s in p} | {s for p in V3_CASES[market]["positions"].values()
+                                                                       for s in p})
+    all_market = {s: to_bar_dicts(market, s, bars_by_symbol[s], None, 1.0) for s in syms if bars_by_symbol.get(s)}
+    out = []
+
+    def add(pname: str, weights: dict[str, float], size: float, d: date, liquidity: dict[str, float] | None,
+            label: str, mode: str) -> None:
+        if not all(bars_by_symbol.get(s) for s in weights):
+            return
+        refs = {s: [b for b in bars_by_symbol[s] if b.timestamp.date() <= d] for s in weights}
+        if not all(refs.values()):
+            return
+        prices = {s: float(refs[s][-1].adjusted_close or refs[s][-1].close) for s in weights}
+        cash = size * 0.3 if pname.endswith("_plus_cash") else 0.0
+        sec = size - cash
+        hs = [Holding(s, AssetType.ETF if s in US_ETF else AssetType.LISTED_EQUITY, sec * w / prices[s], CCY[market],
+                      EXCH[market]) for s, w in weights.items()]
+        full = {data_key(h): [b for b in _full_rc2_bars(market, bars_by_symbol, h.asset_id)] for h in hs}
+        out.append({"kind": "rc2v31", "holdings": hs, "prices": prices, "origination": d, "rate": RATE[market],
+                    "ccy": CCY[market], "cash": cash, "liquidity": liquidity, "mode": mode, "market": market,
+                    "bars_rc2": _rc2_bars(market, bars_by_symbol, hs, prices, None, d),
+                    "future": {k: [b for b in v if b["bar_date"] > d] for k, v in full.items()},
+                    "priors": priors_at(market, all_market, d),
+                    "group": f"rc2v31|{pname}|{size:g}|{d}|{label}",
+                    "labels": {"market": market, "position": pname, "position_value": size, "date": d.isoformat(),
+                               "liquidity": label, "mode": mode}})
+    spec = V3_CASES[market]
+    for pname, w in spec["positions"].items():
+        for size in spec["sizes"]:
+            for ds in spec["dates"]:
+                add(pname, w, size, date.fromisoformat(ds), None, "observed", "admissible")
+    for sc in V3_SCENARIO_CASES:
+        if sc["market"] != market:
+            continue
+        for label, mult in sc["scenarios"].items():
+            liq = {}
+            for s in sc["weights"]:
+                med = _observed_era_median(market, bars_by_symbol.get(s, []))
+                if med:
+                    liq[s] = med * mult
+            add(sc["position"], sc["weights"], sc["size"], date.fromisoformat(sc["date"]), liq,
+                f"HYPOTHETICAL:{label} (look-ahead: median volume observed Aug 2025-Nov 2026 x {mult}; not an "
+                "empirical cohort)", "hypothetical_stress")
+    return out
+
+
+def _compact_trace(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    first = next((k for k, r in enumerate(rows) if r["status"] != 0 or r["stage"] >= 2), None)
+    if first is None:
+        return []
+    end = next((k for k, r in enumerate(rows) if k > first and r["status"] == 9), len(rows) - 1)
+    keep = rows[max(0, first - 3): end + 1]
+    return [{k: (round(v, 6) if isinstance(v, float) else ([round(x, 6) for x in v] if isinstance(v, list) else v))
+             for k, v in r.items()} for r in keep]
+
+
+def run_rc2v31(t: dict[str, Any]) -> dict[str, Any]:
+    import time as _t
+
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    t0 = _t.perf_counter()
+    pos = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    base = {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"]}
+    try:
+        m = V3.build(pos, ContractTerms(annual_rate=t["rate"]), LenderPolicy(), paths=V31_PATHS, cash=t["cash"],
+                     liquidity=t["liquidity"], mode=t["mode"], surface_paths=V31_SURFACE_PATHS)
+    except UnsupportedData as exc:
+        return {**base, "unsupported": exc.payload()}
+    except ValueError as exc:
+        return {**base, "error": str(exc)[:400]}
+    econ = LC.Economics(funding_rate=0.20 if t["ccy"] == "NGN" else 0.05)
+    pol = LC.Policy()
+    ap = V3.Appetite()
+    lp = LenderPolicy()
+    dec = V3.decision(m, ap, LC.Borrower(), pol, econ, lp, requested_amount=0.5 * m.value,
+                      escalate=t["mode"] == "admissible")
+    rv = V3.recovery_validation(m, k=12, m_direct=3 * V31_SURFACE_PATHS, policy=pol)
+    big = t["labels"]["position_value"] in (100e6, 25e6)
+    dense = V3.dense_check(m, ap, LC.Borrower(), pol, econ, dec["risk_capacity_sup"], points=60) if big else None
+    # Robustness: the recommended amount held fixed under other borrower scenarios (not
+    # re-optimised), and the re-optimised capacity reported separately.
+    robust = {}
+    scen = {**V3.conservative_scenarios(), "no_cure": LC.Borrower(p_cure_full=0.0, p_cure_partial=0.0,
+                                                                   label="no cure (unvalidated)")}
+    for name, bor in scen.items():
+        if name == "base":
+            continue
+        at = V3.evaluate(m, dec["final_amount"], bor, pol, econ) if dec["final_amount"] > 0 else {}
+        r2 = V3.search(m, ap, bor, pol, econ, lp.capacity_utilisation)
+        robust[name] = {"at_recommended_amount": {k: at.get(k) for k in (
+            "expected_loss_lifetime", "expected_loss_se", "p_first_call_5_sessions", "p_margin_call", "p_sale",
+            "p_full_recovery", "p_loss", "loss_es")},
+            "constraints_at_recommended": ap.check(at) if at else {},
+            "reoptimised_final_ltv": r2.final / m.value, "reoptimised_verified": r2.verified["all_satisfied"]}
+    traces = None
+    if t["labels"]["position"] in TRACE_CASES or dec["final_ltv"] < 0.05:
+        traces = {}
+        for share in (max(dec["final_ltv"], 0.01), 0.25):
+            b = share * m.value
+            res = V3.run(m, b, LC.Borrower(), pol, econ)
+            worst = [int(i) for i in np.argsort(-res.loss)[:5] if res.loss[i] > 0]
+            if not worst:
+                worst = [int(i) for i in np.flatnonzero(res.first["formal_call"] >= 0)[:3]]
+            tr = V3.run(m, b, LC.Borrower(), pol, econ, trace_paths=worst)
+            traces[f"ltv_{share:.4f}"] = {
+                "amount": b, "paths": {str(i): {"loss": float(tr.loss[i]), "cause": int(tr.details["loss_by_cause"][i]
+                                                                                          .argmax()),
+                                                "trace": _compact_trace(tr.details["trace"][i])} for i in worst},
+                "loss_share_by_cause": tr.summary().get("loss_share_by_cause"),
+                "scenario_process": m.sc.meta}
+    replay = None
+    if t["mode"] == "admissible" and dec["final_amount"] > 0 and any(t["future"].values()):
+        replay = {"recommended": V3.replay(m, t["future"], t["market"], t["origination"], dec["final_amount"],
+                                           LC.Borrower(), pol, econ),
+                  "requested_50pct": V3.replay(m, t["future"], t["market"], t["origination"], 0.5 * m.value,
+                                               LC.Borrower(), pol, econ)}
+    drop = ("evidence",)
+    keep = {k: v for k, v in dec.items() if k not in drop}
+    keep["evidence"] = {k: {q: w for q, w in v.items()} for k, v in dec["evidence"].items()}
+    keep["search"] = {k: dec["search"][k] for k in ("evaluations", "tolerance", "grid_step")}
+    return {**base, **keep, "recovery_validation": rv, "dense_check": dense, "robust_borrower": robust,
+            "traces": traces, "historical_replay": replay, "seconds": _t.perf_counter() - t0, "timings": m.timings}
+
+
+def rc2adm_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """Admissible comparison (gate #69): the commercial matrix on observed data only, every
+    method on the same eligible cohort; ineligible dates are excluded and counted."""
+    out = []
+    for t in rc2matrix_tasks(market, bars_by_symbol):
+        if t["labels"]["volume"] not in ("observed_only", "observed"):
+            continue
+        out.append(dict(t, kind="rc2adm", group=t["group"].replace("rc2matrix|", "rc2adm|")))
+    return out
+
+
+def run_rc2adm(t: dict[str, Any]) -> dict[str, Any]:
+    from app.rc2.assess import LenderPolicy, Position, assess
+    from app.rc2.contract import ContractTerms
+    from app.rc2.eligibility import check_instrument
+    market = t["labels"]["market"]
+    base = {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"],
+            "seed": t["seed"]}
+    el = [check_instrument(h.asset_id, market, t["bars_rc2"].get(data_key(h), []), t["origination"], h.currency,
+                           t["ccy"]).as_dict() for h in t["holdings"]]
+    if not all(e["eligible"] for e in el):
+        return {**base, "excluded": [{"instrument": e["instrument"], "reasons": [r["code"] for r in e["reasons"]]}
+                                     for e in el if not e["eligible"]]}
+    pos1 = Position(t["holdings"], t["bars"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    pos2 = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    c = ContractTerms(annual_rate=t["rate"])
+    res = [_slim(assess(pos1, "rc1", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False),
+           _slim(assess(pos2, "fixed_regT_50", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False),
+           _slim(assess(pos2, "rc2", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False)]
+    return {**base, "eligibility": "eligible", "results": res}
+
+
+def _attribution(t: dict[str, Any], factory: Any) -> list[dict[str, Any]]:
+    """Step-by-step attribution of the change from v0.3 to v0.3.1 on identical data and
+    common random paths: each step adds one correction and reports the capacity at the
+    provisional 10 bp lifetime EL appetite (and, at the last step, with the five-session
+    first-call limit). Step A reproduces the v0.3 defects (labelled; attribution only)."""
+    from app.markets.profiles import profile_for_exchange
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    market = t["market"]
+    static = profile_for_exchange(EXCH[market]).settlement_days
+    el_only = V3.Appetite(p_first_call_5_sessions=None)
+    legacy = LC.Policy(monitoring="cri_fixed_grace", legacy_v03_restoration=True)
+    fixed = LC.Policy(monitoring="cri_fixed_grace")
+    steps = [(("A: v0.3 (external-cure sale target, no verification; zero volume at limits; static settlement; "
+               "fixed grace)"), legacy, {"limit_volume": "zero"}, static, el_only),
+             ("B: + unified-planner restoration on the residual, verified", fixed, {"limit_volume": "zero"}, static,
+              el_only),
+             ("C: + empirical limit-down volume, upper limits unrestricted", fixed, {}, static, el_only),
+             ("D: + point-in-time settlement", fixed, {}, None, el_only),
+             ("E: + approved five-stage CRI policy (dynamic waiting, escalation-clear restoration)", LC.Policy(), {},
+              None, el_only),
+             ("F: + five-session first-formal-call limit 5% (v0.3.1 decision)", LC.Policy(), {}, None, V3.Appetite())]
+    rows = []
+    for label, pol, proc, settle, ap in steps:
+        pos, c, lp = factory(t["date"], t["size"])
+        try:
+            m = V3.build(pos, c, lp, paths=V31_PATHS, process=proc, policy=pol, settlement_override=settle,
+                         surface_paths=V31_SURFACE_PATHS)
+        except Exception as exc:  # noqa: BLE001 - reported per step
+            rows.append({"step": label, "error": str(exc)[:200]})
+            continue
+        econ = LC.Economics(funding_rate=0.20 if market == "NGX" else 0.05)
+        r = V3.search(m, ap, LC.Borrower(), pol, econ, lp.capacity_utilisation)
+        at = V3.evaluate(m, r.final, LC.Borrower(), pol, econ) if r.final > 0 else {}
+        probe = V3.evaluate(m, 0.3 * m.value, LC.Borrower(), pol, econ)
+        rows.append({"step": label, "settlement_days": m.settle, "final_ltv": r.final / m.value,
+                     "verified": r.verified["all_satisfied"],
+                     "at_final": {k: at.get(k) for k in ("expected_loss_lifetime", "p_first_call_5_sessions",
+                                                         "p_margin_call", "p_sale", "p_full_recovery",
+                                                         "p_restoration_failed", "loss_share_by_cause")},
+                     "at_30pct": {k: probe.get(k) for k in ("expected_loss_lifetime", "p_margin_call", "p_sale",
+                                                            "p_full_recovery", "p_restoration_failed", "mean_calls",
+                                                            "loss_share_by_cause")}})
+    return rows
+
+
+def procdiag_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    syms = [s for s in PROC_SYMBOLS[market] if bars_by_symbol.get(s)]
+    all_syms = sorted({s for p in PORTFOLIOS[market].values() for s in p} | set(syms))
+    all_market = {s: to_bar_dicts(market, s, bars_by_symbol[s], None, 1.0) for s in all_syms if bars_by_symbol.get(s)}
+    out = []
+    for s in syms:
+        full = _full_rc2_bars(market, bars_by_symbol, s)
+        dts = [b["bar_date"] for b in full if b["bar_date"] <= LOCK_DATE - timedelta(days=1)]
+        step = 21 if market == "NGX" else 63
+        first = date(2025, 9, 1) if market == "NGX" else date(2019, 1, 1)
+        cand = [d for d in dts[::step] if d >= first]
+        out.append({"kind": "procdiag", "symbol": s, "market": market, "full": full, "dates": cand,
+                    "priors": {d.isoformat(): priors_at(market, all_market, d) for d in cand},
+                    "group": f"procdiag|{s}", "labels": {"market": market, "symbol": s}})
+    attrib = {"NGX": (("DANGCEM", 100e6, date(2026, 7, 7)), ("DANGCEM", 100e6, date(2026, 11, 25)),
+                      ("GTCO", 100e6, date(2026, 7, 7)), ("UBA", 2e9, date(2026, 7, 7))),
+              "US": (("AAPL", 25e6, date(2026, 7, 7)), ("TSLA", 25e6, date(2026, 7, 7)))}[market]
+    for s, size, d in attrib:
+        if bars_by_symbol.get(s):
+            out.append({"kind": "attrib", "symbol": s, "market": market, "size": size,
+                        "full": _full_rc2_bars(market, bars_by_symbol, s), "date": d,
+                        "priors": priors_at(market, all_market, d),
+                        "group": f"attrib|{s}|{size:g}|{d}", "labels": {"market": market, "symbol": s, "size": size,
+                                                                       "date": d.isoformat()}})
+    for s in ("DANGCEM", "GTCO") if market == "NGX" else ("TSLA",):
+        if bars_by_symbol.get(s):
+            out.append({"kind": "procvar", "symbol": s, "market": market,
+                        "full": _full_rc2_bars(market, bars_by_symbol, s), "date": date(2026, 11, 25),
+                        "priors": priors_at(market, all_market, date(2026, 11, 25)),
+                        "group": f"procvar|{s}", "labels": {"market": market, "symbol": s}})
+    return out
+
+
+def run_procdiag(t: dict[str, Any]) -> dict[str, Any]:
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import diagnostics as D
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    market, sym = t["market"], t["symbol"]
+    h = Holding(sym, AssetType.ETF if sym in US_ETF else AssetType.LISTED_EQUITY, 1.0, CCY[market], EXCH[market])
+    key = data_key(h)
+
+    def factory(d: date, value: float = 100e6 if market == "NGX" else 25e6) -> Any:
+        bars = [b for b in t["full"] if b["bar_date"] <= d]
+        px = float(bars[-1]["close"])
+        hh = Holding(sym, h.asset_type, value / px, CCY[market], EXCH[market])
+        pri = t["priors"][d.isoformat()] if isinstance(t["priors"], dict) and d.isoformat() in t["priors"] \
+            else t["priors"]
+        return (Position([hh], {key: bars}, {sym: px}, d, pri, CCY[market]), ContractTerms(annual_rate=RATE[market]),
+                LenderPolicy())
+    base = {"group": t["group"], "labels": t["labels"]}
+    if t["kind"] == "attrib":
+        return {**base, "attribution": _attribution(t, factory)}
+    if t["kind"] == "procdiag":
+        return {**base, "calibration": D.calibrate(lambda d: factory(d), sym, t["full"], t["dates"], h=63, paths=500)}
+    # Decision sensitivity to each process variant, common randomness (same seed, same data).
+    rows = {}
+    for name, proc in D.VARIANTS.items():
+        pos, c, lp = factory(t["date"])
+        try:
+            m = V3.build(pos, c, lp, paths=1500, process=proc)
+        except Exception as exc:  # noqa: BLE001 - reported per variant
+            rows[name] = {"error": str(exc)[:200]}
+            continue
+        econ = LC.Economics(funding_rate=0.20 if market == "NGX" else 0.05)
+        r = V3.search(m, V3.Appetite(), LC.Borrower(), LC.Policy(), econ)
+        at = V3.evaluate(m, r.final, LC.Borrower(), LC.Policy(), econ) if r.final > 0 else {}
+        el_only = V3.search(m, V3.Appetite(p_first_call_5_sessions=None), LC.Borrower(), LC.Policy(), econ)
+        rows[name] = {"final_ltv": r.final / m.value, "final_ltv_el_only": el_only.final / m.value,
+                      "verified": r.verified["all_satisfied"], "sigma_daily_used": m.evidence[sym]["return_model"][
+                          "sigma_daily_used"], "process": m.sc.meta,
+                      **{k: at.get(k) for k in ("expected_loss_lifetime", "p_first_call_5_sessions", "p_margin_call",
+                                                "loss_share_by_cause")}}
+    return {**base, "date": t["date"].isoformat(), "variants": rows}
+
+
 def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     market = part.split("-")[1]
     mode = part.split("-")[0]
@@ -660,6 +961,12 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
         return rc2orig_tasks(market, bars_by_symbol), {"mode": "rc2orig", "methods": RC2_ORIG_METHODS}
     if mode == "rc2v3":
         return rc2v3_tasks(market, bars_by_symbol), {"mode": "rc2v3", "cases": V3_CASES[market]}
+    if mode == "rc2v31":
+        return rc2v31_tasks(market, bars_by_symbol), {"mode": "rc2v31", "cases": V3_CASES[market]}
+    if mode == "rc2adm":
+        return rc2adm_tasks(market, bars_by_symbol), {"mode": "rc2adm", "sizes": MATRIX_SIZES[market]}
+    if mode == "procdiag":
+        return procdiag_tasks(market, bars_by_symbol), {"mode": "procdiag", "symbols": PROC_SYMBOLS[market]}
     if mode == "rc2matrix":
         return rc2matrix_tasks(market, bars_by_symbol), {"mode": "rc2matrix", "sizes": MATRIX_SIZES[market],
                                                          "contracts": MATRIX_CONTRACTS}
@@ -894,7 +1201,8 @@ def main() -> None:
     ap.add_argument("--part", required=True, choices=[f"{m}-{k}" for m in ("hist", "sens", "sim", "repay", "frontier",
                                                                           "frontier2", "fstress", "workout",
                                                                           "bench", "lvattr", "diag", "wstress",
-                                                                          "rc2orig", "rc2matrix", "rc2v3")
+                                                                          "rc2orig", "rc2matrix", "rc2v3",
+                                                                          "rc2v31", "rc2adm", "procdiag")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -910,7 +1218,8 @@ def main() -> None:
     manifest = json.loads(Path(a.manifest).read_text())
     bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
-    if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3")):   # own variants
+    if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3", "rc2adm",
+                                                          "procdiag")):   # own variants
         # Confirmation of the frozen RC: matched exposure at the RC's utilisation (0.925),
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]
@@ -938,11 +1247,12 @@ def main() -> None:
     if a.part.startswith("diag"):
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
-    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3")):
+    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag")):
         import base64
         import gzip
         fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix,
-              "rc2v3": run_rc2v3}[a.part.split("-")[0]]
+              "rc2v3": run_rc2v3, "rc2v31": run_rc2v31, "rc2adm": run_rc2adm,
+              "procdiag": run_procdiag}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
             att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)

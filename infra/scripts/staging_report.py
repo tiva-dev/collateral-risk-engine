@@ -126,28 +126,62 @@ def lending_lab_check(c: httpx.Client, ad: dict[str, str]) -> dict:
 
 
 def lending_lab_v3_check(c: httpx.Client, ad: dict[str, str]) -> dict:
-    """RC2 v0.3 decision on the deployed engine (GTCO NGN 100m, 25 Nov 2026, observed evidence):
-    the decision verified at the final rounded amount, the monitoring policy selected, and
-    the elapsed time; then the full response (frontier, comparisons, recovery validation)."""
+    """RC2 v0.3.1 on the deployed engine (public historical data):
+    1. GTCO NGN 100m on 25 Nov 2026 (observed evidence): decision under the approved CRI
+       policy, verified at the final amount, with comparators, profiles at the recommended,
+       requested and ceiling amounts, and independent-path verification; elapsed time;
+    2. advisory monitoring of that loan at its recommended amount;
+    3. gate #69: the same instrument on 1 Sep 2025 (no NGX volume evidence) returns
+       UNSUPPORTED_DATA with reasons and no number; a liquidity override in admissible mode
+       is refused; in hypothetical stress mode the result is labelled, not a decision."""
     out: dict = {}
     body = {"market": "NGX", "positions": [{"symbol": "GTCO", "market_value": 100e6}], "as_of": "2026-11-25",
-            "volume_assumption": "observed_only", "n_paths": 1000, "seed": 2111,
+            "volume_assumption": "observed_only", "n_paths": 1000, "seed": 2111, "requested_amount": 50e6,
             "contract": {"annual_rate": 0.25}}
-    for label, opts in (("decision_only", {"frontier": False, "compare": False, "recovery_validation": False}),
-                        ("full", {})):
+
+    def post(path: str, b: dict, label: str) -> tuple[int, dict, float]:
         t0 = time.time()
-        r = c.post("/admin/lab/v3/decision", headers={**ad, "Idempotency-Key": f"lab-v3-{label}-{time.time_ns()}"},
-                   json={**body, "options": opts}, timeout=295)
+        r = c.post(path, headers={**ad, "Idempotency-Key": f"lab-v31-{label}-{time.time_ns()}"}, json=b, timeout=295)
         secs = round(time.time() - t0, 1)
-        if r.status_code != 200:
-            out[label] = {"status": r.status_code, "seconds": secs, "detail": r.text[:300]}
-            continue
-        d = r.json()
-        out[label] = {"status": 200, "seconds": secs, "final_ltv": d.get("final_ltv"),
-                      "policy_selected": d.get("policy_selected"),
-                      "verified": (d.get("constraint_satisfaction") or {}).get("all_satisfied"),
-                      "has_frontier": bool(d.get("frontier")), "has_comparison": bool(d.get("comparison")),
-                      "has_recovery_validation": bool(d.get("recovery_validation"))}
+        try:
+            return r.status_code, r.json(), secs
+        except ValueError:
+            return r.status_code, {"detail": r.text[:300]}, secs
+    st, d, secs = post("/admin/lab/v3/decision", {**body, "options": {"frontier": False, "compare": False,
+                                                                      "recovery_validation": False}}, "decision")
+    if st == 200:
+        out["decision"] = {"status": st, "seconds": secs, "final_ltv": d.get("final_ltv"), "binding": d.get("binding"),
+                           "policy": (d.get("policy") or {}).get("monitoring"),
+                           "verified": (d.get("constraint_satisfaction") or {}).get("all_satisfied"),
+                           "p_first_call_5_sessions": (d.get("at_final") or {}).get("p_first_call_5_sessions"),
+                           "comparators": {k: v.get("ltv") for k, v in (d.get("comparator_capacity") or {}).items()},
+                           "profiles": sorted(d.get("profiles") or {}),
+                           "independent": {k: {"estimate": v.get("estimate"), "se": v.get("se"), "ok": v.get("ok")}
+                                           for k, v in ((d.get("independent_verification") or {}).get("pooled")
+                                                        or {}).items()}}
+        ref = d.get("monitoring_reference") or {}
+        st2, mo, secs2 = post("/admin/lab/v3/monitor", {**body, "debt": d.get("final_amount") or 1e6,
+                                                        "remaining_days": 365,
+                                                        "origination_capacity": ref.get("origination_capacity"),
+                                                        "origination_recoverable": ref.get("origination_recoverable")},
+                              "monitor")
+        out["monitor"] = ({"status": st2, "seconds": secs2, "stage": mo.get("stage_label"),
+                           "action": mo.get("recommended_action"), "safe_waiting_sessions": mo.get("safe_waiting_sessions"),
+                           "p_call_5_sessions": ((mo.get("conditional_from_now") or {}).get("formal_call") or {}).get(
+                               "5_sessions")} if st2 == 200 else {"status": st2, "detail": str(mo)[:300]})
+    else:
+        out["decision"] = {"status": st, "seconds": secs, "detail": str(d)[:300]}
+    st3, un, _ = post("/admin/lab/v3/decision", {**body, "as_of": "2025-09-01", "n_paths": 300}, "unsupported")
+    out["unsupported_data"] = {"status": st3, "result": un.get("status"), "has_number": "final_ltv" in un,
+                               "reasons": sorted({x["code"] for i in un.get("instruments", []) for x in i.get("reasons", [])})}
+    st4, ov, _ = post("/admin/lab/v3/decision", {**body, "liquidity": {"GTCO": 1e6}, "n_paths": 300}, "override")
+    out["admissible_override_refused"] = {"status": st4, "detail": str(ov.get("detail", ""))[:160]}
+    st5, hy, _ = post("/admin/lab/v3/decision", {**body, "as_of": "2025-09-01", "n_paths": 300,
+                                                 "mode": "hypothetical_stress", "liquidity": {"GTCO": 2e6},
+                                                 "options": {"frontier": False, "compare": False,
+                                                             "recovery_validation": False, "comparators": False,
+                                                             "independent_verification": False}}, "hypothetical")
+    out["hypothetical_stress"] = {"status": st5, "label": hy.get("status"), "mode": hy.get("mode")}
     return out
 
 

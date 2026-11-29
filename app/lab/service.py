@@ -177,8 +177,46 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     if not methods or len(methods) > MAX_METHODS or any(m not in METHODS for m in methods):
         raise LabDataError(f"methods: 1 to {MAX_METHODS} of {list(METHODS)}")
     results = [assess(pos, m, c, lp, n_paths=n_paths, seed=seed, trace=True) for m in methods]
-    return {"position": pos.data_notes, "results": results,
+    adm = admission(req, pos)
+    for r in results:
+        _admit(r, adm)
+    return {"position": pos.data_notes, "results": results, "admission": adm,
             "status": "advisory research only: no lending, no liquidation"}
+
+
+def admission(req: dict[str, Any], pos: Any) -> dict[str, Any]:
+    """Gate #69 at the v0.2 Lab boundary. Assumed or scaled volume is a hypothetical stress
+    input; otherwise each holding is checked against the eligibility contract."""
+    from app.candidate.engine import data_key
+    from app.rc2.eligibility import check_instrument
+    va = str(req.get("volume_assumption", "observed_only"))
+    vm = float(req.get("volume_multiplier", 1.0))
+    if va != "observed_only" or vm != 1.0:
+        return {"admissible": False, "mode": "hypothetical_stress",
+                "reason": f"volume assumption {va}, multiplier {vm}: hypothetical inputs, not evidence"}
+    market = str(req.get("market", "")).upper()
+    el = [check_instrument(h.asset_id, market, pos.bars.get(data_key(h), []), pos.decision_date, h.currency,
+                           pos.currency).as_dict() for h in pos.holdings]
+    return {"admissible": all(e["eligible"] for e in el), "mode": "admissible", "eligibility": el}
+
+
+def _admit(r: dict[str, Any], adm: dict[str, Any]) -> None:
+    """Successor (RC2) results are withheld when the data is unsupported; frozen RC1 and the
+    public fixed rules keep their reproducible numbers, labelled."""
+    r["admissible"] = adm["admissible"]
+    if adm["admissible"]:
+        return
+    if r.get("method", "").startswith("rc2"):
+        keep = {k: r.get(k) for k in ("method", "decision_date", "collateral_value", "currency")}
+        r.clear()
+        r.update(keep)
+        r["status"] = ("UNSUPPORTED_DATA" if adm["mode"] == "admissible" else "HYPOTHETICAL_STRESS")
+        r["admissible"] = False
+        r["note"] = ("no numerical capacity for unsupported data (gate #69)" if adm["mode"] == "admissible" else
+                     "hypothetical volume: run the v0.3 decision in hypothetical_stress mode for labelled scenarios")
+    else:
+        r["label"] = ("frozen reference reproduction; not an admissible assessment under gate #69"
+                      if r.get("method") == "rc1" else "public fixed rule; not an admissible assessment under gate #69")
 
 
 def run_attribution(req: dict[str, Any]) -> dict[str, Any]:
@@ -300,36 +338,104 @@ def _dc(cls: Any, d: dict[str, Any] | None, name: str) -> Any:
         raise LabDataError(str(exc)) from exc
 
 
-def v3_decision(req: dict[str, Any]) -> dict[str, Any]:
-    """RC2 v0.3 lending decision: recoverability-based monitoring, integrated lifecycle,
-    discontinuity-aware search verified at the final rounded amount, appetite frontier,
-    controlled comparisons with fixed references, recovery validation."""
-    from app.rc2.v3 import engine as V3
+def _v3_inputs(req: dict[str, Any]) -> tuple[Any, ...]:
     from app.rc2.v3 import lifecycle as LC
     market, pos, c, lp, n_paths, seed = _common(req)
-    appetite = _dc(V3.Appetite, req.get("appetite"), "appetite")
+    mode = str(req.get("mode", "admissible"))
+    if mode not in ("admissible", "hypothetical_stress"):
+        raise LabDataError("mode must be admissible or hypothetical_stress")
+    if mode == "admissible" and (str(req.get("volume_assumption", "observed_only")) != "observed_only"
+                                 or float(req.get("volume_multiplier", 1.0)) != 1.0):
+        raise LabDataError("assumed or scaled volume is a hypothetical stress input: set mode to hypothetical_stress "
+                           "(results are never lending decisions)")
     borrower = _dc(LC.Borrower, req.get("borrower"), "borrower")
     policy = _dc(LC.Policy, req.get("monitoring"), "monitoring")
-    if policy.monitoring not in ("cri", "conventional", "none") or policy.recovery not in ("selective", "sell_all"):
-        raise LabDataError("monitoring must be cri|conventional|none; recovery selective|sell_all")
+    if policy.monitoring not in ("cri", "cri_fixed_grace", "conventional", "none") or \
+            policy.recovery not in ("selective", "sell_all"):
+        raise LabDataError("monitoring must be cri|cri_fixed_grace|conventional|none; recovery selective|sell_all")
     econ = _dc(LC.Economics, req.get("economics") or {"funding_rate": 0.20 if market == "NGX" else 0.05},
                "economics")
     liquidity = {str(k).upper(): _num(v, f"liquidity[{k}]", 1, 1e13) for k, v in (req.get("liquidity") or {}).items()}
     cash = _num(req.get("cash", 0.0), "cash", 0, 1e13)
+    partial = bool(req.get("allow_partial_collateral", False))
+    return market, pos, c, lp, n_paths, seed, mode, borrower, policy, econ, liquidity, cash, partial
+
+
+def _v3_model(pos: Any, c: Any, lp: Any, n_paths: int, seed: int | None, cash: float, liquidity: dict[str, float],
+              mode: str, partial: bool, policy: Any) -> Any:
+    from app.rc2.v3 import engine as V3
+    return V3.build(pos, c, lp, paths=min(n_paths, MAX_PATHS), seed=seed, cash=cash, liquidity=liquidity or None,
+                    mode=mode, allow_partial_collateral=partial, policy=policy)
+
+
+def v3_decision(req: dict[str, Any]) -> dict[str, Any]:
+    """RC2 v0.3.1 lending decision under the institution-selected policy (default: the
+    approved CRI five-stage policy), with labelled comparators, profiles at the recommended,
+    requested and ceiling amounts, independent-path verification, the frontier and
+    controlled comparisons. Unsupported data returns UNSUPPORTED_DATA (no numbers)."""
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    (_market, pos, c, lp, n_paths, seed, mode, borrower, policy, econ, liquidity, cash,
+     partial) = _v3_inputs(req)
+    appetite = _dc(V3.Appetite, req.get("appetite"), "appetite")
     opts = dict(req.get("options") or {})
+    requested = req.get("requested_amount")
     try:
-        m = V3.build(pos, c, lp, paths=min(n_paths, MAX_PATHS), seed=seed, cash=cash, liquidity=liquidity or None)
+        m = _v3_model(pos, c, lp, n_paths, seed, cash, liquidity, mode, partial, policy)
+    except UnsupportedData as exc:
+        return _sanitize({**exc.payload(), "position": pos.data_notes,
+                          "advisory": "advisory research only: no lending, no liquidation"})
     except ValueError as exc:
         raise LabDataError(str(exc)) from exc
     out = V3.decision(m, appetite, borrower, policy, econ, lp, rounding=_num(req.get("rounding", 1000), "rounding",
                                                                              1, 1e9),
                       with_frontier=bool(opts.get("frontier", True)), with_compare=bool(opts.get("compare", True)),
-                      optimise_policy=bool(opts.get("optimise_policy", True)))
+                      requested_amount=(None if requested in (None, "") else
+                                        _num(requested, "requested_amount", 0, 1e13)),
+                      with_comparators=bool(opts.get("comparators", True)),
+                      verify=bool(opts.get("independent_verification", True)))
     if opts.get("recovery_validation", True):
-        rv = V3.recovery_validation(m, k=12, m_direct=2000)
-        out["recovery_validation"] = {k: rv[k] for k in ("by_state", "direct_seconds_per_state",
-                                                          "surface_build_seconds")}
+        rv = V3.recovery_validation(m, k=8, m_direct=1500, policy=policy if policy.monitoring == "cri" else None)
+        out["recovery_validation"] = {k: ({q: w for q, w in v.items() if q != "rows"} if isinstance(v, dict) else v)
+                                      for k, v in rv.items()}
     out["position"] = pos.data_notes
     out["liquidity_scenario"] = liquidity or None
     out["advisory"] = "advisory research only: no lending, no liquidation"
+    return _sanitize(out)
+
+
+def v3_monitor(req: dict[str, Any]) -> dict[str, Any]:
+    """Advisory monitoring of an existing loan under the approved CRI policy: stage, safe
+    waiting duration, conditional time to call and sale. Data that fails the eligibility
+    contract is a data outage: restrict new borrowing, escalate for review, no automatic
+    sale; recovery planning on the last reliable information is labelled as such."""
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    (_market, pos, c, lp, n_paths, seed, mode, borrower, policy, econ, liquidity, cash,
+     partial) = _v3_inputs(req)
+    debt = _num(req.get("debt"), "debt", 0, 1e13)
+    remaining = int(_num(req.get("remaining_days", c.tenor_days), "remaining_days", 1, 730))
+    c = replace(c, tenor_days=remaining)
+    cap = req.get("origination_capacity")
+    rec0 = req.get("origination_recoverable")
+    try:
+        m = _v3_model(pos, c, lp, min(n_paths, 1000), seed, cash, liquidity, mode, partial, policy)
+    except UnsupportedData as exc:
+        return _sanitize({"status": "DATA_REVIEW", "data": exc.payload(),
+                          "actions": ["restrict new borrowing", "escalate for data review",
+                                      ("no automatic liquidation: missing data alone does not trigger a sale and "
+                                       "does not imply the debt is safe")],
+                          "recovery_planning": ("if a recovery becomes necessary, plan on the last reliable data, "
+                                                "labelled as such (hypothetical_stress mode on the last eligible "
+                                                "date)"),
+                          "advisory": "advisory research only: no lending, no liquidation"})
+    except ValueError as exc:
+        raise LabDataError(str(exc)) from exc
+    out = V3.monitor(m, debt, policy, borrower, econ,
+                     None if cap in (None, "") else _num(cap, "origination_capacity", 0, 1e13),
+                     None if rec0 in (None, "") else _num(rec0, "origination_recoverable", 0, 1e13),
+                     bool(req.get("open_call", False)),
+                     int(_num(req.get("call_age_sessions", 0), "call_age_sessions", 0, 250)))
+    out["position"] = pos.data_notes
+    out["advisory"] = "advisory research only: no orders are placed"
     return _sanitize(out)

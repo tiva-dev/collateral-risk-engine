@@ -60,7 +60,11 @@ def test_borrower_and_contract_change_the_lifecycle_on_identical_paths(ngx) -> N
     base = E.evaluate(m, b, lc.Borrower(), lc.Policy(), lc.Economics())
     weak = E.evaluate(m, b, lc.Borrower(p_miss_payment=0.3, p_cure_full=0.0, p_cure_partial=0.0,
                                         p_repay_maturity=0.1), lc.Policy(), lc.Economics())
-    assert weak["expected_loss_lifetime"] >= base["expected_loss_lifetime"]
+    # Without cures the lender restores by selling collateral, which shrinks the exposure; a
+    # cure keeps the full exposure outstanding. Expected loss is therefore not monotone in cure
+    # behaviour, but sales and maturity defaults are.
+    assert weak["p_sale"] >= base["p_sale"]
+    assert weak["maturity"]["default"] >= base["maturity"]["default"]
     assert weak["missed_payments_mean"] >= base["missed_payments_mean"]
     sv = _model(ngx, interest_treatment="serviced")
     assert np.array_equal(sv.sc.level, m.sc.level)              # common random paths across contracts
@@ -92,8 +96,8 @@ def test_frontier_and_comparison_on_common_paths(ngx) -> None:
     cmp = E.compare(m, lc.Borrower(), lc.Economics(), rows[-1]["amount"])
     assert set(cmp["matched_exposure"]) == {"fixed_50", "fixed_64.6", "fixed_78.8", "fixed_80"}
     for v in cmp["matched_exposure"].values():
-        assert set(v["policies"]) == {"fixed+conventional+simple", "fixed+conventional+cri_recovery",
-                                      "fixed+cri_monitoring+cri_recovery"}
+        assert set(v["policies"]) == {"fixed+conventional+sell_all", "fixed+conventional+planner",
+                                      "fixed+selected_policy"}
 
 
 def test_cash_collateral(ngx) -> None:
@@ -193,3 +197,50 @@ def test_selective_maturity_default_sells_only_what_the_obligation_needs(ngx) ->
     assert sel["unresolved_paths"] == 0 and sel["reconciliation_max_error"] < 1e-9
     assert sel["borrower_execution_cost"] < 0.5 * full["borrower_execution_cost"]
     assert sel["expected_loss_lifetime"] <= full["expected_loss_lifetime"] + 2 * (full["expected_loss_se"] or 0) + 1e-9
+
+
+def test_profiles_and_incidence(ngx) -> None:
+    m = _model(ngx)
+    pols = {"selected": lc.Policy(), **E.comparator_policies()}
+    pr = E.profiles(m, {"recommended": 0.2 * m.value, "requested": 0.4 * m.value, "institutional_ceiling": m.ceiling},
+                    lc.Borrower(), pols, lc.Economics())
+    for label in ("recommended", "requested", "institutional_ceiling"):
+        sel = pr[label]["policies"]["selected"]
+        inc = sel["incidence"]
+        for ev in ("warning", "escalation", "formal_call", "recovery_order", "first_sale", "full_recovery", "loss"):
+            row = inc[ev]
+            assert row["5_sessions"] <= row["1_month"] <= row["3_months"] <= row["ever"] + 1e-12
+            assert row["paths_with_event"] + row["paths_without_event_censored"] == PATHS
+        assert inc["first_sale"]["ever"] <= inc["recovery_order"]["ever"] + 1e-12
+        assert set(pr[label]["policies"]) == set(pols)
+    assert pr["requested"]["policies"]["selected"]["p_margin_call"] >= pr["recommended"]["policies"]["selected"][
+        "p_margin_call"] - 1e-12
+
+
+def test_upper_limit_does_not_restrict_sales(ngx) -> None:
+    from app.rc2.v3.scenarios import simulate
+    m = _model(ngx)
+    sc = simulate(m.ins, 400, 60, np.random.default_rng(3), limit_volume="zero")
+    un = simulate(m.ins, 400, 60, np.random.default_rng(3), limit_volume="unrestricted")
+    up = sc.lock & ~sc.lock_dn
+    assert np.array_equal(sc.volume[up], un.volume[up])            # an upper-limit close never restricts a sale
+    assert (sc.volume[sc.lock_dn] == 0).all()                      # the v0.3 rule, kept only as a comparator
+    assert sc.lock_dn.any() and (un.volume[un.lock_dn & ~un.susp] > 0).any()
+    em = simulate(m.ins, 400, 60, np.random.default_rng(3), limit_volume="empirical")
+    assert "limit_down_volume_basis" in em.meta
+
+
+def test_limit_events_have_denominators(ngx) -> None:
+    m = _model(ngx)
+    a = next(iter(m.audits.values()))
+    assert a["limit_events_traded"] <= a["traded_return_pairs"]
+    assert a["limit_events_traded"] <= a["limit_events"]
+    assert a["limit_down_traded"] + a["limit_up_traded"] == a["limit_events_traded"]
+
+
+def test_independent_verification(ngx) -> None:
+    m = _model(ngx)
+    v = E.verify_independent(m, 0.1 * m.value, E.Appetite(), lc.Borrower(), lc.Policy(), lc.Economics(), seeds=(1, 2))
+    assert len(v["runs"]) == 2 and len({r["seed"] for r in v["runs"]}) == 2
+    assert "expected_loss_lifetime" in v["pooled"] and "p_first_call_5_sessions" in v["pooled"]
+    assert all(r["seed"] != m.seed for r in v["runs"])

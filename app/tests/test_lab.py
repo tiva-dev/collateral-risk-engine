@@ -78,9 +78,13 @@ def test_contract_terms_change_origination(lab_data) -> None:
 def test_assumed_volume_is_labelled_as_a_scenario(lab_data) -> None:
     obs = service.evaluate(_req(methods=["rc2"]))
     assert obs["position"]["evidence_basis"] == "observed"
-    sc = service.evaluate(_req(methods=["rc2"], as_of="2025-03-03", volume_assumption="assume_20d"))
+    sc = service.evaluate(_req(methods=["rc2", "rc1"], as_of="2025-03-03", volume_assumption="assume_20d"))
     assert sc["position"]["evidence_basis"] == "assumption scenario"
-    assert sc["results"][0]["evidence_basis"] == "assumption scenario"
+    # Gate #69: the successor's numbers are withheld for hypothetical volume; RC1 keeps its
+    # reproducible (frozen) result, labelled as not admissible.
+    assert sc["admission"]["admissible"] is False and sc["admission"]["mode"] == "hypothetical_stress"
+    assert sc["results"][0]["status"] == "HYPOTHETICAL_STRESS" and "approved_ltv" not in sc["results"][0]
+    assert sc["results"][1]["approved_ltv"] is not None and "not an admissible" in sc["results"][1]["label"]
 
 
 def test_sensitivity_and_attribution(lab_data) -> None:
@@ -112,8 +116,27 @@ def test_v3_decision_is_verified_and_serialisable(lab_data) -> None:
     assert out["final_amount"] <= out["institutional_ceiling"] + 1e-6
     assert out["status"].startswith("conditional research assessment")
     assert len(out["frontier"]) >= 5 and out["evidence"]["S1"]["volume_model"]["basis"] == "observed"
-    with pytest.raises(LabDataError):
-        service.v3_decision(_req(as_of="2025-03-03"))     # no volume evidence and no stated scenario
-    sc = service.v3_decision(_req(as_of="2025-03-03", n_paths=300, liquidity={"S1": 2e6},
-                                  options={"frontier": False, "compare": False, "recovery_validation": False}))
-    assert sc["evidence"]["S1"]["volume_model"]["basis"].startswith("scenario")
+    assert out["policy"]["monitoring"] == "cri" and "comparator_capacity" in out
+    assert set(out["profiles"]) >= {"recommended", "institutional_ceiling"}
+    assert out["independent_verification"]["runs"]
+    un = service.v3_decision(_req(as_of="2025-03-03"))     # no volume evidence: unsupported, no numbers
+    assert un["status"] == "UNSUPPORTED_DATA" and "final_ltv" not in un
+    with pytest.raises(LabDataError):                     # liquidity overrides are hypothetical inputs
+        service.v3_decision(_req(as_of="2025-03-03", liquidity={"S1": 2e6}))
+    sc = service.v3_decision(_req(as_of="2025-03-03", n_paths=300, liquidity={"S1": 2e6}, mode="hypothetical_stress",
+                                  options={"frontier": False, "compare": False, "recovery_validation": False,
+                                           "comparators": False, "independent_verification": False}))
+    assert sc["status"].startswith("HYPOTHETICAL") and sc["mode"] == "hypothetical_stress"
+    assert "HYPOTHETICAL" in sc["evidence"]["S1"]["volume_model"]["basis"]
+
+
+def test_v3_monitor_stage_and_data_outage(lab_data) -> None:
+    import json
+    r = _req(methods=None, n_paths=300, debt=2e6, remaining_days=200)
+    out = service.v3_monitor(r)
+    json.dumps(out)
+    assert out["advisory_only"] and out["stage"] in (0, 1, 2, 3)
+    assert set(out["recoverable_by_action_delay"]) >= {"urgent", "call_and_grace", "next_observation"}
+    assert "formal_call" in out["conditional_from_now"]
+    stale = service.v3_monitor(_req(as_of="2025-03-03", debt=2e6))
+    assert stale["status"] == "DATA_REVIEW" and any("no automatic" in a for a in stale["actions"])
