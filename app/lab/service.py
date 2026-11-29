@@ -1,0 +1,247 @@
+"""Lending Lab: advisory, research-only origination experiments on the actual engines.
+
+Nothing here lends, liquidates or writes tenant data. Every figure returned is an
+engine output (``app/rc2/assess.py``) with the seed, configuration hash, contract,
+lender policy and input-data hash needed to reproduce it.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import fields, replace
+from datetime import date
+from typing import Any
+
+from app.lab.data import (
+    CCY,
+    DATASETS,
+    LabDataError,
+    build_position,
+    dataset,
+    instruments,
+)
+from app.rc2.assess import (
+    FIXED_RULES,
+    METHODS,
+    SENSITIVITY_KNOBS,
+    LenderPolicy,
+    assess,
+    attribution,
+)
+from app.rc2.contract import INTEREST_TREATMENTS, ContractTerms
+
+MAX_PATHS = 2000
+MAX_METHODS = 7
+MAX_SENS_POINTS = 8
+NGX_SIZES = (500e3, 1e6, 5e6, 10e6, 50e6, 100e6, 2e9)
+US_SIZES = (25e3, 250e3, 2.5e6, 25e6, 250e6)
+PRESETS = {
+    "US": {"single": ["AAPL", "MSFT", "JPM", "XOM", "NVDA", "TSLA", "SPY", "QQQ", "TLT"],
+           "portfolios": {"diversified": {"AAPL": .2, "MSFT": .2, "JPM": .2, "XOM": .2, "SPY": .2},
+                          "etf": {"SPY": .5, "QQQ": .3, "TLT": .2}}},
+    "NGX": {"single": ["GTCO", "ZENITHBANK", "ACCESSCORP", "UBA", "MTNN", "DANGCEM", "SEPLAT", "AIRTELAFRI"],
+            "portfolios": {"banks": {"GTCO": .25, "ZENITHBANK": .25, "ACCESSCORP": .25, "UBA": .25},
+                           "mixed": {"MTNN": .25, "DANGCEM": .25, "GTCO": .25, "SEPLAT": .25},
+                           "telco": {"MTNN": .6, "AIRTELAFRI": .4}}},
+}
+CONTRACT_TEMPLATES = {
+    "one_year_capitalised": {"tenor_days": 365, "interest_treatment": "capitalised"},
+    "short_term_serviced": {"tenor_days": 90, "interest_treatment": "serviced"},
+    "one_year_prepaid": {"tenor_days": 365, "interest_treatment": "prepaid"},
+    "one_year_simple_at_maturity": {"tenor_days": 365, "interest_treatment": "accrued_simple"},
+}
+INPUT_EFFECTS = [
+    ("Collateral size", ("Changes the participation-capped exit: larger positions take longer to sell, which "
+     "raises the stressed recovery haircut and the margin-call level.")),
+    ("Interest treatment and rate", ("Set the obligation path. Two channels: (1) the margin-call level discounts "
+     "recovery proceeds by obligation growth over the exit, so for slow exits (large or thin positions) "
+     "capitalised interest and higher rates lower capacity materially, while a fast exit is barely "
+     "affected; (2) the term intervention profile (margin-call probability over 1 and 3 months, and the "
+     "date the margin call is reached on obligation growth alone): capitalised interest drifts towards "
+     "the margin call, serviced interest does not.")),
+    ("Loan duration", ("Determines the term over which obligation growth and the drift date are measured; "
+     "capacity itself is set by the room before an intervention is needed now and by the recovery value.")),
+    ("Fees and prepaid interest", ("Change cash disbursed for a given obligation (financed fees, prepaid "
+     "interest); a periodic fee accrues like interest.")),
+    ("Grace, execution delay, settlement", ("Enter the recovery simulation: longer grace or settlement lowers "
+     "margin-call and forced levels and therefore capacity.")),
+    ("Participation rate", ("Caps sales per session; lower participation lengthens the exit.")),
+    ("Institutional ceiling", ("A lender limit applied after risk capacity; it never raises risk capacity.")),
+    ("Borrower cure, refinancing", ("Lifecycle-validation scenario inputs; they do not change origination "
+     "capacity, which is set before any borrower response.")),
+    ("Methodology", ("RC1 is frozen. RC2 corrects the first-passage liquidity state and uses the actual "
+     "contract path. Fixed rules are public references whose risk is measured by the RC2 engine.")),
+]
+
+
+def _num(x: Any, name: str, lo: float, hi: float) -> float:
+    try:
+        v = float(x)
+    except (TypeError, ValueError) as exc:
+        raise LabDataError(f"{name} must be a number") from exc
+    if not (math.isfinite(v) and lo <= v <= hi):
+        raise LabDataError(f"{name} must be between {lo} and {hi}")
+    return v
+
+
+def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
+    d = dict(d or {})
+    base: dict[str, Any] = {"annual_rate": 0.25 if market == "NGX" else 0.10}
+    if d.get("template"):
+        if d["template"] not in CONTRACT_TEMPLATES:
+            raise LabDataError(f"template must be one of {sorted(CONTRACT_TEMPLATES)}")
+        base.update(CONTRACT_TEMPLATES[d.pop("template")])
+    names = {f.name for f in fields(ContractTerms)}
+    unknown = set(d) - names
+    if unknown:
+        raise LabDataError(f"unknown contract inputs: {sorted(unknown)}")
+    base.update({k: v for k, v in d.items() if v not in (None, "")})
+    if base.get("interest_treatment") and base["interest_treatment"] not in INTEREST_TREATMENTS:
+        raise LabDataError(f"interest_treatment must be one of {INTEREST_TREATMENTS}")
+    for k in ("tenor_days", "accrual_period_days", "margin_call_grace_sessions", "liquidation_delay_sessions",
+              "settlement_days"):
+        if k in base:
+            base[k] = int(_num(base[k], k, 0 if k != "tenor_days" else 1, 3650))
+    for k in ("annual_rate", "upfront_fee_rate", "periodic_fee_rate"):
+        if k in base:
+            base[k] = _num(base[k], k, 0, 2)
+    for k in ("servicing_reliability", "cure_probability"):
+        if k in base:
+            base[k] = _num(base[k], k, 0, 1)
+    for k in ("fee_financed", "refinancing_allowed"):
+        if k in base:
+            base[k] = bool(base[k])
+    try:
+        return ContractTerms(**base)
+    except (TypeError, ValueError) as exc:
+        raise LabDataError(str(exc)) from exc
+
+
+def parse_policy(d: dict[str, Any] | None) -> LenderPolicy:
+    d = dict(d or {})
+    lp = LenderPolicy()
+    for k in ("listed_equity_ltv", "etf_ltv", "portfolio_cap", "capacity_utilisation"):
+        if d.get(k) not in (None, ""):
+            lp = replace(lp, **{k: _num(d[k], k, 0, 1)})
+    if d.get("max_participation_rate") not in (None, ""):
+        lp = replace(lp, max_participation_rate=_num(d["max_participation_rate"], "max_participation_rate", 0.001, 1))
+    return lp
+
+
+def _date(x: Any) -> date | None:
+    if x in (None, "", "latest"):
+        return None
+    try:
+        return date.fromisoformat(str(x))
+    except ValueError as exc:
+        raise LabDataError("as_of must be YYYY-MM-DD or 'latest'") from exc
+
+
+def _common(req: dict[str, Any]) -> tuple[str, Any, ContractTerms, LenderPolicy, int, int | None]:
+    market = str(req.get("market", "")).upper()
+    if market not in DATASETS:
+        raise LabDataError(f"market must be one of {sorted(DATASETS)}")
+    va = str(req.get("volume_assumption", "assume_20d"))
+    if va != "observed_only" and not (va.startswith("assume_") and va.endswith("d")
+                                       and va[7:-1].isdigit() and 1 <= int(va[7:-1]) <= 250):
+        raise LabDataError("volume_assumption must be observed_only or assume_<N>d (N sessions at 10%)")
+    pos = build_position(market, list(req.get("positions") or []), _date(req.get("as_of")), va,
+                         _num(req.get("volume_multiplier", 1.0), "volume_multiplier", 0.01, 100))
+    n_paths = int(_num(req.get("n_paths", 1000), "n_paths", 200, MAX_PATHS))
+    seed = None if req.get("seed") in (None, "") else int(_num(req["seed"], "seed", 0, 2**62))
+    return market, pos, parse_contract(req.get("contract"), market), parse_policy(req.get("policy")), n_paths, seed
+
+
+def meta() -> dict[str, Any]:
+    return {"markets": {m: {"dataset": DATASETS[m], "currency": CCY[m],
+                            "sizes": NGX_SIZES if m == "NGX" else US_SIZES, "presets": PRESETS[m]} for m in DATASETS},
+            "methods": list(METHODS), "fixed_rules": {k: {"initial_ltv": a, "maintenance_ltv": b, "label": c}
+                                                      for k, (a, b, c) in FIXED_RULES.items()},
+            "contract_defaults": ContractTerms().to_dict(), "contract_templates": CONTRACT_TEMPLATES,
+            "interest_treatments": list(INTEREST_TREATMENTS), "lender_policy_defaults": vars(LenderPolicy()),
+            "sensitivity_knobs": SENSITIVITY_KNOBS, "input_effects": [{"input": a, "effect": b} for a, b in INPUT_EFFECTS],
+            "limits": {"max_paths": MAX_PATHS, "max_methods": MAX_METHODS, "max_sensitivity_points": MAX_SENS_POINTS},
+            "status": "advisory research only: no lending, no liquidation, no tenant data"}
+
+
+def list_instruments(market: str) -> dict[str, Any]:
+    m = market.upper()
+    if m not in DATASETS:
+        raise LabDataError(f"market must be one of {sorted(DATASETS)}")
+    return {"market": m, "dataset": dataset(m)["meta"], "instruments": instruments(m)}
+
+
+def evaluate(req: dict[str, Any]) -> dict[str, Any]:
+    _market, pos, c, lp, n_paths, seed = _common(req)
+    methods = list(req.get("methods") or ["rc1", "rc2", "fixed_regT_50"])
+    if not methods or len(methods) > MAX_METHODS or any(m not in METHODS for m in methods):
+        raise LabDataError(f"methods: 1 to {MAX_METHODS} of {list(METHODS)}")
+    results = [assess(pos, m, c, lp, n_paths=n_paths, seed=seed, trace=True) for m in methods]
+    return {"position": pos.data_notes, "results": results,
+            "status": "advisory research only: no lending, no liquidation"}
+
+
+def run_attribution(req: dict[str, Any]) -> dict[str, Any]:
+    _market, pos, c, lp, n_paths, seed = _common(req)
+    method = str(req.get("method", "rc1"))
+    if method not in METHODS:
+        raise LabDataError(f"method must be one of {list(METHODS)}")
+    return {"position": pos.data_notes, "attribution": attribution(pos, method, c, lp, n_paths=min(n_paths, 1000),
+                                                                    seed=seed)}
+
+
+def sensitivity(req: dict[str, Any]) -> dict[str, Any]:
+    knob = str(req.get("knob", ""))
+    if knob not in SENSITIVITY_KNOBS:
+        raise LabDataError(f"knob must be one of {sorted(SENSITIVITY_KNOBS)}")
+    values = list(req.get("values") or [])
+    if not 1 <= len(values) <= MAX_SENS_POINTS:
+        raise LabDataError(f"give 1 to {MAX_SENS_POINTS} values")
+    methods = list(req.get("methods") or ["rc1", "rc2"])
+    if any(m not in METHODS for m in methods) or len(methods) > 3:
+        raise LabDataError("up to 3 methods")
+    rows = []
+    for x in values:
+        r = dict(req)
+        r["contract"] = dict(req.get("contract") or {})
+        r["policy"] = dict(req.get("policy") or {})
+        cfg_over: dict[str, Any] = {}
+        scale = 1.0
+        if knob == "position_value":
+            base = sum(float(p.get("market_value") or 0) for p in req.get("positions") or [])
+            if base <= 0:
+                raise LabDataError("position_value sensitivity needs positions given by market value")
+            scale = _num(x, knob, 1, 1e13) / base
+        elif knob in ("annual_rate", "tenor_days"):
+            r["contract"][knob] = x
+        elif knob == "max_participation_rate":
+            r["policy"][knob] = x
+        elif knob == "lender_max_ltv":
+            r["policy"]["listed_equity_ltv"] = x
+        elif knob == "volume_multiplier":
+            r["volume_multiplier"] = x
+        else:
+            lo, hi = {"headroom_sessions": (1, 60), "headroom_confidence": (0.5, 0.999),
+                      "margin_call_confidence": (0.5, 0.999), "no_fill_share_of_stale": (0, 1)}[knob]
+            v = _num(x, knob, lo, hi)
+            cfg_over = {knob: int(v)} if knob == "headroom_sessions" else {knob: v}
+            if knob == "headroom_sessions":
+                cfg_over["headroom_mode"] = "fixed"
+        _market, pos, c, lp, n_paths, seed = _common(r)
+        if scale != 1.0:
+            pos = build_position(_market, [dict(p, market_value=float(p["market_value"]) * scale)
+                                           for p in req["positions"]], _date(req.get("as_of")),
+                                 str(req.get("volume_assumption", "assume_20d")),
+                                 float(r.get("volume_multiplier", 1.0)))
+        row: dict[str, Any] = {"value": x}
+        for m in methods:
+            res = assess(pos, m, c, lp, n_paths=n_paths, seed=seed, trace=False, cfg_over=cfg_over or None)
+            row[m] = {k: res.get(k) for k in ("approved_ltv", "risk_supported_ltv", "institutional_ceiling_ltv",
+                                              "binding", "error")}
+            row[m]["p_margin_call_within"] = (res.get("intervention") or {}).get("p_margin_call_within")
+            row[m]["sessions_to_margin_call_on_obligation_growth_alone"] = (res.get("intervention") or {}).get(
+                "sessions_to_margin_call_on_obligation_growth_alone")
+        rows.append(row)
+    return {"knob": knob, "label": SENSITIVITY_KNOBS[knob], "rows": rows,
+            "note": "Each value is a full engine re-evaluation with the same seed and data; "
+                    "engine parameters changed here are experiments, not RC1 or RC2 settings."}
+

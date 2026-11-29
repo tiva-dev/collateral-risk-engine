@@ -394,11 +394,126 @@ def run_lvattr(t: dict[str, Any]) -> dict[str, Any]:
             "variants": res}
 
 
+# ------------------------------------------------- RC2 origination (Report 20)
+
+RC2_ORIG_METHODS = ("rc1", "rc2", "rc2_no_liquidity_rescale", "fixed_regT_50")
+MATRIX_SIZES = {"US": (25e3, 250e3, 2.5e6, 25e6, 250e6), "NGX": (500e3, 1e6, 5e6, 10e6, 50e6, 100e6, 2e9)}
+MATRIX_CONTRACTS = {
+    "one_year_capitalised": {"tenor_days": 365, "interest_treatment": "capitalised"},
+    "short_term_serviced": {"tenor_days": 90, "interest_treatment": "serviced"},
+    "one_year_capitalised_high_rate": {"tenor_days": 365, "interest_treatment": "capitalised", "rate_x": 1.6},
+}
+
+
+def _slim(r: dict[str, Any], keep_path: bool) -> dict[str, Any]:
+    out = {k: r.get(k) for k in ("method", "error", "data_status", "collateral_value", "risk_supported_ltv",
+                                 "institutional_ceiling_ltv", "approved_ltv", "binding", "thresholds_ltv",
+                                 "intervention", "first_passage")}
+    ex = r.get("execution") or {}
+    out["execution"] = {k: ex.get(k) for k in ("sessions_median_at_margin_call", "sessions_p95_at_margin_call",
+                                               "headroom_sessions")}
+    tr = r.get("trace")
+    if tr:
+        out["trace"] = {"h0": tr["h0"], "margin_call_level": tr["margin_call_level"], "capacity": tr["capacity"],
+                        "shares": tr["shares"], "confidence": tr["confidence"], "sessions": tr["sessions"]}
+        if keep_path:
+            out["trace"]["quantile_path"] = tr["quantile_path"]
+    inst = r.get("instruments") or []
+    out["instruments"] = [{k: i.get(k) for k in ("key", "stale_share", "missing_share", "volume_reported_share",
+                                                 "annual_vol_used", "adv_shares", "spread")} for i in inst]
+    out["config_sha256"] = (r.get("reproducibility") or {}).get("config_sha256")
+    return out
+
+
+def rc2orig_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """Exactly the Report 19 attribution positions, dates, sizes, data and seeds."""
+    return [dict(t, kind="rc2orig", group=t["group"].replace("lvattr|", "rc2orig|")) for t in
+            lvattr_tasks(market, bars_by_symbol)]
+
+
+def run_rc2orig(t: dict[str, Any]) -> dict[str, Any]:
+    from app.rc2.assess import LenderPolicy, Position, assess
+    from app.rc2.contract import ContractTerms
+    pos = Position(t["holdings"], t["bars"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    c = ContractTerms(annual_rate=t["rate"])
+    res = [_slim(assess(pos, m, c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"], trace=True),
+                 keep_path=m in ("rc1", "rc2")) for m in RC2_ORIG_METHODS]
+    return {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"],
+            "seed": t["seed"], "results": res}
+
+
+def rc2matrix_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """Commercial test matrix: single securities and portfolios across sizes, decision
+    dates every LVATTR_SPACING sessions; NGX with observed volume only and with the
+    stated 20-session assumption, reported separately."""
+    syms = sorted({s for p in PORTFOLIOS[market].values() for s in p})
+    positions = {f"single_{s}": {s: 1.0} for s in syms if bars_by_symbol.get(s)}
+    positions.update({k: v for k, v in PORTFOLIOS[market].items() if len(v) > 1
+                      and all(bars_by_symbol.get(s) for s in v)})
+    all_market = {s: to_bar_dicts(market, s, bars_by_symbol[s], None, 1.0) for s in syms if bars_by_symbol.get(s)}
+    vol_modes = ((None, "observed_only"), (20, "assume_20d")) if market == "NGX" else ((None, "observed"),)
+    tasks = []
+    for pname, weights in positions.items():
+        for size in MATRIX_SIZES[market]:
+            for liq, vlabel in vol_modes:
+                bars = {}
+                hs0 = [Holding(s, AssetType.ETF if s in US_ETF else AssetType.LISTED_EQUITY, 1.0, CCY[market],
+                               EXCH[market]) for s in weights]
+                for h in hs0:
+                    bars[data_key(h)] = to_bar_dicts(market, h.asset_id, bars_by_symbol[h.asset_id], liq,
+                                                     size * weights[h.asset_id])
+                refs = {h.asset_id: data_key(h) for h in hs0}
+                dates = sorted(set.intersection(*[{b["bar_date"] for b in bars[refs[s]]} for s in weights]))
+                for oi in range(250, len(dates), LVATTR_SPACING):
+                    d = dates[oi]
+                    prices = {s: next(b["close"] for b in reversed(bars[refs[s]]) if b["bar_date"] <= d)
+                              for s in weights}
+                    hs = [Holding(s, AssetType.ETF if s in US_ETF else AssetType.LISTED_EQUITY,
+                                  size * w / prices[s], CCY[market], EXCH[market]) for s, w in weights.items()]
+                    cut = {k: [b for b in v if b["bar_date"] <= d] for k, v in bars.items()}
+                    window = [b for k in cut for b in cut[k][-60:]]
+                    observed = sum(b["volume_source"] == "observed" and b["volume_reported"] for b in window)
+                    tasks.append({"kind": "rc2matrix", "holdings": hs, "bars": cut, "prices": prices,
+                                  "origination": d, "rate": RATE[market], "ccy": CCY[market],
+                                  "priors": priors_at(market, all_market, d),
+                                  "seed": 80_000_000 + int(hashlib.sha256(f"{market}|{pname}|{size}|{vlabel}|{d}"
+                                                                          .encode()).hexdigest()[:7], 16),
+                                  "group": f"rc2matrix|{pname}|{size:g}|{vlabel}",
+                                  "labels": {"market": market, "position": pname, "position_value": size,
+                                             "single_security": pname.startswith("single_"), "volume": vlabel,
+                                             "observed_volume_share_60s": round(observed / max(1, len(window)), 3)}})
+    return tasks
+
+
+def run_rc2matrix(t: dict[str, Any]) -> dict[str, Any]:
+    from dataclasses import replace as _replace
+
+    from app.rc2.assess import LenderPolicy, Position, assess
+    from app.rc2.contract import ContractTerms
+    pos = Position(t["holdings"], t["bars"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    base = ContractTerms(annual_rate=t["rate"])
+    res = [_slim(assess(pos, "rc1", base, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False),
+           _slim(assess(pos, "fixed_regT_50", base, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False)]
+    for name, spec in MATRIX_CONTRACTS.items():
+        spec = dict(spec)
+        c = _replace(base, annual_rate=t["rate"] * spec.pop("rate_x", 1.0), **spec)
+        r = _slim(assess(pos, "rc2", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False)
+        r["contract"] = name
+        res.append(r)
+    return {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"],
+            "seed": t["seed"], "results": res}
+
+
 def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     market = part.split("-")[1]
     mode = part.split("-")[0]
     if mode == "lvattr":
         return lvattr_tasks(market, bars_by_symbol), {"mode": "lvattr", "spacing_sessions": LVATTR_SPACING}
+    if mode == "rc2orig":
+        return rc2orig_tasks(market, bars_by_symbol), {"mode": "rc2orig", "methods": RC2_ORIG_METHODS}
+    if mode == "rc2matrix":
+        return rc2matrix_tasks(market, bars_by_symbol), {"mode": "rc2matrix", "sizes": MATRIX_SIZES[market],
+                                                         "contracts": MATRIX_CONTRACTS}
     if mode == "diag":
         return [], {"mode": "diag", "stale_trading": stale_trading_diagnostic(market, bars_by_symbol)}
     syms = sorted({s for p in PORTFOLIOS[market].values() for s in p})
@@ -629,7 +744,8 @@ def main() -> None:
     ap.add_argument("manifest")
     ap.add_argument("--part", required=True, choices=[f"{m}-{k}" for m in ("hist", "sens", "sim", "repay", "frontier",
                                                                           "frontier2", "fstress", "workout",
-                                                                          "bench", "lvattr", "diag", "wstress")
+                                                                          "bench", "lvattr", "diag", "wstress",
+                                                                          "rc2orig", "rc2matrix")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -645,7 +761,7 @@ def main() -> None:
     manifest = json.loads(Path(a.manifest).read_text())
     bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
-    if a.variant_set == "rc1" and not a.part.startswith("bench"):   # bench tasks define their own variants
+    if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix")):   # own variants
         # Confirmation of the frozen RC: matched exposure at the RC's utilisation (0.925),
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]
@@ -673,11 +789,12 @@ def main() -> None:
     if a.part.startswith("diag"):
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
-    if a.part.startswith("lvattr"):
+    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix")):
         import base64
         import gzip
+        fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
-            att = pool.map(run_lvattr, tasks, chunksize=1)
+            att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)
         (Path(a.out) / f"{a.part}_attribution.json").write_text(json.dumps(att, default=str))
         for j in range(0, len(att), 100):

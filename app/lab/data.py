@@ -1,0 +1,186 @@
+"""Lending Lab data: point-in-time positions from the examined research datasets.
+
+Historical and latest-session assessments read the published examined-tier
+datasets (immutable, SHA-256 verified on load, boundary-checked; the RC1 locked
+period is not in them and is not readable by this service). A live assessment
+uses the platform's own ingested daily bars when every instrument has enough of
+them; the response always states which source was used.
+
+Observed and assumed data are kept apart: NGX volume is reported only from
+1 August 2025. Where volume is missing the Lab, like the validation runs, can
+apply a stated assumption (the position sells in N sessions at 10% of volume);
+each bar carries ``volume_source`` and the assessment reports the share of the
+last 60 sessions that used it. "observed_only" applies no assumption: such
+instruments then have no executable-volume estimate and no lending value.
+"""
+from __future__ import annotations
+
+import math
+import os
+import tempfile
+import threading
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+from app.candidate.config import CandidateConfig
+from app.candidate.engine import data_key
+from app.candidate.estimation import group_prior, raw_daily_vol
+from app.core.enums import AssetType
+from app.core.models import Holding
+from app.rc2.assess import Position
+
+DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-4715f9503c941403"}
+CCY = {"US": "USD", "NGX": "NGN"}
+EXCH = {"US": "NYSE", "NGX": "NGX"}
+US_ETF = {"SPY", "QQQ", "IWM", "TLT", "HYG"}
+NGX_VOLUME_FROM = date(2025, 8, 1)
+PRIOR_CFG = CandidateConfig(n_paths=400)       # as the validation runs (prior estimation only)
+# The validation runner pools its volatility prior over its own instruments; the Lab does
+# the same so that its numbers reproduce the evidence runs.
+PRIOR_UNIVERSE = {"US": ("AAPL", "JPM", "MSFT", "NVDA", "QQQ", "SPY", "TLT", "TSLA", "XOM"),
+                  "NGX": ("ACCESSCORP", "AIRTELAFRI", "DANGCEM", "GTCO", "MTNN", "SEPLAT", "UBA", "ZENITHBANK")}
+_LOCK = threading.Lock()
+_CACHE: dict[str, Any] = {}
+
+
+class LabDataError(ValueError):
+    pass
+
+
+def _dataset_dir(market: str) -> Path:
+    local = os.environ.get("CRI_LAB_DATASET_DIR")
+    if local:
+        return Path(local) / market
+    bucket = os.environ.get("CRI_RESEARCH_DATA_BUCKET")
+    if not bucket:
+        raise LabDataError("no research dataset is configured for the Lab on this service")
+    from app.intelligence.benchmark import _gcs_download
+    dest = Path(tempfile.gettempdir()) / "cri-lab" / market
+    if not (dest / "DATASET.json").exists():
+        _gcs_download(f"gs://{bucket}/{DATASETS[market]}", dest)
+    return dest
+
+
+def dataset(market: str) -> dict[str, Any]:
+    """{symbol: [rows]} plus metadata, loaded once per process."""
+    if market not in DATASETS:
+        raise LabDataError(f"market must be one of {sorted(DATASETS)}")
+    with _LOCK:
+        if market not in _CACHE:
+            from app.learning.datasets import load_research_dataset
+            ds = load_research_dataset(_dataset_dir(market))
+            _CACHE[market] = {"bars": ds.bars, "meta": ds.meta}
+    return _CACHE[market]
+
+
+def instruments(market: str) -> list[dict[str, Any]]:
+    d = dataset(market)
+    out = []
+    for s, rows in sorted(d["bars"].items()):
+        vol = [r for r in rows if r["volume"] > 0 and not (market == "NGX" and r["date"] < NGX_VOLUME_FROM)]
+        out.append({"symbol": s, "first": rows[0]["date"].isoformat(), "last": rows[-1]["date"].isoformat(),
+                    "sessions": len(rows), "volume_reported_sessions": len(vol),
+                    "last_close": rows[-1]["adj_close"], "asset_type": "etf" if s in US_ETF else "listed_equity"})
+    return out
+
+
+def _bar_dicts(market: str, rows: list[dict[str, Any]], assume_sessions: int | None, position_value: float,
+               volume_multiplier: float = 1.0) -> list[dict[str, Any]]:
+    out = []
+    for r in rows:
+        close = float(r["adj_close"] or r["close"])
+        vol = float(r["volume"] or 0.0) * volume_multiplier
+        reported = vol > 0 and not (market == "NGX" and r["date"] < NGX_VOLUME_FROM)
+        src = "observed"
+        if not reported and assume_sessions:
+            vol = position_value / close / (assume_sessions * 0.10)
+            reported, src = True, f"assumption_liq{assume_sessions}d"
+        hi, lo = float(r["high"] or close), float(r["low"] or close)
+        out.append({"bar_date": r["date"], "open": float(r["open"] or close), "high": hi, "low": lo, "close": close,
+                    "volume": vol, "volume_reported": reported, "range_reported": hi > lo > 0,
+                    "volume_source": src})
+    return out
+
+
+def _priors(market: str, all_rows: dict[str, list[dict[str, Any]]], d: date) -> dict[str, Any]:
+    lv = []
+    for rows in all_rows.values():
+        vis = [{"bar_date": r["date"], "close": float(r["adj_close"] or r["close"])} for r in rows if r["date"] <= d]
+        x = raw_daily_vol(vis[-501:], PRIOR_CFG)
+        if x:
+            lv.append(math.log(x))
+    p = group_prior(lv, f"{market} dataset instruments with >= 250 sessions to {d}")
+    return {market: p} if p else {}
+
+
+def build_position(market: str, legs: list[dict[str, Any]], decision_date: date | None,
+                   volume_assumption: str = "assume_20d", volume_multiplier: float = 1.0,
+                   value_scale: float = 1.0) -> Position:
+    """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}]. decision_date None:
+    the latest session common to every leg."""
+    ds = dataset(market)
+    bars_all = ds["bars"]
+    if not legs:
+        raise LabDataError("at least one security is required")
+    syms = [str(x["symbol"]).upper() for x in legs]
+    for s in syms:
+        if s not in bars_all:
+            raise LabDataError(f"{s} is not in the {market} dataset")
+    if len(set(syms)) != len(syms):
+        raise LabDataError("each security may appear once")
+    common = sorted(set.intersection(*[{r["date"] for r in bars_all[s]} for s in syms]))
+    if not common:
+        raise LabDataError("the securities have no common session")
+    if decision_date is None:
+        d = common[-1]
+    else:
+        prior = [x for x in common if x <= decision_date]
+        if not prior:
+            raise LabDataError(f"no common session on or before {decision_date}")
+        d = prior[-1]
+    prices = {s: next(float(r["adj_close"] or r["close"]) for r in reversed(bars_all[s]) if r["date"] <= d)
+              for s in syms}
+    qty = {}
+    for s, x in zip(syms, legs, strict=True):
+        if x.get("quantity") not in (None, ""):
+            q = float(x["quantity"])
+        elif x.get("market_value") not in (None, ""):
+            q = float(x["market_value"]) / prices[s]
+        else:
+            raise LabDataError(f"{s}: give a quantity or a market value")
+        if not (q > 0 and math.isfinite(q)):
+            raise LabDataError(f"{s}: quantity must be positive")
+        qty[s] = q * value_scale
+    assume = None if volume_assumption == "observed_only" else int(volume_assumption.removeprefix("assume_")
+                                                                         .removesuffix("d"))
+    holdings = [Holding(s, AssetType.ETF if s in US_ETF else AssetType.LISTED_EQUITY, qty[s], CCY[market], EXCH[market])
+                for s in syms]
+    bars: dict[str, list[dict[str, Any]]] = {}
+    notes: dict[str, Any] = {"source": f"examined dataset {ds['meta'].get('dataset_id')}",
+                             "dataset_boundary": ds["meta"].get("boundary"), "decision_date": d.isoformat(),
+                             "volume_assumption": volume_assumption, "volume_multiplier": volume_multiplier,
+                             "instruments": {}}
+    for h in holdings:
+        rows = [r for r in bars_all[h.asset_id] if r["date"] <= d]
+        b = _bar_dicts(market, rows, assume, qty[h.asset_id] * prices[h.asset_id], volume_multiplier)
+        bars[data_key(h)] = b
+        last60 = b[-60:]
+        obs = [x for x in last60 if x["volume_source"] == "observed" and x["volume_reported"]]
+        stale = sum(1 for a, c in zip(b[-61:-1], b[-60:], strict=False) if abs(a["close"] - c["close"]) < 1e-12)
+        notes["instruments"][h.asset_id] = {
+            "last_bar": b[-1]["bar_date"].isoformat(), "price": prices[h.asset_id],
+            "market_value": qty[h.asset_id] * prices[h.asset_id],
+            "observed_volume_sessions_last60": len(obs),
+            "assumed_volume_sessions_last60": sum(1 for x in last60 if x["volume_source"] != "observed"),
+            "no_volume_sessions_last60": sum(1 for x in last60 if not x["volume_reported"]),
+            "median_observed_volume_last60": (sorted(x["volume"] for x in obs)[len(obs) // 2] if obs else None),
+            "unchanged_close_sessions_last60": stale}
+    return Position(holdings=holdings, bars=bars, prices=prices, decision_date=d,
+                    priors=_priors(market, {s: bars_all[s] for s in PRIOR_UNIVERSE[market] if s in bars_all}, d),
+                    currency=CCY[market],
+                    data_notes=notes)
+
+
+def now_utc() -> datetime:
+    return datetime.now(UTC)

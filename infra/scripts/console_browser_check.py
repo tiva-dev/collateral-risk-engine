@@ -22,6 +22,8 @@ KEYS = {"cri_test_sandbox": "sandbox", "cri_test_admin": "admin"}
 REVOKED: set[str] = set()
 
 
+LAB = json.loads((Path(__file__).resolve().parent / "console_lab_fixture.json").read_text())
+
 class Stub(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -72,9 +74,24 @@ class Stub(BaseHTTPRequestHandler):
                                  "instruments": [{"key": "NYSE:AAA:USD:LISTED_EQUITY", "sessions": 400}],
                                  "assets": [{"asset_id": "AAA", "market_value": 1000.0}], "parameters": {},
                                  "reasons": ["test"]}}]})
+        if path == "/admin/lab/meta":
+            return self._json(200, LAB["meta"])
+        if path.startswith("/admin/lab/instruments/"):
+            return self._json(200, LAB["instruments"])
         if path == "/admin/tenants":
             return self._json(200, {"tenants": [{"tenant_id": "tiva-sandbox", "kind": "sandbox"}]})
         return self._json(200, {})
+
+
+    def do_POST(self):
+        key = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+        if KEYS.get(key) != "admin" or key in REVOKED:
+            return self._json(403, {"detail": "admin role required"})
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/admin/lab/evaluate" and body.get("market") and body.get("positions"):
+            return self._json(200, LAB["evaluate"])
+        return self._json(422, {"detail": "unexpected request"})
 
 
 def check(page, base: str, label: str) -> list[str]:
@@ -119,6 +136,16 @@ def check(page, base: str, label: str) -> list[str]:
     txt = page.text_content("#main")
     ok(all(w in txt for w in ("Initial lending capacity", "Early warning", "Margin call", "Forced recovery",
                               "Restoration target")), "candidate view shows all five thresholds with reasoning")
+    page.get_by_text("Lending Lab", exact=True).first.click()
+    page.wait_for_function("document.querySelector('#main').textContent.includes('Run assessment')")
+    page.get_by_text("Run assessment", exact=True).first.click()
+    page.wait_for_function("document.querySelector('#main').textContent.includes('Risk-supported LTV')")
+    txt = page.text_content("#main")
+    ok(all(w in txt for w in ("Risk-supported LTV", "Institutional ceiling", "Approved LTV", "Margin call LTV",
+                              "Observed and assumed market data", "RC1 (frozen)", "RC2 candidate", "Reg T 50%")),
+       "Lending Lab shows risk capacity, ceiling and approved LTV separately for each methodology")
+    page.locator("details.card summary").first.click()
+    ok("binding scenario path" in page.text_content("#main"), "Lending Lab shows the binding scenario trace")
     REVOKED.add("cri_test_admin")
     page.reload()
     page.wait_for_function("getComputedStyle(document.querySelector('#login')).display !== 'none'")

@@ -496,6 +496,20 @@ resource "google_storage_bucket_iam_member" "research_data_publisher" {
   member = "serviceAccount:${google_service_account.deployer.email}"
 }
 
+# Lending Lab (advisory research workspace in the Control Centre, operator keys only):
+# the API reads the same examined tier as research jobs, read-only. The RC1 locked
+# period is not in that tier and stays unreadable.
+resource "google_storage_bucket_iam_member" "research_data_examined_reader_api" {
+  bucket = google_storage_bucket.research_data.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.api.email}"
+  condition {
+    title       = "examined-tier-only-lab"
+    description = "Lending Lab reads only the examined tier; the RC1 locked period is never exposed."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${var.project_id}-research-data/objects/examined/\")"
+  }
+}
+
 resource "google_storage_bucket_iam_member" "research_data_examined_reader" {
   bucket = google_storage_bucket.research_data.name
   role   = "roles/storage.objectViewer"
@@ -769,7 +783,8 @@ resource "google_cloud_run_v2_service" "api" {
 
   template {
     service_account                  = google_service_account.api.email
-    timeout                          = "60s"
+    # Lending Lab Monte Carlo runs (operator only) take up to about a minute.
+    timeout                          = "300s"
     max_instance_request_concurrency = 8
     scaling {
       min_instance_count = var.api_min_instances
@@ -787,13 +802,14 @@ resource "google_cloud_run_v2_service" "api" {
       image = var.placeholder_image
       resources {
         limits = {
-          cpu    = "1"
-          memory = "512Mi"
+          cpu    = "2"
+          memory = "2Gi"
         }
         cpu_idle = true
       }
       dynamic "env" {
-        for_each = merge(local.common_env, { CRI_SERVICE_ROLE = "api", CRI_WORKER_URL = local.worker_url })
+        for_each = merge(local.common_env, { CRI_SERVICE_ROLE = "api", CRI_WORKER_URL = local.worker_url,
+        CRI_RESEARCH_DATA_BUCKET = google_storage_bucket.research_data.name })
         content {
           name  = env.key
           value = env.value

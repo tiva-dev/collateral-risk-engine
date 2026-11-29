@@ -94,6 +94,7 @@ const TABS = [
   ["market", "Market data", renderMarket],
   ["models", "Model comparison", renderModels],
   ["candidate", "Candidate engine", renderCandidate],
+  ["lab", "Lending Lab", renderLab, true],
   ["backtests", "Backtests", renderBacktests],
   ["policies", "Policies", renderPolicies],
   ["admin", "Tenants & access", renderAdmin, true],
@@ -476,6 +477,200 @@ async function renderInfra() {
     h("h3", {}, "Alert policies"),
     table([{ t: "Policy", k: "name" }, { t: "Enabled", f: (r) => pill(r.enabled ? "ok" : "bad") }], inf.alert_policies || []),
     (inf.open_alerts || []).length ? h("div", {}, h("h3", {}, "Open alerts"), table([{ t: "Policy", k: "policy" }, { t: "Opened", f: (r) => ago(r.opened) }], inf.open_alerts)) : null);
+}
+
+// ---------------------------------------------------------------- Lending Lab
+// Advisory research workspace on the actual engines (/admin/lab/*). Every figure is
+// returned by the engine; the console only formats it.
+const L = { meta: null, inst: {}, market: "NGX", positions: [{ symbol: "GTCO", market_value: 50000000 }],
+  as_of: "2026-07-07", volume: "assume_20d", methods: ["rc1", "rc2", "fixed_regT_50"], paths: 1000, seed: "",
+  contract: { template: "one_year_capitalised" }, policy: {}, out: null, att: null, sens: null, busy: false, err: null };
+
+const LAB_CONTRACT = [
+  ["annual_rate", "Annual interest rate (0.25 = 25%)"], ["tenor_days", "Loan duration (days)"],
+  ["interest_treatment", "Interest treatment"], ["accrual_period_days", "Accrual / servicing period (days)"],
+  ["servicing_reliability", "Share of scheduled payments made (0–1)"], ["upfront_fee_rate", "Up-front fee (0.01 = 1%)"],
+  ["fee_financed", "Fee financed into the loan"], ["periodic_fee_rate", "Periodic fee, annual"],
+  ["amortisation", "Principal repayment"], ["margin_call_grace_sessions", "Margin-call grace (sessions)"],
+  ["liquidation_delay_sessions", "Execution delay (sessions)"], ["settlement_days", "Settlement (sessions)"],
+  ["cure_probability", "Borrower cure probability (lifecycle only)"], ["refinancing_allowed", "Refinancing allowed (lifecycle only)"]];
+const LAB_POLICY = [["listed_equity_ltv", "Institutional ceiling, listed equity"], ["etf_ltv", "Institutional ceiling, ETFs"],
+  ["portfolio_cap", "Portfolio LTV cap"], ["max_participation_rate", "Max participation in daily volume"],
+  ["capacity_utilisation", "Capacity utilisation buffer"]];
+const METHOD_LABEL = { rc1: "RC1 (frozen)", rc2: "RC2 candidate", rc2_no_liquidity_rescale: "RC2, no liquidity rescale (diagnostic)",
+  fixed_regT_50: "Reg T 50%", fixed_tims_80: "TIMS 80%", fixed_basel_main: "Basel main index", fixed_basel_other: "Basel other listed" };
+
+function labRequest(extra = {}) {
+  const contract = Object.fromEntries(Object.entries(L.contract).filter(([, v]) => v !== "" && v !== null && v !== undefined));
+  const policy = Object.fromEntries(Object.entries(L.policy).filter(([, v]) => v !== "" && v !== null && v !== undefined));
+  return { market: L.market, as_of: L.as_of || "latest", volume_assumption: L.volume, n_paths: Number(L.paths),
+    seed: L.seed === "" ? null : Number(L.seed), methods: L.methods,
+    positions: L.positions.filter((p) => p.symbol).map((p) => p.quantity ? { symbol: p.symbol, quantity: Number(p.quantity) }
+      : { symbol: p.symbol, market_value: Number(p.market_value) }), contract, policy, ...extra };
+}
+
+async function labRun(kind, extra) {
+  L.busy = kind; L.err = null; go("lab");
+  try {
+    const r = await api(`/admin/lab/${kind}`, { method: "POST", body: labRequest(extra) });
+    if (kind === "evaluate") { L.out = r; L.att = null; L.sens = null; }
+    if (kind === "attribution") L.att = r;
+    if (kind === "sensitivity") L.sens = r;
+  } catch (e) { L.err = e.message; }
+  L.busy = false; go("lab");
+}
+
+function field(label, input) { return h("label", { class: "lab-field" }, h("span", { class: "small muted" }, label), input); }
+function numIn(obj, k, step = "any") {
+  return h("input", { type: "number", step, value: obj[k] ?? "", onchange: (e) => { obj[k] = e.target.value === "" ? "" : Number(e.target.value); } });
+}
+
+async function renderLab() {
+  if (!L.meta) L.meta = await api("/admin/lab/meta");
+  if (!L.inst[L.market]) L.inst[L.market] = (await api(`/admin/lab/instruments/${L.market}`)).instruments || [];
+  const M = L.meta, mk = M.markets[L.market], syms = L.inst[L.market].map((i) => i.symbol);
+  const defaults = M.contract_defaults, pdef = M.lender_policy_defaults;
+  const setMarket = (m) => { L.market = m; L.positions = [{ symbol: M.markets[m].presets.single[0], market_value: M.markets[m].sizes[2] }];
+    L.out = L.att = L.sens = null; go("lab"); };
+  const posRows = L.positions.map((p, i) => h("div", { class: "row" },
+    h("select", { onchange: (e) => { p.symbol = e.target.value; } }, syms.map((s) => h("option", { value: s, selected: s === p.symbol }, s))),
+    h("input", { type: "number", step: "any", placeholder: `market value (${mk.currency})`, value: p.market_value ?? "",
+      onchange: (e) => { p.market_value = e.target.value; p.quantity = ""; } }),
+    h("span", { class: "small muted" }, "or"),
+    h("input", { type: "number", step: "any", placeholder: "quantity", value: p.quantity ?? "",
+      onchange: (e) => { p.quantity = e.target.value; } }),
+    h("button", { class: "ghost", onclick: () => { L.positions.splice(i, 1); go("lab"); } }, "Remove")));
+  const presets = h("div", { class: "row small" }, "Presets:",
+    mk.presets.single.map((s) => h("button", { class: "ghost", onclick: () => { L.positions = [{ symbol: s, market_value: (L.positions[0] || {}).market_value || mk.sizes[2] }]; go("lab"); } }, s)),
+    Object.entries(mk.presets.portfolios).map(([n, w]) => h("button", { class: "ghost", onclick: () => {
+      const tot = L.positions.reduce((a, p) => a + Number(p.market_value || 0), 0) || mk.sizes[2];
+      L.positions = Object.entries(w).map(([s, x]) => ({ symbol: s, market_value: tot * x })); go("lab"); } }, `portfolio: ${n}`)));
+  const sizes = h("div", { class: "row small" }, "Total size:", mk.sizes.map((v) => h("button", { class: "ghost", onclick: () => {
+    const tot = L.positions.reduce((a, p) => a + Number(p.market_value || 0), 0) || 1;
+    L.positions = L.positions.map((p) => ({ symbol: p.symbol, market_value: Number(p.market_value || 0) / tot * v })); go("lab"); } }, fmt(v))));
+  const cFields = LAB_CONTRACT.map(([k, label]) => {
+    if (k === "interest_treatment") return field(label, h("select", { onchange: (e) => { L.contract[k] = e.target.value; } },
+      h("option", { value: "" }, `(template / default: ${defaults[k]})`), M.interest_treatments.map((t) => h("option", { value: t, selected: L.contract[k] === t }, t))));
+    if (k === "amortisation") return field(label, h("select", { onchange: (e) => { L.contract[k] = e.target.value; } },
+      ["", "bullet", "linear"].map((t) => h("option", { value: t, selected: (L.contract[k] || "") === t }, t || `(default: ${defaults[k]})`))));
+    if (k === "fee_financed" || k === "refinancing_allowed") return field(label, h("select", { onchange: (e) => { L.contract[k] = e.target.value === "" ? "" : e.target.value === "true"; } },
+      ["", "true", "false"].map((t) => h("option", { value: t, selected: String(L.contract[k] ?? "") === t }, t || `(default: ${defaults[k]})`))));
+    const inp = numIn(L.contract, k); inp.placeholder = `default ${defaults[k]}`; return field(label, inp);
+  });
+  const pFields = LAB_POLICY.map(([k, label]) => { const inp = numIn(L.policy, k); inp.placeholder = `default ${pdef[k]}`; return field(label, inp); });
+  const methods = h("div", { class: "row" }, M.methods.map((m) => h("label", { class: "small" },
+    h("input", { type: "checkbox", checked: L.methods.includes(m), onchange: (e) => {
+      L.methods = e.target.checked ? [...L.methods, m] : L.methods.filter((x) => x !== m); } }), " ", METHOD_LABEL[m] || m)));
+  const form = card(
+    h("div", { class: "row" }, field("Market", h("select", { onchange: (e) => setMarket(e.target.value) },
+      Object.keys(M.markets).map((m) => h("option", { value: m, selected: m === L.market }, m)))),
+      field("Decision date (point in time)", h("input", { type: "text", value: L.as_of, placeholder: "YYYY-MM-DD or latest", onchange: (e) => { L.as_of = e.target.value.trim(); } })),
+      field("Missing-volume treatment", h("select", { onchange: (e) => { L.volume = e.target.value; } },
+        [["observed_only", "Observed volume only"], ["assume_10d", "Assume: sells in 10 sessions at 10%"], ["assume_20d", "Assume: sells in 20 sessions at 10% (validation default)"],
+          ["assume_60d", "Assume: sells in 60 sessions at 10%"]].map(([v, t]) => h("option", { value: v, selected: v === L.volume }, t)))),
+      field("Scenario paths", numIn(L, "paths", 100)), field("Seed (blank: derived from inputs)", h("input", { type: "number", value: L.seed, onchange: (e) => { L.seed = e.target.value; } }))),
+    h("h3", {}, "Collateral"), posRows, h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => { L.positions.push({ symbol: syms[0], market_value: mk.sizes[2] }); go("lab"); } }, "Add security")),
+    presets, sizes,
+    h("h3", {}, "Lending contract"),
+    h("div", { class: "row" }, field("Template", h("select", { onchange: (e) => { L.contract = e.target.value ? { template: e.target.value } : {}; go("lab"); } },
+      h("option", { value: "" }, "(none)"), Object.keys(M.contract_templates).map((t) => h("option", { value: t, selected: L.contract.template === t }, t))))),
+    h("div", { class: "lab-grid" }, cFields),
+    h("h3", {}, "Institutional policy (lender limits, independent of risk capacity)"), h("div", { class: "lab-grid" }, pFields),
+    h("h3", {}, "Methodologies"), methods,
+    h("div", { class: "row" },
+      h("button", { disabled: !!L.busy, onclick: () => labRun("evaluate") }, L.busy === "evaluate" ? "Evaluating…" : "Run assessment"),
+      h("span", { class: "small muted" }, "Typical run: a few seconds per methodology at 1,000 paths.")));
+  const effects = h("details", {}, h("summary", { class: "small" }, "Which inputs affect which result"),
+    h("ul", {}, M.input_effects.map((x) => h("li", { class: "small" }, h("b", {}, x.input), ": ", x.effect))));
+  return h("div", {}, h("h2", {}, "Lending Lab"),
+    h("div", { class: "notice" }, `${M.status}. RC1 is frozen; RC2 is an unapproved research candidate. Data: ${L.market} examined dataset ${mk.dataset}.`),
+    form, effects, L.err ? h("div", { class: "notice" }, `Error: ${L.err}`) : null,
+    L.out ? labResults(L.out) : null, L.out ? labTools() : null,
+    L.att ? labAttribution(L.att) : null, L.sens ? labSensitivity(L.sens) : null);
+}
+
+function labResults(out) {
+  const R = out.results || [], ok = R.filter((r) => !r.error);
+  const P = out.position || {};
+  const pm = (r, h_) => { const x = r.intervention || {}; const p = x.p_margin_call_within || x.p_rule_maintenance_call_within || {}; return pct(p[h_]); };
+  const rows = [
+    ["Risk-supported LTV", (r) => pct(r.risk_supported_ltv, 2)], ["Institutional ceiling", (r) => pct(r.institutional_ceiling_ltv, 1)],
+    ["Approved LTV", (r) => h("b", {}, pct(r.approved_ltv, 2))], ["Binding", (r) => r.binding],
+    ["Lending amount (obligation)", (r) => fmt(r.lending_amount)], ["Cash disbursed", (r) => fmt((r.disbursement || {}).cash_disbursed)],
+    ["Early warning LTV", (r) => pct((r.thresholds_ltv || {}).early_warning, 1)], ["Margin call LTV", (r) => pct((r.thresholds_ltv || {}).margin_call, 1)],
+    ["Forced recovery LTV", (r) => pct((r.thresholds_ltv || {}).forced_recovery, 1)],
+    ["P(margin call) ≤ 5 sessions", (r) => pm(r, "5")], ["P(margin call) ≤ 21 sessions", (r) => pm(r, "21")], ["P(margin call) ≤ 63 sessions", (r) => pm(r, "63")],
+    ["Sessions to margin call on obligation growth alone", (r) => (r.intervention || {}).sessions_to_margin_call_on_obligation_growth_alone ?? "never within term"],
+    ["Obligation growth over term", (r) => `×${((r.intervention || {}).obligation_growth_over_term || 1).toFixed(4)}`],
+    ["Exit sessions at margin call, median / p95", (r) => `${fmt((r.execution || {}).sessions_median_at_margin_call)} / ${fmt((r.execution || {}).sessions_p95_at_margin_call)}`],
+    ["Executable recovery value (forced, ES)", (r) => pct((r.execution || {}).executable_recovery_value_share, 1)],
+    ["First passage: horizon, confidence", (r) => r.first_passage && r.first_passage.confidence ? `${fmt(r.first_passage.horizon_sessions)} sessions, ${pct(r.first_passage.confidence, 0)}` : "—"]];
+  const cmp = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, ""), R.map((r) => h("th", { class: "n" }, METHOD_LABEL[r.method] || r.method)))),
+    h("tbody", {}, rows.map(([label, f]) => h("tr", {}, h("td", {}, label), R.map((r) => h("td", { class: "n" }, r.error ? (label === "Approved LTV" ? r.error : "") : f(r)))))));
+  const inst = Object.entries(P.instruments || {}).map(([s, x]) => ({ s, ...x }));
+  return h("div", {},
+    h("h3", {}, `Results · decision date ${P.decision_date} · ${P.source}`),
+    card(cmp),
+    h("h3", {}, "Observed and assumed market data (last 60 sessions)"),
+    table([{ t: "Security", k: "s" }, { t: "Price", n: 1, f: (r) => fmt(r.price, 2) }, { t: "Value", n: 1, f: (r) => fmt(r.market_value) },
+      { t: "Observed-volume sessions", n: 1, k: "observed_volume_sessions_last60" }, { t: "Assumed-volume sessions", n: 1, k: "assumed_volume_sessions_last60" },
+      { t: "No-volume sessions", n: 1, k: "no_volume_sessions_last60" }, { t: "Median observed volume", n: 1, f: (r) => fmt(r.median_observed_volume_last60) },
+      { t: "Unchanged-close sessions", n: 1, k: "unchanged_close_sessions_last60" }], inst),
+    ok.map((r) => labDetail(r)));
+}
+
+function labDetail(r) {
+  const tr = r.trace, qp = tr && tr.quantile_path;
+  const ins = r.instruments || [];
+  return h("details", { class: "card" }, h("summary", {}, h("b", {}, METHOD_LABEL[r.method] || r.method), ` — approved ${pct(r.approved_ltv, 2)} · binding: ${r.binding}`),
+    h("h3", {}, "Constraint contributions"),
+    table([{ t: "Constraint", k: "constraint" }, { t: "LTV", n: 1, f: (x) => pct(x.ltv, 2) }, { t: "Class", k: "class" }], r.constraints || []),
+    tr ? h("div", {}, h("h3", {}, "Why capacity is what it is: the binding scenario path (first-passage quantile)"),
+      h("div", { class: "small muted" }, `Margin-call level ${pct(tr.margin_call_level, 2)} of value → recovery haircut H0 ${pct(tr.h0, 2)}. Paths with a session without a fill in the horizon: ${pct(tr.shares.paths_with_a_no_fill_session)}; at the 0.99 haircut ceiling: ${pct(tr.shares.paths_at_haircut_ceiling)}. Same scenarios, capacity by liquidity state: instantaneous (RC1) ${pct(tr.capacity.instantaneous, 2)}, persistent (RC2) ${pct(tr.capacity.persistent, 2)}, none ${pct(tr.capacity.none, 2)}.`),
+      table([{ t: "Session", k: "t" }, { t: "Price ×", n: 1, f: (x) => x.m.toFixed(4) }, { t: "Volatility ratio", n: 1, f: (x) => x.v.toFixed(3) },
+        { t: "Filled", f: (x) => pill(x.f ? "ok" : "bad") }, { t: "Persistent liquidity", n: 1, f: (x) => x.pl === null ? "—" : x.pl.toFixed(3) },
+        { t: "Liquidity factor used", n: 1, f: (x) => x.l.toFixed(3) }, { t: "Haircut H(t)", n: 1, f: (x) => pct(x.hc, 1) },
+        { t: "Admissible obligation", n: 1, f: (x) => pct(x.a, 2) }],
+        qp.price_multiplier.map((m, i) => ({ t: i + 1, m, v: qp.volatility_ratio[i], f: qp.filled[i].every(Boolean), l: qp.liquidity_factor[i],
+          pl: qp.persistent_liquidity ? qp.persistent_liquidity[i] : null, hc: qp.haircut[i], a: qp.admissible_level_share[i] }))),
+      h("div", { class: "small muted" }, `Binding session ${qp.binding_session}; path index ${qp.path_index}.`)) : null,
+    ins.length ? h("div", {}, h("h3", {}, "Instrument estimates"),
+      table([{ t: "Instrument", k: "key" }, { t: "Annual vol used", n: 1, f: (x) => pct(x.annual_vol_used) }, { t: "Unchanged-close share", n: 1, f: (x) => pct(x.stale_share) },
+        { t: "Missing share", n: 1, f: (x) => pct(x.missing_share) }, { t: "Volume reported", n: 1, f: (x) => pct(x.volume_reported_share) },
+        { t: "ADV (shares)", n: 1, f: (x) => fmt(x.adv_shares) }, { t: "Spread", n: 1, f: (x) => pct(x.spread, 2) }, { t: "Lending value", f: (x) => pill(x.eligible_for_lending_value ? "ok" : "bad") }], ins)) : null,
+    h("h3", {}, "Reproducibility"), h("pre", { class: "md" }, JSON.stringify(r.reproducibility, null, 2)),
+    h("div", { class: "small muted" }, `Disbursement: ${JSON.stringify(r.disbursement)}`));
+}
+
+function labTools() {
+  const attM = h("select", {}, L.methods.filter((m) => !m.startsWith("fixed_")).map((m) => h("option", { value: m }, METHOD_LABEL[m] || m)));
+  const knob = h("select", {}, Object.entries(L.meta.sensitivity_knobs).map(([k, t]) => h("option", { value: k }, t)));
+  const vals = h("input", { type: "text", placeholder: "comma-separated values, e.g. 500000,5000000,50000000,2000000000", size: 60 });
+  return card(h("h3", {}, "Controlled experiments"),
+    h("div", { class: "row" }, "Constraint attribution for", attM,
+      h("button", { disabled: !!L.busy, onclick: () => labRun("attribution", { method: attM.value }) }, L.busy === "attribution" ? "Running…" : "Run attribution"),
+      h("span", { class: "small muted" }, "About 20 engine runs: allow up to a minute.")),
+    h("div", { class: "row" }, "Sensitivity of", knob, vals,
+      h("button", { disabled: !!L.busy, onclick: () => labRun("sensitivity", { knob: knob.value,
+        values: vals.value.split(",").map((x) => x.trim()).filter(Boolean).map(Number), methods: L.methods.slice(0, 3) }) }, L.busy === "sensitivity" ? "Running…" : "Run sensitivity")));
+}
+
+function labAttribution(a) {
+  const x = a.attribution || {};
+  if (x.error) return h("div", { class: "notice" }, x.error);
+  return card(h("h3", {}, `Constraint attribution — ${METHOD_LABEL[x.method] || x.method}`),
+    h("div", { class: "small muted" }, `Base ${pct(x.base_uncapped_ltv_after_utilisation, 2)} · all relaxed ${pct(x.all_relaxed, 2)}. ${x.note}`),
+    table([{ t: "Relaxation", k: "relaxation" }, { t: "Alone", n: 1, f: (r) => pct(r.alone_ltv, 2) }, { t: "Uplift alone", n: 1, f: (r) => pct(r.uplift_alone, 2) },
+      { t: "All relaxed except this", n: 1, f: (r) => pct(r.all_but_this_ltv, 2) }, { t: "Masked by the others", n: 1, f: (r) => pct(r.masked_by_others, 2) }], x.rows || []));
+}
+
+function labSensitivity(s) {
+  const ms = Object.keys(s.rows[0] || {}).filter((k) => k !== "value");
+  return card(h("h3", {}, `Sensitivity — ${s.label}`), h("div", { class: "small muted" }, s.note),
+    table([{ t: "Value", f: (r) => fmt(r.value, 4) }, ...ms.flatMap((m) => [
+      { t: `${METHOD_LABEL[m] || m}: approved`, n: 1, f: (r) => r[m].error ? r[m].error : pct(r[m].approved_ltv, 2) },
+      { t: "risk-supported", n: 1, f: (r) => pct(r[m].risk_supported_ltv, 2) },
+      { t: "P(call) ≤ 21", n: 1, f: (r) => pct((r[m].p_margin_call_within || {})["21"]) }])], s.rows));
 }
 
 // ---------------------------------------------------------------- session

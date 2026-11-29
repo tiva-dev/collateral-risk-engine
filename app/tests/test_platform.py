@@ -391,6 +391,31 @@ class ApiTests(_DbCase):
                                                "timestamp": self._quote_time}},
         }
 
+    def test_lending_lab_is_operator_only_and_audited(self) -> None:
+        from datetime import date as _date
+
+        import app.lab.data as labdata
+        from app.tests.test_intelligence import write_dataset
+
+        write_dataset(Path(self.tmp.name) / "lab" / "NGX", market="NGX", n_sym=2, start=_date(2024, 1, 2))
+        os.environ["CRI_LAB_DATASET_DIR"] = str(Path(self.tmp.name) / "lab")
+        labdata._CACHE.clear()
+        try:
+            self.assertEqual(self.client.get("/admin/lab/meta", headers=self.h(self.alpha)).status_code, 403)
+            self.assertEqual(self.client.get("/admin/lab/meta", headers=self.h(self.admin)).status_code, 200)
+            body = {"market": "NGX", "positions": [{"symbol": "S0", "market_value": 1e7}], "methods": ["rc1", "rc2"],
+                    "n_paths": 300}
+            r = self.client.post("/admin/lab/evaluate", json=body, headers=self.h(self.admin, "lab1"))
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual({x["method"] for x in r.json()["results"]}, {"rc1", "rc2"})
+            bad = self.client.post("/admin/lab/evaluate", json={**body, "market": "XX"}, headers=self.h(self.admin, "lab2"))
+            self.assertEqual(bad.status_code, 422)
+            log = self.client.get("/admin/audit", headers=self.h(self.admin)).json()
+            self.assertIn("lab_evaluation", json.dumps(log))
+        finally:
+            os.environ.pop("CRI_LAB_DATASET_DIR", None)
+            labdata._CACHE.clear()
+
     def test_authentication_and_internal_route_isolation(self) -> None:
         self.assertEqual(self.client.get("/health").status_code, 200)
         self.assertEqual(self.client.get("/monitoring/accounts").status_code, 401)

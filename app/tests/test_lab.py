@@ -1,0 +1,82 @@
+"""Lending Lab service: inputs, engine outputs, reproducibility, limits."""
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+import app.lab.data as labdata
+from app.lab import service
+from app.lab.data import LabDataError
+from app.tests.test_intelligence import write_dataset
+
+
+@pytest.fixture()
+def lab_data(tmp_path, monkeypatch):
+    write_dataset(tmp_path / "US", market="US", n_sym=3, start=date(2024, 1, 2))
+    write_dataset(tmp_path / "NGX", market="NGX", n_sym=3, start=date(2024, 1, 2), stale=0.45, seed=5)
+    monkeypatch.setenv("CRI_LAB_DATASET_DIR", str(tmp_path))
+    labdata._CACHE.clear()
+    yield tmp_path
+    labdata._CACHE.clear()
+
+
+def _req(**kw):
+    r = {"market": "NGX", "positions": [{"symbol": "S1", "market_value": 50e6}], "as_of": "2026-07-07",
+         "methods": ["rc1", "rc2", "fixed_regT_50"], "n_paths": 400, "volume_assumption": "observed_only"}
+    r.update(kw)
+    return r
+
+
+def test_meta_and_instruments(lab_data) -> None:
+    m = service.meta()
+    assert "rc2" in m["methods"] and m["markets"]["NGX"]["sizes"][0] == 500e3
+    inst = service.list_instruments("ngx")["instruments"]
+    assert [i["symbol"] for i in inst] == ["S0", "S1", "S2"]
+
+
+def test_evaluate_reports_capacity_ceiling_and_final_separately(lab_data) -> None:
+    out = service.evaluate(_req())
+    by = {r["method"]: r for r in out["results"]}
+    for m in ("rc1", "rc2", "fixed_regT_50"):
+        r = by[m]
+        assert "error" not in r, r
+        assert r["approved_ltv"] == pytest.approx(min(r["risk_supported_ltv"], r["institutional_ceiling_ltv"]))
+        assert r["lending_amount"] == pytest.approx(r["approved_ltv"] * r["collateral_value"])
+        assert r["reproducibility"]["seed"] and r["reproducibility"]["data_sha256"]
+    assert by["rc2"]["risk_supported_ltv"] >= by["rc1"]["risk_supported_ltv"]
+    assert by["fixed_regT_50"]["risk_supported_ltv"] == 0.5
+    assert by["rc1"]["trace"]["capacity"]["instantaneous"] <= by["rc1"]["trace"]["capacity"]["persistent"]
+    assert out["position"]["instruments"]["S1"]["observed_volume_sessions_last60"] > 0
+    assert out["position"]["decision_date"] == "2026-07-07"
+
+
+def test_evaluate_is_reproducible(lab_data) -> None:
+    a = service.evaluate(_req(methods=["rc2"]))["results"][0]
+    b = service.evaluate(_req(methods=["rc2"]))["results"][0]
+    assert a["approved_ltv"] == b["approved_ltv"] and a["reproducibility"] == b["reproducibility"]
+
+
+def test_contract_changes_term_profile_not_capacity(lab_data) -> None:
+    cap = service.evaluate(_req(methods=["rc2"], contract={"template": "one_year_capitalised"}))["results"][0]
+    svc = service.evaluate(_req(methods=["rc2"], contract={"template": "short_term_serviced"}))["results"][0]
+    assert abs(cap["risk_supported_ltv"] - svc["risk_supported_ltv"]) < 0.02
+    assert cap["intervention"]["obligation_growth_over_term"] > 1.2 > svc["intervention"]["obligation_growth_over_term"]
+    pre = service.evaluate(_req(methods=["rc2"], contract={"template": "one_year_prepaid"}))["results"][0]
+    assert pre["disbursement"]["cash_disbursed"] < pre["lending_amount"]
+
+
+def test_sensitivity_and_attribution(lab_data) -> None:
+    s = service.sensitivity(_req(knob="position_value", values=[1e6, 2e9], methods=["rc1"]))
+    small, large = (r["rc1"]["risk_supported_ltv"] for r in s["rows"])
+    assert large <= small
+    a = service.run_attribution(_req(method="rc1", n_paths=300))["attribution"]
+    assert {r["relaxation"] for r in a["rows"]} >= {"no_stale_suspension_limits", "price_risk_horizon_1"}
+
+
+def test_inputs_are_validated(lab_data) -> None:
+    for bad in ({"market": "XX"}, {"positions": []}, {"positions": [{"symbol": "NOPE", "quantity": 1}]},
+                {"n_paths": 5_000_000}, {"methods": ["magic"]}, {"contract": {"interest_treatment": "x"}},
+                {"contract": {"bogus": 1}}, {"as_of": "yesterday"}):
+        with pytest.raises(LabDataError):
+            service.evaluate(_req(**bad))
