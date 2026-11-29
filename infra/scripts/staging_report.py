@@ -151,6 +151,7 @@ def lending_lab_v3_check(c: httpx.Client, ad: dict[str, str]) -> dict:
                                                                       "recovery_validation": False}}, "decision")
     if st == 200:
         out["decision"] = {"status": st, "seconds": secs, "final_ltv": d.get("final_ltv"), "binding": d.get("binding"),
+                           "decision_status": d.get("decision_status"), "engine": d.get("engine"),
                            "policy": (d.get("policy") or {}).get("monitoring"),
                            "verified": (d.get("constraint_satisfaction") or {}).get("all_satisfied"),
                            "p_first_call_5_sessions": (d.get("at_final") or {}).get("p_first_call_5_sessions"),

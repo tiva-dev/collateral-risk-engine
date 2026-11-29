@@ -1,1 +1,1 @@
-{"environment": "staging", "seed_sandbox": false, "run_jobs": ["apply-exclusions", "shadow", "lifecycle-all"], "note": "RC1 frozen-config shadow with release fingerprint; migration 8 (approved vs uncapped LTV); locked-period enforcement"}
+{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": true, "note": "SRC-1: RC2 v0.3.2 engine, migration 9 (product tables), institutional product API and Control Centre views, staging end-to-end demonstration on a dedicated sandbox tenant (simulated loans only)"}
