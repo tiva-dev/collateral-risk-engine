@@ -16,28 +16,22 @@ PROFILE_FIELDS = ("expected_loss_lifetime", "loss_es", "p_loss", "p_first_call_5
                   "p_warning", "p_escalation", "borrower_execution_cost", "net_income")
 
 
-def overlay_map(rows: list[dict[str, Any]]) -> dict[str, tuple[date, float]]:
-    """Active overlays -> {symbol: (effective_on, cumulative multiplier)} (products compose;
-    the earliest effective date applies to the composed multiplier only from each overlay's
-    own date, so overlays are applied one by one in ``apply``)."""
+def overlay_map(rows: list[dict[str, Any]]) -> dict[str, list[tuple[date, float]]]:
+    """Active overlays -> {symbol: [(effective_on, multiplier), ...]}: each multiplier applies
+    from its own effective date (``labdata.apply_overlay``)."""
     out: dict[str, list[tuple[date, float]]] = {}
     for r in rows:
         out.setdefault(str(r["symbol"]).upper(), []).append((date.fromisoformat(r["effective_on"]),
                                                               float(r["multiplier"])))
-    return {s: _compose(v) for s, v in out.items()}  # type: ignore[misc]
+    return {s: sorted(v) for s, v in out.items()}
 
 
-def _compose(v: list[tuple[date, float]]) -> tuple[date, float]:
-    # A single effective date per symbol keeps the overlay auditable; several overlays on
-    # one symbol compose multiplicatively from the earliest date.
-    d0 = min(x[0] for x in v)
-    k = 1.0
-    for _, m in v:
-        k *= m
-    return d0, k
+def parse_overlay(js: dict[str, Any] | None) -> dict[str, list[tuple[date, float]]]:
+    return {k: [(date.fromisoformat(d), float(m)) for d, m in v] for k, v in (js or {}).items()}
 
 
-def bar(market: str, symbol: str, on: date, overlay: dict[str, tuple[date, float]] | None) -> dict[str, Any] | None:
+def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, float]]] | None
+        ) -> dict[str, Any] | None:
     rows = labdata.dataset(market)["bars"].get(symbol.upper()) or []
     rows = labdata.apply_overlay(rows, (overlay or {}).get(symbol.upper()))
     r = next((x for x in rows if x["date"] == on), None)
@@ -54,7 +48,7 @@ def calendar(market: str) -> list[date]:
 
 
 def values(market: str, holdings: list[dict[str, Any]], on: date,
-           overlay: dict[str, tuple[date, float]] | None) -> dict[str, float]:
+           overlay: dict[str, list[tuple[date, float]]] | None) -> dict[str, float]:
     out = {}
     for h in holdings:
         b = None
@@ -71,7 +65,7 @@ def values(market: str, holdings: list[dict[str, Any]], on: date,
 
 
 def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
-                overlay: dict[str, tuple[date, float]] | None) -> list[dict[str, Any]]:
+                overlay: dict[str, list[tuple[date, float]]] | None) -> list[dict[str, Any]]:
     """Per-holding eligibility under the data contract (rc2-eligibility-1.0) at ``on``."""
     from app.candidate.engine import data_key
     from app.lab.service import LabDataError
@@ -102,7 +96,7 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     """Loan evaluation (origination decision) under the pinned policy version."""
     t0 = time.perf_counter()
     pol = req["policy"]
-    overlay = {k: (date.fromisoformat(v[0]), float(v[1])) for k, v in (req.get("overlay") or {}).items()}
+    overlay = parse_overlay(req.get("overlay"))
     lr = _lab_request(pol, req["market"], req["holdings"], float(req.get("cash", 0.0)),
                       date.fromisoformat(req["as_of"]), "hypothetical_stress" if overlay else "admissible")
     lr["requested_amount"] = req.get("requested_amount")
@@ -174,7 +168,7 @@ def monitor(req: dict[str, Any]) -> dict[str, Any]:
     conditional lifecycle, so it is fast enough for recurring passes)."""
     t0 = time.perf_counter()
     pol = req["policy"]
-    overlay = {k: (date.fromisoformat(v[0]), float(v[1])) for k, v in (req.get("overlay") or {}).items()}
+    overlay = parse_overlay(req.get("overlay"))
     lr = _lab_request(pol, req["market"], req["holdings"], float(req.get("cash", 0.0)),
                       date.fromisoformat(req["as_of"]), "hypothetical_stress" if overlay else "admissible")
     lr.update({"debt": req["debt"], "remaining_days": req["remaining_days"], "open_call": req.get("open_call", False),
@@ -197,7 +191,7 @@ def recovery_plan(req: dict[str, Any]) -> dict[str, Any]:
     from app.rc2.v3 import engine as V3
     t0 = time.perf_counter()
     pol = req["policy"]
-    overlay = {k: (date.fromisoformat(v[0]), float(v[1])) for k, v in (req.get("overlay") or {}).items()}
+    overlay = parse_overlay(req.get("overlay"))
     lr = _lab_request(pol, req["market"], req["holdings"], float(req.get("cash", 0.0)),
                       date.fromisoformat(req["as_of"]), "hypothetical_stress" if overlay else "admissible")
     (_mk, pos, c, lp, n_paths, seed, mode, _b, policy, _e, liq, cash, partial) = lab._v3_inputs(lr, overlay or None)

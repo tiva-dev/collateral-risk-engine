@@ -725,12 +725,21 @@ def recovery_plan(m: Model, debt: float, policy: lc.Policy | None = None, kind: 
     nb = np.zeros((1, H + 1, n), dtype=bool)
     sc = Scenarios(one, sig, vol, nb, nb.copy(), xs, H, True, nb.copy(), {"central_path": True})
     g = int(m.contract.margin_call_grace_sessions)
-    never = lc.Borrower(p_miss_payment=0.0, p_cure_full=0.0, p_cure_partial=0.0)
-    pol_k = replace(pol, recovery="sell_all") if kind == "full" else pol
     ob = max(0.0, float(debt) - float(pending_proceeds))
-    r = lc.run(sc, m.ins, m.qty, m.cash, ob, m.contract, never, pol_k, lc.Economics(servicing_rate=0.0,
-               recovery_cost_rate=0.0), m.settle, m.impact_k, m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1),
-               trace_paths=[0], open_call_age=g)
+    eco0 = lc.Economics(servicing_rate=0.0, recovery_cost_rate=0.0)
+    if kind == "full":
+        # Repay in full now under the configured recovery policy (selective: the planner sizes
+        # what repays the obligation; sell_all only if the policy says so): the borrower
+        # neither repays nor refinances at an immediate maturity, so the lifecycle's own
+        # maturity-default path places the order.
+        nopay = lc.Borrower(p_miss_payment=0.0, p_cure_full=0.0, p_cure_partial=0.0, p_repay_maturity=0.0,
+                            p_refinance_maturity=0.0, p_paydown_refinance=0.0)
+        r = lc.run(sc, m.ins, m.qty, m.cash, ob, replace(m.contract, tenor_days=1), nopay, pol, eco0, m.settle,
+                   m.impact_k, m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0])
+    else:
+        never = lc.Borrower(p_miss_payment=0.0, p_cure_full=0.0, p_cure_partial=0.0)
+        r = lc.run(sc, m.ins, m.qty, m.cash, ob, m.contract, never, pol, eco0, m.settle, m.impact_k,
+                   m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0], open_call_age=g)
     tr = r.details["trace"][0]
     start = next((x for x in tr if x["status"] in (4, 5)), None)
     keys = [i.key for i in m.ins]
@@ -762,8 +771,10 @@ def recovery_plan(m: Model, debt: float, policy: lc.Policy | None = None, kind: 
             "expected_net_proceeds_central_path": float(sum(float(x["net_proceeds"]) for x in sched)),
             "loss_on_central_path": float(r.loss[0]),
             "execution_parameters": {i.key: {"participation": i.participation, "extra_cost": i.extra_cost,
-                                             "impact_k": m.impact_k, "sigma": float(m.sc.sigma[0, 0, j]),
-                                             "settlement_sessions": m.settle, "price": i.price}
+                                             "spread": i.spread, "impact_k": m.impact_k,
+                                             "sigma": float(m.sc.sigma[0, 0, j]),
+                                             "settlement_sessions": m.settle, "price": i.price,
+                                             "price_basis": "bid = close x (1 - spread / 2)"}
                                      for j, i in enumerate(m.ins)},
             "basis": "unified planner sizing at the monitoring state (price-risk buffer included); schedule on the "
                      "central path only", "advisory_only": True}

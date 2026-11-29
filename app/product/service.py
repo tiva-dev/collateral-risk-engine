@@ -178,7 +178,7 @@ def session_after(market: str, d: date, k: int) -> date:
     return later[k - 1] if len(later) >= k else d + timedelta(days=math.ceil(k * 7 / 5))
 
 
-def overlays(market: str) -> dict[str, tuple[date, float]]:
+def overlays(market: str) -> dict[str, list[tuple[date, float]]]:
     p = require_principal()
     if p.tenant_kind != "sandbox":
         return {}
@@ -188,8 +188,8 @@ def overlays(market: str) -> dict[str, tuple[date, float]]:
     return compute.overlay_map(rows)
 
 
-def _ov_json(ov: dict[str, tuple[date, float]], symbols: list[str]) -> dict[str, list[Any]]:
-    return {s: [ov[s][0].isoformat(), ov[s][1]] for s in symbols if s in ov}
+def _ov_json(ov: dict[str, list[tuple[date, float]]], symbols: list[str]) -> dict[str, list[list[Any]]]:
+    return {s: [[d.isoformat(), k] for d, k in ov[s]] for s in symbols if s in ov}
 
 
 def create_overlay(market: str, symbol: str, effective_on: date, multiplier: float, reason: str) -> dict[str, Any]:
@@ -1110,7 +1110,7 @@ def decide(rec_id: str, approve: bool, reason: str) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ monitoring and simulated execution
 
-def _execute_session(loan: dict[str, Any], on: date, ov: dict[str, tuple[date, float]]) -> dict[str, Any]:
+def _execute_session(loan: dict[str, Any], on: date, ov: dict[str, list[tuple[date, float]]]) -> dict[str, Any]:
     """Settle due sale proceeds, then fill the approved order within participation of the
     session's observed volume at the session price (sandbox simulation)."""
     p = require_principal()
@@ -1149,13 +1149,17 @@ def _execute_session(loan: dict[str, Any], on: date, ov: dict[str, tuple[date, f
         if fill <= 0:
             continue
         frac = fill / b["volume"]
-        net = fill * b["close"] * max(0.0, 1 - prm["extra_cost"] - prm["impact_k"] * prm["sigma"] * math.sqrt(frac))
+        # The planner's reference price is the bid (close less half the spread); extra_cost is
+        # the stressed spread beyond the bid plus the execution fee.
+        bid = b["close"] * (1 - 0.5 * float(prm.get("spread", 0.0)))
+        net = fill * bid * max(0.0, 1 - prm["extra_cost"] - prm["impact_k"] * prm["sigma"] * math.sqrt(frac))
         settle = session_after(loan["market"], on, int(prm["settlement_sessions"]))
-        _ledger(loan["loan_id"], "sale", net, on, instrument=sym, quantity=fill, price=b["close"], settles_on=settle,
-                ref=f"simulated sale under {order['rec_id']}")
+        _ledger(loan["loan_id"], "sale", net, on, instrument=sym, quantity=fill, price=bid, settles_on=settle,
+                ref=f"simulated sale under {order['rec_id']} (bid {bid:.6g}; close {b['close']:.6g})")
         order["remaining"][sym] = rem - fill
         hold[sym]["quantity"] -= fill
-        out["fills"][sym] = {"quantity": fill, "price": b["close"], "net": net, "settles_on": settle.isoformat()}
+        out["fills"][sym] = {"quantity": fill, "bid": bid, "close": b["close"], "net": net,
+                             "settles_on": settle.isoformat()}
         any_fill = True
     _set_holdings(loan["portfolio_id"], list(hold.values()), float(pf["cash"]))
     order["sessions_without_fill"] = 0 if any_fill else order["sessions_without_fill"] + 1

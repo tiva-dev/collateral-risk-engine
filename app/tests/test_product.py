@@ -203,6 +203,7 @@ def test_end_to_end_sandbox_workflow(env) -> None:
         assert {"disbursement", "interest", "sale", "settlement"} <= kinds, kinds
         assert all(e["simulated"] for e in led)
         sales = [e for e in led if e["kind"] == "sale"]
+        assert sales and all("bid" in (e["ref"] or "") for e in sales)   # proceeds at the bid, not the close
         assert all(e["settled"] for e in sales if e["settles_on"] <= S.clock("NGX").isoformat())
         assert v["state"] in ("active", "closed")
         ev = {e["type"] for e in S.list_events("loan-1")}
@@ -255,3 +256,33 @@ def test_portfolio_eligibility_update_and_overlay_isolation(env) -> None:
         with pytest.raises(S.Forbidden):
             S.create_overlay("NGX", "S1", date(2026, 3, 2), 0.5, "client tenants cannot shock prices")
         assert S.list_overlays() == [] and S.overlays("NGX") == {}
+
+
+def test_overlays_apply_from_their_own_dates() -> None:
+    rows = [{"date": date(2026, 1, d), "close": 10.0, "adj_close": 10.0} for d in (1, 5, 10, 12)]
+    out = labdata.apply_overlay(rows, [(date(2026, 1, 5), 0.8), (date(2026, 1, 10), 0.5)])
+    assert [r["close"] for r in out] == [10.0, 8.0, 4.0, 4.0]
+    assert rows[1]["close"] == 10.0                            # the source rows are never modified
+
+
+def test_borrower_label_is_a_string_field() -> None:
+    from app.rc2.v3 import schema as SCH
+    assert SCH.borrower({"label": "no cures (unvalidated)", "p_cure_full": 0.0}).label == "no cures (unvalidated)"
+    with pytest.raises(SCH.InputError):
+        SCH.borrower({"p_cure_full": "high"})
+
+
+def test_full_recovery_plan_keeps_selective_sizing(env) -> None:
+    from app.product import compute
+    with as_(env, "op"):
+        pol = S.validate_policy(POLICY)
+        q = 400_000.0
+        val = compute.values("NGX", [{"symbol": "S0", "quantity": q}], date(2026, 2, 2), None)["S0"]
+        plan = compute.recovery_plan({"policy": pol, "market": "NGX", "holdings": [{"symbol": "S0", "quantity": q}],
+                                      "cash": 0.0, "as_of": "2026-02-02", "debt": 0.2 * val, "remaining_days": 1,
+                                      "pending_proceeds": 0.0, "kind": "full"})
+        assert plan["order_needed"], plan
+        sold = plan["order_quantity"]["S0"]
+        assert 0 < sold < 0.5 * q                              # repays the obligation, does not sell everything
+        assert plan["order_mode"] == "repay in full"
+        assert plan["execution_parameters"]["S0"]["spread"] >= 0

@@ -37,7 +37,8 @@ _POLICY: dict[str, tuple[str, Any]] = {
     "legacy_v031_scheduler": ("attribution", None),
     "wait_grid": ("int_tuple", (1, 252)),
 }
-_BORROWER = {f.name: ("float", (0.0, 1.0)) for f in fields(lc.Borrower)}
+_BORROWER: dict[str, tuple[str, Any]] = {f.name: (("str", 200) if f.name == "label" else ("float", (0.0, 1.0)))
+                                         for f in fields(lc.Borrower)}
 _ECON: dict[str, tuple[str, Any]] = {
     "funding_rate": ("float", (0.0, 1.0)), "servicing_rate": ("float", (0.0, 0.2)),
     "recovery_cost_rate": ("float", (0.0, 0.2)), "label": ("str", 200)}
