@@ -621,6 +621,7 @@ function labResults(out) {
     h("tbody", {}, rows.map(([label, f]) => h("tr", {}, h("td", {}, label), R.map((r) => h("td", { class: "n" }, r.error ? (label === "Approved LTV" ? r.error : "") : f(r)))))));
   const inst = Object.entries(P.instruments || {}).map(([s, x]) => ({ s, ...x }));
   return h("div", {},
+    out.legacy_surface ? h("div", { class: "notice" }, out.legacy_surface) : null,
     h("h3", {}, `Results · decision date ${P.decision_date} · ${P.source}`),
     h("div", { class: "card lab-scroll" }, cmp),
     h("h3", {}, "Observed and assumed market data (last 60 sessions)"),

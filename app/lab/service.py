@@ -173,6 +173,13 @@ def list_instruments(market: str) -> dict[str, Any]:
     return {"market": m, "dataset": dataset(m)["meta"], "instruments": instruments(m)}
 
 
+# Gate #69 / F7: the v0.2 methods (RC1, RC2 v0.2, fixed rules) are research comparators,
+# quarantined behind operator-only routes. Their outputs are never lending decisions; the
+# decision surface is RC2 v0.3.2 (``v3_decision``) and the institutional product.
+LEGACY_LABEL = ("QUARANTINED LEGACY RESEARCH SURFACE (v0.2 methods, operator-only): not a lending decision; "
+                "the decision engine is RC2 v0.3.2")
+
+
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     _market, pos, c, lp, n_paths, seed = _common(req)
     methods = list(req.get("methods") or ["rc1", "rc2", "fixed_regT_50"])
@@ -183,7 +190,8 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     for r in results:
         _admit(r, adm)
     return {"position": pos.data_notes, "results": results, "admission": adm,
-            "status": "advisory research only: no lending, no liquidation"}
+            "status": "advisory research only: no lending, no liquidation",
+            "legacy_surface": LEGACY_LABEL}
 
 
 def admission(req: dict[str, Any], pos: Any) -> dict[str, Any]:
@@ -227,7 +235,7 @@ def run_attribution(req: dict[str, Any]) -> dict[str, Any]:
     if method not in METHODS:
         raise LabDataError(f"method must be one of {list(METHODS)}")
     return {"position": pos.data_notes, "attribution": attribution(pos, method, c, lp, n_paths=min(n_paths, 1000),
-                                                                    seed=seed)}
+                                                                    seed=seed), "legacy_surface": LEGACY_LABEL}
 
 
 def sensitivity(req: dict[str, Any]) -> dict[str, Any]:
@@ -285,7 +293,7 @@ def sensitivity(req: dict[str, Any]) -> dict[str, Any]:
             row[m]["sessions_to_margin_call_on_obligation_growth_alone"] = (res.get("intervention") or {}).get(
                 "sessions_to_margin_call_on_obligation_growth_alone")
         rows.append(row)
-    return {"knob": knob, "label": SENSITIVITY_KNOBS[knob], "rows": rows,
+    return {"knob": knob, "label": SENSITIVITY_KNOBS[knob], "rows": rows, "legacy_surface": LEGACY_LABEL,
             "note": "Each value is a full engine re-evaluation with the same seed and data; "
                     "engine parameters changed here are experiments, not RC1 or RC2 settings."}
 
