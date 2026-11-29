@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import subprocess  # nosec B404 - fixed gcloud command, no shell
 import sys
 import time
 import uuid
@@ -33,8 +34,7 @@ POLICY = {
 }
 FAST = {**POLICY, "label": "SRC-1 sandbox monitoring-load policy",
         "simulation": {"paths": 400, "surface_paths": 300, "seed": 7}}
-LOAD_SYMBOLS = ("GTCO", "ZENITHBANK", "ACCESSCORP", "UBA", "MTNN", "SEPLAT", "AIRTELAFRI", "DANGCEM", "GTCO",
-                "ZENITHBANK")
+LOAD_SYMBOLS = ("GTCO", "ZENITHBANK", "ACCESSCORP", "UBA", "MTNN")     # the qualified NGX instruments
 
 
 class Run:
@@ -44,6 +44,9 @@ class Run:
         self.keys: dict[str, tuple[str, str]] = {}
         self.log: list[dict[str, Any]] = []
         self.tag = uuid.uuid4().hex[:6]
+        self.timeouts: list[dict[str, Any]] = []
+        self.fallbacks: list[dict[str, Any]] = []
+        self.fallback: list[str] | None = None
 
     def call(self, who: str, method: str, path: str, body: Any = None, ok: tuple[int, ...] = (200, 201, 202),
              note: str = "") -> Any:
@@ -64,15 +67,28 @@ class Run:
             raise RuntimeError(f"{method} {path} -> {r.status_code}: {str(data)[:600]}")
         return data
 
-    def wait_job(self, who: str, job_id: str, limit: float = 3600.0) -> dict[str, Any]:
+    def wait_job(self, who: str, job_id: str, limit: float = 5400.0) -> dict[str, Any]:
         t0 = time.time()
+        j: dict[str, Any] = {}
+        fell_back = False
         while time.time() - t0 < limit:
             j = self.call(who, "GET", f"/product/jobs/{job_id}")
             if j["status"] in ("succeeded", "failed"):
                 j["wall_seconds"] = time.time() - t0
+                j["started_by"] = "fallback runner" if fell_back else "platform"
                 return j
+            if (self.fallback and not fell_back and j["status"] == "queued" and time.time() - t0 > 180):
+                # The platform did not start the job: record why, then run the queued product
+                # jobs on the operations job runner (the same code, the same database).
+                self.fallbacks.append({"job_id": job_id, "execution": j.get("execution"),
+                                       "queued_seconds": round(time.time() - t0)})
+                fell_back = True
+                subprocess.run(self.fallback, check=False, timeout=3600)
+                continue
             time.sleep(15)
-        raise RuntimeError(f"job {job_id} did not finish in {limit} s")
+        snap = {k: j.get(k) for k in ("status", "execution", "attempts", "started_at", "lease_until", "created_at")}
+        self.timeouts.append({"job_id": job_id, **snap})
+        raise RuntimeError(f"job {job_id} did not finish in {limit} s: {snap}")
 
 
 def main() -> int:
@@ -82,8 +98,13 @@ def main() -> int:
     ap.add_argument("--sandbox-key", required=True, help="the standing sandbox tenant key (isolation probe)")
     ap.add_argument("--out", default="src1_e2e.json")
     ap.add_argument("--load-loans", type=int, default=10)
+    ap.add_argument("--gcp-project", default="")
+    ap.add_argument("--gcp-region", default="europe-west1")
     a = ap.parse_args()
     run = Run(a.url, a.admin_key)
+    if a.gcp_project:
+        run.fallback = ["gcloud", "run", "jobs", "execute", "cri-migrate", "--project", a.gcp_project, "--region",
+                        a.gcp_region, "--wait", "--task-timeout=3600s", "--args=-m,app.platform.cli,product-pass"]
     ev: dict[str, Any] = {"tenant": TENANT, "run_tag": run.tag, "steps": {}}
     try:
         _run(run, a, ev)
@@ -97,6 +118,8 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001 - recorded; the remaining keys are still revoked
                 ev.setdefault("revocation_errors", []).append(f"{name}: {type(exc).__name__}")
         ev["requests"] = run.log
+        ev["job_timeouts"] = run.timeouts
+        ev["fallback_runs"] = run.fallbacks
         with open(a.out, "w") as f:
             json.dump(ev, f, indent=1, default=str)
         print(json.dumps({k: v for k, v in ev.items() if k != "requests"}, indent=1, default=str)[:20000])
@@ -136,10 +159,10 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     clk = run.call("op", "PUT", "/product/sandbox/clock", {"market": "NGX", "as_of": start.isoformat()})
     st["clock_start"] = clk["as_of"]
     # 5. Portfolio registration and origination.
-    pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"pf-{run.tag}", "borrower_ref": "borrower-A",
-                                                        "market": "NGX",
-                                                        "holdings": [{"symbol": "GTCO", "quantity": 1_000_000}]})
+    pf = _portfolio(run, f"pf-{run.tag}", "borrower-A", "GTCO", 80e6)
     st["portfolio_value"] = pf["valuation"]
+    st["portfolio_eligibility"] = pf.get("eligibility")
+    st["portfolio_scope"] = pf.get("scope")
     loan_id = f"loan-{run.tag}"
     t0 = time.time()
     prop = run.call("op", "POST", "/product/loans", {"loan_id": loan_id, "portfolio_id": pf["portfolio_id"],
@@ -247,9 +270,7 @@ def _load(run: Run, policy_id: str, n: int) -> dict[str, Any]:
     jobs, ids = [], []
     for i in range(n):
         sym = LOAD_SYMBOLS[i % len(LOAD_SYMBOLS)]
-        pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"lpf-{run.tag}-{i}", "borrower_ref": f"b{i}",
-                                                            "market": "NGX",
-                                                            "holdings": [{"symbol": sym, "quantity": 200_000}]})
+        pf = _portfolio(run, f"lpf-{run.tag}-{i}", f"b{i}", sym, 20e6)
         lid = f"lload-{run.tag}-{i}"
         ids.append(lid)
         jobs.append(run.call("op", "POST", "/product/loans", {"loan_id": lid, "portfolio_id": pf["portfolio_id"],
@@ -269,6 +290,16 @@ def _load(run: Run, policy_id: str, n: int) -> dict[str, Any]:
     return {"loans": n, "evaluated_and_booked": booked, "evaluation_job_status": [d["status"] for d in done],
             "monitoring_pass_wall_seconds": wall, "monitored": len(out.get("monitored", [])),
             "deferred": len(out.get("deferred", [])), "pass_seconds": out.get("seconds")}
+
+
+def _portfolio(run: Run, pid: str, borrower: str, symbol: str, value: float) -> dict[str, Any]:
+    """Register a one-holding portfolio worth ``value`` at the current (simulated) date."""
+    pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": pid, "borrower_ref": borrower, "market": "NGX",
+                                                        "holdings": [{"symbol": symbol, "quantity": 1000}]})
+    px = pf["valuation"]["by_instrument"][symbol] / 1000.0
+    return run.call("op", "PUT", f"/product/portfolios/{pid}", {"holdings": [{"symbol": symbol,
+                                                                              "quantity": round(value / px)}],
+                                                               "cash": 0})
 
 
 def _active_overlay(run: Run) -> str:

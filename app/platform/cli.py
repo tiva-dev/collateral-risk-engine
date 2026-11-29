@@ -85,8 +85,11 @@ def main(argv: list[str]) -> int:
             from app.product import routes as PR
 
             platform = Platform(s, db)
-            out = {"monitoring": PR.monitor_all_tenants(platform, budget_seconds=1500.0),
-                   "jobs": PR.run_pending(platform, budget_seconds=1500.0)}
+            # Queued jobs first (a tenant is waiting on them), then the monitoring pass, then
+            # any recovery-plan jobs that the pass raised.
+            out = {"jobs": PR.run_pending(platform, budget_seconds=1500.0),
+                   "monitoring": PR.monitor_all_tenants(platform, budget_seconds=900.0),
+                   "jobs_after_monitoring": PR.run_pending(platform, budget_seconds=900.0)}
             print(json.dumps(out, default=str)[:8000])
         elif cmd == "backtest-pending":
             from app.platform import backtest

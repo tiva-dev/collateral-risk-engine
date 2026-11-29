@@ -111,12 +111,14 @@ def build_product_router(platform: Any) -> APIRouter:
         if st.gcp_project:
             from app.platform import gcp
             try:
-                op = gcp.run_job(st.gcp_project, st.gcp_region, "cri-backtest",
-                                 ["-m", "app.platform.cli", "product-job", require_principal().tenant_id,
-                                  job["job_id"]])
+                # The product runner runs every queued product job (leases prevent double runs).
+                op = gcp.run_job(st.gcp_project, st.gcp_region, "cri-product", None)
                 job["execution"] = (op.get("metadata") or {}).get("name") or op.get("name")
-            except Exception as exc:  # noqa: BLE001 - stays queued for the sweep
+            except Exception as exc:  # noqa: BLE001 - stays queued; the recurring tick starts the runner
                 job["execution"] = f"not started: {type(exc).__name__}: {str(exc)[:200]}"
+            from app.platform.db import current_connection
+            current_connection().execute("UPDATE product_jobs SET execution=%s WHERE tenant_id=%s AND job_id=%s",
+                                         (job["execution"], require_principal().tenant_id, job["job_id"]))
         return job
 
     @r.get("/scope")
@@ -221,15 +223,17 @@ def build_product_router(platform: Any) -> APIRouter:
         return out
 
     def _start_new_jobs() -> None:
+        """One runner execution serves every newly queued job of the tenant."""
         from app.platform.db import current_connection
         p = require_principal()
-        for j in current_connection().fetchall(
-                "SELECT job_id, kind, loan_id FROM product_jobs WHERE tenant_id=%s AND status='queued' AND "
-                "execution IS NULL", (p.tenant_id,)):
-            started = _start(dict(j))
-            if started and started.get("execution"):
+        new = current_connection().fetchall(
+            "SELECT job_id, kind, loan_id FROM product_jobs WHERE tenant_id=%s AND status='queued' AND "
+            "execution IS NULL", (p.tenant_id,))
+        if new:
+            started = _start(dict(new[0]))
+            for j in new[1:]:
                 current_connection().execute("UPDATE product_jobs SET execution=%s WHERE tenant_id=%s AND job_id=%s",
-                                             (started["execution"], p.tenant_id, j["job_id"]))
+                                             ((started or {}).get("execution"), p.tenant_id, j["job_id"]))
 
     @r.get("/jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:

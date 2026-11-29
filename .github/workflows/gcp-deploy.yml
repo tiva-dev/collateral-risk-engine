@@ -154,7 +154,7 @@ jobs:
           P=${{ steps.cfg.outputs.project }}
           gcloud run jobs update cri-migrate --project $P --region $REGION --image "$SERVICE_IMAGE" --quiet
           gcloud run jobs execute cri-migrate --project $P --region $REGION --wait
-          for j in cri-research cri-backtest; do
+          for j in cri-research cri-backtest cri-product; do
             gcloud run jobs update $j --project $P --region $REGION --image "$RESEARCH_IMAGE" --quiet
           done
       - name: Deploy new revisions without traffic
@@ -238,7 +238,16 @@ jobs:
           URL=$(gcloud run services describe cri-api --project ${{ steps.cfg.outputs.project }} --region $REGION --format='value(status.url)')
           KEY=$(gcloud secrets versions access latest --secret cri-sandbox-api-key --project ${{ steps.cfg.outputs.project }})
           ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }})
-          python infra/scripts/src1_e2e.py --url "$URL" --admin-key "$ADMIN" --sandbox-key "$KEY" --out src1_e2e.json
+          python infra/scripts/src1_e2e.py --url "$URL" --admin-key "$ADMIN" --sandbox-key "$KEY" --out src1_e2e.json \
+            --gcp-project ${{ steps.cfg.outputs.project }} --gcp-region $REGION
+      - name: SRC-1 job runner diagnostics (Cloud Run job executions and logs)
+        if: always() && needs.request.outputs.src1 == 'true'
+        run: |
+          P=${{ steps.cfg.outputs.project }}
+          gcloud run jobs executions list --job cri-backtest --project $P --region $REGION --limit 30 \
+            --format='table(name.basename(), createTime, completionTime, succeededCount, failedCount, runningCount)' || true
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-backtest"' \
+            --project $P --freshness=4h --limit=120 --format='table(timestamp, severity, textPayload.slice(0:220))' || true
       - name: Upload SRC-1 demonstration evidence
         if: always() && needs.request.outputs.src1 == 'true'
         uses: actions/upload-artifact@v4

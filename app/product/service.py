@@ -741,10 +741,16 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
             job = {**r, "request": _load(r["request"])}
         result: dict[str, Any] | None = None
         error: str | None = None
+        import time as _time
+        t0 = _time.perf_counter()
+        print(json.dumps({"product_job": job_id, "tenant": tenant_id, "kind": job["kind"], "event": "start",
+                          "attempt": int(r["attempts"]) + 1}), flush=True)
         try:
             result = _compute(job)
         except Exception as exc:  # noqa: BLE001 - recorded on the job
             error = f"{type(exc).__name__}: {exc}"
+        print(json.dumps({"product_job": job_id, "event": "computed", "seconds": round(_time.perf_counter() - t0, 1),
+                          "error": (error or "")[:300] or None}), flush=True)
         with db.transaction(tenant_id):
             complete_job(job, result, error)
         return {"job_id": job_id, "status": "failed" if error else "succeeded", "error": error}

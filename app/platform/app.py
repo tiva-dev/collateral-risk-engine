@@ -919,8 +919,7 @@ def build_internal_router(p: Platform) -> APIRouter:
         from app.platform import gcp
 
         try:
-            op = gcp.run_job(p.settings.gcp_project, p.settings.gcp_region, "cri-backtest",
-                             ["-m", "app.platform.cli", "product-pass"])
+            op = gcp.run_job(p.settings.gcp_project, p.settings.gcp_region, "cri-product", None)
             return {"launched": (op.get("metadata") or {}).get("name") or op.get("name")}
         except Exception as exc:  # noqa: BLE001 - reported; the next tick retries
             return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
