@@ -293,3 +293,18 @@ def test_decision_never_substitutes_a_comparator_policy() -> None:
     assert not hasattr(E, "candidate_policies")
     for name, pol in E.comparator_policies().items():
         assert pol.monitoring != "cri", name
+
+
+def test_open_restoration_order_is_topped_up_when_the_market_moves_against_it() -> None:
+    # 10 shares sell per session; the price falls 10% after the first fills. Re-planning on the
+    # residual after open orders and pending proceeds must enlarge the order.
+    path = [1.0, 1.0, 1.0, 1.0, 0.9]
+    r = _run(_sc([path], volume=10.0), [_ins(median=10.0)], [100.0], 80.0, _contract(), _conventional())
+    tr = r.details["trace"][0]
+    planned = next(x for x in tr if x["status"] == 4)
+    total_planned = planned["open_order"][0] + (100.0 - planned["holdings"][0])
+    after_drop = next(x for x in tr if x["t"] == 4)
+    total_after = after_drop["open_order"][0] + (100.0 - after_drop["holdings"][0])
+    assert total_after > total_planned + 1e-6
+    done = _first(tr, lambda x: x["status"] == 0 and x["sold_net_cum"] > 0 and x["pending_proceeds"] == 0)
+    assert done is not None and done["debt"] / done["value"] <= 0.5 + 1e-9

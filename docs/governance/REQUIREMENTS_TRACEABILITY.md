@@ -27,7 +27,7 @@ A new methodology may not remove or weaken a requirement here without a reviewed
 | Validated price-risk buffer: 1.645 σ √days, floor 2%, cap 50% | `app/candidate/lifecycle.py` selective orders | `plan().unit` | the exact sale of 62.5 in the first test depends on the 2% floor | guarded |
 | Execution latency postpones sales; orders are quantities; fills are limited by participation × executable volume | ADR-008; #71 §2 | execution block | `test_execution_delay_postpones_the_first_sale`; `test_partial_fills_…` | guarded |
 | Unsold collateral and residual claims are reconciled explicitly when the execution window ends | #71 §2 | `close()` → `unsold_at_window_end` | `test_insufficient_recovery_…` | guarded |
-| Re-planning on market changes: open orders are topped up on the residual after open orders and pending proceeds | #71 §2; `app/candidate/lifecycle.py` top-up | re-planning block | covered indirectly; a dedicated test is open | evidence pending |
+| Re-planning on market changes: open orders are topped up on the residual after open orders and pending proceeds | #71 §2; `app/candidate/lifecycle.py` top-up | re-planning block | `test_open_restoration_order_is_topped_up_when_the_market_moves_against_it` | guarded |
 | Missing data never triggers an automatic sale; it restricts borrowing and escalates for review | ADR-007 (C3) | operational: `app/liquidation/planning.py` (`data_review`). v3 monitoring path: see §4 | `app/tests/test_unified_liquidation_planning.py::test_data_review_plans_no_sale` | guarded (operational); v3 advisory path: §4 |
 
 ## 2. Intervention policy (founder decisions, PR #70 comments 7253783151 and 7253909143)
@@ -72,6 +72,12 @@ A new methodology may not remove or weaken a requirement here without a reviewed
 | The chosen amount is validated on independent paths and several seeds, with estimation uncertainty reported and no imposed buffer | #71 §5 | `engine.verify_independent`; `test_rc2_v3.py::test_independent_verification` | guarded |
 | Common seeds across sizes, liquidity assumptions and contract variants | #71 §5 | `engine.common_seed`; `test_borrower_and_contract_change_the_lifecycle_on_identical_paths` | guarded |
 | Recovery-surface validation on heterogeneous mid-path states (carry, suspension, debt growth), both call and urgent surfaces, maximum errors and near-threshold misclassification | #71 §5 | `engine.recovery_validation` | evidence pending |
+
+## Operational path and the candidate: disclosed difference
+
+The v0.3.1 policy runs in the integrated lifecycle (origination and validation) and in the Lab's advisory monitoring endpoint (`POST /admin/lab/v3/monitor`), with the same surfaces and stage rules.
+
+The operational monitoring service (`app/monitoring/service.py`) and the staging shadow still run frozen RC1, by design: RC1 may not be changed. Integrating v0.3.1 into operational monitoring is a production-path change and needs approval. Until then, v0.3.1 monitoring is advisory research only.
 
 ## Reopened findings
 
