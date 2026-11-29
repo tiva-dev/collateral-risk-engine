@@ -10,29 +10,41 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-SCOPE_VERSION = "src1-scope-1"
+SCOPE_VERSION = "src1-scope-2"
+# Qualification evidence: validation runs 46312847743 (US) and 46315321697 (NGX, after the
+# two-sided carry correction); docs/governance/SRC1_EVIDENCE.md.
 
 
 @dataclass(frozen=True)
 class MarketScope:
     currency: str
     asset_types: tuple[str, ...]
-    # Collateral market value (in the market's currency) above which a segment is not
+    # Collateral market value (in the market's currency) above which no size class is
     # qualified: evaluations above it are out of scope.
     max_collateral_value: float
-    # Single-instrument segments not qualified at any size (reasons in SUPPORTED_SCOPE.md).
+    # Instruments whose every qualification case met F2.1, F2.2, F5.1, F5.2 and the
+    # eligibility gate. None: no allow-list (tests on synthetic data only).
+    qualified_instruments: frozenset[str] | None = None
+    # Instruments excluded at every size, with the reason.
     excluded_instruments: dict[str, str] = field(default_factory=dict)
     # Instrument-specific size ceilings (instrument -> (max value, reason)).
     instrument_size_limits: dict[str, tuple[float, str]] = field(default_factory=dict)
 
 
-SCOPE: dict[str, MarketScope] = {
+QUALIFIED: dict[str, MarketScope] = {
     "NGX": MarketScope(
-        currency="NGN", asset_types=("listed_equity",), max_collateral_value=1.0e9,
-        instrument_size_limits={"DANGCEM": (1.0e8, ("DANGCEM above NGN 100m: independent builds unstable "
-                                                    "(4.4%-41.4% at NGN 2bn); not qualified"))}),
-    "US": MarketScope(currency="USD", asset_types=("listed_equity", "etf"), max_collateral_value=25.0e6),
+        currency="NGN", asset_types=("listed_equity",), max_collateral_value=1.0e8,
+        qualified_instruments=frozenset({"GTCO", "ZENITHBANK", "ACCESSCORP", "UBA", "MTNN"}),
+        excluded_instruments={"DANGCEM": ("near-threshold classification of recovery (F2.2) fails at NGN 5m (25 Nov), "
+                                          "100m and 2bn; NGN 2bn July also exceeds the 5 pp overestimate limit "
+                                          "(F2.1): not qualified at any size")}),
+    "US": MarketScope(
+        currency="USD", asset_types=("listed_equity", "etf"), max_collateral_value=25.0e6,
+        qualified_instruments=frozenset({"AAPL", "TSLA", "SPY", "QQQ", "MSFT", "JPM", "XOM"})),
 }
+SCOPE: dict[str, MarketScope] = dict(QUALIFIED)     # the active table (tests may substitute entries)
+# Size classes tested: NGX NGN 5m, 100m and 2bn (2bn excluded: UBA 2bn, 7 Jul 2026, overestimates
+# recovery by 5.2 pp, above the 5 pp limit of F2.1); US USD 250k and 25m.
 
 SUPPORTED_TENOR_DAYS = (91, 182, 365)
 SUPPORTED_INTEREST = ("capitalised", "serviced")
@@ -41,10 +53,10 @@ MAX_SETTLEMENT_DAYS = 3
 
 
 def check(market: str, holdings: list[dict[str, Any]], values: dict[str, float] | None,
-          contract: dict[str, Any] | None) -> list[str]:
+          contract: dict[str, Any] | None, table: dict[str, MarketScope] | None = None) -> list[str]:
     """Reasons the request is outside the supported scope (empty: in scope)."""
     out: list[str] = []
-    ms = SCOPE.get(market)
+    ms = (table or SCOPE).get(market)
     if ms is None:
         return [f"market {market} is not supported (supported: {sorted(SCOPE)})"]
     total = sum((values or {}).values())
@@ -53,6 +65,10 @@ def check(market: str, holdings: list[dict[str, Any]], values: dict[str, float] 
                    f"{ms.max_collateral_value:,.0f}")
     for h in holdings:
         s = str(h.get("symbol", "")).upper()
+        if ms.qualified_instruments is not None and s not in ms.qualified_instruments \
+                and s not in ms.excluded_instruments:
+            out.append(f"{s}: not among the qualified {market} instruments "
+                       f"({', '.join(sorted(ms.qualified_instruments))})")
         if s in ms.excluded_instruments:
             out.append(f"{s}: {ms.excluded_instruments[s]}")
         lim = ms.instrument_size_limits.get(s)
@@ -78,6 +94,8 @@ def describe() -> dict[str, Any]:
     return {"version": SCOPE_VERSION,
             "markets": {k: {"currency": v.currency, "asset_types": list(v.asset_types),
                             "max_collateral_value": v.max_collateral_value,
+                            "qualified_instruments": (sorted(v.qualified_instruments)
+                                                      if v.qualified_instruments is not None else None),
                             "excluded_instruments": v.excluded_instruments,
                             "instrument_size_limits": {s: {"max_value": a, "reason": b}
                                                        for s, (a, b) in v.instrument_size_limits.items()}}

@@ -11,27 +11,27 @@ Run identifiers are filled in as the runs complete. A criterion marked **met** h
 | ID | Software | Tests | Real-data evidence | Status |
 |---|---|---|---|---|
 | F1.1 | `lifecycle.run`: orders as live and scheduled tranches (`set_target`, `open_qty`); escalation raises the target and never cancels executable quantity | `test_escalation_keeps_executable_orders_filling`, `test_new_quantity_waits_for_latency_and_no_fill_uses_a_later_close` | — (deterministic) | met |
-| F1.2 | Counter `executable_sessions_lost_to_replanning` | `test_v031_scheduler_reproduces_the_gap_and_its_counterfactual_cost` (legacy > 0, v0.3.2 = 0) | src1q: `lost_executable_sessions_at_final` in every case | RUN |
-| F1.3 | `Policy.legacy_v031_scheduler` (attribution only, rejected in admissible mode) | as F1.2, plus the declining-path counterfactual (loss 12.879 vs 16.791) | src1q GTCO NGN 100m, 25 Nov 2026: `scheduler_counterfactual` (path 829 and all paths) | RUN |
+| F1.2 | Counter `executable_sessions_lost_to_replanning` | `test_v031_scheduler_reproduces_the_gap_and_its_counterfactual_cost` (legacy > 0, v0.3.2 = 0) | 0 in all 66 cases (runs 46312847743 US, 46315321697 NGX) | met |
+| F1.3 | `Policy.legacy_v031_scheduler` (attribution only, rejected in admissible mode) | as F1.2, plus the deterministic adverse-jump counterfactual (loss 12.879 under v0.3.2 vs 16.791 under v0.3.1) | GTCO NGN 100m, 25 Nov 2026 (46315321697), at 60.3% and 25% LTV: the v0.3.1 scheduler loses sessions on 1 of 2,000 paths, v0.3.2 on none. Under v0.3.2's decisions path 829 has no escalation gap (identical proceeds 59.95m and loss 2.07m under both schedulers) | met |
 | F1.4 | Cumulative window from the first recovery order; pending proceeds in every residual test | `test_sale_window_is_cumulative_and_pending_proceeds_count` | — | met |
 | F1.5 | Verification after settlement (v0.3.1, preserved) | existing regression suite | — | met |
-| F2.1 | `recovery.build_surfaces` (shared-path multi-delay build, carry dimension, grid to the simulator's volatility cap, ±3 sd volume state); `engine.recovery_validation` (decision estimate = surface in domain, direct outside it, against direct on an independent seed) | `test_vectorised_surface_interpolation_equals_the_nested_reference` | src1q: `recovery_validation.{call,urgent}.criteria` | RUN |
-| F2.2 | Near-threshold disagreement, decision vs direct seed B | — | src1q: `near_threshold_misclassification` | RUN |
-| F2.3 | `RecoverySurface.in_domain`; the monitor uses `recoverable_direct_multi` at the exact state; the lifecycle reports `surface_out_of_domain_share` (paths still holding collateral) | `test_product` (the monitor's direct values) | src1q: `at_final.surface_out_of_domain_share` | RUN |
+| F2.1 | `recovery.build_surfaces` (shared-path multi-delay build, **two-sided** carry, grid to the simulator's volatility cap, ±3 sd volume state); `engine.recovery_validation` (decision estimate = surface in domain, direct outside it, against direct on an independent seed) | `test_vectorised_surface_interpolation_equals_the_nested_reference` | Supported scope: max overestimate NGX 3.3 / US 4.4 pp, max underestimate 4.7 / 2.9 pp, mean absolute 0.8 / 1.5 pp. Fails: DANGCEM 2bn July (5.1 pp) and UBA 2bn July (5.2 pp), both excluded. The first NGX run (46312847743) found underestimates up to 69 pp from clipped positive carry, corrected (A-46) and rerun | met for the supported scope |
+| F2.2 | Near-threshold disagreement, decision vs direct seed B | — | Within noise + 3 pp in every supported case; DANGCEM fails at 5m (25 Nov), 100m and 2bn | met for the supported scope |
+| F2.3 | `RecoverySurface.in_domain`; the monitor uses `recoverable_direct_multi` at the exact state; the lifecycle reports `surface_out_of_domain_share` (paths still holding collateral) | `test_product` (the monitor's direct values) | Out-of-domain share at the recommended amount: NGX 0.5–7.9%, US 0.3–2.5% | met |
 | F3.1 | `Policy.delays` (`grace_k` = L+k); `cri_decision` takes R at L+g_rem exactly | `test_urgent_rule_uses_the_exact_remaining_grace_delay_not_an_interpolation` | — | met |
 | F3.2 | `safe_wait` (prefix rule on `wait_grid`, never beyond it) | `test_safe_wait_is_a_prefix_and_never_beyond_the_grid` | — | met |
 | F3.3 | One decision function, `lifecycle.cri_decision`, used by both the lifecycle and `engine.monitor` | `test_lifecycle_and_decision_function_agree_on_the_same_state`, `test_monitoring_an_open_call_models_its_remaining_grace` | — | met |
 | F3.4 | `monitor(current_capacity=…)`; product `refresh-capacity` job; otherwise labelled `APPROXIMATION` | `test_product` | — | met |
-| F4.1 | src1q `stress_at_recommended` | — | src1q every case | RUN |
-| F4.2 | Reconciliation and unresolved counters (v0.3.1) | `test_lifecycle_cash_flows_reconcile` | src1q: `reconciliation_max_error`, `unresolved_paths` | RUN |
+| F4.1 | src1q `stress_at_recommended` | — | Every case reported. Supported scope, at the recommended amount: no cure ≤ 1.7 bp (NGX) / 5.8 bp (US); no cure and no repayment or refinancing ≤ 1.7 / 5.8 bp; execution restricted ≤ 9.0 / 8.2 bp | met |
+| F4.2 | Reconciliation and unresolved counters (v0.3.1) | `test_lifecycle_cash_flows_reconcile` | Reconciliation ≤ 1.5e-15, 0 unresolved paths in all 66 cases | met |
 | F4.3 | `LifecycleResult.incidence`: horizons beyond the observed history are None; censored and closed counted apart; replay `observed_so_far` | `test_replay_suppresses_horizons_beyond_the_observed_history` | — | met |
 | F4.4 | Events `in_term_sale`, `maturity_sale`, `complete_liquidation`, `settled_repayment`; `full_recovery` reported as `full_recovery_order` | `test_order_sale_liquidation_repayment_and_loss_are_separate_events` | — | met |
-| F5.1 | src1q: three independent builds (fresh outer seed, so fresh surface inner seeds) | — | src1q `reproducibility.passes` | RUN |
-| F5.2 | `decision(escalate=True)` by default in the engine, the Lab and the product; `decision_status` `CONFIRMED` / `CONFIRMED_AFTER_ESCALATION` / `UNCONFIRMED`; the product recommends only a confirmed amount | `test_product` (only a confirmed decision can be booked) | src1q `decision.decision_status` | RUN |
-| F5.3 | `app/product/scope.py`: out-of-scope requests return `OUT_OF_SCOPE` before any computation | `test_product` | segment table below | RUN |
-| F5.4 | src1c: tenors 91/182/365 × capitalised/serviced × refinancing on/off | — | src1c | RUN |
+| F5.1 | src1q: three independent builds (fresh outer seed, so fresh surface inner seeds) | — | All 66 cases pass (largest final-LTV range 2.2 pp, DANGCEM 2bn Nov; supported scope ≤ 1.2 pp) | met |
+| F5.2 | `decision(escalate=True)` by default in the engine, the Lab and the product; `decision_status` `CONFIRMED` / `CONFIRMED_AFTER_ESCALATION` / `UNCONFIRMED`; the product recommends only a confirmed amount | `test_product` (only a confirmed decision can be booked) | All 198 builds (66 cases × 3) CONFIRMED | met |
+| F5.3 | `app/product/scope.py` (`src1-scope-2`): out-of-scope requests return `OUT_OF_SCOPE` before any computation | `test_supported_scope_excludes_unqualified_segments` | Segment table below | met |
+| F5.4 | src1c: tenors 91/182/365 × capitalised/serviced × refinancing on/off | — | 72 of 72 combinations CONFIRMED (NGX GTCO 100m, banks 100m, MTNN 5m; US AAPL 25m, diversified 25m, SPY 250k) | met |
 | F6 | — | financial regression (32), RC2 v3, breakpoints, origination, Lab, eligibility suites | staging RC1 GTCO 1.0947% | RUN |
-| F7 | Lab v0.2 surfaces behind `/admin` (internal operator keys only); rc2adm `paired_success` | — | rc2adm successful paired denominators | RUN |
+| F7 | Lab v0.2 outputs labelled as a quarantined legacy surface, behind `/admin` (internal operator keys only); rc2adm `paired_success` | Lab tests | Run 46312217367: NGX 84 successful paired outcomes of 140 eligible (917 of 1,057 dates excluded by eligibility; 56 degraded for every method); US 575 of 605 | met |
 
 ## Institutional product
 
@@ -61,12 +61,20 @@ Run identifiers are filled in as the runs complete. A criterion marked **met** h
 
 ## Segment qualification (F5.3)
 
-Filled from the src1q and src1c runs.
+| Market | Segment | Cases | Result |
+|---|---|---|---|
+| NGX | GTCO, ZENITHBANK, ACCESSCORP, UBA, MTNN, banks; ≤ NGN 100m (5m, 100m) | 24 | **Supported** |
+| NGX | the same instruments at NGN 2bn | 12 | **Excluded**: UBA 2bn July F2.1 5.2 pp |
+| NGX | DANGCEM, any size | 6 | **Excluded**: F2.2 fails in 5 of 6 cases; 2bn July F2.1 5.1 pp |
+| US | AAPL, AAPL + cash, TSLA, SPY, QQQ, diversified; ≤ USD 25m (250k, 25m) | 24 | **Supported** |
+| Both | tenors 91 / 182 / 365 days, capitalised / serviced, refinancing allowed / not | 72 | **Supported** |
 
 ## Runs
 
 | Run | What | ID |
 |---|---|---|
-| CI | Lint, types, all suites | — |
-| Validation | src1q, src1c, rc2adm | — |
+| CI | Lint, types, all suites (546 passed on the first full run) | 46311038632 and later |
+| Validation | src1q-US, src1c-US | 46312847743 |
+| Validation | src1q-NGX, src1c-NGX after the carry correction | 46315321697 |
+| Validation | rc2adm (paired denominators) | 46312217367 |
 | Staging deploy and demonstration | migration 9, S5, S6 | — |

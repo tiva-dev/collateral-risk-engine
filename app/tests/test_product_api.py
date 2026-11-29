@@ -28,6 +28,11 @@ PEPPER = "test-pepper-0123456789"
 def api():
     tmp = tempfile.TemporaryDirectory()
     write_dataset(Path(tmp.name) / "lab" / "NGX", market="NGX", n_sym=2, start=date(2024, 1, 2), seed=5)
+    from dataclasses import replace
+
+    from app.product import scope as SC
+    saved = dict(SC.SCOPE)
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, max_collateral_value=1e13)
     os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
     labdata._CACHE.clear()
     db = Database(f"sqlite:///{Path(tmp.name) / 'cri.sqlite3'}")
@@ -46,6 +51,8 @@ def api():
     client = TestClient(create_app_for(s, db))
     yield {"c": client, "db": db, "admin": admin, "op": op, "ap": ap, "apk": apk, "ro": ro, "cop": cop}
     db.close()
+    SC.SCOPE.clear()
+    SC.SCOPE.update(saved)
     os.environ.pop("CRI_LAB_DATASET_DIR", None)
     labdata._CACHE.clear()
     tmp.cleanup()

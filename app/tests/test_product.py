@@ -40,6 +40,13 @@ POLICY = {
 def env() -> Iterator[dict]:
     tmp = tempfile.TemporaryDirectory()
     write_dataset(Path(tmp.name) / "lab" / "NGX", market="NGX", n_sym=3, start=date(2024, 1, 2), seed=11)
+    from dataclasses import replace
+
+    from app.product import scope as SC
+    saved = dict(SC.SCOPE)
+    # Synthetic instruments (S0, S1, ...) are not on the qualified list: lift the allow-list and
+    # the size ceiling for these workflow tests only (scope rules have their own test).
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, max_collateral_value=1e13)
     old = os.environ.get("CRI_LAB_DATASET_DIR")
     os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
     labdata._CACHE.clear()
@@ -60,6 +67,8 @@ def env() -> Iterator[dict]:
     yield {"db": db, "keys": keys}
     db.close()
     labdata._CACHE.clear()
+    SC.SCOPE.clear()
+    SC.SCOPE.update(saved)
     if old is None:
         os.environ.pop("CRI_LAB_DATASET_DIR", None)
     else:
@@ -286,3 +295,18 @@ def test_full_recovery_plan_keeps_selective_sizing(env) -> None:
         assert 0 < sold < 0.5 * q                              # repays the obligation, does not sell everything
         assert plan["order_mode"] == "repay in full"
         assert plan["execution_parameters"]["S0"]["spread"] >= 0
+
+
+def test_supported_scope_excludes_unqualified_segments() -> None:
+    from app.product import scope as SC
+
+    def _chk(*a: object) -> list[str]:  # the qualified table, whatever the workflow fixtures substituted
+        return SC.check(*a, table=SC.QUALIFIED)  # type: ignore[arg-type]
+    ok = _chk("NGX", [{"symbol": "GTCO"}], {"GTCO": 9e7}, {"tenor_days": 182, "interest_treatment": "serviced"})
+    assert ok == []
+    assert any("DANGCEM" in r for r in _chk("NGX", [{"symbol": "DANGCEM"}], {"DANGCEM": 1e6}, None))
+    assert any("exceeds" in r for r in _chk("NGX", [{"symbol": "UBA"}], {"UBA": 2e9}, None))
+    assert any("qualified" in r for r in _chk("NGX", [{"symbol": "SEPLAT"}], {"SEPLAT": 1e6}, None))
+    assert any("tenor" in r for r in _chk("US", [{"symbol": "AAPL"}], {"AAPL": 1e6}, {"tenor_days": 120}))
+    assert any("cross-currency" in r for r in _chk("US", [{"symbol": "AAPL"}], {"AAPL": 1e6},
+                                                       {"tenor_days": 91, "currency": "NGN"}))
