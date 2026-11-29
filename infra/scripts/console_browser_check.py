@@ -91,6 +91,8 @@ class Stub(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n) or b"{}")
         if self.path == "/admin/lab/evaluate" and body.get("market") and body.get("positions"):
             return self._json(200, LAB["evaluate"])
+        if self.path == "/admin/lab/v3/decision" and body.get("market") and "appetite" in body:
+            return self._json(200, LAB["v3"])
         return self._json(422, {"detail": "unexpected request"})
 
 
@@ -146,6 +148,13 @@ def check(page, base: str, label: str) -> list[str]:
        "Lending Lab shows risk capacity, ceiling and approved LTV separately for each methodology")
     page.locator("details.card").first.evaluate("e => { e.open = true; }")
     ok("binding scenario path" in page.text_content("#main"), "Lending Lab shows the binding scenario trace")
+    page.get_by_text("Run lending decision", exact=True).first.evaluate("e => e.click()")
+    page.wait_for_function("document.querySelector('#main').textContent.includes('Final lending amount')")
+    txt = page.text_content("#main")
+    ok(all(w in txt for w in ("Appetite satisfied at the final amount", "Lifecycle at the final amount",
+                              "Risk-capacity and profitability frontier", "Controlled comparison", "Recovery validation",
+                              "conditional research assessment")),
+       "Lending Lab shows the v0.3 decision, its verification, lifecycle, frontier and comparison")
     REVOKED.add("cri_test_admin")
     page.reload()
     page.wait_for_function("getComputedStyle(document.querySelector('#login')).display !== 'none'")

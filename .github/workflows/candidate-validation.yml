@@ -49,6 +49,8 @@ jobs:
         - rc2orig-NGX
         - rc2matrix-US
         - rc2matrix-NGX
+        - rc2v3-US
+        - rc2v3-NGX
         # Partitioned execution: a part runs as `shards` jobs (request field, default 1);
         # matrix entries beyond the requested count exit immediately.
         shard: [0, 1, 2, 3, 4, 5, 6, 7]

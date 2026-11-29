@@ -121,7 +121,34 @@ def lending_lab_check(c: httpx.Client, ad: dict[str, str]) -> dict:
                       "source": body["position"]["source"], "evidence_basis": body["position"].get("evidence_basis"),
                       "results": {x["method"]: {k: x.get(k) for k in ("approved_ltv", "risk_supported_ltv", "binding",
                                                                       "error")} for x in body["results"]}}
+    res["v3_decision"] = lending_lab_v3_check(c, ad)
     return res
+
+
+def lending_lab_v3_check(c: httpx.Client, ad: dict[str, str]) -> dict:
+    """RC2 v0.3 decision on the deployed engine (GTCO NGN 100m, 25 Nov 2026, observed evidence):
+    the decision verified at the final rounded amount, the monitoring policy selected, and
+    the elapsed time; then the full response (frontier, comparisons, recovery validation)."""
+    out: dict = {}
+    body = {"market": "NGX", "positions": [{"symbol": "GTCO", "market_value": 100e6}], "as_of": "2026-11-25",
+            "volume_assumption": "observed_only", "n_paths": 1000, "seed": 2111,
+            "contract": {"annual_rate": 0.25}}
+    for label, opts in (("decision_only", {"frontier": False, "compare": False, "recovery_validation": False}),
+                        ("full", {})):
+        t0 = time.time()
+        r = c.post("/admin/lab/v3/decision", headers={**ad, "Idempotency-Key": f"lab-v3-{label}-{time.time_ns()}"},
+                   json={**body, "options": opts}, timeout=295)
+        secs = round(time.time() - t0, 1)
+        if r.status_code != 200:
+            out[label] = {"status": r.status_code, "seconds": secs, "detail": r.text[:300]}
+            continue
+        d = r.json()
+        out[label] = {"status": 200, "seconds": secs, "final_ltv": d.get("final_ltv"),
+                      "policy_selected": d.get("policy_selected"),
+                      "verified": (d.get("constraint_satisfaction") or {}).get("all_satisfied"),
+                      "has_frontier": bool(d.get("frontier")), "has_comparison": bool(d.get("comparison")),
+                      "has_recovery_validation": bool(d.get("recovery_validation"))}
+    return out
 
 
 if __name__ == "__main__":

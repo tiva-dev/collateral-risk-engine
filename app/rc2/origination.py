@@ -56,6 +56,7 @@ from scipy import stats
 
 import app.candidate.engine as _eng
 from app.candidate.engine import T4_SCALE, CandidateConfig, CandidateEngine, _Sim
+from app.rc2.v3.breakpoints import FirstBreachModel, largest_feasible
 
 LIQUIDITY_STATES = ("instantaneous", "persistent", "none")
 
@@ -466,21 +467,38 @@ class RC2Engine(CandidateEngine):
             return pr["expected_loss_share"] <= spec.el_budget and (
                 spec.max_p_intervention is None or pr["p_intervention_term"] <= spec.max_p_intervention)
 
+        # Exact search (app/rc2/v3/breakpoints.py): expected loss is not monotone in exposure,
+        # because exposure moves the first intervention. Replaces the bisection that produced
+        # loss-budget violations at the approved amount (Report 20 review, section 3).
+        tau_idx = np.arange(1, term + 1)
+        gi_all = np.clip(np.searchsorted(g_arr, tau_idx, side="left"), 0, len(grid) - 1)       # (term,)
+        c_mat = (perf[tau_idx][None, :] * dist[due_idx[gi_all, :].T] / dist[np.clip(tau_idx, 0, dist.size - 1)][None, :])
+        d_mat = cash + proceeds[gi_all, :].T                                                     # (M, term)
+        model = FirstBreachModel(level_t / perf[1:term + 1][None, :], c_mat, d_mat, cure=spec.cure)
+
+        def best_below(cap_b: float) -> float:
+            """Largest feasible amount <= cap_b, re-verified with the reporting function
+            (``profile``): an amount that fails verification is never returned; the search
+            continues strictly below it."""
+            if cap_b <= 0:
+                return 0.0
+            b = float(largest_feasible(model, cap_b, spec.el_budget, spec.max_p_intervention)["b"])
+            for _ in range(60):
+                if b <= 0:
+                    return 0.0
+                pr = profile(b)
+                if pr["expected_loss_share"] <= spec.el_budget + 1e-15 and (
+                        spec.max_p_intervention is None or pr["p_intervention_term"] <= spec.max_p_intervention + 1e-15):
+                    return b
+                verify_failures.append(b)
+                b = float(largest_feasible(model, b * (1 - 1e-6), spec.el_budget, spec.max_p_intervention)["b"])
+            return 0.0
+
+        verify_failures: list[float] = []
+
         hi = max(0.0, near_capacity)
         at_hi = profile(hi) if hi > 0 else None
-        if hi <= 0:
-            cap = 0.0
-        elif at_hi is not None and within(at_hi):
-            cap = hi
-        else:
-            lo_b, hi_b = 0.0, hi
-            for _ in range(28):
-                mid = 0.5 * (lo_b + hi_b)
-                if mid <= 0 or within(profile(mid)):
-                    lo_b = mid
-                else:
-                    hi_b = mid
-            cap = lo_b
+        cap = best_below(hi)
         return {"capacity": cap, "capacity_share": cap / v0, "binding": cap < hi - 1e-9,
                 "term_sessions": term, "budget_expected_loss_share": spec.el_budget, "cure_probability": spec.cure,
                 "max_p_intervention": spec.max_p_intervention,
@@ -488,7 +506,8 @@ class RC2Engine(CandidateEngine):
                                       else "engine margin-call level"),
                 "at_near_capacity": at_hi, "at_capacity": profile(cap) if cap > 0 else None,
                 "scenario_horizon_sessions": h_long, "start_grid_step": spec.grid_step,
-                "profile": profile}
+                "profile": profile, "best_below": best_below, "search": "exact breakpoint scan, re-verified",
+                "model": model, "verify_failures": verify_failures}
 
     def rule_call_profile(self, balance: float, maintenance_ltv: float,
                           horizons: tuple[int, ...] = (5, 21, 63)) -> dict[str, Any]:

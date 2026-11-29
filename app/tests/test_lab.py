@@ -100,3 +100,20 @@ def test_inputs_are_validated(lab_data) -> None:
                 {"contract": {"bogus": 1}}, {"as_of": "yesterday"}):
         with pytest.raises(LabDataError):
             service.evaluate(_req(**bad))
+
+
+def test_v3_decision_is_verified_and_serialisable(lab_data) -> None:
+    import json
+    r = _req(methods=None, n_paths=300, options={"frontier": True, "compare": False, "recovery_validation": False},
+             appetite={"expected_loss_lifetime": 0.005}, economics={"funding_rate": 0.2})
+    out = service.v3_decision(r)
+    json.dumps(out)
+    assert out["constraint_satisfaction"]["all_satisfied"]
+    assert out["final_amount"] <= out["institutional_ceiling"] + 1e-6
+    assert out["status"].startswith("conditional research assessment")
+    assert len(out["frontier"]) >= 5 and out["evidence"]["S1"]["volume_model"]["basis"] == "observed"
+    with pytest.raises(LabDataError):
+        service.v3_decision(_req(as_of="2025-03-03"))     # no volume evidence and no stated scenario
+    sc = service.v3_decision(_req(as_of="2025-03-03", n_paths=300, liquidity={"S1": 2e6},
+                                  options={"frontier": False, "compare": False, "recovery_validation": False}))
+    assert sc["evidence"]["S1"]["volume_model"]["basis"].startswith("scenario")
