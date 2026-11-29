@@ -69,7 +69,8 @@ def path_stats(level: np.ndarray, volume: np.ndarray, median_volume: float, limi
     v = volume[:, 1:]
     pos: np.ndarray = np.asarray(v > 0, dtype=bool)
     lv = np.where(pos, np.log(np.maximum(v, 1e-300) / max(median_volume, 1e-300)), np.nan)
-    mlv = np.nanmean(np.where(pos.any(axis=1)[:, None], lv, 0.0), axis=1)
+    has_any: np.ndarray = np.asarray(pos.any(axis=1), dtype=bool).reshape(-1, 1)
+    mlv = np.nanmean(np.where(has_any, lv, 0.0), axis=1)
     a = np.abs(lr)
     corr = np.full(lr.shape[0], np.nan)
     for i in range(lr.shape[0]):

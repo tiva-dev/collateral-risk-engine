@@ -356,3 +356,12 @@ def test_common_randomness_across_process_variants() -> None:
     a = simulate(ins, 50, 30, np.random.default_rng(9))
     b = simulate(ins, 50, 30, np.random.default_rng(9), z_mode="raw")       # skips the tail-swap draws
     assert np.array_equal(a.susp, b.susp)                       # suspension stream unaffected by the variant
+
+
+def test_replay_shorter_than_the_term_censors_instead_of_maturing() -> None:
+    c = _contract(tenor_days=365)
+    r = lc.run(_sc([[1.0]], horizon=60), [_ins()], np.array([100.0]), 0.0, 30.0, c, _never_cure(),
+               lc.Policy(monitoring="none"), lc.Economics(), 1, 0.0, {}, np.array([1e-6]), _draws(),
+               censor_at_horizon=True)
+    assert r.details["censored"].all() and r.maturity_outcome[0] == 9 and r.loss[0] == 0.0
+    assert r.reconciliation_error < 1e-12

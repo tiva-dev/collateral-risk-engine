@@ -323,7 +323,9 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         raise ValueError(f"recovery surfaces missing for delays {missing}")
     m, hp1, n = sc.level.shape
     H = hp1 - 1
-    T = min(c.tenor_sessions, H)
+    # A replayed history shorter than the term must not bring maturity forward: loans still
+    # open when it ends are censored.
+    T = c.tenor_sessions if censor_at_horizon else min(c.tenor_sessions, H)
     price0 = np.array([i.price for i in ins])
     extra = np.array([i.extra_cost for i in ins])
     part = np.array([i.participation for i in ins])
