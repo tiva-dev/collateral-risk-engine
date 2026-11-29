@@ -526,14 +526,14 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         """Recoverable obligation if a full recovery of holdings ``qm`` started after ``delay``."""
         V, s, dx, sus, qs = st(t, qm, rr)
         sf = surfaces[delay]
-        car = np.minimum(st.last_carry, 0.0)
+        car = st.last_carry
         return cm + V * sf(s, dx, qs, sus, car)
 
     def Rmany(delays: list[int], t: int, qm: np.ndarray, cm: np.ndarray) -> dict[int, np.ndarray]:
         """``R`` at several delays for all paths with one shared interpolation (the decision
         state); also records how often the state lies outside the surface domain."""
         V, s, dx, sus, qs = st(t, qm, slice(None))
-        car = np.minimum(st.last_carry, 0.0)
+        car = st.last_carry
         ds = sorted(set(delays))
         sfs = [surfaces[x] for x in ds]
         live = V > 1e-12                              # paths still holding collateral

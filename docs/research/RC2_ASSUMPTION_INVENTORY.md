@@ -59,6 +59,8 @@ Inherited RC1 choices are listed too. An X item may not support a claim of finan
 | A-43 | Data eligibility thresholds | ≥ 250 priced sessions in 300; no missing run > 60 in 252; ≥ 60 provider-reported volume sessions in 120; reported volume within 5 sessions; price on the latest session | D (estimator needs) | Admissibility | High | `app/rc2/eligibility.py` (version rc2-eligibility-1.0) | New (gate #69) |
 | A-44 | Five-session first-formal-call limit | 5%, measured on the integrated lifecycle | I (provisional research setting) | Capacity for volatile collateral | High | Institution selects | Restored (founder decision PR #70; review #71 §1) |
 | A-45 | Execution latency, observation and notification | Contract grace and liquidation delay; daily observation | C | Waiting and recovery timing | Medium | Contract and operations | Stated |
+| A-46 | Outstanding carry in the recovery surfaces (v0.3.2) | Two-sided carry grid −2.5…+1.2 (weighted log move after a limit close or a suspension); v0.3.1 clipped positive carry to 0 | B | Recoverable value at mid-path states | High at limit-up or suspended states (SRC-1 qualification: up to 69 pp underestimate when clipped) | F2.1 on src1q (independent direct seed) | Corrected in v0.3.2 |
+| A-47 | Surface domain and direct fallback (v0.3.2) | Volatility multiplier 0.6–5.0 (the simulator's cap), volume state ±3 sd, carry as A-46, proportional residuals within 1.5×; advisory monitoring always computes directly at the exact state | B | Decision recoverability | Medium | F2.1–F2.3 | Stated |
 
 **Removed from origination in v0.3** (still in RC1, which is frozen):
 

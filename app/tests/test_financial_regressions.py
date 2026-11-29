@@ -529,12 +529,20 @@ def test_replay_suppresses_horizons_beyond_the_observed_history() -> None:
 def test_vectorised_surface_interpolation_equals_the_nested_reference() -> None:
     from app.rc2.v3.recovery import CARRY_GRID, DX_GRID, Q_GRID, S_GRID, stack_eval
     rng = np.random.default_rng(1)
-    with_c = RecoverySurface(S_GRID, DX_GRID, Q_GRID, rng.uniform(0.3, 1, (2, 5, 7, 8, 3)), 1, 0.99, 1, 0.0, {},
-                             CARRY_GRID)
-    no_c = RecoverySurface(S_GRID, DX_GRID, Q_GRID, rng.uniform(0.3, 1, (2, 7, 8, 3)), 1, 0.99, 1, 0.0, {})
+    with_c = RecoverySurface(S_GRID, DX_GRID, Q_GRID, rng.uniform(0.3, 1, (2, CARRY_GRID.size, S_GRID.size,
+                                                                          DX_GRID.size, Q_GRID.size)),
+                             1, 0.99, 1, 0.0, {}, CARRY_GRID)
+    no_c = RecoverySurface(S_GRID, DX_GRID, Q_GRID, rng.uniform(0.3, 1, (2, S_GRID.size, DX_GRID.size, Q_GRID.size)),
+                           1, 0.99, 1, 0.0, {})
     m = 400
     s, dx = np.exp(rng.uniform(-1, 2, m)), rng.uniform(-4, 4, m)
-    q, su, c = rng.uniform(0, 1.2, m), rng.choice([0.0, 0.3, 1.0], m), rng.uniform(-3, 0.5, m)
+    q, su, c = rng.uniform(0, 1.2, m), rng.choice([0.0, 0.3, 1.0], m), rng.uniform(-3, 1.5, m)
     assert np.abs(with_c(s, dx, q, su, c) - with_c._call_nested(s, dx, q, su, c)).max() < 1e-12
     assert np.abs(no_c(s, dx, q, su) - no_c._call_nested(s, dx, q, su)).max() < 1e-12
     assert np.abs(stack_eval([with_c, with_c], s, dx, q, su, c)[1] - with_c._call_nested(s, dx, q, su, c)).max() < 1e-12
+    # Positive outstanding carry (a limit-up close or a suspension during a rise) is tabulated,
+    # not clipped to zero, and lies inside the domain up to the grid maximum.
+    assert CARRY_GRID.min() < 0 < CARRY_GRID.max()
+    one = np.ones(1)
+    assert with_c.in_domain(one, 0 * one, one, one, 0 * one, 0.4 * one)[0]
+    assert not with_c.in_domain(one, 0 * one, one, one, 0 * one, (CARRY_GRID.max() + 0.5) * one)[0]

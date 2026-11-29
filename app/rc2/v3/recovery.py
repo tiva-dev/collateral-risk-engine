@@ -104,13 +104,13 @@ class RecoverySurface:
     inner_paths: int
     seconds: float
     meta: dict[str, Any] = field(default_factory=dict)
-    grid_c: np.ndarray | None = None     # outstanding limit carry (weighted log move), ascending, max 0
+    grid_c: np.ndarray | None = None     # outstanding carry (weighted log move), ascending, both signs
 
     def in_domain(self, s: np.ndarray, dx: np.ndarray, qmax: np.ndarray, qmin: np.ndarray, susp: np.ndarray,
                   carry: np.ndarray | None = None) -> np.ndarray:
         """True where the summary state lies inside the tabulated grid: volatility and volume
-        state within range, adverse carry within range (positive carry is clipped to 0,
-        a conservative simplification), residual legs proportional within a factor 1.5 and
+        state within range, outstanding carry (from a limit close or a suspension, either
+        sign) within the tabulated range, residual legs proportional within a factor 1.5 and
         suspension all-or-nothing. Outside it the surface clips, and decisions that matter
         are made by the direct computation (``recoverable_direct_multi``)."""
         ok = (s >= self.grid_s[0] - 1e-9) & (s <= self.grid_s[-1] + 1e-9)
@@ -118,7 +118,7 @@ class RecoverySurface:
         ok &= (qmin >= qmax / 1.5 - 1e-12)
         ok &= (susp <= 1e-9) | (susp >= 1 - 1e-9)
         if self.grid_c is not None and carry is not None:
-            ok &= carry >= self.grid_c[0] - 1e-9
+            ok &= (carry >= self.grid_c[0] - 1e-9) & (carry <= self.grid_c[-1] + 1e-9)
         elif carry is not None:
             ok &= np.abs(carry) <= 1e-9
         return np.asarray(ok)
@@ -318,7 +318,10 @@ def recoverable_direct_multi(ins: list[Instrument], qty: np.ndarray, var_mult: n
     return {d: float(r[0, 0, i]) for i, d in enumerate(ds)}
 
 
-CARRY_GRID = np.array([-2.5, -1.2, -0.5, -0.15, 0.0])
+# Outstanding carry (weighted log move still to be realised after a limit close or a
+# suspension). Both signs: a limit-up or a suspension during a rise carries a positive move
+# (SRC-1 qualification: clipping it to 0 underestimated recovery by up to 69 pp).
+CARRY_GRID = np.array([-2.5, -1.2, -0.5, -0.15, 0.0, 0.15, 0.5, 1.2])
 S_GRID = np.array([0.6, 0.85, 1.2, 1.7, 2.4, 3.4, 5.0])          # 5.0 = sqrt(var_cap): the simulator's maximum
 DX_GRID = np.array([-3.0, -2.0, -1.0, -0.4, 0.2, 0.8, 1.6, 2.8])
 Q_GRID = np.array([0.25, 0.5, 1.0])

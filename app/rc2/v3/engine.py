@@ -174,7 +174,7 @@ class _LRU:
 
 
 _SURFACE_CACHE = _LRU()
-SURFACE_VERSION = "surfaces-2 (shared-path delays, carry, extended grid)"
+SURFACE_VERSION = "surfaces-3 (shared-path delays, two-sided carry, extended grid)"
 
 
 def _surface_key(m: Model, delays: list[int], inner_seed: int) -> str:
@@ -964,7 +964,7 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
         s_ = float((w * vm).sum())
         dx_ = float((w * (x0 - mu) / np.maximum(sdx, 1e-9)).sum())
         sus_ = float((w * su).sum())
-        car_ = float(min((w * car).sum(), 0.0))
+        car_ = float((w * car).sum())
         qs_, qmin_ = float(u.max()), float(u.min())
         dom = bool(surfs[dl[0]].in_domain(np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([qmin_]),
                                           np.array([sus_]), np.array([car_]))[0])
