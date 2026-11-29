@@ -106,6 +106,18 @@ class Model:
     cache: dict[tuple[Any, ...], dict[str, Any]] = field(default_factory=dict)
 
 
+MIN_TRADED_RETURN_SESSIONS = 250
+
+
+def _sigma_parts(est: Any) -> dict[str, float]:
+    """Decomposition of the daily volatility used: raw x sqrt(variance ratio), pooled, then the
+    credible bound from the effective sample."""
+    return {"sigma_raw": est.sigma_raw, "variance_ratio": est.variance_ratio, "sigma_own": est.sigma_own,
+            "sigma_posterior": est.sigma_posterior, "sigma_used": est.sigma_used,
+            "effective_observations": est.effective_observations, "pooling_weight": est.pooling_weight,
+            "unchanged_close_share": est.stale_share, "sessions": est.sessions}
+
+
 def _z_by_date(est: Any) -> dict[date, float]:
     dts = est.dates[-est.residuals.size:]
     return {d: float(z) for d, z in zip(dts, est.residuals, strict=True)}
@@ -128,8 +140,19 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
             raise ValueError(f"{h.asset_id}: exchange {h.exchange} has no market profile")
         bars = p.bars.get(data_key(h), [])
         kept, audit, cls = classify("NGX" if prof.code == "NGX" else "US", bars, prof.daily_price_limit)
-        est = estimate_instrument(data_key(h), kept, p.decision_date, p.priors.get(prof.code), prof.spread_floor,
-                                  prof.spread_fallback, cfg)
+        est_all = estimate_instrument(data_key(h), kept, p.decision_date, p.priors.get(prof.code), prof.spread_floor,
+                                      prof.spread_fallback, cfg)
+        # Return model on sessions with confirmed trading where there are enough of them. Closes
+        # carried forward on sessions without a reported trade are a data-quality property: in
+        # the all-rows estimator they enter as zero returns, inflate the stale-price variance
+        # ratio and shrink the effective sample, so quality becomes risk (review §6).
+        traded = [b for b in kept if cls.get(b["bar_date"]) in ("traded", "off_calendar_traded")]
+        est, return_basis = est_all, "all stored sessions (fewer than 250 sessions with confirmed trading)"
+        if len(traded) >= MIN_TRADED_RETURN_SESSIONS:
+            est_t = estimate_instrument(data_key(h), traded, p.decision_date, p.priors.get(prof.code),
+                                        prof.spread_floor, prof.spread_fallback, cfg)
+            if math.isfinite(est_t.sigma_used) and est_t.residuals.size >= 60:
+                est, return_basis = est_t, f"sessions with confirmed trading ({len(traded)})"
         if not (math.isfinite(est.sigma_used) and est.residuals.size >= 60):
             raise ValueError(f"{h.asset_id}: insufficient price history for a return model "
                              f"({est.residuals.size} residuals)")
@@ -161,7 +184,9 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
         extra = est.spread / 2 * (cfg.spread_stress_multiplier - 1) + EXECUTION_FEE
         ins.append(Instrument(data_key(h), est, vm, prof.daily_price_limit, p_s, s_mean, px, est.spread, extra, part))
         evidence[h.asset_id] = {"volume_model": vm.summary(), "sessions": a.as_dict(),
-                                "return_model": {"sigma_daily_used": est.sigma_used, "residuals": int(est.residuals.size),
+                                "return_model": {"basis": return_basis, **_sigma_parts(est),
+                                                 "all_sessions_estimator": _sigma_parts(est_all),
+                                                 "sigma_daily_used": est.sigma_used, "residuals": int(est.residuals.size),
                                                  "tail_weight": est.tail_weight, "spread": est.spread,
                                                  "spread_source": est.spread_source},
                                 "suspension": {"p_start_per_session": p_s, "mean_sessions": s_mean,

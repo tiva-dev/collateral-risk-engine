@@ -173,3 +173,23 @@ def test_long_data_gap_is_not_a_suspension() -> None:
         d += timedelta(days=1)
     _, audit, _ = classify("US", bars, None)
     assert audit.data_gap_spells == 1 and audit.suspected_suspension_spells == 0
+
+
+def test_return_model_basis_and_decomposition_are_reported(ngx) -> None:
+    m = _model(ngx)
+    rm = next(iter(m.evidence.values()))["return_model"]
+    assert "basis" in rm and "all_sessions_estimator" in rm
+    for k in ("sigma_raw", "variance_ratio", "sigma_used", "effective_observations"):
+        assert k in rm and k in rm["all_sessions_estimator"]
+    assert rm["sigma_used"] == pytest.approx(rm["sigma_daily_used"])
+
+
+def test_selective_maturity_default_sells_only_what_the_obligation_needs(ngx) -> None:
+    m = _model(ngx)
+    never = lc.Borrower(p_repay_maturity=0.0, p_refinance_maturity=0.0, p_paydown_refinance=0.0)
+    b = 0.2 * m.value
+    sel = E.evaluate(m, b, never, lc.Policy(monitoring="none", recovery="selective"), lc.Economics())
+    full = E.evaluate(m, b, never, lc.Policy(monitoring="none", recovery="sell_all"), lc.Economics())
+    assert sel["unresolved_paths"] == 0 and sel["reconciliation_max_error"] < 1e-9
+    assert sel["borrower_execution_cost"] < 0.5 * full["borrower_execution_cost"]
+    assert sel["expected_loss_lifetime"] <= full["expected_loss_lifetime"] + 2 * (full["expected_loss_se"] or 0) + 1e-9

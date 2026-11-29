@@ -47,6 +47,10 @@ Inherited RC1 choices are listed too. An X item may not support a claim of finan
 | A-31 | Loans unresolved at the horizon | Remaining obligation written off | X (conservative) | Loss | Low (0 unresolved in tests) | Count reported | New |
 | A-32 | Refinancing at maturity | Only if the loan is not in breach | I | Maturity outcome | Medium | Institution policy | Stated |
 | A-33 | Monte Carlo size | 1,000 paths (Lab), up to 2,000 | D (numerical) | Precision | Medium | Seed-to-seed variation | Open |
+| A-34 | Selective recovery at maturity default | Sell the obligation plus 1% (accrual to settlement), top up if short; `sell_all` liquidates | C / I | Borrower cost, residual returned | Low | Contract | New (Report 21); previously the whole holding was sold |
+| A-35 | Return-model sample | Sessions with confirmed trading when there are ≥ 250 of them; otherwise all stored sessions. Both estimators reported | E | Volatility | High for NGX | Compare both on every instrument | New (Report 21): carried-forward closes entered as zero returns, inflating the variance ratio and shrinking the effective sample |
+| A-36 | Monitoring policy | Searched jointly with the amount: CRI recoverability; conventional maintenance 65 / 75 / 85% restoring to the origination LTV; all selective recovery. Largest verified amount chosen | I (institution chooses) | Capacity vs interventions | High | Institutional intervention appetite | New (Report 21) |
+| A-37 | Recovery cost | 0.5% of proceeds applied to the lender's claim | X | Net income | Low | Servicing cost data | Changed (Report 21): was charged on gross sales, including surplus returned to the borrower |
 
 **Removed from origination in v0.3** (still in RC1, which is frozen):
 

@@ -340,10 +340,15 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                     mat = np.where(msk, code, mat)
                     status = np.where(msk, 9, status)
             if dflt.any():
+                # Maturity default: recover the obligation. Selective recovery sells what the
+                # obligation needs (plus the stressed execution allowance in the order loop);
+                # sell_all liquidates the collateral.
+                full_m = policy.recovery == "sell_all"
                 mat = np.where(dflt, 3, mat)
-                status = np.where(dflt, 3, status)
-                order_full[:] = np.where(dflt, True, order_full)
-                order_target[:] = np.where(dflt, np.inf, order_target)
+                status = np.where(dflt, 3, status)       # closes when the order completes
+                order_full[:] = np.where(dflt, full_m, order_full)
+                order_target[:] = np.where(dflt, np.inf if full_m else np.maximum(0.0, Ob - cash) * MATURITY_SALE_BUFFER,
+                                           order_target)
                 order_got[:] = np.where(dflt, 0.0, order_got)
                 order_start[:] = np.where(dflt, t + c.margin_call_grace_sessions + delay, order_start)
                 recoveries += dflt
@@ -428,6 +433,12 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         if done_sel.any():
             Ob = debt()
             exhausted = q.sum(axis=1) <= 1e-12
+            # A selective maturity-default order whose proceeds fell short of the obligation
+            # (interest accrued during the sale) is topped up while collateral and window remain.
+            topup = done_sel & (status == 3) & ~order_full & ~exhausted & (Ob > cash + 1e-9) \
+                & (t < order_start + max_sale_sessions)
+            order_target[:] = np.where(topup, order_got + (Ob - cash) * MATURITY_SALE_BUFFER, order_target)
+            done_sel = done_sel & ~topup
             close = done_sel & (order_full | exhausted | (status == 3) | (t >= order_start + max_sale_sessions))
             # Selective orders that completed return the loan to performing.
             resume = done_sel & ~close
@@ -489,6 +500,11 @@ def _restore_target(policy: Policy, Ob: np.ndarray, V: np.ndarray, cash: np.ndar
     if policy.monitoring == "cri":
         return np.maximum(0.0, Ob - policy.restore_ratio * thr)
     return np.maximum(0.0, Ob - (policy.restore_ltv or ltv0) * (V + cash))
+
+
+# Selective maturity-default sales aim 1% above the obligation so interest accruing until
+# settlement is covered; any surplus is returned to the borrower (A-34).
+MATURITY_SALE_BUFFER = 1.01
 
 
 def _start_order(mask: np.ndarray, target: np.ndarray, start: int, policy: Policy, order_target: np.ndarray,
