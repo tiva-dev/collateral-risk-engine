@@ -40,3 +40,5 @@ pre.md{white-space:pre-wrap;background:var(--panel);border:1px solid var(--line)
 .lab-field{display:flex;flex-direction:column;gap:3px}
 details.card{margin:10px 0}details summary{cursor:pointer}
 .lab-scroll{overflow-x:auto}
+.lab-grid input,.lab-grid select{width:100%;box-sizing:border-box;min-width:0}
+.lab-field{min-width:0}

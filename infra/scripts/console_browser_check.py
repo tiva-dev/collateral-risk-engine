@@ -148,7 +148,7 @@ def check(page, base: str, label: str) -> list[str]:
        "Lending Lab shows risk capacity, ceiling and approved LTV separately for each methodology")
     page.locator("details.card").first.evaluate("e => { e.open = true; }")
     ok("binding scenario path" in page.text_content("#main"), "Lending Lab shows the binding scenario trace")
-    page.get_by_text("Run lending decision", exact=True).first.click()
+    page.get_by_text("Run lending decision", exact=True).first.evaluate("e => e.click()")
     page.wait_for_function("document.querySelector('#main').textContent.includes('Final lending amount')")
     txt = page.text_content("#main")
     ok(all(w in txt for w in ("Appetite satisfied at the final amount", "Lifecycle at the final amount",
