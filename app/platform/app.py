@@ -758,6 +758,57 @@ def build_router(p: Platform) -> APIRouter:
                              for k, (lv, n) in inst.items()}
         return {"markets": reports, "cross_market_prior_weights": sharing}
 
+    # ------------------------------------------------------------- Lending Lab
+    # Advisory, research-only origination experiments on the actual engines (app/lab).
+    # Operator (admin) keys only; nothing lends, liquidates or reads tenant data. Each
+    # run is recorded in the operator audit chain with its reproducibility details.
+
+    def _lab(fn: Any, body: Any, action: str) -> dict[str, Any]:
+        from app.lab.data import LabDataError
+
+        try:
+            out = fn(body) if body is not None else fn()
+        except LabDataError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if body is not None:
+            res = out.get("results") or ([out["attribution"]] if "attribution" in out else out.get("rows") or [])
+            append_audit(action, {"market": body.get("market"), "as_of": body.get("as_of"),
+                                  "positions": [{k: x.get(k) for k in ("symbol", "quantity", "market_value")}
+                                                for x in (body.get("positions") or [])][:20],
+                                  "methods": body.get("methods") or body.get("method"), "knob": body.get("knob"),
+                                  "results": len(res)}, tenant_id="*")
+        return out
+
+    @r.get("/admin/lab/meta")
+    def lab_meta() -> dict[str, Any]:
+        from app.lab import service as lab
+
+        return _lab(lab.meta, None, "")
+
+    @r.get("/admin/lab/instruments/{market}")
+    def lab_instruments(market: str) -> dict[str, Any]:
+        from app.lab import service as lab
+
+        return _lab(lambda: lab.list_instruments(market), None, "")
+
+    @r.post("/admin/lab/evaluate")
+    def lab_evaluate(body: dict[str, Any]) -> dict[str, Any]:
+        from app.lab import service as lab
+
+        return _lab(lab.evaluate, body, "lab_evaluation")
+
+    @r.post("/admin/lab/attribution")
+    def lab_attribution(body: dict[str, Any]) -> dict[str, Any]:
+        from app.lab import service as lab
+
+        return _lab(lab.run_attribution, body, "lab_attribution")
+
+    @r.post("/admin/lab/sensitivity")
+    def lab_sensitivity(body: dict[str, Any]) -> dict[str, Any]:
+        from app.lab import service as lab
+
+        return _lab(lab.sensitivity, body, "lab_sensitivity")
+
     @r.get("/admin/research/findings")
     def admin_research_findings() -> Response:
         from pathlib import Path

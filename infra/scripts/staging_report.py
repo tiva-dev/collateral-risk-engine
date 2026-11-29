@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import time
 
 import httpx
 
@@ -93,7 +94,34 @@ def main() -> None:
         r = c.post("/backtests", headers={**sb, "Idempotency-Key": f"report-bt-{a.request_backtest}"},
                    json={"account_ref": a.request_backtest, "step": 5})
         out["backtest_requested"] = {"status": r.status_code, "body": r.json()}
+    out["lending_lab"] = lending_lab_check(c, ad)
     print(json.dumps(out, indent=2, default=str))
+
+
+def lending_lab_check(c: httpx.Client, ad: dict[str, str]) -> dict:
+    """End-to-end check of the Lending Lab on the deployed engine: reproduce the reviewed
+    GTCO record of 7 Jul 2026 (Report 19 run 46160135589: RC1 approved 1.0947%) with the
+    validation seed, and the same position on observed volume only. Public historical
+    data; only approved and risk-supported LTVs are printed."""
+    import hashlib
+
+    seed = 70_000_000 + int(hashlib.sha256(b"NGX|single_GTCO|retail|2026-07-07").hexdigest()[:7], 16)
+    base = {"market": "NGX", "positions": [{"symbol": "GTCO", "market_value": 50e6}], "as_of": "2026-07-07",
+            "methods": ["rc1", "rc2", "fixed_regT_50"], "n_paths": 2000, "seed": seed,
+            "contract": {"annual_rate": 0.25}}
+    res: dict = {"meta_status": c.get("/admin/lab/meta", headers=ad).status_code}
+    for label, va in (("validation_volume_scenario", "assume_20d"), ("observed_volume_only", "observed_only")):
+        r = c.post("/admin/lab/evaluate", headers={**ad, "Idempotency-Key": f"lab-check-{label}-{time.time_ns()}"},
+                   json={**base, "volume_assumption": va}, timeout=280)
+        if r.status_code != 200:
+            res[label] = {"status": r.status_code, "detail": r.text[:300]}
+            continue
+        body = r.json()
+        res[label] = {"status": 200, "decision_date": body["position"]["decision_date"],
+                      "source": body["position"]["source"], "evidence_basis": body["position"].get("evidence_basis"),
+                      "results": {x["method"]: {k: x.get(k) for k in ("approved_ltv", "risk_supported_ltv", "binding",
+                                                                      "error")} for x in body["results"]}}
+    return res
 
 
 if __name__ == "__main__":

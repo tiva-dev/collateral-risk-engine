@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "note": "Post-merge drift check after database credential rotation 1 (applied 27 Nov, run 46067312421)."}
+{"environment": "staging", "action": "apply", "note": "Lending Lab: API reads the examined research tier (read-only IAM, same condition as jobs), CRI_RESEARCH_DATA_BUCKET env, 2 CPU / 2 GiB / 300 s for Monte Carlo runs. Plan reviewed in run 46209370684: 1 to add (API examined-tier reader), 2 in place (API timeout/CPU/memory/env; deploy-label drift on both services)."}
