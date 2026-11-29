@@ -491,7 +491,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             ok = ok.reshape(k, G)
             anyok = ok.any(axis=1)
             if level == 0:
-                found = anyok
+                found = np.asarray(anyok, dtype=bool)
             first = np.where(anyok, ok.argmax(axis=1), G - 1)
             new_hi = fr[idx, first]
             new_lo = fr[idx, np.maximum(first - 1, 0)]
