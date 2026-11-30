@@ -141,7 +141,15 @@ def lending_lab_v3_check(c: httpx.Client, ad: dict[str, str]) -> dict:
 
     def post(path: str, b: dict, label: str) -> tuple[int, dict, float]:
         t0 = time.time()
-        r = c.post(path, headers={**ad, "Idempotency-Key": f"lab-v31-{label}-{time.time_ns()}"}, json=b, timeout=295)
+        try:
+            r = c.post(path, headers={**ad, "Idempotency-Key": f"lab-v31-{label}-{time.time_ns()}"}, json=b,
+                       timeout=295)
+        except httpx.TimeoutException:
+            # A full v3 decision (independent verification and precision escalation on by
+            # default) can exceed one 300 s request; institutional decisions run as product jobs.
+            return 504, {"status": "TIMEOUT", "detail": "synchronous Lab request exceeded 295 s; "
+                                                         "decisions run as product evaluation jobs"}, \
+                round(time.time() - t0, 1)
         secs = round(time.time() - t0, 1)
         try:
             return r.status_code, r.json(), secs

@@ -231,7 +231,8 @@ jobs:
           python infra/scripts/staging_report.py --url "$URL" --key "$KEY" --admin-key "$ADMIN" \
             --request-backtest "$(jq -r '.request_backtest // ""' infra/requests/deploy.json)"
       - name: SRC-1 end-to-end demonstration (sandbox tenant, simulated loans)
-        if: needs.request.outputs.src1 == 'true' && needs.request.outputs.environment == 'staging'
+        # Runs even when the operational report flagged a check: the demonstration is its own evidence.
+        if: (success() || failure()) && needs.request.outputs.src1 == 'true' && needs.request.outputs.environment == 'staging'
         timeout-minutes: 180
         run: |
           pip install -q httpx
