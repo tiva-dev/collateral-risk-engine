@@ -141,7 +141,11 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
                  {"product_role": "approver"})
     st["roles"] = {n: run.call(n, "GET", "/product/whoami")["product_roles"] for n in ("op", "ap1", "ap2")}
     st["scope"] = run.call("op", "GET", "/product/scope")["scope"]["version"]
-    # 2. Webhooks to the signature-verifying sandbox receiver.
+    # 2. Webhooks to the signature-verifying sandbox receiver (endpoints left by earlier runs
+    # are deactivated first, so every delivery of this run comes from this run's endpoint).
+    for e in run.call("op", "GET", "/webhooks/endpoints").get("endpoints", []):
+        if e.get("active"):
+            run.call("op", "DELETE", f"/webhooks/endpoints/{e['endpoint_id']}", ok=(200, 404))
     run.call("op", "POST", "/webhooks/endpoints", {"url": f"{a.url.rstrip('/')}/sandbox/webhook-receiver/{TENANT}",
                                                    "event_types": ["*"]})
     # 3. Policy: created by the operator, approved by a different person (four-eyes).
@@ -246,8 +250,12 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     events = run.call("op", "GET", f"/product/loans/{loan_id}/events")["events"]
     st["events"] = sorted({e["type"] for e in events})
     time.sleep(90)                                  # the webhook sweep runs every minute
-    rc = run.call("op", "GET", "/sandbox/webhook-receipts?limit=500").get("receipts", [])
-    st["webhook_receipts"] = {"total": len(rc), "signature_valid": sum(1 for x in rc if x["signature_valid"]),
+    ids = {e["id"] for e in events}
+    rc = [x for x in run.call("op", "GET", "/sandbox/webhook-receipts?limit=500").get("receipts", [])
+          if x.get("event_id") in ids]
+    st["webhook_receipts"] = {"loan_events": len(ids), "receipts": len(rc),
+                              "events_received": len({x["event_id"] for x in rc}),
+                              "signature_valid": sum(1 for x in rc if x["signature_valid"]),
                               "types": sorted({x.get("event_type") or "" for x in rc})}
     st["audit_chain"] = run.call("op", "GET", "/platform/audit/verify")
     # 10. Tenant isolation probe from the standing sandbox tenant.

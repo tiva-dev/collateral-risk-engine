@@ -333,9 +333,11 @@ def build_router(p: Platform) -> APIRouter:
         sig = request.headers.get("x-cri-signature", "")
         url = str(request.url).split("?")[0].replace("http://", "https://", 1)
         with p.db.transaction("*") as conn:
-            ep = conn.fetchone("SELECT signing_secret FROM webhook_endpoints WHERE tenant_id=%s AND url=%s AND active=1",
-                               (tenant_id, url))
-            valid = ep is not None and hmac.compare_digest(webhooks.sign(ep["signing_secret"], ts, body), sig)
+            # Several active endpoints may share this receiver URL (one per test run): the
+            # delivery is genuine when it carries the signature of any of them.
+            eps = conn.fetchall("SELECT signing_secret FROM webhook_endpoints WHERE tenant_id=%s AND url=%s AND "
+                                "active=1", (tenant_id, url))
+            valid = any(hmac.compare_digest(webhooks.sign(e["signing_secret"], ts, body), sig) for e in eps)
             try:
                 event_type = json.loads(body).get("type")
             except ValueError:

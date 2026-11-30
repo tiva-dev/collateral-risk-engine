@@ -121,3 +121,19 @@ def test_product_api_roles_isolation_and_sandbox_only(api) -> None:
     assert view.status_code == 200 and view.json()["loans"][0]["loan_id"] == "L1"
     assert c.post("/product/loans/L1/book", json={"amount": 1, "reason": "operator should not book"},
                   headers={**h(api["admin"], "b1"), "X-CRI-Tenant": "sbx"}).status_code == 403
+
+
+def test_sandbox_receiver_accepts_any_active_endpoint_at_its_url(api) -> None:
+    from app.platform import webhooks
+    url = "https://testserver/sandbox/webhook-receiver/sbx"
+    with api["db"].transaction("*") as conn:
+        for eid, secret in (("ep_a", "secret-a"), ("ep_b", "secret-b")):
+            conn.execute("INSERT INTO webhook_endpoints (endpoint_id, tenant_id, url, signing_secret, event_types, "
+                         "active, created_at) VALUES (%s,'sbx',%s,%s,'[\"*\"]',1,'2026-11-30')", (eid, url, secret))
+    body = b'{"id": "pev_1", "type": "loan.booked"}'
+    for secret, expect in (("secret-a", 200), ("secret-b", 200), ("secret-x", 401)):
+        ts = "1700000000"
+        r = api["c"].post("/sandbox/webhook-receiver/sbx", content=body,
+                          headers={"x-cri-timestamp": ts, "x-cri-signature": webhooks.sign(secret, ts, body),
+                                   "x-cri-event-id": "pev_1", "content-type": "application/json"})
+        assert r.status_code == expect, (secret, r.text)

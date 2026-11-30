@@ -1206,7 +1206,7 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
     ex = _execute_session(loan, as_of, ov) if loan["state"] == "in_recovery" or _pending(loan_id) > 0 else {}
     if debt(loan) <= 1e-6 and _pending(loan_id) <= 1e-9:
         _close(loan, as_of, "repaid_from_recovery" if loan["state"] == "in_recovery" else "repaid")
-        return {"loan_id": loan_id, "as_of": as_of.isoformat(), "closed": True, "execution": ex}
+        return {"loan_id": loan_id, "as_of": as_of.isoformat(), "status": "CLOSED", "closed": True, "execution": ex}
     if loan["state"] == "in_recovery" and not loan["body"].get("order") and _pending(loan_id) <= 1e-9:
         loan["body"]["post_sale_verification_due"] = as_of.isoformat()
         _save(loan, state="active")
@@ -1224,7 +1224,8 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
         if pending <= 1e-9:
             _close(loan, as_of, "collateral_exhausted")
         _save(loan, last_monitored_on=as_of.isoformat())
-        return {"loan_id": loan_id, "as_of": as_of.isoformat(), "execution": ex, "note": "no collateral left"}
+        return {"loan_id": loan_id, "as_of": as_of.isoformat(), "status": "AWAITING_SETTLEMENT", "execution": ex,
+                "pending_proceeds": pending, "note": "all collateral sold; waiting for the sale proceeds to settle"}
     cap = loan["body"].get("current_capacity") or {}
     fresh = cap.get("value") is not None and sessions_between(
         loan["market"], date.fromisoformat(cap["as_of"]), as_of) <= CAPACITY_REFRESH_MAX_SESSIONS
