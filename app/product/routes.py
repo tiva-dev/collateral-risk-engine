@@ -293,11 +293,14 @@ def build_product_router(platform: Any) -> APIRouter:
         from app.analyst.gateway import ToolGateway
         from app.analyst.product_tools import ProductToolset
         from app.learning.store import DbMeter, Stream
-        _call(S.require, "viewer")
         p = require_principal()
+        # Self-transacting endpoint (see SELF_TRANSACTING_PATHS): short transactions only, never
+        # one held open while the LLM thinks.
+        with platform.db.transaction(p.tenant_id):
+            _call(S.require, "viewer")
         provider = platform.analyst_provider()
         audit = Stream(platform.db, p.tenant_id, "analyst")
-        gw = ToolGateway(ProductToolset(p.tenant_id), p.key_id, external_provider=bool(provider.external),
+        gw = ToolGateway(ProductToolset(p.tenant_id, db=platform.db), p.key_id, external_provider=bool(provider.external),
                          audit_stream=audit, db_meter=DbMeter(platform.db))
         res = Analyst(provider, gw).ask(req.question)
         audit.append({"kind": "question", "principal": p.key_id,

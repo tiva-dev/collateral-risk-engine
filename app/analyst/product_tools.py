@@ -57,12 +57,20 @@ def _profile(p: dict[str, Any] | None) -> dict[str, Any] | None:
 class ProductBook:
     """The authenticated tenant's loans (``account_refs`` are loan ids)."""
 
-    def __init__(self, tenant_id: str):
+    def __init__(self, tenant_id: str, db: Any = None):
         self.tenant_id = tenant_id
+        self.db = db
+        self._refs: list[str] | None = None
 
     def account_refs(self) -> list[str]:
         from app.product import service
-        return [r["loan_id"] for r in service.list_loans()]
+        if self._refs is None:
+            if self.db is None:
+                self._refs = [r["loan_id"] for r in service.list_loans()]
+            else:
+                with self.db.transaction(self.tenant_id):
+                    self._refs = [r["loan_id"] for r in service.list_loans()]
+        return self._refs
 
     def sector_of(self) -> dict[str, str]:
         return {}
@@ -72,8 +80,12 @@ class ProductToolset:
     n_paths = 0
     system_prompt = SYSTEM
 
-    def __init__(self, tenant_id: str):
-        self.book = ProductBook(tenant_id)
+    def __init__(self, tenant_id: str, db: Any = None):
+        """``db``: when given, every tool call runs in its own short tenant-scoped transaction
+        (the Analyst endpoint holds none while the LLM works)."""
+        self.book = ProductBook(tenant_id, db)
+        self.tenant_id = tenant_id
+        self.db = db
 
     def provenance(self) -> dict[str, Any]:
         from app.product.service import ENGINE_VERSION
@@ -147,15 +159,17 @@ class ProductToolset:
         return {"loan_id": loan_id, "events": [{k: e.get(k) for k in ("type", "severity", "as_of", "data")}
                                                for e in service.list_events(loan_id, limit)]}
 
-    @staticmethod
-    def _safe(fn: Any) -> Any:
+    def _safe(self, fn: Any) -> Any:
         """Product errors become gateway outcomes: a loan of another tenant (or none) is
         "not found"; any other product refusal is a refused tool call, never a 500."""
         def call(**kw: Any) -> dict[str, Any]:
             from app.analyst.gateway import GatewayError
             from app.product.service import NotFound, ProductError
             try:
-                return fn(**kw)
+                if self.db is None:
+                    return fn(**kw)
+                with self.db.transaction(self.tenant_id):
+                    return fn(**kw)
             except NotFound as exc:
                 raise KeyError(str(exc)) from exc
             except ProductError as exc:

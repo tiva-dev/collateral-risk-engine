@@ -55,6 +55,10 @@ logger = logging.getLogger("cri.platform")
 PUBLIC_PATHS = {"/health", "/ready", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 IDEMPOTENCY_REQUIRED_PREFIXES = ("/monitoring/accounts", "/webhooks", "/policies", "/admin")
 LENDING_PATHS = ("/credit/originate", "/credit/draw/check")
+# Long-running read-only endpoints that wait on external services (the Analyst waits on the
+# LLM for minutes): they must not hold one database transaction open for the whole request,
+# so the endpoint opens short transactions itself.
+SELF_TRANSACTING_PATHS = ("/product/analyst/ask",)
 STALE_IN_PROGRESS = timedelta(minutes=10)
 
 
@@ -142,6 +146,14 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         if path.startswith(LENDING_PATHS) and not controls["lending_enabled"] and principal.tenant_kind != "sandbox":
             return _json_error(403, "lending is disabled on this deployment; use a sandbox tenant for testing")
         tx_tenant = "*" if path.startswith("/admin") else principal.tenant_id
+        if path in SELF_TRANSACTING_PATHS:
+            token = set_principal(principal)
+            try:
+                response = await call_next(request)
+            finally:
+                reset_principal(token)
+            response.headers["X-CRI-Environment"] = s.environment
+            return response
         response = await self._run(request, call_next, principal, idem=mutating, tx_tenant=tx_tenant)
         if path.startswith(LENDING_PATHS) and not controls["lending_enabled"]:
             response.headers["X-CRI-Lending"] = "disabled-non-binding"
