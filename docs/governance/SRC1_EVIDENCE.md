@@ -53,10 +53,10 @@ Run identifiers are filled in as the runs complete. A criterion marked **met** h
 |---|---|---|---|
 | S1 | Tenant-scoped queries; row-level security on all `product_*` tables (migration 9) | `test_permissions_and_isolation`, `test_product_api_roles_isolation_and_sandbox_only` | Staging: the standing sandbox tenant reading the demonstration loan gets 404 | met |
 | S2 | Product roles (viewer, operator, approver by grant); `/admin` limited to internal operator keys; admin keys issued to the internal tenant only | as S1 | met |
-| S3 | `append_audit` on every create, approve, execute, clock and overlay action | `test_end_to_end_sandbox_workflow` (chain verifies) | Staging: the src1-demo audit chain verifies (39 records in the first complete run) | met |
+| S3 | `append_audit` on every create, approve, execute, clock and overlay action | `test_end_to_end_sandbox_workflow` (chain verifies) | Staging: the src1-demo audit chain verifies (158 records after the final run) | met |
 | S4 | Idempotency keys; job lease and resume (`pending_jobs`, `run_job` is safe to repeat); one execution per session; kill switches | `test_end_to_end_sandbox_workflow`, `test_kill_switch_stops_recurring_monitoring`, API idempotency test | met |
-| S5 | Product evaluation jobs on the `cri-product` runner; monitoring with the direct estimator, no conditional lifecycle | — | Staging: origination at 2,000 paths 70 s compute and 122 s wall (limit 20 min); 10-loan monitoring pass 5.8 s (limit 180 s); loan read p50 0.18 s, p95 0.20 s (limit 1 s). The synchronous Lab v3 decision exceeds a 300 s request, so decisions run as jobs | met |
-| S6 | `infra/scripts/src1_e2e.py` (gated deploy step) | — | Staging run 46368673896, all simulated: GTCO NGN 80m portfolio, eligible and in scope → CONFIRMED 37.0m (46.4%), bound by the 50% ceiling → booked → stage 0 → 40% overlay → stage 4, urgent recovery → plan job → operator refused; same approver twice refused; second approver approves → 2 sales, both settled → closed `repaid_from_recovery`, collateral surplus released. Events delivered; audit chain valid; isolation 404 | met (final run recorded below) |
+| S5 | Product evaluation jobs on the `cri-product` runner; monitoring with the direct estimator, no conditional lifecycle | — | Staging (46375172284): origination at 2,000 paths 116 s compute, 152 s wall (limit 20 min); 10-loan monitoring pass 2.9 s (limit 180 s; 5.8 s in 46368673896); loan read p50 0.16 s, p95 0.19 s (limit 1 s). A synchronous Lab v3 decision exceeds one 300 s request, so decisions run as jobs | met |
+| S6 | `infra/scripts/src1_e2e.py` (gated deploy step) | — | Final staging run **46375172284**, all simulated: GTCO NGN 80m portfolio (eligible, in scope) → evaluation job on `cri-product` (2,000 paths; 116 s compute, 152 s wall) → CONFIRMED NGN 37.0m (46.4%), bound by the 50% institutional ceiling; requested 24.0m within it → booked → stage 0 → 40% price overlay → stage 4, urgent recovery recommended → plan job (91 s) → operator approval refused; same approver twice refused; second approver approves → 2 simulated sales at the bid, both settled → AWAITING_SETTLEMENT → closed `repaid_from_recovery`, surplus collateral released. 8 of 8 loan events received with valid signatures; audit chain valid (158 records); isolation probe 404 | met |
 | S7 | Overlays for sandbox tenants only; overlaid results in hypothetical-stress mode, labelled `simulated_prices` | `test_portfolio_eligibility_update_and_overlay_isolation` | met |
 
 ## Segment qualification (F5.3)
@@ -79,7 +79,7 @@ Run identifiers are filled in as the runs complete. A criterion marked **met** h
 | Validation | rc2adm (paired denominators) | 46312217367 |
 | Staging deploy | migration 9, RC2 v0.3.2, product API | 46324264149 (revisions ab1b4d7) |
 | Product runner | Terraform plan / apply: cri-product job and invoker roles | 46323573681 / 46323889957 |
-| Staging demonstration | S5, S6 (first complete run) | 46368673896 |
+| Staging demonstration | S5, S6 (first complete run; final run with clean webhook evidence) | 46368673896; **46375172284** |
 
 ## Defects found during qualification (all corrected in SRC-1)
 
