@@ -32,7 +32,8 @@ def api():
 
     from app.product import scope as SC
     saved = dict(SC.SCOPE)
-    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, max_collateral_value=1e13)
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, qualified_baskets=None,
+                                   max_collateral_value=1e13)
     os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
     labdata._CACHE.clear()
     db = Database(f"sqlite:///{Path(tmp.name) / 'cri.sqlite3'}")
