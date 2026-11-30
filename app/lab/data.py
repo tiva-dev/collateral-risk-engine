@@ -210,7 +210,14 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                                else "assumption scenario" if any(x["evidence_basis"] == "assumption scenario"
                                                                  for x in notes["instruments"].values())
                                else "insufficient volume evidence")
-    return Position(holdings=holdings, bars=bars, prices=prices, decision_date=d,
+    # #69: freshness is measured against the REQUESTED decision date. When one leg is stale the
+    # last common session is earlier than the requested date; valuing at that session is
+    # fine, but eligibility must still see the requested date, or stale data would pass.
+    notes["valuation_date"] = d.isoformat()
+    notes["requested_decision_date"] = decision_date.isoformat() if decision_date else None
+    elig_date = decision_date if decision_date is not None else d
+    notes["decision_date"] = elig_date.isoformat()
+    return Position(holdings=holdings, bars=bars, prices=prices, decision_date=elig_date,
                     priors=_priors(market, {s: bars_all[s] for s in PRIOR_UNIVERSE[market] if s in bars_all}, d),
                     currency=CCY[market],
                     data_notes=notes)

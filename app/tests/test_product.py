@@ -310,3 +310,24 @@ def test_supported_scope_excludes_unqualified_segments() -> None:
     assert any("tenor" in r for r in _chk("US", [{"symbol": "AAPL"}], {"AAPL": 1e6}, {"tenor_days": 120}))
     assert any("cross-currency" in r for r in _chk("US", [{"symbol": "AAPL"}], {"AAPL": 1e6},
                                                        {"tenor_days": 91, "currency": "NGN"}))
+
+
+def test_stale_leg_cannot_pass_eligibility_through_an_earlier_common_date(env) -> None:
+    # #69: when one leg stops trading, build_position values at the last COMMON session, but
+    # freshness must be measured at the requested decision date.
+    from app.rc2.eligibility import check_instrument
+    ds = labdata.dataset("NGX")
+    saved = ds["bars"]["S1"]
+    try:
+        ds["bars"]["S1"] = saved[:-10]                                   # S1 stale for 10 sessions
+        want = ds["bars"]["S0"][-1]["date"]
+        pos = labdata.build_position("NGX", [{"symbol": "S0", "quantity": 10.0}, {"symbol": "S1", "quantity": 10.0}],
+                                     want)
+        assert pos.decision_date == want
+        assert pos.data_notes["valuation_date"] < want.isoformat()
+        stale = next(h for h in pos.holdings if h.asset_id == "S1")
+        from app.candidate.engine import data_key
+        e = check_instrument("S1", "NGX", pos.bars[data_key(stale)], pos.decision_date, stale.currency, pos.currency)
+        assert not e.eligible
+    finally:
+        ds["bars"]["S1"] = saved

@@ -81,12 +81,15 @@ def test_maturity_default_without_a_prior_margin_call_is_modelled(ngx) -> None:
 def test_final_amount_is_verified_and_feasible(ngx) -> None:
     m = _model(ngx)
     ap = E.Appetite(expected_loss_lifetime=0.002)
-    r = E.search(m, ap, lc.Borrower(), lc.Policy(), lc.Economics(), utilisation=0.925, rounding=1000.0)
-    assert r.final <= m.ceiling and r.final % 1000 == 0
+    r = E.search(m, ap, lc.Borrower(), lc.Policy(), lc.Economics(), rounding=1000.0)
+    # The independent CRI amount is searched on (0, market value], not capped by the ceiling,
+    # and only rounded down to the currency granularity (no utilisation factor).
+    assert r.final <= m.mv and r.final % 1000 == 0
     assert r.verified["evaluated_at_final"] and r.verified["all_satisfied"]
-    assert r.final <= 0.925 * r.sup + 1e-6
+    assert r.sup - r.final < 1000 + 1e-6 or r.final < r.sup
+    assert r.grid[-1][0] == pytest.approx(m.mv, rel=1e-6)
     dense = E.dense_check(m, ap, lc.Borrower(), lc.Policy(), lc.Economics(), r.sup, points=60)
-    assert dense["missed_share_of_value"] <= r.grid_step / m.value + 1e-9
+    assert dense["missed_share_of_value"] <= r.grid_step / m.mv + 1e-9
 
 
 def test_frontier_and_comparison_on_common_paths(ngx) -> None:
@@ -203,7 +206,13 @@ def test_profiles_and_incidence(ngx) -> None:
     m = _model(ngx)
     pols = {"selected": lc.Policy(), **E.comparator_policies()}
     pr = E.profiles(m, {"recommended": 0.2 * m.value, "requested": 0.4 * m.value, "institutional_ceiling": m.ceiling},
-                    lc.Borrower(), pols, lc.Economics())
+                    lc.Borrower(), pols, lc.Economics(), approved=0.2 * m.value)
+    assert pr["requested"]["hypothetical"] and not pr["recommended"]["hypothetical"]
+    assert pr["requested"]["amount"] == pytest.approx(0.4 * m.value)          # never capped
+    for k in E.PROFILE_KEYS:                                                     # no silently null field
+        if k not in ("p_avoidable_intervention", "share_of_calls_avoidable", "loss_share_by_cause",
+                     "p_sale_window_capped"):
+            assert k in pr["requested"]["policies"]["selected"], k
     for label in ("recommended", "requested", "institutional_ceiling"):
         sel = pr[label]["policies"]["selected"]
         inc = sel["incidence"]

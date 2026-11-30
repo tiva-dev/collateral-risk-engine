@@ -106,11 +106,14 @@ class PrivacyLedger:
     delta: float = 1e-6
     path: Path | None = None
     entries: list[dict[str, Any]] = field(default_factory=list)
+    stream: Any = None          # persistent DB stream (app.learning.store.Stream), shared by instances
 
     def __post_init__(self) -> None:
         if not (self.epsilon_limit > 0 and 0 < self.delta < 1):
             raise ValueError("epsilon_limit must be > 0 and delta in (0, 1)")
-        if self.path is not None:
+        if self.stream is not None:
+            self.entries = list(self.stream.events())
+        elif self.path is not None:
             self.path = Path(self.path)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.entries = self._load()
@@ -141,6 +144,14 @@ class PrivacyLedger:
         return rdp_epsilon([*self.multipliers(scope), z_eff], self.delta) <= self.epsilon_limit
 
     def charge(self, scope: str, z_eff: float, **meta: Any) -> float:
+        if self.stream is not None:
+            with self.stream.exclusive():
+                self.entries = list(self.stream.events())          # another instance may have charged
+                if not self.can_charge(scope, z_eff):
+                    raise PermissionError(f"privacy budget for {scope} would be exceeded")
+                e = self.stream.append({"scope": scope, "z_eff": z_eff, **meta})
+                self.entries.append(e)
+            return self.spent(scope)
         if self.path is not None:
             with self.path.open("a+") as f:
                 fcntl.flock(f, fcntl.LOCK_EX)

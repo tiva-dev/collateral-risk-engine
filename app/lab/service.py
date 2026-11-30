@@ -175,9 +175,9 @@ def list_instruments(market: str) -> dict[str, Any]:
 
 # Gate #69 / F7: the v0.2 methods (RC1, RC2 v0.2, fixed rules) are research comparators,
 # quarantined behind operator-only routes. Their outputs are never lending decisions; the
-# decision surface is RC2 v0.3.2 (``v3_decision``) and the institutional product.
+# decision surface is RC2 v0.4.0 (``v3_decision``) and the institutional product.
 LEGACY_LABEL = ("QUARANTINED LEGACY RESEARCH SURFACE (v0.2 methods, operator-only): not a lending decision; "
-                "the decision engine is RC2 v0.3.2")
+                "the decision engine is RC2 v0.4.0")
 
 
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:

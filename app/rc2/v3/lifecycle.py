@@ -139,6 +139,13 @@ class Policy:
     # ATTRIBUTION ONLY: reproduces the v0.3.1 scheduling defect (escalation cancels executable
     # quantity and restarts it at t+1+L; review #71 A). Never a decision setting.
     legacy_v031_scheduler: bool = False
+    # Execution pacing (R18-1 comparison): ``max`` sells as fast as participation allows (the
+    # approved selective planner); ``ac`` is a receding-horizon Almgren-Chriss schedule (MPC):
+    # each session it re-solves for the remaining quantity over the remaining target window
+    # and sells the first-step share 1 - sinh(k(T-1))/sinh(kT), within participation.
+    # ``ac_urgency`` k: large = front-loaded (-> max), small = even (TWAP). Research only.
+    pacing: str = "max"
+    ac_urgency: float = 1.0
 
     wait_grid: tuple[int, ...] = (1, 2, 3, 5, 10, 21, 42, 63)   # sessions beyond call-and-grace
 
@@ -176,7 +183,15 @@ def cri_decision(Ob: np.ndarray, Rd: dict[int, np.ndarray], d: dict[str, int], o
     enforceable grace is unsafe, evaluated at its exact delay L+g_rem. An open call is
     cancelled when the obligation is back at or below the restoration level."""
     L = d["urgent"]
-    new_call = ~open_call & (Ob > Rd[d["next_observation"]])
+    # Safe waiting drives the call: a call is due unless waiting until the next observation
+    # is safe, i.e. unless calling now AND calling after every grid wait up to the next
+    # observation all leave the recovery adequate (safe_wait >= monitoring interval).
+    m_int = d["next_observation"] - d["call_and_grace"]
+    chain = [d["call_and_grace"], *[d[k] for k in d if k.startswith("wait_") and int(k[5:]) < m_int],
+             d["next_observation"]]
+    chain = [x for x in chain if x in Rd]
+    threshold = np.min(np.stack([np.broadcast_to(Rd[x], np.shape(Ob)) for x in chain]), axis=0)
+    new_call = ~open_call & (Ob > threshold)
     called = open_call | new_call
     age = np.where(new_call, 0, call_age)
     g_rem = np.clip(g - age, 0, g)
@@ -189,7 +204,8 @@ def cri_decision(Ob: np.ndarray, Rd: dict[int, np.ndarray], d: dict[str, int], o
     cancel = open_call & ~new_call & (Ob <= restore)
     stage = np.where(urgent, 4, np.where(called & ~cancel, 3, np.where(Ob > Rd[d["escalation"]], 2,
                                                                        np.where(Ob > Rw, 1, 0))))
-    return {"new_call": new_call, "urgent": urgent, "cancel": cancel, "stage": stage, "remaining_grace": g_rem}
+    return {"new_call": new_call, "urgent": urgent, "cancel": cancel, "stage": stage, "remaining_grace": g_rem,
+            "call_threshold": threshold, "safe_to_wait_until_next_observation": Ob <= threshold}
 
 
 def safe_wait(Ob: np.ndarray, Rd: dict[int, np.ndarray], d: dict[str, int], wait_grid: tuple[int, ...]) -> np.ndarray:
@@ -796,6 +812,13 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         if selling.any():
             vol = sc.volume[:, t]
             capq = np.where(selling[:, None], np.minimum(np.minimum(live, q), part * vol), 0.0)
+            if policy.pacing == "ac":
+                elapsed = np.maximum(0, t - (rec_start + 1 + L))
+                tw = np.maximum(1, SELECTIVE_TARGET_SESSIONS - elapsed).astype(float)
+                k_ = min(max(float(policy.ac_urgency), 1e-6), 20.0)
+                share = np.where(tw <= 1, 1.0, 1.0 - np.sinh(k_ * (tw - 1)) / np.sinh(k_ * tw))
+                remaining = live + sched[:, t + 1:].sum(axis=1)
+                capq = np.minimum(capq, share[:, None] * remaining)
             frac = np.where(vol > 0, capq / np.maximum(vol, 1e-12), 0.0)
             px = price0 * sc.level[:, t]
             net = px * np.maximum(0.0, 1 - extra - impact_k * sc.sigma[:, t] * np.sqrt(frac))
@@ -850,7 +873,8 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             perf = open_ & (status == 0)
             callv = call_level(t, q, cash)
             if policy.monitoring == "cri":
-                Rd = Rmany([dl["urgent"], dl["next_observation"], dl["escalation"], dl["warning"],
+                Rd = Rmany([dl["urgent"], dl["call_and_grace"], dl["next_observation"], dl["escalation"], dl["warning"],
+                            *[dl[f"wait_{w}"] for w in policy.wait_grid if w < max(1, policy.monitor_every)],
                             *[dl["urgent"] + k for k in range(g + 1)]], t, q, cash)
                 if policy.origination_capacity is not None:
                     Rw = policy.origination_capacity * Rd[dl["next_observation"]] / max(R0_next, 1e-12)

@@ -21,6 +21,10 @@ from app.product import service as S
 ID = r"^[A-Za-z0-9._-]{1,80}$"
 
 
+class AnalystIn(BaseModel):
+    question: str = Field(min_length=3, max_length=2000)
+
+
 class PolicyIn(BaseModel):
     policy_id: str = Field(pattern=ID)
     body: dict[str, Any]
@@ -277,6 +281,43 @@ def build_product_router(platform: Any) -> APIRouter:
     @r.post("/sandbox/market-overlays", status_code=201)
     def create_overlay(req: OverlayIn) -> dict[str, Any]:
         return _call(S.create_overlay, req.market.upper(), req.symbol, req.effective_on, req.multiplier, req.reason)
+
+    # ------------------------------------------------------------------ Analyst
+    @r.post("/analyst/ask")
+    def analyst_ask(req: AnalystIn) -> dict[str, Any]:
+        """Grounded, read-only investigation of the tenant's book by the CRI Analyst on the
+        successor engine. Viewer role; the Analyst cannot change anything."""
+        import hashlib
+
+        from app.analyst.agent import Analyst
+        from app.analyst.gateway import ToolGateway
+        from app.analyst.product_tools import ProductToolset
+        from app.learning.store import DbMeter, Stream
+        _call(S.require, "viewer")
+        p = require_principal()
+        provider = platform.analyst_provider()
+        audit = Stream(platform.db, p.tenant_id, "analyst")
+        gw = ToolGateway(ProductToolset(p.tenant_id), p.key_id, external_provider=bool(provider.external),
+                         audit_stream=audit, db_meter=DbMeter(platform.db))
+        res = Analyst(provider, gw).ask(req.question)
+        audit.append({"kind": "question", "principal": p.key_id,
+                      "question_sha256": hashlib.sha256(req.question.encode()).hexdigest()[:16],
+                      "status": res.status, "tools": [c["tool"] for c in res.tool_calls],
+                      "ungrounded": len(res.ungrounded), "usage": res.usage})
+        return {"status": res.status, "answer": res.answer, "tool_calls": res.tool_calls,
+                "ungrounded": res.ungrounded, "provenance": res.provenance, "usage": res.usage,
+                "read_only": True, "audit": audit.head()}
+
+    @r.get("/analyst/audit")
+    def analyst_audit(limit: int = 100) -> dict[str, Any]:
+        """The tenant's persistent Analyst audit (hash chain verified on read)."""
+        from app.learning.store import DbMeter, Stream
+        _call(S.require, "viewer")
+        p = require_principal()
+        st = Stream(platform.db, p.tenant_id, "analyst")
+        ev = st.events(verify=True)
+        return {"tenant_id": p.tenant_id, **st.head(), "integrity": "verified", "records": ev[-max(1, min(limit, 500)):],
+                "usage_today": DbMeter(platform.db).usage(p.tenant_id)}
 
     @r.get("/sandbox/market-overlays")
     def list_overlays() -> dict[str, Any]:

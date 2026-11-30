@@ -235,7 +235,16 @@ class PlatformMiddleware(BaseHTTPMiddleware):
 
 
 class Platform:
+    def analyst_provider(self) -> Any:
+        """The Analyst's LLM provider (CRI_LLM_PROVIDER; Vertex AI inside Tiva's GCP project by
+        default). Tests replace this with a deterministic planner."""
+        if self._analyst_provider is None:
+            from app.analyst.llm import provider_from_env
+            self._analyst_provider = provider_from_env()
+        return self._analyst_provider
+
     def __init__(self, settings: PlatformSettings, db: Database) -> None:
+        self._analyst_provider: Any = None
         self.settings = settings
         self.db = db
         file_logger = AuditLogger(os.environ.get("CRI_FALLBACK_AUDIT_PATH", "./data/audit/audit_log.jsonl"))
@@ -268,6 +277,13 @@ class Platform:
 
 
 # ---------------------------------------------------------------- request models
+
+class ModelDecisionIn(BaseModel):
+    decision: Literal["approve", "rollback"]
+    token: dict[str, Any]
+    signature: str = Field(pattern="^[0-9a-f]{128}$")
+    reason: str = Field(min_length=3, max_length=500)
+
 
 class TenantCreate(BaseModel):
     tenant_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{2,62}$")
@@ -847,6 +863,50 @@ def build_router(p: Platform) -> APIRouter:
     def admin_audit_verify(tenant_id: str = "*") -> dict[str, Any]:
         return verify_chain(tenant_id)
 
+    # Intelligence governance (registry, artifacts, experiments, federation, workflows).
+    @r.get("/admin/intelligence/status")
+    def intelligence_status() -> dict[str, Any]:
+        from app.learning import cycle
+        return cycle.status(p.db)
+
+    @r.get("/admin/intelligence/streams/{name}")
+    def intelligence_stream(name: str, limit: int = 50) -> dict[str, Any]:
+        from app.learning import cycle
+        if name not in ("registry", "artifacts", "experiments", "federation", "privacy:coordinator", "workflows"):
+            raise HTTPException(404, "unknown stream")
+        st = cycle.stream(p.db, name)
+        return {**st.head(), "integrity": "verified", "records": st.events(verify=True)[-max(1, min(limit, 500)):]}
+
+    @r.post("/admin/intelligence/cycle")
+    def intelligence_cycle_admin(force: bool = False) -> dict[str, Any]:
+        """Run the scheduled intelligence workflow now (operators; the same idempotent run the
+        scheduler triggers)."""
+        from app.learning import cycle
+        res = cycle.run_cycle(p.db, force=force)
+        return {k: v for k, v in res.items() if k != "result"} | ({"result": res["result"]} if res.get("result") else {})
+
+    @r.post("/admin/intelligence/models/{key}/decision")
+    def intelligence_decision(key: str, req: ModelDecisionIn) -> dict[str, Any]:
+        """Human model approval or rollback: requires a token signed by a registered human
+        approver (public keys configured in CRI_MODEL_APPROVERS). The API key alone carries
+        no authority to approve; an automated caller cannot produce the signature."""
+        from app.learning import cycle
+        from app.learning.governance import ApprovalRequired, Stage
+        reg = cycle.registry(p.db)
+        approval = {"token": req.token, "signature": req.signature}
+        try:
+            if req.decision == "approve":
+                rec = reg.promote(key, Stage.APPROVED, actor=f"human:{req.token.get('approver')}", reason=req.reason,
+                                  approval=approval)
+                return {"key": rec.key, "stage": rec.stage.value}
+            restored = reg.rollback(key.split("@", 1)[0], actor=f"human:{req.token.get('approver')}",
+                                    reason=req.reason, approval=approval)
+            return {"rolled_back": key, "restored": restored.key if restored else None}
+        except ApprovalRequired as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @r.get("/admin/operations")
     def admin_operations() -> dict[str, Any]:
         conn = current_connection()
@@ -976,7 +1036,19 @@ def build_internal_router(p: Platform) -> APIRouter:
 
         if not _controls()["monitoring_enabled"]:
             return {"skipped": "monitoring_enabled is false"}
-        return shadow.run_all(p.db, p.services)
+        out = shadow.run_all(p.db, p.services)
+        # The scheduled intelligence workflow shares this tick (daily, idempotent, retried once).
+        out["intelligence_cycle"] = intelligence_cycle()
+        return out
+
+    @r.post("/intelligence/cycle")
+    def intelligence_cycle(force: bool = False) -> dict[str, Any]:
+        from app.learning import cycle
+        res = cycle.run_cycle(p.db, force=force)
+        return {k: v for k, v in res.items() if k != "result"} | (
+            {"summary": {k: res["result"].get(k) for k in ("moved_to_shadow", "automated_approval_attempts",
+                                                             "lending_parameters", "privacy")}}
+            if res.get("result") else {})
 
     @r.post("/webhooks/dispatch")
     def dispatch() -> dict[str, Any]:
@@ -1039,6 +1111,7 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
     application.include_router(build_product_internal_router(platform))
     application.include_router(engine_routes.router)
     application.add_middleware(PlatformMiddleware, platform=platform)
+    application.state.platform = platform
     application.state.platform = platform
     application.state.request_id = lambda: uuid.uuid4().hex
     return application

@@ -91,17 +91,30 @@ class ModelRecord:
 
 
 class ModelRegistry:
-    def __init__(self, path: str | Path, approvers: Any = None):
+    def __init__(self, path: str | Path | None = None, approvers: Any = None, stream: Any = None):
         """``approvers``: an ``app.learning.approvals.ApproverRegistry``. Without one,
-        no model can be approved or rolled back (there is no authenticated authority)."""
-        self.path = Path(path)
+        no model can be approved or rolled back (there is no authenticated authority).
+
+        Storage: a JSONL file (``path``; research and tests) or, for the integrated
+        platform, a persistent hash-chained database stream (``stream``: an
+        ``app.learning.store.Stream``) shared by every service instance."""
+        if (path is None) == (stream is None):
+            raise ValueError("give exactly one of path or stream")
+        self.stream = stream
+        self.path = Path(path) if path is not None else None
         self.approvers = approvers
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
 
     @contextmanager
     def _exclusive(self) -> Iterator[None]:
-        """Serialise read-modify-write transitions across threads and processes."""
+        """Serialise read-modify-write transitions across threads, processes and instances."""
+        if self.stream is not None:
+            with self._lock, self.stream.exclusive():
+                yield
+            return
+        assert self.path is not None
         with self._lock, (self.path.parent / (self.path.name + ".lock")).open("a") as lf:
             fcntl.flock(lf, fcntl.LOCK_EX)
             try:
@@ -113,10 +126,17 @@ class ModelRegistry:
 
     def _append(self, event: dict[str, Any]) -> None:
         event = {"at": datetime.now(UTC).isoformat(), **event}
+        if self.stream is not None:
+            self.stream.append(json.loads(json.dumps(event, sort_keys=True, default=str)))
+            return
+        assert self.path is not None
         with self._lock, self.path.open("a") as f:
             f.write(json.dumps(event, sort_keys=True, default=str) + "\n")
 
     def events(self) -> list[dict[str, Any]]:
+        if self.stream is not None:
+            return [{k: v for k, v in e.items()} for e in self.stream.events()]
+        assert self.path is not None
         if not self.path.exists():
             return []
         return [json.loads(line) for line in self.path.read_text().splitlines() if line.strip()]

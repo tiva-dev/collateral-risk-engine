@@ -90,7 +90,9 @@ function lineChart(series, { yfmt = (v) => fmt(v), title = "" } = {}) {
 const TABS = [
   ["loans", "Loans (RC2)", renderLoans],
   ["recs", "Recommendations", renderRecs],
+  ["analyst", "Analyst", renderAnalyst],
   ["sandbox", "Sandbox", renderSandbox],
+  ["intelligence", "Intelligence governance", renderIntelligence, true],
   ["overview", "Portfolios", renderOverview],
   ["account", "Account analysis", renderAccount],
   ["alerts", "Margin calls & advisories", renderAlerts],
@@ -786,8 +788,9 @@ function v3Results(o) {
   const ev = Object.entries(o.evidence || {});
   return h("div", {},
     h("div", { class: "notice" }, `${o.status}. ${o.advisory}.`),
-    kv([["Collateral value", fmt(o.collateral_value)], ["Institutional ceiling", `${fmt(o.institutional_ceiling)} (${pct(o.institutional_ceiling_ltv, 1)})`],
-      ["Risk capacity (largest feasible amount found)", `${fmt(o.risk_capacity_sup)} (${pct(o.risk_capacity_ltv, 2)})`], ["After utilisation", fmt(o.utilised_target)],
+    kv([["Collateral market value", fmt(o.collateral_value)], ["Independent CRI amount", `${fmt(o.cri_amount)} (${pct(o.cri_ltv, 2)})`],
+      ["Institutional maximum", `${fmt(o.institutional_maximum)} (${pct(o.institutional_maximum_ltv, 2)})`],
+      ["Approved = MIN(CRI, institutional maximum)", `${fmt(o.approved_amount)} (${pct(o.approved_ltv, 2)})`],
       [h("b", {}, "Final lending amount"), h("b", {}, `${fmt(o.final_amount)} (${pct(o.final_ltv, 2)})`)], ["Binding", o.binding],
       ["Appetite satisfied at the final amount", pill(cs.all_satisfied ? "ok" : "bad")]]),
     table([{ t: "Constraint", k: "k" }, { t: "Limit", n: 1, f: (r) => pct(r.limit, 3) }, { t: "Value at final", n: 1, f: (r) => pct(r.value, 3) }, { t: "OK", f: (r) => pill(r.ok ? "ok" : "bad") }],
@@ -857,7 +860,7 @@ async function renderLoans() {
   const list = loans.loans || [];
   if (S.loan && !list.find((l) => l.loan_id === S.loan)) S.loan = null;
   const detail = S.loan ? await renderLoanDetail(S.loan) : h("div", { class: "muted" }, "Select a loan.");
-  return h("div", {}, h("h2", {}, "Loans — origination, monitoring and recovery (RC2 v0.3.2, advisory)"),
+  return h("div", {}, h("h2", {}, "Loans — origination, monitoring and recovery (RC2 v0.4.0, advisory)"),
     h("div", { class: "notice" }, "Sandbox loans, ledger and execution are simulated. Nothing here lends, places an order or moves money."),
     h("div", { class: "grid" }, ...Object.entries(book.by_market || {}).map(([m, v]) => kpi(`${m}: active loans · debt`, `${v.loans} · ${fmt(v.debt)}`))),
     table([{ t: "Loan", k: "loan_id" }, { t: "Portfolio", k: "portfolio_id" }, { t: "Policy", f: (r) => `${r.policy_id} v${r.policy_version}` },
@@ -884,18 +887,24 @@ async function renderLoanDetail(id) {
       ["active", "in_recovery"].includes(v.state) ? h("button", { class: "ghost", onclick: () => act(`/product/loans/${encodeURIComponent(id)}/refresh-capacity`) }, "Refresh capacity") : null),
     h("h3", {}, "Assessment"),
     a.decision_status ? kv([["Decision status", pill(a.decision_status)], ["Collateral value", fmt(a.collateral_value)],
-      [h("b", {}, "Recommended amount"), h("b", {}, `${fmt(a.recommended_amount)} (${pct(a.recommended_ltv, 2)})`)],
-      ["Institutional ceiling", `${fmt(a.institutional_ceiling)} (${pct(a.institutional_ceiling_ltv, 1)})`],
-      ["Risk capacity", `${fmt(a.risk_capacity)} (${pct(a.risk_capacity_ltv, 2)})`], ["Binding constraint", a.binding_constraint || "—"],
+      ["Independent CRI amount", h("span", { "data-field": "cri_amount" }, `${fmt(a.cri_amount)} (${pct(a.cri_ltv, 2)})`)],
+      ["Institutional maximum", h("span", { "data-field": "institutional_maximum" }, `${fmt(a.institutional_maximum)} (${pct(a.institutional_maximum_ltv, 2)})`)],
+      [h("b", {}, "Approved = MIN(CRI, institutional maximum)"), h("b", { "data-field": "approved_amount" }, `${fmt(a.approved_amount)} (${pct(a.approved_ltv, 2)})`)],
+      ["Binding constraint", h("span", { "data-field": "binding_constraint" }, a.binding_constraint || "—")],
       ["Requested", a.requested_amount ? `${fmt(a.requested_amount)} — ${a.requested_within_recommendation ? "within" : "ABOVE"} the recommendation` : "—"],
-      ["Profile at recommendation", prof(a.profile_at_recommendation)], ["Profile at requested", prof(a.profile_at_requested)],
-      ["Profile at ceiling", prof(a.profile_at_ceiling)]]) : h("div", { class: "muted" }, `No assessment yet (job ${v.evaluation_job_id || "—"}).`),
+      ["Profile at CRI amount", prof(a.profile_at_cri_capacity)], ["Profile at approved", prof(a.profile_at_approved)],
+      ["Profile at requested", (a.profile_at_requested && a.profile_at_requested.hypothetical ? "HYPOTHETICAL (outside approved limits): " : "") + prof(a.profile_at_requested)],
+      ["Profile at institutional maximum", (a.profile_at_institutional_maximum && a.profile_at_institutional_maximum.hypothetical ? "HYPOTHETICAL: " : "") + prof(a.profile_at_institutional_maximum)]]) : h("div", { class: "muted" }, `No assessment yet (job ${v.evaluation_job_id || "—"}).`),
     (a.explanation || []).length ? h("ul", { class: "small" }, a.explanation.map((x) => h("li", {}, x))) : null,
     h("h3", {}, "Monitoring"),
     mon.as_of ? kv([["As of", mon.as_of + (mon.simulated_prices ? " (simulated prices)" : "")], ["Stage", stagePill(mon.stage)],
       ["Recommended action", mon.recommended_action || "—"], ["Obligation", fmt(mon.debt)], ["Pending sale proceeds", fmt(mon.pending_proceeds)],
       ["Collateral value", fmt(mon.collateral_value)], ["Safe waiting (sessions)", mon.safe_waiting_sessions ?? "—"],
-      ["Warning level", `${fmt(mon.warning_level)} — ${mon.warning_basis || ""}`], ["Restoration level", fmt(mon.restoration_level)]]) : h("div", { class: "muted" }, "Not monitored yet."),
+      ["Warning level", `${fmt(mon.warning_level)} — ${mon.warning_basis || ""}`], ["Restoration level", fmt(mon.restoration_level)],
+      ["Capacity used for Stage 1", h("span", { "data-field": "capacity_freshness" }, mon.capacity_freshness ? (mon.capacity_freshness.fresh
+        ? `${fmt(mon.capacity_freshness.current_capacity)} as of ${mon.capacity_freshness.as_of} (${mon.capacity_freshness.age_sessions} sessions old)`
+        : `STALE or missing — refresh ${mon.capacity_freshness.refresh_job_queued ? "queued (" + mon.capacity_freshness.refresh_job_queued + ")" : "pending"}`) : "—")],
+      ["Forward conditional risk (cached)", h("span", { "data-field": "conditional_risk" }, mon.conditional_risk ? `EL from now ${pct(mon.conditional_risk.expected_loss_from_now, 3)} · as of ${mon.conditional_risk.as_of} · ${mon.conditional_risk.label}` : "computing asynchronously…")]]) : h("div", { class: "muted" }, "Not monitored yet."),
     mon.recoverable_by_action_delay ? table([{ t: "Action", k: "k" }, { t: "Delay (sessions)", n: 1, f: (r) => r.delay_sessions }, { t: "Recoverable obligation", n: 1, f: (r) => fmt(r.recoverable_obligation) }],
       Object.entries(mon.recoverable_by_action_delay).map(([k, x]) => ({ k, ...x })).sort((p, q) => p.delay_sessions - q.delay_sessions)) : null,
     h("h3", {}, "Monitoring history"),
@@ -906,6 +915,41 @@ async function renderLoanDetail(id) {
     table([{ t: "Date", k: "value_date" }, { t: "Kind", f: (r) => pill(r.kind) }, { t: "Amount", n: 1, f: (r) => fmt(r.amount, 2) }, { t: "Instrument", f: (r) => r.instrument || "" },
       { t: "Quantity", n: 1, f: (r) => r.quantity ? fmt(r.quantity, 2) : "" }, { t: "Price", n: 1, f: (r) => r.price ? fmt(r.price, 4) : "" },
       { t: "Settles", f: (r) => r.settles_on ? `${r.settles_on}${r.settled ? " ✓" : ""}` : "" }, { t: "Note", f: (r) => h("span", { class: "small" }, r.ref || "") }], led.entries || []));
+}
+
+async function renderAnalyst() {
+  const q = h("textarea", { rows: 3, style: "width:100%", placeholder: "e.g. Which loans are closest to a formal call, and why?" });
+  const out = h("div", {});
+  const audit = await api("/product/analyst/audit?limit=20");
+  const askIt = async () => {
+    out.replaceChildren(h("div", { class: "muted" }, "Investigating…"));
+    try {
+      const r = await api("/product/analyst/ask", { method: "POST", body: { question: q.value } });
+      out.replaceChildren(card(h("div", {}, pill(r.status), " ", h("span", { class: "small muted" }, `engine ${r.provenance.engine || "—"} · read-only`)),
+        h("p", { "data-field": "analyst_answer" }, r.answer),
+        h("div", { class: "small" }, "Tools used: ", (r.tool_calls || []).map((t) => `${t.tool}${t.ok ? "" : " (refused)"}`).join(", ") || "none"),
+        r.ungrounded && r.ungrounded.length ? h("div", { class: "small" }, "Withheld figures: " + r.ungrounded.join("; ")) : null,
+        h("div", { class: "small muted" }, `Usage: ${(r.usage || {}).input_tokens || 0} in / ${(r.usage || {}).output_tokens || 0} out tokens; audit head ${(r.audit || {}).head ? r.audit.head.slice(0, 12) : "—"}`)));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  };
+  return h("div", {}, h("h2", {}, "CRI Analyst (successor engine, read-only)"),
+    h("div", { class: "notice" }, "The Analyst reads this tenant's sandbox book through read-only tools. Every figure is checked against tool results; it cannot approve, book, call or sell."),
+    card(q, h("div", { class: "row" }, h("button", { onclick: askIt }, "Ask"))), out,
+    h("h3", {}, `Audit (${audit.length} records, chain ${audit.integrity})`),
+    table([{ t: "At", k: "at" }, { t: "Kind", k: "kind" }, { t: "Tool / status", f: (r) => r.tool || r.status || "" }, { t: "Outcome", f: (r) => r.outcome || "" }],
+      (audit.records || []).slice().reverse()));
+}
+
+async function renderIntelligence() {
+  const st = await api("/admin/intelligence/status");
+  return h("div", {}, h("h2", {}, "Intelligence governance"),
+    h("div", { class: "notice" }, `Approvers configured: ${st.approvers_configured ? "yes" : "no (approvals and rollbacks are disabled)"}. No pipeline, agent, federation participant or Analyst can approve a model. Lending-parameter fingerprint ${st.lending_parameter_fingerprint.slice(0, 16)}.`),
+    table([{ t: "Stream", k: "stream" }, { t: "Records", n: 1, k: "length" }, { t: "Integrity", f: (r) => pill(r.integrity === "verified" ? "verified" : "FAILED") }, { t: "Head", f: (r) => h("span", { class: "mono small" }, (r.head || "").slice(0, 16)) }],
+      Object.values(st.streams)),
+    h("h3", {}, "Models"),
+    table([{ t: "Model", k: "key" }, { t: "Stage", f: (r) => pill(r.stage) }, { t: "Origin", k: "origin" }, { t: "Data through", k: "data_through" }, { t: "Approvals", n: 1, k: "approvals" }], st.models || []),
+    h("h3", {}, "Scheduled workflow runs"),
+    table([{ t: "Day", k: "day" }, { t: "Attempt", n: 1, k: "attempt" }, { t: "Status", f: (r) => pill(r.status) }, { t: "Lending unchanged", f: (r) => String(r.lending_parameters_unchanged ?? "—") }, { t: "Error", f: (r) => r.error || "" }], st.workflows || []));
 }
 
 async function renderRecs() {

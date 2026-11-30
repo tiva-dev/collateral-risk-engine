@@ -35,14 +35,6 @@ jobs:
         - workout-NGX
         - bench-US
         - bench-NGX
-        - lvattr-US
-        - lvattr-NGX
-        - diag-US
-        - diag-NGX
-        - wstress-US
-        - wstress-NGX
-        - rc2v31-US
-        - rc2v31-NGX
         - rc2adm-US
         - rc2adm-NGX
         - procdiag-US
@@ -51,13 +43,19 @@ jobs:
         - src1q-NGX
         - src1c-US
         - src1c-NGX
+        - fin-US
+        - fin-NGX
+        - attr829-NGX
         # Retired from the matrix to stay within 256 jobs (code kept, re-addable): sens-*, repay-*, rc2v3-*,
-        # rc2orig-*, rc2matrix-* (rc2adm builds on the rc2matrix task list)
+        # rc2orig-*, rc2matrix-* (rc2adm builds on the rc2matrix task list), lvattr-*, diag-*, wstress-*,
+        # rc2v31-* (the v0.3.1 GTCO case is re-run from its own commit by attr829-NGX)
         # Partitioned execution: a part runs as `shards` jobs (request field, default 1);
         # matrix entries beyond the requested count exit immediately.
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
     - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0     # attr829 runs the original v0.3.1 commit in a worktree
     - id: req
       run: 'src=$(jq -r ''.source_run_id // "45681534542"'' infra/requests/validation.json 2>/dev/null || echo 45681534542)
 
@@ -107,6 +105,12 @@ jobs:
       run: 'manifest=$(find data/simulation_results -name ''*.manifest.json'' | head -n 1)
 
         vset=$(jq -r ''.variant_set // "ablation"'' infra/requests/validation.json)
+
+        if [ "${{ matrix.part }}" = "attr829-NGX" ]; then
+
+        [ "${{ matrix.shard }}" = 0 ] && python research/methodology_lab/attr829.py "$manifest" | tee out.log; exit 0
+
+        fi
 
         python -m research.methodology_lab.candidate_validation "$manifest" --part ${{ matrix.part }} --variant-set "$vset" --shard "$SHARD" --paths "$PATHS" --scales "$SCALES" --out out | tee out.log
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from app.learning import store as _intel
 from app.platform.db import Database
 from app.product import store as _product
 
@@ -374,6 +375,11 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (8, "approved LTV and uncapped risk capacity reported separately", {"postgres": _M8_POSTGRES, "sqlite": _M8_SQLITE}),
     (9, "institutional product: portfolios, loans, jobs, simulated ledger, monitoring, recommendations",
      {"postgres": _product.M9 + _product.rls() + _grants(), "sqlite": _product.M9}),
+    (10, "asynchronous conditional-risk jobs", {"postgres": _product.M10_POSTGRES, "sqlite": ""}),
+    (11, ("persistent intelligence governance: registry, artifacts, experiments, federation transcripts, "
+          "privacy ledger, workflows, Analyst audit and usage"),
+     {"postgres": _intel.M11 + _intel.M11_POSTGRES_EXTRA + _intel.rls() + _grants() + _intel.revoke(),
+      "sqlite": _intel.M11}),
 ]
 
 

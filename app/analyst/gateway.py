@@ -99,7 +99,11 @@ class Session:
 
 class ToolGateway:
     def __init__(self, toolset: Toolset, principal: str, *, external_provider: bool, limits: Limits | None = None,
-                 audit_path: str | Path | None = None, meter: _TenantMeter = METER):
+                 audit_path: str | Path | None = None, meter: _TenantMeter = METER,
+                 audit_stream: Any = None, db_meter: Any = None):
+        """``audit_stream`` (``app.learning.store.Stream``) and ``db_meter``
+        (``app.learning.store.DbMeter``): persistent, tenant-isolated audit and budgets
+        shared by every service instance (the integrated platform uses both)."""
         self.toolset = toolset
         self.tenant_id = toolset.book.tenant_id
         self.limits = limits or Limits()
@@ -107,6 +111,8 @@ class ToolGateway:
         self.session = Session(self.tenant_id, principal, external_provider)
         self.audit_path = Path(audit_path) if audit_path else None
         self.audit: list[dict[str, Any]] = []
+        self.audit_stream = audit_stream
+        self.db_meter = db_meter
         self._tools: dict[str, Tool] = {}
         for t in toolset.tools().values():
             if t.mutates:
@@ -122,6 +128,9 @@ class ToolGateway:
     # ----------------------------------------------------------- budgets
 
     def admit_request(self) -> None:
+        if self.db_meter is not None:
+            self.db_meter.admit(self.tenant_id, self.limits.requests_per_minute)
+            return
         now = time.time()
         with self.meter.lock:
             q = self.meter.requests[self.tenant_id]
@@ -136,6 +145,10 @@ class ToolGateway:
         self.session.llm_calls += 1
         if self.session.llm_calls > self.limits.max_llm_calls_per_question:
             raise BudgetExceeded("LLM call limit for this question reached")
+        if self.db_meter is not None:
+            self.db_meter.charge(self.tenant_id, tokens, cost_usd, self.limits.daily_token_budget,
+                                 self.limits.daily_cost_budget_usd)
+            return
         with self.meter.lock:
             self.meter.tokens[(self.tenant_id, day)] += tokens
             self.meter.cost[(self.tenant_id, day)] += cost_usd
@@ -164,8 +177,9 @@ class ToolGateway:
             real_args = self._unpseudo(args)
             result = tool.fn(**real_args)
             safe = self._sanitise(self._pseudo(result))
-            envelope = {"type": "cri_tool_result", "tool": name, "provenance": {**release_info(),
-                        "simulation": simulation_info(self.toolset.n_paths),
+            prov = (self.toolset.provenance() if hasattr(self.toolset, "provenance")
+                    else {**release_info(), "simulation": simulation_info(self.toolset.n_paths)})
+            envelope = {"type": "cri_tool_result", "tool": name, "provenance": {**prov,
                         "tenant_scoped": True, "computed_at": datetime.now(UTC).isoformat()},
                         "data": safe}
             rec.update(outcome="ok", result_sha256=hashlib.sha256(
@@ -186,6 +200,8 @@ class ToolGateway:
         finally:
             rec["ms"] = int((time.time() - t0) * 1000)
             self.audit.append(rec)
+            if self.audit_stream is not None:
+                self.audit_stream.append({"kind": "tool_call", **rec})
             if self.audit_path:
                 self.audit_path.parent.mkdir(parents=True, exist_ok=True)
                 with self.audit_path.open("a") as f:
