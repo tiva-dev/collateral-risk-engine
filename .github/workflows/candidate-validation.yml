@@ -102,13 +102,15 @@ jobs:
         '
       if: steps.req.outputs.run == 'true'
     - name: Run
-      run: 'manifest=$(find data/simulation_results -name ''*.manifest.json'' | head -n 1)
+      run: 'set -o pipefail
+
+        manifest=$(find data/simulation_results -name ''*.manifest.json'' | head -n 1)
 
         vset=$(jq -r ''.variant_set // "ablation"'' infra/requests/validation.json)
 
         if [ "${{ matrix.part }}" = "attr829-NGX" ]; then
 
-        [ "${{ matrix.shard }}" = 0 ] && python research/methodology_lab/attr829.py "$manifest" | tee out.log; exit 0
+        if [ "${{ matrix.shard }}" = 0 ]; then python research/methodology_lab/attr829.py "$manifest" | tee out.log; fi; exit 0
 
         fi
 
