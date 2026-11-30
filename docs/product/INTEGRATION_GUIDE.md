@@ -91,11 +91,14 @@ To use a policy:
 | Field | Meaning |
 |---|---|
 | `decision_status` | `CONFIRMED`, `CONFIRMED_AFTER_ESCALATION`, `UNCONFIRMED`, `UNSUPPORTED_DATA` or `OUT_OF_SCOPE`. Only a confirmed decision carries a positive recommendation |
-| `recommended_amount`, `recommended_ltv` | The confirmed lending amount |
-| `institutional_ceiling`, `risk_capacity` | Your ceiling, and the largest amount the risk appetite supports. The recommendation is the lower of the two after utilisation |
+| `cri_amount`, `cri_ltv` | CRI's independently determined amount: the largest exposure, searched up to the collateral's market value, at which the whole lifecycle meets your risk appetite. Your maximum is not an input to it |
+| `institutional_maximum`, `institutional_maximum_ltv` | Your maximum LTV from the lending policy, applied to market value |
+| `approved_amount`, `approved_ltv` | **Approved = MIN(CRI amount, institutional maximum)**. When the maximum binds, the approved exposure is evaluated again and verified (`approval_resolution`) |
+| `recommended_amount`, `recommended_ltv` | The confirmed approved amount (equal to `approved_amount` when confirmed); booking may not exceed it |
+| `valuation` | Market value (closing prices plus cash; every LTV is on it) and executable value (bid, spread and fees; used only inside the risk calculation) |
 | `binding_constraint`, `explanation` | Why the amount is what it is, in plain language |
-| `constraints_at_recommendation` | Each appetite constraint: its value, its limit and whether it holds |
-| `profile_at_recommendation`, `profile_at_requested`, `profile_at_ceiling` | Expected loss, first-call probability within 5 sessions, sale, loss, borrower execution cost |
+| `constraints_at_recommendation` | Each appetite constraint at the approved exposure: its value, its limit and whether it holds |
+| `profile_at_cri_capacity`, `profile_at_requested`, `profile_at_institutional_maximum`, `profile_at_approved` | The lifecycle profile at each exposure. A profile above the approved amount is flagged `hypothetical` and is never capped. Each profile has expected loss, loss probability and severity, expected shortfall, the first call and first sale within 5 sessions, calls, sales, full recovery, complete liquidation, recovery duration, costs, income, incidence by horizon (5 sessions, 1/3/6/12 months, maturity) and provenance |
 | `requested_within_recommendation` | Whether the requested amount fits |
 | `reproducibility` | Engine version, seed, path counts and surface delays |
 
@@ -129,7 +132,15 @@ Each run records:
 
 Two special cases:
 - **Data outage.** Data that fails the eligibility contract never triggers a sale: it raises a `data_review` recommendation (restrict new borrowing and review).
-- **Warning stage.** Stage 1 uses a refreshed origination capacity when you have requested one with `POST /product/loans/{id}/refresh-capacity` within the last 21 sessions. Otherwise it uses a labelled approximation.
+- **Warning stage.** Stage 1 compares the obligation with a capacity re-computed at the current state, at most 5 sessions old. When it is older, the monitoring pass queues a refresh automatically. Until the refresh lands, `capacity_freshness` says so and the stage-1 basis is labelled. You can also request a refresh with `POST /product/loans/{id}/refresh-capacity`.
+- **Formal call timing.** A call is due exactly when waiting until the next observation is unsafe (`safe_waiting_sessions` below the monitoring interval).
+- **Forward conditional risk.** Each pass queues an asynchronous job. Its result appears as `conditional_risk` in the next pass and in the loan view. That result covers expected loss from now and the probabilities of escalation, call, sale and loss, with `as_of`, its age in sessions, freshness and provenance.
+
+## 6a. CRI Analyst
+
+`POST /product/analyst/ask` with `{"question"}` (viewer role) returns a grounded investigation of your book. The Analyst uses only read-only tools: loans, origination assessments, monitoring, recovery state and events. Every figure in an answer must trace to a tool result. An answer that does not is withheld as `needs_review`. The Analyst cannot approve, book, call or sell.
+
+`GET /product/analyst/audit` returns your tenant's persistent audit (hash chain verified on read) and today's usage.
 
 ## 7. Recommendations and approval
 

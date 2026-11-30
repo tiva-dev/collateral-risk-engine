@@ -1,4 +1,4 @@
-"""Validated input domains for RC2 v0.3.2 policy, borrower, economics and appetite inputs.
+"""Validated input domains for RC2 v0.4.0 policy, borrower, economics and appetite inputs.
 
 One schema is shared by the Lending Lab and the institutional product API, so the same
 input is either accepted with the same meaning everywhere or rejected with a clear error.
@@ -13,7 +13,7 @@ from typing import Any
 
 from app.rc2.v3 import lifecycle as lc
 
-SCHEMA_VERSION = "rc2-v0.3.2-inputs-1"
+SCHEMA_VERSION = "rc2-v0.4.0-inputs-1"
 
 
 class InputError(ValueError):

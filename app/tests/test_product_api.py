@@ -32,7 +32,8 @@ def api():
 
     from app.product import scope as SC
     saved = dict(SC.SCOPE)
-    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, max_collateral_value=1e13)
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, qualified_baskets=None,
+                                   max_collateral_value=1e13)
     os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
     labdata._CACHE.clear()
     db = Database(f"sqlite:///{Path(tmp.name) / 'cri.sqlite3'}")
@@ -73,7 +74,7 @@ def h(key: str, idem: str | None = None) -> dict:
 def test_product_api_roles_isolation_and_sandbox_only(api) -> None:
     c = api["c"]
     assert c.get("/product/scope").status_code == 401
-    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.3.2"
+    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.4.0"
     assert c.get("/product/whoami", headers=h(api["op"])).json()["product_roles"] == ["operator", "viewer"]
     # Policy: create (operator), approve needs the approver role, author cannot approve.
     r = c.post("/product/policies", json={"policy_id": "p1", "body": POLICY}, headers=h(api["op"], "p1"))
@@ -137,3 +138,66 @@ def test_sandbox_receiver_accepts_any_active_endpoint_at_its_url(api) -> None:
                           headers={"x-cri-timestamp": ts, "x-cri-signature": webhooks.sign(secret, ts, body),
                                    "x-cri-event-id": "pev_1", "content-type": "application/json"})
         assert r.status_code == expect, (secret, r.text)
+
+
+def test_analyst_on_the_successor_engine_is_grounded_read_only_isolated_and_audited(api) -> None:
+    from app.analyst.llm import LLMResponse, ScriptedPlanner
+    c = api["c"]
+    assert c.put("/product/sandbox/clock", json={"market": "NGX", "as_of": "2026-02-02"},
+                 headers=h(api["op"], "c2")).status_code == 200
+    c.post("/product/policies", json={"policy_id": "p1", "body": POLICY}, headers=h(api["op"], "p1"))
+    c.post("/product/portfolios", json={"portfolio_id": "pf", "borrower_ref": "b", "market": "NGX",
+                                        "holdings": [{"symbol": "S0", "quantity": 100000}]}, headers=h(api["op"], "pf"))
+    g = c.post(f"/admin/product/tenants/sbx/keys/{api['apk']}/roles", json={"product_role": "approver"},
+               headers=h(api["admin"], "g1"))
+    assert g.status_code == 201
+    c.post("/product/policies/p1/1/approve", json={"reason": "approved by a second person"}, headers=h(api["ap"], "a1"))
+    assert c.post("/product/loans", json={"loan_id": "L1", "portfolio_id": "pf", "policy_id": "p1",
+                                          "requested_amount": 123456}, headers=h(api["op"], "L1")).status_code == 202
+
+    def s0(_m):
+        return LLMResponse(None, [{"id": "1", "name": "list_loans", "args": {}}], 50, 10)
+
+    def s1(_m):
+        return LLMResponse(None, [{"id": "2", "name": "loan_origination", "args": {"loan_id": "L1"}}], 60, 10)
+
+    def s2(m):
+        env = next(x["content"] for x in reversed(m) if x["role"] == "tool")
+        if env["type"] != "cri_tool_result":
+            return LLMResponse("The tools could not find that loan in this book.", [], 70, 10)
+        d = env["data"]
+        return LLMResponse(f"Loan L1 is {d['state']}; requested {d['requested_amount'] or 123456:.0f}.", [], 70, 10)
+    platform = c.app.state.platform
+    platform._analyst_provider = ScriptedPlanner(script=[s0, s1, s2])
+    r = c.post("/product/analyst/ask", json={"question": "What is the state of loan L1?"}, headers=h(api["ro"]))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] in ("answered", "needs_review") and out["read_only"] is True
+    assert out["provenance"]["engine"] == "rc2-v0.4.0" and "RC1" in out["provenance"]["rc1"]
+    assert [t["tool"] for t in out["tool_calls"]] == ["list_loans", "loan_origination"]
+    # Every tool is read-only; no tool can approve, book, call or sell.
+    from app.analyst.product_tools import ProductToolset
+    names = set(ProductToolset("sbx").tools())
+    assert names == {"list_loans", "loan_origination", "loan_monitoring", "loan_recovery", "loan_events"}
+    assert all(not t.mutates for t in ProductToolset("sbx").tools().values())
+    # Tenant isolation: the client tenant cannot see the sandbox tenant's loan.
+    platform._analyst_provider = ScriptedPlanner(script=[s1, s2])
+    r2 = c.post("/product/analyst/ask", json={"question": "Tell me about L1"}, headers=h(api["cop"])).json()
+    assert r2["tool_calls"] == [{"tool": "loan_origination", "args": {"loan_id": "L1"}, "ok": False}]
+    # Persistent, tenant-isolated, hash-verified audit; usage counted per tenant.
+    a = c.get("/product/analyst/audit", headers=h(api["op"])).json()
+    assert a["integrity"] == "verified" and a["length"] >= 3
+    kinds = [x["kind"] for x in a["records"]]
+    assert kinds.count("question") == 1 and kinds.count("tool_call") == 2
+    assert a["usage_today"]["request"] == 1
+    b = c.get("/product/analyst/audit", headers=h(api["cop"])).json()
+    assert [x["kind"] for x in b["records"]] == ["tool_call", "question"]
+    # Intelligence governance is visible to Tiva operators only.
+    assert c.get("/admin/intelligence/status", headers=h(api["op"])).status_code == 403
+    st = c.get("/admin/intelligence/status", headers=h(api["admin"]))
+    assert st.status_code == 200 and st.json()["approvers_configured"] is False
+    # A model decision without a registered approver's signature is refused.
+    bad = c.post("/admin/intelligence/models/federation.x@0.1.0/decision",
+                 json={"decision": "approve", "token": {"approver": "me"}, "signature": "0" * 128, "reason": "auto"},
+                 headers=h(api["admin"], "md1"))
+    assert bad.status_code in (403, 409)

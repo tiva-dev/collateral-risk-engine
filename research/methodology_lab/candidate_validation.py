@@ -550,6 +550,9 @@ V3_CASES = {
             "sizes": (5e6, 100e6, 2e9), "dates": ("2026-07-07", "2026-11-25")},
     "US": {"positions": {"TSLA": {"TSLA": 1.0}, "AAPL": {"AAPL": 1.0}, "SPY": {"SPY": 1.0}, "QQQ": {"QQQ": 1.0},
                          "diversified": {"AAPL": .2, "MSFT": .2, "JPM": .2, "XOM": .2, "SPY": .2},
+                         # Standalone qualification of the instruments the runtime scope admits
+                         # (directive §6: runtime scope must match the qualified scope).
+                         "MSFT": {"MSFT": 1.0}, "JPM": {"JPM": 1.0}, "XOM": {"XOM": 1.0},
                          "AAPL_plus_cash": {"AAPL": 1.0}},
            "sizes": (250e3, 25e6), "dates": ("2026-07-07", "2026-11-25")},
 }
@@ -761,7 +764,7 @@ def run_rc2v31(t: dict[str, Any]) -> dict[str, Any]:
         if name == "base":
             continue
         at = V3.evaluate(m, dec["final_amount"], bor, pol, econ) if dec["final_amount"] > 0 else {}
-        r2 = V3.search(m, ap, bor, pol, econ, lp.capacity_utilisation)
+        r2 = V3.search(m, ap, bor, pol, econ)
         robust[name] = {"at_recommended_amount": {k: at.get(k) for k in (
             "expected_loss_lifetime", "expected_loss_se", "p_first_call_5_sessions", "p_margin_call", "p_sale",
             "p_full_recovery", "p_loss", "loss_es")},
@@ -861,10 +864,12 @@ def run_src1(t: dict[str, Any]) -> dict[str, Any]:
     pol, ap, lp = LC.Policy(), V3.Appetite(), LenderPolicy()
 
     def decide(m: Any) -> dict[str, Any]:
-        d = V3.decision(m, ap, LC.Borrower(), pol, econ, lp, requested_amount=0.5 * m.value, with_frontier=False,
+        d = V3.decision(m, ap, LC.Borrower(), pol, econ, lp, requested_amount=0.5 * m.mv, with_frontier=False,
                         with_compare=False, with_comparators=False)
         return {"decision_status": d["decision_status"], "final_amount": d["final_amount"],
-                "final_ltv": d["final_ltv"], "ceiling_ltv": d["institutional_ceiling_ltv"],
+                "final_ltv": d["final_ltv"], "ceiling_ltv": d["institutional_maximum_ltv"],
+                "cri_amount": d["cri_amount"], "cri_ltv": d["cri_ltv"], "approved_ltv": d["approved_ltv"],
+                "binding_rule": (d.get("approval") or {}).get("binding_rule"),
                 "risk_capacity_ltv": d["risk_capacity_ltv"], "binding": d["binding"], "seed": m.seed,
                 "surface_fingerprints": m.surface_fingerprints, "timings": m.timings,
                 "at_final": {k: (d.get("at_final") or {}).get(k) for k in _SRC1_KEYS}}
@@ -883,12 +888,14 @@ def run_src1(t: dict[str, Any]) -> dict[str, Any]:
         mk = _src1_model(t, seed=m.seed + 7919 * k)
         builds.append(decide(mk))
     ltvs = [b["final_ltv"] for b in builds]
-    # "At the ceiling": the risk capacity reaches the institutional ceiling in every build
-    # (the final amount is then the utilised ceiling, identical by construction).
-    at_ceiling = all(b["binding"] == "institutional ceiling" for b in builds)
-    repro = {"final_ltvs": ltvs, "range_pp": 100 * (max(ltvs) - min(ltvs)), "all_at_ceiling": at_ceiling,
+    cri = [b["cri_ltv"] for b in builds]
+    # F5.1 (v0.4.0): reproducibility of the INDEPENDENT CRI amount (no ceiling in the search) and
+    # of the approved amount; a ceiling-bound approved amount no longer hides CRI variation.
+    at_ceiling = all(str(b.get("binding_rule") or "").startswith("institutional maximum") for b in builds)
+    repro = {"final_ltvs": ltvs, "cri_ltvs": cri, "range_pp": 100 * (max(ltvs) - min(ltvs)),
+             "cri_range_pp": 100 * (max(cri) - min(cri)), "all_at_ceiling": at_ceiling,
              "statuses": [b["decision_status"] for b in builds],
-             "passes": bool((max(ltvs) - min(ltvs) <= 0.05 or at_ceiling)
+             "passes": bool(max(ltvs) - min(ltvs) <= 0.05 and max(cri) - min(cri) <= 0.05
                             and all(str(b["decision_status"]).startswith("CONFIRMED") for b in builds))}
     # F2.1/F2.2: accuracy of the recoverable value used for decisions.
     rv = V3.recovery_validation(m, k=24, m_direct=4000, policy=pol)
@@ -930,6 +937,8 @@ def run_src1(t: dict[str, Any]) -> dict[str, Any]:
                 row[key] = {"path_829": ({"loss": float(r.loss[829]), "sold_net": float(r.sold_net[829]),
                                           "lost_sessions": int(r.details["lost_executable_sessions"][829])}
                                          if m.paths > 829 else None),
+                            "path_829_note": "current-engine paths; the original v0.3.1 path 829 is reproduced by "
+                                             "research/methodology_lab/attr829.py on the original code",
                             "lost_sessions_all_paths": int(r.details["lost_executable_sessions"].sum()),
                             "paths_with_lost_sessions": int((r.details["lost_executable_sessions"] > 0).sum()),
                             "expected_loss_lifetime": r.summary()["expected_loss_lifetime"]}
@@ -972,11 +981,26 @@ def run_rc2adm(t: dict[str, Any]) -> dict[str, Any]:
             res.append(_slim(assess(pos, method, c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False))
         except Exception as exc:  # noqa: BLE001 - counted: a failed method breaks the pair
             res.append({"method": method, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+    # The successor engine (v0.4.0) on the same eligible case: independent CRI LTV, institutional
+    # maximum and approved LTV reported separately (directive §6: historical comparisons).
+    try:
+        from app.rc2.v3 import engine as V3
+        from app.rc2.v3 import lifecycle as LC
+        m = V3.build(pos2, c, LenderPolicy(), paths=V31_PATHS, seed=t["seed"], cash=t.get("cash", 0.0),
+                     liquidity=t.get("liquidity"), mode="admissible", surface_paths=V31_SURFACE_PATHS)
+        d = V3.decision(m, V3.Appetite(), LC.Borrower(), LC.Policy(),
+                        LC.Economics(funding_rate=0.20 if t["ccy"] == "NGN" else 0.05), LenderPolicy(),
+                        requested_amount=0.5 * m.mv, with_frontier=False, with_compare=False, with_comparators=False)
+        res.append({"method": "rc2_v040", "risk_supported_ltv": d["cri_ltv"], "approved_ltv": d["approved_ltv"],
+                    "institutional_ceiling_ltv": d["institutional_maximum_ltv"], "decision_status": d["decision_status"],
+                    "binding": d["binding"], "at_approved": {k: (d.get("at_final") or {}).get(k) for k in _FIN_KEYS}})
+    except Exception as exc:  # noqa: BLE001 - counted: a failed method breaks the pair
+        res.append({"method": "rc2_v040", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
     ok = [r.get("error") is None and r.get("risk_supported_ltv") is not None for r in res]
     # F7: the admissible denominator is the number of SUCCESSFUL PAIRED outcomes (every
     # method produced a number on the same eligible case), not the eligibility count.
     return {**base, "eligibility": "eligible", "results": res, "paired_success": all(ok),
-            "method_success": dict(zip(["rc1", "fixed_regT_50", "rc2"], ok, strict=True))}
+            "method_success": dict(zip(["rc1", "fixed_regT_50", "rc2_v02_legacy", "rc2_v040"], ok, strict=True))}
 
 
 def _attribution(t: dict[str, Any], factory: Any) -> list[dict[str, Any]]:
@@ -1011,7 +1035,7 @@ def _attribution(t: dict[str, Any], factory: Any) -> list[dict[str, Any]]:
             rows.append({"step": label, "error": str(exc)[:200]})
             continue
         econ = LC.Economics(funding_rate=0.20 if market == "NGX" else 0.05)
-        r = V3.search(m, ap, LC.Borrower(), pol, econ, lp.capacity_utilisation)
+        r = V3.search(m, ap, LC.Borrower(), pol, econ)
         at = V3.evaluate(m, r.final, LC.Borrower(), pol, econ) if r.final > 0 else {}
         probe = V3.evaluate(m, 0.3 * m.value, LC.Borrower(), pol, econ)
         rows.append({"step": label, "settlement_days": m.settle, "final_ltv": r.final / m.value,
@@ -1115,6 +1139,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
         return rc2v31_tasks(market, bars_by_symbol), {"mode": "rc2v31", "cases": V3_CASES[market]}
     if mode == "rc2adm":
         return rc2adm_tasks(market, bars_by_symbol), {"mode": "rc2adm", "sizes": MATRIX_SIZES[market]}
+    if mode == "fin":
+        return fin_tasks(market, bars_by_symbol), {"mode": "fin", "base": FIN_BASE[market], "tail": FIN_TAIL[market]}
     if mode in ("src1q", "src1c"):
         return src1_tasks(market, bars_by_symbol, mode), {"mode": mode, "cases": V3_CASES[market],
                                                           "contract_cases": SRC1_CONTRACT_CASES[market]}
@@ -1356,7 +1382,7 @@ def main() -> None:
                                                                           "bench", "lvattr", "diag", "wstress",
                                                                           "rc2orig", "rc2matrix", "rc2v3",
                                                                           "rc2v31", "rc2adm", "procdiag", "src1q",
-                                                                          "src1c")
+                                                                          "src1c", "fin")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -1401,12 +1427,12 @@ def main() -> None:
     if a.part.startswith("diag"):
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
-    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c")):
+    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c", "fin")):
         import base64
         import gzip
         fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix,
               "rc2v3": run_rc2v3, "rc2v31": run_rc2v31, "rc2adm": run_rc2adm,
-              "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1}[a.part.split("-")[0]]
+              "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1, "fin": run_fin}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
             att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)
@@ -1493,6 +1519,364 @@ def main() -> None:
             m["liquidation_frequency_ci95"] = clustered_interval(vr, "liquidation")
             line["v"][n] = {k: rnd(m[k]) for k in keep if k in m}
         print("POOLED " + json.dumps(line, default=str), flush=True)
+
+
+
+# ---------------------------------------------------------------- final acceptance (v0.4.0)
+# Studies required by the Final Completion and Acceptance Directive, on the qualified
+# admissible cases (observed data only), with the corrected origination rule
+# (approved = MIN(CRI, institutional maximum), no utilisation, LTV on market value).
+FIN_BASE = {"NGX": (("GTCO", 100e6, "2026-11-25"), ("banks", 100e6, "2026-11-25")),
+            "US": (("AAPL", 25e6, "2026-11-25"), ("diversified", 25e6, "2026-11-25"))}
+FIN_TAIL = {"NGX": (("GTCO", 100e6, "2026-11-25"), ("banks", 100e6, "2026-11-25"), ("ZENITHBANK", 100e6, "2026-11-25"),
+                    ("MTNN", 100e6, "2026-11-25"), ("GTCO", 2e9, "2026-11-25")),
+            "US": (("AAPL", 25e6, "2026-11-25"), ("diversified", 25e6, "2026-11-25"), ("SPY", 25e6, "2026-11-25"),
+                   ("TSLA", 25e6, "2026-11-25"))}
+FIN_GTCO_OAT = (("size", 5e6), ("size", 2e9), ("date", "2026-07-07"), ("grace", 1), ("grace", 5),
+                ("latency", 2), ("latency", 3), ("participation", 0.5))
+
+
+def fin_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    base = [t for t in rc2v31_tasks(market, bars_by_symbol) if t["mode"] == "admissible"]
+    by = {(t["labels"]["position"], float(t["labels"]["position_value"]), t["labels"]["date"]): t for t in base}
+    out: list[dict[str, Any]] = []
+
+    def add(study: str, key: tuple[str, float, str], **kw: Any) -> None:
+        t = by.get(key)
+        if t is None:
+            out.append({"kind": "fin", "study": study, "missing": list(key), "group": f"fin|{study}|{key}|missing",
+                        "labels": {"position": key[0], "position_value": key[1], "date": key[2]}})
+            return
+        tag = "|".join(f"{k}={v}" for k, v in sorted(kw.items()))
+        out.append(dict(t, kind="fin", study=study, params=kw,
+                        group=f"fin|{study}|{key[0]}|{key[1]:g}|{key[2]}|{tag}"))
+    ref = FIN_BASE[market][0]
+    # GTCO (NGX) / AAPL (US) reconciliation and controlled comparisons.
+    for ceiling in (0.50, 0.65):
+        add("recon", ref, ceiling=ceiling)
+    for tenor in (91, 182, 365):
+        for interest in ("capitalised", "serviced"):
+            for ceiling in (0.50, 0.65):
+                add("ctrl", ref, tenor=tenor, interest=interest, ceiling=ceiling)
+    for k, v in FIN_GTCO_OAT:
+        if k == "size":
+            sz = v if market == "NGX" else (250e3 if v < 1e8 else 250e6)
+            add("ctrl", (ref[0], float(sz), ref[2]), oat=k, value=v)
+        elif k == "date":
+            add("ctrl", (ref[0], ref[1], str(v)), oat=k, value=v)
+        else:
+            add("ctrl", ref, oat=k, value=v)
+    for key in FIN_BASE[market]:
+        add("sens", key)
+        add("monfreq", key)
+        add("mpc", key)
+        add("frontier", key)
+    for key in FIN_TAIL[market]:
+        add("tail", key)
+    # Root-cause investigations of the SRC-1 failures (NGX): DANGCEM (F2.2) and the 2bn July case.
+    if market == "NGX":
+        for key in (("DANGCEM", 100e6, "2026-11-25"), ("DANGCEM", 100e6, "2026-07-07"), ("DANGCEM", 5e6, "2026-11-25"),
+                    ("UBA", 2e9, "2026-07-07"), ("UBA", 2e9, "2026-11-25"), ("GTCO", 2e9, "2026-07-07"),
+                    ("banks", 2e9, "2026-07-07")):
+            add("rootcause", key)
+    return out
+
+
+def _fin_model(t: dict[str, Any], contract: dict[str, Any] | None = None, lp: Any = None, seed: int | None = None,
+               surface_paths: int | None = None) -> Any:
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as V3
+    pos = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    c = ContractTerms(annual_rate=t["rate"], **(contract or {}))
+    return V3.build(pos, c, lp or LenderPolicy(), paths=V31_PATHS, seed=seed, cash=t["cash"], liquidity=t["liquidity"],
+                    mode=t["mode"], surface_paths=surface_paths or V31_SURFACE_PATHS)
+
+
+_FIN_KEYS = ("expected_loss_lifetime", "expected_loss_se", "loss_es", "p_loss", "p_first_call_5_sessions",
+             "p_first_sale_5_sessions", "p_margin_call", "p_sale", "p_full_recovery_order", "p_complete_liquidation",
+             "p_settled_repayment", "mean_recovery_duration_sessions", "excess_collateral_sold",
+             "borrower_execution_cost", "net_income", "return_on_capital_annualised", "p_restoration_failed",
+             "surface_out_of_domain_share", "unresolved_paths")
+
+
+def _decide_fin(m: Any, lp: Any, econ: Any, pol: Any = None, ap: Any = None, bor: Any = None) -> dict[str, Any]:
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    d = V3.decision(m, ap or V3.Appetite(), bor or LC.Borrower(), pol or LC.Policy(), econ, lp,
+                    requested_amount=0.5 * m.mv, with_frontier=False, with_compare=False, with_comparators=False)
+    keep = ("decision_status", "cri_amount", "cri_ltv", "institutional_maximum", "institutional_maximum_ltv",
+            "approved_amount", "approved_ltv", "binding", "approval", "valuation", "search_domain")
+    out = {k: d.get(k) for k in keep}
+    out["at_approved"] = {k: (d.get("at_final") or {}).get(k) for k in _FIN_KEYS}
+    out["profiles"] = {k: {q: (v or {}).get(q) for q in ("amount", "ltv", "hypothetical", *_FIN_KEYS)}
+                       for k, v in (d.get("profiles") or {}).items()
+                       if k in ("cri_capacity", "requested", "institutional_maximum", "approved")}
+    out["constraint_satisfaction"] = d.get("constraint_satisfaction")
+    return out
+
+
+def _stressed(m: Any, price_drop: float, volume_mult: float) -> Any:
+    import copy
+    from dataclasses import replace as _r
+    lvl = m.sc.level.copy()
+    lvl[:, 1:, :] *= (1.0 - price_drop)
+    vol = m.sc.volume.copy()
+    vol[:, 1:, :] *= volume_mult
+    m2 = copy.copy(m)
+    m2.sc = _r(m.sc, level=lvl, volume=vol)
+    m2.cache = {}
+    return m2
+
+
+def run_fin(t: dict[str, Any]) -> dict[str, Any]:
+    import time as _t
+    from dataclasses import replace as _r
+
+    from app.rc2.assess import LenderPolicy
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    t0 = _t.perf_counter()
+    base = {"study": t["study"], "group": t["group"], "labels": t["labels"], "engine": V3.ENGINE,
+            "params": t.get("params")}
+    if t.get("missing"):
+        return {**base, "missing_case": t["missing"]}
+    econ = LC.Economics(funding_rate=0.20 if t["ccy"] == "NGN" else 0.05)
+    lp, pol, ap = LenderPolicy(), LC.Policy(), V3.Appetite()
+    p = t.get("params") or {}
+    study = t["study"]
+    try:
+        contract: dict[str, Any] = {}
+        if "ceiling" in p:              # institutional maximum LTV for listed equity and ETFs
+            lp = _r(lp, listed_equity_ltv=float(p["ceiling"]), etf_ltv=float(p["ceiling"]))
+        if study == "ctrl":
+            if "tenor" in p:
+                contract.update(tenor_days=p["tenor"], interest_treatment=p["interest"])
+            if p.get("oat") == "grace":
+                contract["margin_call_grace_sessions"] = int(p["value"])
+            if p.get("oat") == "latency":
+                contract["liquidation_delay_sessions"] = int(p["value"])
+            if p.get("oat") == "participation":
+                lp = _r(lp, max_participation_rate=lp.max_participation_rate * float(p["value"]))
+        m = _fin_model(t, contract=contract or None, lp=lp)
+    except UnsupportedData as exc:
+        return {**base, "unsupported": exc.payload()}
+    except ValueError as exc:
+        return {**base, "error": str(exc)[:400]}
+    out: dict[str, Any] = {**base, "valuation": {"market_value": m.mv, "executable_value": m.value},
+                           "institutional_policy": {"base_ltv": {str(k): v for k, v in lp.to_policy().base_ltv.items()},
+                                                    "portfolio_cap": lp.portfolio_cap,
+                                                    "participation": lp.max_participation_rate},
+                           "contract": {"tenor_days": m.contract.tenor_days,
+                                        "interest_treatment": getattr(m.contract, "interest_treatment", None),
+                                        "grace": m.contract.margin_call_grace_sessions,
+                                        "latency": m.contract.liquidation_delay_sessions}}
+    d = _decide_fin(m, lp, econ)
+    out["decision"] = d
+    b = float(d["approved_amount"] or 0.0)
+    if study == "recon":
+        # Reproduce SRC-1's reported assessment under identical inputs: the v0.3.2 rule (search
+        # bounded by the ceiling, 92.5% utilisation, LTV on executable value) vs v0.4.0.
+        r_old = V3.search(m, ap, LC.Borrower(), pol, econ, top=m.ceiling)
+        old_amt = math.floor(0.925 * r_old.final / 1000.0) * 1000.0
+        out["src1_rule_reproduced"] = {"risk_capacity_sup_capped": r_old.final, "utilised": old_amt,
+                                       "ltv_on_executable_value": old_amt / m.value,
+                                       "ceiling_ltv_on_executable_value": m.ceiling / m.value,
+                                       "ceiling_ltv_on_market_value": m.ceiling / m.mv}
+        out["differences"] = {"cri_minus_src1_capped_capacity": (d["cri_amount"] or 0) - r_old.final,
+                              "approved_minus_src1_utilised": b - old_amt}
+    elif study == "ctrl":
+        if b > 0:
+            for name, bor in (("base", LC.Borrower()), ("no_cure", LC.Borrower(p_cure_full=0.0, p_cure_partial=0.0))):
+                e = V3.evaluate(m, b, bor, pol, econ)
+                out.setdefault("lifecycle_at_approved", {})[name] = {k: e.get(k) for k in _FIN_KEYS}
+    elif study == "sens":
+        rows = {}
+        variants = {"impact_x0.5": {"impact": 0.5}, "impact_x1.5": {"impact": 1.5},
+                    "cure_0": {"bor": LC.Borrower(p_cure_full=0.0, p_cure_partial=0.0)},
+                    "cure_0.8": {"bor": LC.Borrower(p_cure_full=0.8, p_cure_partial=0.1)},
+                    "funding_x2": {"econ": _r(econ, funding_rate=econ.funding_rate * 2)},
+                    "appetite_el_x0.5": {"ap": _r(ap, expected_loss_lifetime=0.0005)},
+                    "appetite_el_x2": {"ap": _r(ap, expected_loss_lifetime=0.002)},
+                    "five_session_limit_1pct": {"ap": _r(ap, p_first_call_5_sessions=0.01)}}
+        for name, v in variants.items():
+            mm = m
+            if "impact" in v:
+                import copy
+                mm = copy.copy(m)
+                mm.impact_k = m.impact_k * v["impact"]
+                mm.cache = {}
+            r = V3.search(mm, v.get("ap", ap), v.get("bor", LC.Borrower()), pol, v.get("econ", econ))
+            at_b = V3.evaluate(mm, b, v.get("bor", LC.Borrower()), pol, v.get("econ", econ)) if b > 0 else {}
+            rows[name] = {"cri_amount": r.final, "cri_ltv": r.final / m.mv, "verified": r.verified["all_satisfied"],
+                          "at_base_approved": {k: at_b.get(k) for k in _FIN_KEYS}}
+        out["sensitivity"] = rows
+    elif study == "monfreq":
+        rows = {}
+        for every in (1, 2, 5):
+            for grace in (1, 3, 5, 10):
+                try:
+                    mm = _fin_model(t, contract={"margin_call_grace_sessions": grace}, lp=lp, seed=m.seed)
+                except ValueError as exc:
+                    rows[f"every={every}|grace={grace}"] = {"error": str(exc)[:200]}
+                    continue
+                pl = _r(pol, monitor_every=every)
+                r = V3.search(mm, ap, LC.Borrower(), pl, econ)
+                at_b = V3.evaluate(mm, b, LC.Borrower(), pl, econ) if b > 0 else {}
+                rows[f"every={every}|grace={grace}"] = {
+                    "cri_amount": r.final, "cri_ltv": r.final / mm.mv, "verified": r.verified["all_satisfied"],
+                    "at_base_approved": {k: at_b.get(k) for k in _FIN_KEYS}}
+        out["monitoring_frequency_and_cure_period"] = rows
+    elif study == "mpc":
+        rows = {}
+        for amt_label, amt in (("approved", b), ("ltv_0.25", 0.25 * m.mv)):
+            if amt <= 0:
+                continue
+            pols = {"selective_max (approved)": pol, "sell_all": _r(pol, recovery="sell_all")}
+            for k_ in (0.1, 0.3, 1.0, 3.0):
+                pols[f"mpc_ac_k={k_}"] = _r(pol, pacing="ac", ac_urgency=k_)
+            res = {name: V3.evaluate(m, amt, LC.Borrower(), pl, econ) for name, pl in pols.items()}
+            rows[amt_label] = {name: {k: e.get(k) for k in _FIN_KEYS} for name, e in res.items()}
+            mpc_only = {n: e for n, e in res.items() if n.startswith("mpc")}
+            best = min(mpc_only, key=lambda n: mpc_only[n].get("expected_loss_lifetime") or 0.0)
+            rows[amt_label]["constrained_optimum_in_sample"] = {
+                "policy": best, "note": "best AC urgency chosen on the same paths (an optimistic, in-sample bound "
+                                        "for constrained stochastic optimisation over the pacing family)",
+                "el": mpc_only[best].get("expected_loss_lifetime"),
+                "selective_el": res["selective_max (approved)"].get("expected_loss_lifetime")}
+        out["recovery_comparison"] = rows
+    elif study == "frontier":
+        fr = V3.experience_frontier(m, ap, LC.Borrower(), econ, {"selected": pol})
+        out["experience_frontier"] = [{k: r.get(k) for k in ("el_appetite", "first_call_5_sessions_limit",
+                                                             "cri_amount", "ltv", "verified", *_FIN_KEYS)} for r in fr]
+        at = {}
+        for el in (0.00025, 0.001, 0.0025, 0.01):
+            e = V3.evaluate(m, b, LC.Borrower(), pol, econ) if b > 0 else {}
+            at[str(el)] = {k: e.get(k) for k in _FIN_KEYS}
+            break
+        out["at_matched_exposure_approved"] = at
+        # Profit curve on the successor engine for the book allocator (app.optimizer.allocate):
+        # every point is a lifecycle evaluation; the allocator's per-loan maximum is the
+        # APPROVED amount (MIN of CRI and the institutional maximum), never the CRI amount.
+        cri_amt = float(d["cri_amount"] or 0.0)
+        curve = []
+        for f in (0.2, 0.4, 0.6, 0.8, 1.0):
+            amt = f * cri_amt
+            if amt <= 0:
+                continue
+            e = V3.evaluate(m, amt, LC.Borrower(), pol, econ)
+            curve.append({"amount": amt, "net_income": e.get("net_income"),
+                          "expected_loss_currency": e.get("expected_loss_currency"),
+                          "within_approved": amt <= b + 1e-6})
+        out["profit_curve"] = curve
+    elif study == "tail":
+        out["tail"] = _tail(m, b, econ, pol)
+        out["reverse_stress"] = _reverse(m, b, econ, pol, ap)
+    elif study == "rootcause":
+        rv = V3.recovery_validation(m, k=48, m_direct=4000, policy=pol)
+        out["recovery_validation"] = _rv_breakdown(rv)
+        m2 = _fin_model(t, lp=lp, seed=m.seed, surface_paths=4000)
+        rv2 = V3.recovery_validation(m2, k=48, m_direct=4000, policy=pol)
+        out["recovery_validation_surface_4000"] = _rv_breakdown(rv2)
+        out["decision_surface_4000"] = _decide_fin(m2, lp, econ)
+    out["seconds"] = _t.perf_counter() - t0
+    return out
+
+
+def _rv_breakdown(rv: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"passes": rv.get("passes")}
+    for lab in ("call", "urgent"):
+        x = rv[lab]
+        rows = x["rows"]
+        err = np.array([r["decision"] - r["direct_a"] for r in rows])
+        noise = np.array([r["direct_b"] - r["direct_a"] for r in rows])
+        by = {}
+        for name, mask in (("random", [r["sample"] == "random" for r in rows]),
+                           ("stressed", [r["sample"] == "stressed" for r in rows]),
+                           ("out_of_domain", [not r["in_domain"] for r in rows]),
+                           ("suspended", [r["susp_frac"] > 0 for r in rows]),
+                           ("carry_nonzero", [abs(r["carry"]) > 0.05 for r in rows]),
+                           ("partial_residual", [r["qshare_max"] < 0.75 for r in rows])):
+            mk = np.array(mask, dtype=bool)
+            if mk.any():
+                by[name] = {"n": int(mk.sum()), "mean_abs_error": float(np.abs(err[mk]).mean()),
+                            "max_over": float(max(err[mk].max(), 0)), "max_under": float(max(-err[mk].min(), 0)),
+                            "noise_mean_abs": float(np.abs(noise[mk]).mean())}
+        out[lab] = {k: x[k] for k in ("criteria", "passes", "decision_error", "direct_noise",
+                                      "near_threshold_misclassification", "out_of_domain_states",
+                                      "out_of_domain_error")} | {"by_state": by,
+                                                                 "worst": sorted(rows, key=lambda r: -abs(
+                                                                     r["decision"] - r["direct_a"]))[:4]}
+    return out
+
+
+def _tail(m: Any, b: float, econ: Any, pol: Any) -> dict[str, Any]:
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    if b <= 0:
+        return {"note": "no approved exposure"}
+    r = V3.run(m, b, LC.Borrower(), pol, econ)
+    loss = np.asarray(r.loss, dtype=float) / b
+    pos = np.sort(loss[loss > 0])
+    out: dict[str, Any] = {"paths": int(loss.size), "paths_with_loss": int(pos.size),
+                           "empirical": {"var99": float(np.quantile(loss, 0.99)),
+                                         "es99": float(loss[loss >= np.quantile(loss, 0.99)].mean()),
+                                         "var999": float(np.quantile(loss, 0.999)), "max": float(loss.max())}}
+    if pos.size < 50:
+        out["evt"] = {"justified": False, "reason": f"only {pos.size} loss paths of {loss.size}: too few exceedances "
+                                                    "for a peaks-over-threshold fit; the empirical tail is reported"}
+        return out
+    from scipy.stats import genpareto, kstest
+    u = float(np.quantile(pos, 0.5))
+    ex = pos[pos > u] - u
+    xi, _loc, beta = genpareto.fit(ex, floc=0.0)
+    ks = kstest(ex, "genpareto", args=(xi, 0.0, beta))
+    pu = ex.size / loss.size
+
+    def var(q: float) -> float:
+        return u + beta / xi * (((1 - q) / pu) ** (-xi) - 1) if abs(xi) > 1e-9 else u - beta * math.log((1 - q) / pu)
+    v99 = var(0.99) if 1 - 0.99 < pu else None
+    es99 = (v99 + beta - xi * u) / (1 - xi) if v99 is not None and xi < 1 else None
+    out["evt"] = {"justified": bool(ks.pvalue > 0.05), "threshold": u, "exceedances": int(ex.size), "xi": float(xi),
+                  "beta": float(beta), "ks_pvalue": float(ks.pvalue), "var99": v99, "es99": es99,
+                  "note": "POT/GPD on per-path loss as a share of the drawdown; justified only if the GPD fit is not "
+                          "rejected (KS p > 0.05)"}
+    return out
+
+
+def _reverse(m: Any, b: float, econ: Any, pol: Any, ap: Any) -> dict[str, Any]:
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    if b <= 0:
+        return {"note": "no approved exposure"}
+    out: dict[str, Any] = {}
+    targets = {"el_exceeds_appetite": lambda e: (e.get("expected_loss_lifetime") or 0) > (ap.expected_loss_lifetime or 1),
+               "p_loss_ge_10pct": lambda e: (e.get("p_loss") or 0) >= 0.10,
+               "el_ge_5pct": lambda e: (e.get("expected_loss_lifetime") or 0) >= 0.05}
+    for vm in (1.0, 0.25):
+        for name, hit in targets.items():
+            lo, hi = 0.0, 0.9
+            e_hi = V3.evaluate(_stressed(m, hi, vm), b, LC.Borrower(), pol, econ)
+            if not hit(e_hi):
+                out[f"{name}|volume_x{vm}"] = {"price_drop": None, "note": "not reached with a 90% instantaneous drop"}
+                continue
+            e_lo = V3.evaluate(_stressed(m, 0.0, vm), b, LC.Borrower(), pol, econ)
+            if hit(e_lo):
+                out[f"{name}|volume_x{vm}"] = {"price_drop": 0.0, "note": "already met without a price shock"}
+                continue
+            for _ in range(8):
+                mid = (lo + hi) / 2
+                if hit(V3.evaluate(_stressed(m, mid, vm), b, LC.Borrower(), pol, econ)):
+                    hi = mid
+                else:
+                    lo = mid
+            e = V3.evaluate(_stressed(m, hi, vm), b, LC.Borrower(), pol, econ)
+            out[f"{name}|volume_x{vm}"] = {"price_drop": hi, "bracket": [lo, hi],
+                                           "at_breakpoint": {k: e.get(k) for k in _FIN_KEYS}}
+    out["definition"] = ("instantaneous common price drop applied to every simulated path from session 1 (and executable "
+                         "volume scaled as stated), at the approved exposure; bisection to 0.35pp")
+    return out
 
 
 if __name__ == "__main__":

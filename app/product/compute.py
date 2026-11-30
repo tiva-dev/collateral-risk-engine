@@ -11,9 +11,14 @@ from typing import Any
 from app.lab import data as labdata
 from app.lab import service as lab
 
-PROFILE_FIELDS = ("expected_loss_lifetime", "loss_es", "p_loss", "p_first_call_5_sessions", "p_margin_call",
-                  "p_sale", "p_full_recovery_order", "p_complete_liquidation", "p_settled_repayment",
-                  "p_warning", "p_escalation", "borrower_execution_cost", "net_income")
+PROFILE_FIELDS = ("obligation", "expected_loss_lifetime", "expected_loss_currency", "expected_loss_se", "loss_es",
+                  "p_loss", "loss_severity_given_loss", "principal_loss_mean", "interest_fee_loss_mean", "p_warning",
+                  "p_escalation", "p_margin_call", "p_first_call_5_sessions", "p_first_sale_5_sessions",
+                  "p_repeated_call", "mean_calls", "p_sale", "p_in_term_sale", "p_maturity_sale",
+                  "p_full_recovery_order", "p_complete_liquidation", "p_settled_repayment", "p_restoration_failed",
+                  "mean_recovery_duration_sessions", "expected_sale_gross", "recovery_cost", "borrower_execution_cost",
+                  "excess_collateral_sold", "retained_collateral_value", "interest_income", "fee_income",
+                  "funding_cost", "net_income", "return_on_capital_annualised", "maturity", "unresolved_paths")
 
 
 def overlay_map(rows: list[dict[str, Any]]) -> dict[str, list[tuple[date, float]]]:
@@ -114,41 +119,62 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
 
 
 def summarise(out: dict[str, Any], requested: float | None) -> dict[str, Any]:
-    """The explainable assessment shown to the institution."""
-    final = float(out.get("final_amount") or 0.0)
+    """The explainable assessment shown to the institution: the independent CRI amount, the
+    institutional maximum and the approved amount = MIN of the two, each with its LTV on
+    market value, the binding constraint and comparable risk profiles at each exposure."""
+    final = float(out.get("approved_amount", out.get("final_amount")) or 0.0)
     value = float(out.get("collateral_value") or 0.0)
-    ceiling = float(out.get("institutional_ceiling") or 0.0)
+    ceiling = float(out.get("institutional_maximum", out.get("institutional_ceiling")) or 0.0)
+    cri = float(out.get("cri_amount") or 0.0)
     status = out.get("decision_status", "UNVERIFIED")
     cons = (out.get("constraint_satisfaction") or {}).get("constraints") or {}
     prof = out.get("profiles") or {}
 
     def pick(label: str) -> dict[str, Any] | None:
-        p = ((prof.get(label) or {}).get("policies") or {}).get("selected")
+        e = prof.get(label) or {}
+        p = (e.get("policies") or {}).get("selected")
         if not p:
             return None
-        return {"amount": prof[label]["amount"], "ltv": prof[label]["ltv"], **{k: p.get(k) for k in PROFILE_FIELDS}}
-    why = [f"binding constraint: {out.get('binding')}",
-           f"recommended {final:,.0f} = {final / max(value, 1e-12):.2%} of collateral value {value:,.0f}",
-           (f"institutional ceiling {ceiling:,.0f} ({ceiling / max(value, 1e-12):.2%}); risk capacity "
-            f"{float(out.get('risk_capacity_sup') or 0):,.0f}")]
+        return {"amount": e["amount"], "ltv": e["ltv"], "hypothetical": e.get("hypothetical", False),
+                "label": e.get("label"), "provenance": e.get("provenance"), **{k: p.get(k) for k in PROFILE_FIELDS},
+                "uncertainty": p.get("uncertainty"),
+                "incidence": p.get("incidence")}
+    why = [f"independent CRI amount {cri:,.0f} ({cri / max(value, 1e-12):.2%} of market value {value:,.0f})",
+           f"institutional maximum {ceiling:,.0f} ({ceiling / max(value, 1e-12):.2%})",
+           (f"approved = MIN(CRI, institutional maximum) = {final:,.0f} ({final / max(value, 1e-12):.2%}); "
+            f"binding: {out.get('binding')}")]
+    res = (out.get("approval") or {}).get("resolution")
+    if res:
+        why.append(f"the institutional maximum {res['ceiling_amount']:,.0f} failed the appetite (non-monotone risk): "
+                   f"approved the largest feasible amount below it, {res['resolved_amount']:,.0f}")
     for k, v in cons.items():
-        why.append(f"{k}: {v.get('value')} against limit {v.get('limit')} ({'ok' if v.get('ok') else 'BREACH'})")
+        why.append(f"{k} at the approved amount: {v.get('value')} against limit {v.get('limit')} "
+                   f"({'ok' if v.get('ok') else 'BREACH'})")
     if requested is not None:
-        why.append(f"requested {float(requested):,.0f}: " + ("within the recommendation" if float(requested) <= final + 1e-6
-                                                             else "ABOVE the recommendation"))
+        why.append(f"requested {float(requested):,.0f}: " + ("within the approved amount" if float(requested) <= final + 1e-6
+                                                             else "ABOVE the approved amount (its profile is "
+                                                                  "hypothetical, outside approved limits)"))
     if status not in ("CONFIRMED", "CONFIRMED_AFTER_ESCALATION"):
         why.append(f"decision status {status}: not a lending recommendation")
     at = out.get("at_final") or {}
     ood = at.get("surface_out_of_domain_share")
     if ood is not None and ood > 0.05:
         why.append(f"{ood:.1%} of lifecycle recovery evaluations were outside the surface domain (flagged)")
-    return {"decision_status": status, "recommended_amount": final if status.startswith("CONFIRMED") else 0.0,
-            "engine_amount": final, "collateral_value": value, "recommended_ltv": final / max(value, 1e-12),
+    ok = str(status).startswith("CONFIRMED")
+    return {"decision_status": status, "recommended_amount": final if ok else 0.0, "approved_amount": final if ok else 0.0,
+            "engine_amount": final, "collateral_value": value, "collateral_market_value": value,
+            "valuation": out.get("valuation"),
+            "cri_amount": cri, "cri_ltv": cri / max(value, 1e-12),
+            "recommended_ltv": final / max(value, 1e-12), "approved_ltv": final / max(value, 1e-12),
+            "institutional_maximum": ceiling, "institutional_maximum_ltv": ceiling / max(value, 1e-12),
             "institutional_ceiling": ceiling, "institutional_ceiling_ltv": ceiling / max(value, 1e-12),
-            "risk_capacity": out.get("risk_capacity_sup"), "risk_capacity_ltv": out.get("risk_capacity_ltv"),
-            "binding_constraint": out.get("binding"), "constraints_at_recommendation": cons,
-            "profile_at_recommendation": pick("recommended"), "profile_at_requested": pick("requested"),
-            "profile_at_ceiling": pick("institutional_ceiling"),
+            "risk_capacity": out.get("cri_amount"), "risk_capacity_ltv": out.get("cri_ltv"),
+            "risk_capacity_sup": out.get("risk_capacity_sup"),
+            "binding_constraint": out.get("binding"), "approval_resolution": res,
+            "constraints_at_recommendation": cons,
+            "profile_at_cri_capacity": pick("cri_capacity"), "profile_at_requested": pick("requested"),
+            "profile_at_institutional_maximum": pick("institutional_maximum"), "profile_at_approved": pick("approved"),
+            "profile_at_recommendation": pick("approved"), "profile_at_ceiling": pick("institutional_maximum"),
             "requested_amount": requested,
             "requested_within_recommendation": (None if requested is None else float(requested) <= final + 1e-6),
             "monitoring_reference": out.get("monitoring_reference"),
@@ -176,7 +202,8 @@ def monitor(req: dict[str, Any]) -> dict[str, Any]:
                "origination_capacity": req.get("origination_capacity"),
                "origination_recoverable": req.get("origination_recoverable"),
                "current_capacity": req.get("current_capacity"),
-               "current_capacity_as_of": req.get("current_capacity_as_of"), "conditional": False})
+               "current_capacity_as_of": req.get("current_capacity_as_of"),
+               "conditional": bool(req.get("conditional", False))})
     lr["n_paths"] = min(int(lr["n_paths"]), 1000)
     out = lab.v3_monitor(lr, price_overlay=overlay or None)
     out["seconds"] = time.perf_counter() - t0

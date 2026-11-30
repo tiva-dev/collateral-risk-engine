@@ -128,16 +128,20 @@ def build_one(seed: int, inst: Institution) -> tuple[DataEnvironment, dict[str, 
 
 def run(seed: int = 7, rounds: int = 15, noise_multiplier: float = 0.8, eps_limit: float = 20.0,
         weight_cap: int = 1500, colluders: int = 0, insts: tuple[Institution, ...] = INSTITUTIONS,
-        demos: bool = True) -> dict[str, Any]:
+        demos: bool = True, registry: ModelRegistry | None = None, transcript: Any = None,
+        ledger_stream: Any = None) -> dict[str, Any]:
     """With noise_multiplier > 0 every institution requires DP: its agent keeps a persistent
     ledger (epsilon_limit, delta 1e-6, assumed colluders) and the coordinator keeps its own."""
     envs, tests = build(seed, insts)
     tmp = Path(tempfile.mkdtemp())
-    registry = ModelRegistry(tmp / f"cri-federation-{seed}.jsonl")
+    # Persistent stores (integrated platform): registry, signed transcript and privacy ledger in
+    # the database, so a restarted or replaced coordinator resumes and cannot reset the budget.
+    registry = registry or ModelRegistry(tmp / f"cri-federation-{seed}.jsonl")
     dp = noise_multiplier > 0
     from app.federation.privacy import PrivacyLedger
-    coord = Coordinator(registry, min_participants=3, max_colluders=colluders,
-                        ledger=PrivacyLedger(eps_limit, path=tmp / "coordinator-ledger.jsonl") if dp else None)
+    led = (PrivacyLedger(eps_limit, stream=ledger_stream) if ledger_stream is not None
+           else PrivacyLedger(eps_limit, path=tmp / "coordinator-ledger.jsonl")) if dp else None
+    coord = Coordinator(registry, min_participants=3, max_colluders=colluders, ledger=led, transcript=transcript)
     consent = Consent(frozenset({"cure_logistic_v1", "slippage_ols_v1", "duration_ols_v1"}),
                       frozenset({"margin_call_outcome", "liquidation_execution", "recovery_episode"}),
                       epsilon_limit=eps_limit if dp else None, max_colluders=colluders)

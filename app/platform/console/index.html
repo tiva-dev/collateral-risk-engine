@@ -11,9 +11,14 @@
 <div id="login" class="login">
   <form id="login-form">
     <h1>CRI Control Centre</h1>
-    <p class="muted">Sign in with a CRI API key. Keys are kept only in this browser tab's session storage.</p>
-    <input id="login-key" type="password" autocomplete="off" placeholder="cri_..." required>
-    <button type="submit">Sign in</button>
+    <p class="muted">Staff sign in with their Tiva Google account.</p>
+    <a id="google-signin" class="button" href="/console/auth/start" hidden>Sign in with Google</a>
+    <details id="key-signin">
+      <summary class="small muted">Use an API key instead (integration testing)</summary>
+      <p class="small muted">The key is kept only in this browser tab's session storage.</p>
+      <input id="login-key" type="password" autocomplete="off" placeholder="cri_...">
+      <button type="submit">Sign in with key</button>
+    </details>
     <p id="login-error" class="error"></p>
   </form>
 </div>

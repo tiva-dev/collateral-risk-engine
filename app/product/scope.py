@@ -10,9 +10,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-SCOPE_VERSION = "src1-scope-2"
-# Qualification evidence: validation runs 46312847743 (US) and 46315321697 (NGX, after the
-# two-sided carry correction); docs/governance/SRC1_EVIDENCE.md.
+SCOPE_VERSION = "rc2-v0.4.0-scope-1"
+# Qualification evidence (RC2 v0.4.0, corrected origination rule, lifecycle-estimator
+# validation with out-of-domain states, CRI-amount reproducibility): validation run
+# 46423489881 (src1q-US, src1q-NGX); docs/governance/FINAL_ACCEPTANCE.md.
 
 
 @dataclass(frozen=True)
@@ -29,22 +30,37 @@ class MarketScope:
     excluded_instruments: dict[str, str] = field(default_factory=dict)
     # Instrument-specific size ceilings (instrument -> (max value, reason)).
     instrument_size_limits: dict[str, tuple[float, str]] = field(default_factory=dict)
+    # Portfolio configurations (directive §6: runtime scope = qualified scope). A portfolio of
+    # several instruments is in scope only when its instruments are a subset of a qualified
+    # basket; a single qualified instrument (with or without cash) is always in scope.
+    # None: no rule (synthetic test data only).
+    qualified_baskets: tuple[frozenset[str], ...] | None = None
 
 
 QUALIFIED: dict[str, MarketScope] = {
     "NGX": MarketScope(
         currency="NGN", asset_types=("listed_equity",), max_collateral_value=1.0e8,
         qualified_instruments=frozenset({"GTCO", "ZENITHBANK", "ACCESSCORP", "UBA", "MTNN"}),
-        excluded_instruments={"DANGCEM": ("near-threshold classification of recovery (F2.2) fails at NGN 5m (25 Nov), "
-                                          "100m and 2bn; NGN 2bn July also exceeds the 5 pp overestimate limit "
-                                          "(F2.1): not qualified at any size")}),
+        excluded_instruments={"DANGCEM": ("v0.4.0 qualification fails at NGN 5m, 100m and 2bn: near-threshold "
+                                          "classification (F2.2) and build-to-build confirmation (F5.2); root cause in "
+                                          "FINAL_ACCEPTANCE.md (reference noise at the threshold, carry beyond the "
+                                          "surface grid, five-session constraint binding at its limit)")},
+        qualified_baskets=(frozenset({"GTCO", "ZENITHBANK", "ACCESSCORP", "UBA"}),)),
     "US": MarketScope(
         currency="USD", asset_types=("listed_equity", "etf"), max_collateral_value=25.0e6,
-        qualified_instruments=frozenset({"AAPL", "TSLA", "SPY", "QQQ", "MSFT", "JPM", "XOM"})),
+        qualified_instruments=frozenset({"AAPL", "TSLA", "SPY", "JPM", "XOM"}),
+        excluded_instruments={
+            "MSFT": ("v0.4.0 qualification: recovery overestimated by up to 5.9 pp (F2.1 limit 5 pp, "
+                     "anti-conservative) at USD 250k and 25m; not qualified"),
+            "QQQ": ("v0.4.0 qualification: the decision is not confirmed in every independent build on "
+                    "25 Nov 2026 (F5.2); not qualified")},
+        # The tested diversified basket (AAPL, MSFT, JPM, XOM, SPY) failed F2.1 at USD 250k on
+        # 25 Nov; no other US basket was tested, so US portfolios are single-instrument.
+        qualified_baskets=()),
 }
 SCOPE: dict[str, MarketScope] = dict(QUALIFIED)     # the active table (tests may substitute entries)
-# Size classes tested: NGX NGN 5m, 100m and 2bn (2bn excluded: UBA 2bn, 7 Jul 2026, overestimates
-# recovery by 5.2 pp, above the 5 pp limit of F2.1); US USD 250k and 25m.
+# Size classes tested: NGX NGN 5m, 100m and 2bn (2bn excluded: GTCO, UBA, ACCESSCORP and banks
+# 2bn fail F2.2 or F5.2 under v0.4.0); US USD 250k and 25m.
 
 SUPPORTED_TENOR_DAYS = (91, 182, 365)
 SUPPORTED_INTEREST = ("capitalised", "serviced")
@@ -63,6 +79,11 @@ def check(market: str, holdings: list[dict[str, Any]], values: dict[str, float] 
     if values is not None and total > ms.max_collateral_value:
         out.append(f"collateral value {total:,.0f} {ms.currency} exceeds the qualified maximum "
                    f"{ms.max_collateral_value:,.0f}")
+    syms = {str(h.get("symbol", "")).upper() for h in holdings}
+    if ms.qualified_baskets is not None and len(syms) > 1 and not any(syms <= b for b in ms.qualified_baskets):
+        out.append(f"portfolio of {', '.join(sorted(syms))}: this {market} combination is not a qualified "
+                   "configuration (qualified: single instruments" + "".join(
+                       f"; subsets of {{{', '.join(sorted(b))}}}" for b in ms.qualified_baskets) + ")")
     for h in holdings:
         s = str(h.get("symbol", "")).upper()
         if ms.qualified_instruments is not None and s not in ms.qualified_instruments \
@@ -97,6 +118,8 @@ def describe() -> dict[str, Any]:
                             "qualified_instruments": (sorted(v.qualified_instruments)
                                                       if v.qualified_instruments is not None else None),
                             "excluded_instruments": v.excluded_instruments,
+                            "qualified_baskets": (None if v.qualified_baskets is None
+                                                  else [sorted(b) for b in v.qualified_baskets]),
                             "instrument_size_limits": {s: {"max_value": a, "reason": b}
                                                        for s, (a, b) in v.instrument_size_limits.items()}}
                         for k, v in SCOPE.items()},

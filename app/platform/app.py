@@ -55,6 +55,10 @@ logger = logging.getLogger("cri.platform")
 PUBLIC_PATHS = {"/health", "/ready", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 IDEMPOTENCY_REQUIRED_PREFIXES = ("/monitoring/accounts", "/webhooks", "/policies", "/admin")
 LENDING_PATHS = ("/credit/originate", "/credit/draw/check")
+# Long-running read-only endpoints that wait on external services (the Analyst waits on the
+# LLM for minutes): they must not hold one database transaction open for the whole request,
+# so the endpoint opens short transactions itself.
+SELF_TRANSACTING_PATHS = ("/product/analyst/ask",)
 STALE_IN_PROGRESS = timedelta(minutes=10)
 
 
@@ -105,15 +109,21 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         auth = request.headers.get("authorization", "")
         raw = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         principal = keymod.authenticate(self.p.db, raw, s.api_key_pepper) if raw else None
-        if principal is None:
-            return _json_error(401, "missing or invalid API key")
         method = request.method.upper()
         mutating = method in {"POST", "PUT", "PATCH", "DELETE"}
+        if principal is None and not raw and s.role == "api":
+            # Control Centre staff session (Google sign-in; app.platform.console_auth).
+            from app.platform import console_auth
+            principal = console_auth.session_principal(self.p.db, request.cookies.get(console_auth.SESSION_COOKIE))
+            if principal is not None and mutating and request.headers.get("x-cri-console") != "1":
+                return _json_error(403, "console session requests must come from the Control Centre")
+        if principal is None:
+            return _json_error(401, "missing or invalid API key")
         act_as = request.headers.get("x-cri-tenant")
         if act_as and principal.role == "admin" and not path.startswith("/admin"):
             # Operator view of a tenant: reads, plus backtest requests. Every
             # use is recorded in the operator audit chain.
-            if mutating and not path.startswith("/backtests"):
+            if mutating and not path.startswith(("/backtests", "/product/analyst/ask")):
                 return _json_error(403, "operators may only read tenant data or request backtests")
             with self.p.db.transaction("*") as conn:
                 t = conn.fetchone("SELECT kind, status FROM tenants WHERE tenant_id=%s", (act_as,))
@@ -126,7 +136,8 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         if path.startswith("/admin") and (principal.role != "admin" or principal.tenant_kind != "internal"):
             # Administration is for Tiva operator keys of the internal tenant only.
             return _json_error(403, "admin role required")
-        if principal.role == "readonly" and mutating and not path.startswith(("/risk/", "/portfolio/", "/market-data/normalize")):
+        if principal.role == "readonly" and mutating and not path.startswith(("/risk/", "/portfolio/", "/market-data/normalize",
+                                                                                     "/product/analyst/ask")):
             return _json_error(403, "read-only key")
         with self.p.db.transaction("*"):
             controls = ctl.effective(s)
@@ -135,6 +146,14 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         if path.startswith(LENDING_PATHS) and not controls["lending_enabled"] and principal.tenant_kind != "sandbox":
             return _json_error(403, "lending is disabled on this deployment; use a sandbox tenant for testing")
         tx_tenant = "*" if path.startswith("/admin") else principal.tenant_id
+        if path in SELF_TRANSACTING_PATHS:
+            token = set_principal(principal)
+            try:
+                response = await call_next(request)
+            finally:
+                reset_principal(token)
+            response.headers["X-CRI-Environment"] = s.environment
+            return response
         response = await self._run(request, call_next, principal, idem=mutating, tx_tenant=tx_tenant)
         if path.startswith(LENDING_PATHS) and not controls["lending_enabled"]:
             response.headers["X-CRI-Lending"] = "disabled-non-binding"
@@ -235,6 +254,16 @@ class PlatformMiddleware(BaseHTTPMiddleware):
 
 
 class Platform:
+    _analyst_provider: Any = None
+
+    def analyst_provider(self) -> Any:
+        """The Analyst's LLM provider (CRI_LLM_PROVIDER; Vertex AI inside Tiva's GCP project by
+        default). Tests replace this with a deterministic planner."""
+        if self._analyst_provider is None:
+            from app.analyst.llm import provider_from_env
+            self._analyst_provider = provider_from_env()
+        return self._analyst_provider
+
     def __init__(self, settings: PlatformSettings, db: Database) -> None:
         self.settings = settings
         self.db = db
@@ -268,6 +297,13 @@ class Platform:
 
 
 # ---------------------------------------------------------------- request models
+
+class ModelDecisionIn(BaseModel):
+    decision: Literal["approve", "rollback"]
+    token: dict[str, Any]
+    signature: str = Field(pattern="^[0-9a-f]{128}$")
+    reason: str = Field(min_length=3, max_length=500)
+
 
 class TenantCreate(BaseModel):
     tenant_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{2,62}$")
@@ -847,6 +883,50 @@ def build_router(p: Platform) -> APIRouter:
     def admin_audit_verify(tenant_id: str = "*") -> dict[str, Any]:
         return verify_chain(tenant_id)
 
+    # Intelligence governance (registry, artifacts, experiments, federation, workflows).
+    @r.get("/admin/intelligence/status")
+    def intelligence_status() -> dict[str, Any]:
+        from app.learning import cycle
+        return cycle.status(p.db)
+
+    @r.get("/admin/intelligence/streams/{name}")
+    def intelligence_stream(name: str, limit: int = 50) -> dict[str, Any]:
+        from app.learning import cycle
+        if name not in ("registry", "artifacts", "experiments", "federation", "privacy:coordinator", "workflows"):
+            raise HTTPException(404, "unknown stream")
+        st = cycle.stream(p.db, name)
+        return {**st.head(), "integrity": "verified", "records": st.events(verify=True)[-max(1, min(limit, 500)):]}
+
+    @r.post("/admin/intelligence/cycle")
+    def intelligence_cycle_admin(force: bool = False) -> dict[str, Any]:
+        """Run the scheduled intelligence workflow now (operators; the same idempotent run the
+        scheduler triggers)."""
+        from app.learning import cycle
+        res = cycle.run_cycle(p.db, force=force)
+        return {k: v for k, v in res.items() if k != "result"} | ({"result": res["result"]} if res.get("result") else {})
+
+    @r.post("/admin/intelligence/models/{key}/decision")
+    def intelligence_decision(key: str, req: ModelDecisionIn) -> dict[str, Any]:
+        """Human model approval or rollback: requires a token signed by a registered human
+        approver (public keys configured in CRI_MODEL_APPROVERS). The API key alone carries
+        no authority to approve; an automated caller cannot produce the signature."""
+        from app.learning import cycle
+        from app.learning.governance import ApprovalRequired, Stage
+        reg = cycle.registry(p.db)
+        approval = {"token": req.token, "signature": req.signature}
+        try:
+            if req.decision == "approve":
+                rec = reg.promote(key, Stage.APPROVED, actor=f"human:{req.token.get('approver')}", reason=req.reason,
+                                  approval=approval)
+                return {"key": rec.key, "stage": rec.stage.value}
+            restored = reg.rollback(key.split("@", 1)[0], actor=f"human:{req.token.get('approver')}",
+                                    reason=req.reason, approval=approval)
+            return {"rolled_back": key, "restored": restored.key if restored else None}
+        except ApprovalRequired as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @r.get("/admin/operations")
     def admin_operations() -> dict[str, Any]:
         conn = current_connection()
@@ -976,7 +1056,22 @@ def build_internal_router(p: Platform) -> APIRouter:
 
         if not _controls()["monitoring_enabled"]:
             return {"skipped": "monitoring_enabled is false"}
-        return shadow.run_all(p.db, p.services)
+        out = shadow.run_all(p.db, p.services)
+        # The scheduled intelligence workflow shares this tick (daily, idempotent, retried once),
+        # and so does the daily prospective challenger record (after the US close).
+        out["intelligence_cycle"] = intelligence_cycle()
+        from app.learning import cycle
+        out["challenger_forecast"] = cycle.challenger_tick(p.db, p.settings.gcp_project, p.settings.gcp_region)
+        return out
+
+    @r.post("/intelligence/cycle")
+    def intelligence_cycle(force: bool = False) -> dict[str, Any]:
+        from app.learning import cycle
+        res = cycle.run_cycle(p.db, force=force)
+        return {k: v for k, v in res.items() if k != "result"} | (
+            {"summary": {k: res["result"].get(k) for k in ("moved_to_shadow", "automated_approval_attempts",
+                                                             "lending_parameters", "privacy")}}
+            if res.get("result") else {})
 
     @r.post("/webhooks/dispatch")
     def dispatch() -> dict[str, Any]:
@@ -1023,6 +1118,9 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
 
         from fastapi.staticfiles import StaticFiles
 
+        from app.platform import console_auth
+
+        application.include_router(console_auth.build_router(platform))
         console_dir = Path(__file__).parent / "console"
         if console_dir.exists():
             application.mount("/console", StaticFiles(directory=console_dir, html=True), name="console")
@@ -1039,6 +1137,7 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
     application.include_router(build_product_internal_router(platform))
     application.include_router(engine_routes.router)
     application.add_middleware(PlatformMiddleware, platform=platform)
+    application.state.platform = platform
     application.state.platform = platform
     application.state.request_id = lambda: uuid.uuid4().hex
     return application

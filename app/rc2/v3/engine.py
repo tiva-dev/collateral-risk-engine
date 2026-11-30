@@ -1,13 +1,20 @@
 """RC2 v0.3 origination: recoverability, integrated lifecycle, appetite frontier.
 
-The lending decision is the largest drawdown obligation, within the institutional
-ceiling, at which the *complete* lifecycle (``lifecycle.run``: monitoring, cures,
-recovery, maturity, cash flows) meets the institution's selected risk appetite on
-common scenario paths. Utilisation and the ceiling are part of the domain, the amount is
-rounded, and every constraint is re-evaluated at the final rounded amount: an amount
-that was not evaluated, or failed, is never reported as satisfying the appetite.
+Approved amount = MIN(CRI amount, institutional maximum) (the approved origination
+methodology). The CRI amount is determined independently of the institution's ceiling:
+the largest drawdown obligation, on the economically justified domain (0, market value of
+the collateral] (above it the loan is unsecured at origination), at which the *complete*
+lifecycle (``lifecycle.run``: monitoring, cures, recovery, maturity, cash flows) meets the
+institution's risk appetite on common scenario paths. No utilisation factor or other
+discretionary haircut is applied. The institutional maximum (asset-class LTVs and the
+portfolio cap on market value) is applied afterwards as a policy constraint, and the
+approved exposure is itself evaluated and verified: expected loss is not monotone in
+exposure, so a lower amount is never assumed feasible because a higher one was.
 
-Search (expected loss is not monotone in exposure): a uniform grid over (0, ceiling],
+LTVs are on market value (closing prices plus cash), the convention of institutional
+policy. Executable value (bid, spreads, costs, impact) enters the risk calculation only.
+
+Search (expected loss is not monotone in exposure): a uniform grid over the domain,
 bisection inside every feasible-to-infeasible bracket to a stated tolerance, and a
 documented resolution: a feasible region narrower than one grid step that lies wholly
 between two infeasible grid points can be missed; validation runs a dense scan to bound
@@ -49,7 +56,7 @@ from app.rc2.v3.market import (
 from app.rc2.v3.recovery import RecoverySurface, build_surfaces
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.3.2"
+ENGINE = "rc2-v0.4.0"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -122,6 +129,14 @@ class Model:
     excluded: list[dict[str, Any]] = field(default_factory=list)
     mode: str = "admissible"
     surface_fingerprints: dict[str, str] = field(default_factory=dict)
+    # Market value of the collateral (closing prices plus cash): the denominator of every
+    # reported LTV and of the institutional maximum. ``value`` is the executable (bid) value
+    # used inside the risk calculation.
+    market_value: float = 0.0
+
+    @property
+    def mv(self) -> float:
+        return self.market_value if self.market_value > 0 else self.value
 
     @property
     def sd_x(self) -> np.ndarray:
@@ -345,6 +360,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
               {k: v.as_dict() for k, v in audits.items()}, evidence, seed, paths)
     m.surface_args = {"gdist": gdist, "alpha": cfg.margin_call_confidence, "lam": cfg.ewma_lambda,
                       "m_in": surface_paths, "process": proc, "inner_seed_offset": inner_seed_offset}
+    m.market_value = float(sum(h.quantity * p.prices[h.asset_id] for h in p.holdings) + cash)
     m.eligibility = [e.as_dict() for e in elig]
     m.excluded = [e.as_dict() for e in elig if not e.eligible] if mode == "admissible" else []
     m.mode = mode
@@ -394,9 +410,17 @@ class SearchResult:
     grid: list[tuple[float, bool]]
 
 
+SEARCH_DOMAIN = ("(0, market value of the collateral]: a secured loan's initial obligation above the market value of "
+                 "its collateral is unsecured at origination; the institutional ceiling is not an input")
+
+
 def search(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
-           utilisation: float = 0.925, rounding: float = 1000.0, grid_points: int = 24,
-           tol_share: float = 0.002) -> SearchResult:
+           rounding: float = 1000.0, grid_points: int = 40, tol_share: float = 0.002,
+           top: float | None = None) -> SearchResult:
+    """The largest feasible amount on (0, top] (default: the market value of the collateral,
+    independent of the institutional ceiling). No utilisation factor is applied: the result
+    is rounded down to the currency granularity only, and the rounded amount is itself
+    evaluated (stepping down to the largest feasible evaluated amount if it fails)."""
     cache: dict[float, dict[str, Any]] = {}
     need_base = appetite.p_avoidable_intervention is not None
 
@@ -411,9 +435,9 @@ def search(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Polic
             return True
         chk = appetite.check(ev(b))
         return all(x["ok"] for x in chk.values())
-    top = m.ceiling
+    top = float(m.mv if top is None else top)
     step = top / grid_points
-    tol = max(tol_share * m.value, rounding)
+    tol = max(tol_share * m.mv, rounding)
     pts = [step * k for k in range(1, grid_points + 1)]
     # Zero is feasible by definition: including it brackets a feasible region below the
     # first grid point (a tight appetite or weak recoverability).
@@ -426,7 +450,7 @@ def search(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Polic
                 mid = 0.5 * (lo + hi)
                 lo, hi = (mid, hi) if feasible(mid) else (lo, mid)
             best = max(best, lo)
-    target = min(top, utilisation * best)
+    target = min(top, best)
     final = math.floor(target / rounding) * rounding if rounding > 0 else target
     # The final amount must itself be feasible: otherwise step down to the largest
     # feasible evaluated (and rounded) amount below it.
@@ -445,12 +469,12 @@ def search(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Polic
 def dense_check(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
                 found: float, points: int = 120) -> dict[str, Any]:
     """Validation: the largest feasible amount on a dense grid, against the search."""
-    grid = np.linspace(m.ceiling / points, m.ceiling, points)
+    grid = np.linspace(m.mv / points, m.mv, points)
     feas = [float(b) for b in grid if all(x["ok"] for x in appetite.check(evaluate(m, float(b), borrower, policy,
                                                                                          econ)).values())]
     best = max(feas, default=0.0)
     return {"dense_points": points, "dense_best": best, "search_sup": found,
-            "missed_share_of_value": max(0.0, best - found) / max(m.value, 1e-12)}
+            "missed_share_of_value": max(0.0, best - found) / max(m.mv, 1e-12)}
 
 
 def resample(m: Model, seed: int, paths: int | None = None) -> Model:
@@ -671,6 +695,9 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
         action = {2: "escalated advisory to the borrower", 1: "restrict new draws; advisory warning",
                   0: "none"}[stage]
     sw = int(lc.safe_wait(np.array([ob]), Rd, d, pol.wait_grid)[0])
+    if stage < 3:
+        action += (f"; safe to wait {sw} session(s) before a call would be required" if sw >= 0
+                   else "; calling now is already inadequate")
     cond: dict[str, Any] | None = None
     el_now: float | None = None
     if conditional:
@@ -682,7 +709,8 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
         el_now = r.summary()["expected_loss_lifetime"]
     return {"stage": stage, "stage_label": STAGE_LABELS[stage], "recommended_action": action, "advisory_only": True,
             "debt": float(debt), "pending_proceeds": float(pending_proceeds), "obligation_used": ob,
-            "collateral_value": m.value,
+            "collateral_value": m.mv, "collateral_market_value": m.mv, "collateral_executable_value": m.value,
+            "current_ltv": float(debt) / max(m.mv, 1e-12),
             "open_call": bool(open_call), "call_age_sessions": int(call_age_sessions) if open_call else None,
             "remaining_grace_sessions": g_rem if (open_call or bool(dec["new_call"][0])) else None,
             "estimator": estimator,
@@ -692,6 +720,9 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
                                                 "surface_value": surf_val[dd]} for k, dd in d.items()},
             "surface_in_domain_at_this_state": in_dom,
             "safe_waiting_sessions": sw,
+            "call_threshold": float(dec["call_threshold"][0]),
+            "safe_waiting_drives_call": ("a formal call is due exactly when waiting until the next observation "
+                                         f"({pol.monitor_every} session(s)) is not safe"),
             "safe_waiting_basis": ("largest further wait on the grid " + str(list(pol.wait_grid)) + " such that "
                                    "calling after it, and after every smaller grid wait, still leaves the recovery "
                                    "adequate; -1 = calling now is already inadequate; never beyond the grid"),
@@ -780,27 +811,63 @@ def recovery_plan(m: Model, debt: float, policy: lc.Policy | None = None, kind: 
                      "central path only", "advisory_only": True}
 
 
+def approved_ltv(cri_ltv: float, institutional_max_ltv: float) -> float:
+    """The approved origination rule: Approved LTV = MIN(CRI LTV, Institutional Maximum LTV)."""
+    return max(0.0, min(float(cri_ltv), float(institutional_max_ltv)))
+
+
+def approve(m: Model, cri_amount: float, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy,
+            econ: lc.Economics, rounding: float = 1000.0) -> dict[str, Any]:
+    """Apply the institutional maximum to the independent CRI amount and verify the approved
+    exposure itself. When the ceiling binds, the approved (lower) amount is evaluated: if it
+    fails the appetite (expected loss is not monotone in exposure), the largest feasible
+    amount at or below it is searched and reported with the resolution."""
+    inst = math.floor(m.ceiling / rounding) * rounding if rounding > 0 else m.ceiling
+    approved = min(cri_amount, inst)
+    resolution: dict[str, Any] | None = None
+    if 0 < approved < cri_amount:
+        chk = appetite.check(evaluate(m, approved, borrower, policy, econ))
+        if not all(x["ok"] for x in chk.values()):
+            r2 = search(m, appetite, borrower, policy, econ, rounding, top=approved)
+            resolution = {"ceiling_amount": approved, "ceiling_amount_constraints": chk,
+                          "resolved_amount": r2.final,
+                          "reading": "the institutional maximum lies in an infeasible pocket below the CRI amount "
+                                     "(non-monotone risk): the largest feasible amount below it is approved"}
+            approved = r2.final
+    if inst < cri_amount - 1e-9:
+        binding = "institutional maximum"
+    elif abs(inst - cri_amount) <= 1e-9:
+        binding = "institutional maximum and risk appetite (equal)"
+    else:
+        binding = "risk appetite"
+    return {"institutional_maximum": inst, "approved_amount": approved, "binding_rule": binding,
+            "resolution": resolution}
+
+
 def precision_escalation(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy,
                          econ: lc.Economics, lp: LenderPolicy, rounding: float = 1000.0,
                          factor: int | None = None) -> dict[str, Any]:
-    """When independent paths do not confirm the chosen amount, the decision is re-made on a
-    larger, independent path set (``factor`` x paths) and verified again on further
-    independent sets. Precision follows from the verification, not from a risk buffer: the
-    amount is the one whose constraints hold at a precision at which independent estimates
-    agree."""
+    """When independent paths do not confirm the approved amount, the whole decision (the
+    independent CRI amount, the institutional maximum and the approved amount) is re-made on
+    a larger, independent path set (``factor`` x paths) and verified again on further
+    independent sets. The escalated model is returned: every final figure (capacity,
+    binding constraint, profiles) comes from it. Precision follows from the verification,
+    not from a risk buffer."""
     k = factor or (4 if len(m.ins) <= 2 else 2)
     big = resample(m, m.seed + 7_777_777, paths=m.paths * k)
-    r = search(big, appetite, borrower, policy, econ, lp.capacity_utilisation, rounding)
-    v = verify_independent(big, r.final, appetite, borrower, policy, econ, seeds=(11, 12))
-    return {"paths": big.paths, "final_amount": r.final, "final_ltv": r.final / max(m.value, 1e-12),
+    r = search(big, appetite, borrower, policy, econ, rounding)
+    ap = approve(big, r.final, appetite, borrower, policy, econ, rounding)
+    v = verify_independent(big, ap["approved_amount"], appetite, borrower, policy, econ, seeds=(11, 12))
+    return {"paths": big.paths, "search": r, "approval": ap, "final_amount": ap["approved_amount"],
+            "final_ltv": ap["approved_amount"] / max(m.mv, 1e-12), "cri_amount": r.final,
             "verified_in_sample": r.verified["all_satisfied"], "independent_verification": v,
-            "confirmed": bool(v.get("all_satisfied_pooled", True))}
+            "confirmed": bool(v.get("all_satisfied_pooled", True)), "model": big}
 
 
 def experience_frontier(m: Model, appetite: Appetite, borrower: lc.Borrower, econ: lc.Economics,
                         policies: dict[str, lc.Policy], el_grid: tuple[float, ...] = (0.00025, 0.001, 0.0025, 0.01),
                         five_session_grid: tuple[float | None, ...] = (0.01, 0.05, None),
-                        utilisation: float = 0.925, rounding: float = 1000.0) -> list[dict[str, Any]]:
+                        rounding: float = 1000.0) -> list[dict[str, Any]]:
     """Risk / borrower-experience frontier: for each policy, expected-loss appetite and
     five-session first-call limit, the largest verified amount and its lifecycle outcomes.
     No appetite is selected here: the institution chooses."""
@@ -809,27 +876,40 @@ def experience_frontier(m: Model, appetite: Appetite, borrower: lc.Borrower, eco
         for el in el_grid:
             for f5 in five_session_grid:
                 ap = replace(appetite, expected_loss_lifetime=el, p_first_call_5_sessions=f5)
-                r = search(m, ap, borrower, pol, econ, utilisation, rounding)
+                r = search(m, ap, borrower, pol, econ, rounding)
                 sm = evaluate(m, r.final, borrower, pol, econ, baseline=True) if r.final > 0 else {}
                 rows.append({"policy": name, "comparator": name != "selected", "el_appetite": el,
-                             "first_call_5_sessions_limit": f5, "amount": r.final,
-                             "ltv": r.final / max(m.value, 1e-12), "verified": r.verified["all_satisfied"],
+                             "first_call_5_sessions_limit": f5, "cri_amount": r.final, "amount": r.final,
+                             "ltv": r.final / max(m.mv, 1e-12), "verified": r.verified["all_satisfied"],
+                             "label": "independent CRI capacity (research frontier; not an approved amount)",
                              **{k: sm.get(k) for k in PROFILE_KEYS}})
     return rows
 
 
-PROFILE_KEYS = ("cash_disbursed", "expected_loss_lifetime", "expected_loss_se", "expected_loss_currency",
-                "principal_loss_mean", "interest_fee_loss_mean", "loss_severity_given_loss", "loss_es", "p_loss",
-                "p_first_call_5_sessions", "p_first_sale_5_sessions", "p_warning", "p_escalation", "p_margin_call",
-                "mean_calls", "p_repeated_call", "p_recovery", "p_sale", "p_full_recovery", "p_restoration_failed",
-                "mean_recovery_duration_sessions", "expected_sale_gross", "borrower_execution_cost",
-                "excess_collateral_sold", "retained_collateral_value", "unsold_collateral_at_window_end",
-                "net_income", "return_on_capital_annualised", "p_avoidable_intervention", "share_of_calls_avoidable",
-                "restricted_sessions_mean", "maturity", "loss_share_by_cause", "incidence", "unresolved_paths",
-                "reconciliation_max_error")
+# Every agreed lender-facing metric the lifecycle computes (summary keys), so no product
+# field is silently null: intervention stages, first-five-session call, actual sale, repeated
+# intervention, full-recovery order, complete liquidation, settled repayment, in-term vs
+# maturity sale, timing incidence by horizon (5 sessions, 1/3/6/12 months, maturity) with
+# censoring, expected loss in currency and per cent, probability and severity of loss,
+# expected shortfall, principal vs interest/fee loss, recovery duration, costs and sale
+# amounts, retained collateral, borrower cost, lender income, funding, capital and return.
+PROFILE_KEYS = ("obligation", "cash_disbursed", "expected_loss_lifetime", "expected_loss_annualised",
+                "expected_loss_se", "expected_loss_currency", "expected_credit_loss", "principal_loss_mean",
+                "interest_fee_loss_mean", "loss_severity_given_loss", "loss_es", "loss_es_alpha", "p_loss",
+                "paths_with_loss", "p_warning", "p_escalation", "p_margin_call", "p_first_call_5_sessions",
+                "p_first_sale_5_sessions", "mean_calls", "p_repeated_call", "p_recovery", "p_sale", "p_in_term_sale",
+                "p_maturity_sale", "p_full_recovery", "p_full_recovery_order", "p_complete_liquidation",
+                "p_settled_repayment", "p_restoration_failed", "mean_recovery_duration_sessions",
+                "expected_sale_gross", "recovery_cost", "borrower_execution_cost", "excess_collateral_sold",
+                "retained_collateral_value", "unsold_collateral_at_window_end", "missed_payments_mean",
+                "interest_income", "fee_income", "funding_cost", "servicing_cost", "net_income",
+                "unexpected_loss_capital", "return_on_capital_annualised", "p_avoidable_intervention",
+                "share_of_calls_avoidable", "restricted_sessions_mean", "maturity", "loss_share_by_cause",
+                "p_sale_window_capped", "incidence", "unresolved_paths", "reconciliation_max_error",
+                "event_profile_note", "paths")
 
 
-def frontier(m: Model, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics, utilisation: float = 0.925,
+def frontier(m: Model, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
              rounding: float = 1000.0, appetites: tuple[float, ...] = APPETITE_GRID,
              base: Appetite | None = None) -> list[dict[str, Any]]:
     """Exposure / risk frontier over expected-loss appetites, every other appetite constraint
@@ -838,28 +918,52 @@ def frontier(m: Model, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Econom
     base = base or Appetite()
     for a in appetites:
         ap = replace(base, expected_loss_lifetime=a)
-        r = search(m, ap, borrower, policy, econ, utilisation, rounding)
+        r = search(m, ap, borrower, policy, econ, rounding)
         s = evaluate(m, r.final, borrower, policy, econ, baseline=True) if r.final > 0 else {}
-        rows.append({"appetite_expected_loss_lifetime": a, "amount": r.final, "ltv": r.final / max(m.value, 1e-12),
+        rows.append({"appetite_expected_loss_lifetime": a, "amount": r.final, "ltv": r.final / max(m.mv, 1e-12),
+                     "label": "independent CRI capacity at this appetite (research frontier)",
                      "verified": r.verified["all_satisfied"], **{k: s.get(k) for k in PROFILE_KEYS
                                                                 if k not in ("incidence",)}})
     return rows
 
 
 def profiles(m: Model, amounts: dict[str, float | None], borrower: lc.Borrower, policies: dict[str, lc.Policy],
-             econ: lc.Economics) -> dict[str, Any]:
-    """Lender-facing risk profile at named amounts (recommended, requested, ceiling), on common
-    paths, identical contract and borrower draws, for the selected policy and labelled
-    comparators. A ceiling profile is a comparator, not an authorisation to lend."""
+             econ: lc.Economics, approved: float | None = None) -> dict[str, Any]:
+    """Lender-facing risk profiles at named exposures (the independent CRI amount, the
+    borrower's request, the institutional maximum and the approved amount), each evaluated at
+    its own exposure on common paths, identical contract and borrower draws, for the selected
+    policy and labelled comparators. No exposure is capped: an exposure above the approved
+    amount is labelled hypothetical (outside approved limits), never relabelled."""
     out: dict[str, Any] = {}
+    n = m.paths
     for label, b in amounts.items():
         if b is None:
             continue
-        b = float(min(b, m.ceiling)) if label != "risk_capacity_research" else float(b)
-        out[label] = {"amount": b, "ltv": b / max(m.value, 1e-12),
-                      "policies": {name: ({k: v for k, v in evaluate(m, b, borrower, pol, econ, baseline=True).items()
-                                           if k in PROFILE_KEYS} if b > 0 else None)
-                                   for name, pol in policies.items()}}
+        b = float(b)
+        hyp = approved is not None and b > approved + 1e-6
+        pols: dict[str, dict[str, Any] | None] = {}
+        for name, pol in policies.items():
+            if b <= 0:
+                pols[name] = None
+                continue
+            sm = evaluate(m, b, borrower, pol, econ, baseline=True)
+            row = {k: sm.get(k) for k in PROFILE_KEYS}
+            row["ltv_on_executable_value"] = sm.get("ltv")
+            ps = [v for k, v in row.items() if k.startswith("p_") and isinstance(v, float)]
+            row["uncertainty"] = {"paths": n, "expected_loss_se": sm.get("expected_loss_se"),
+                                  "probability_se_max": max((math.sqrt(max(p * (1 - p), 0.0) / max(n, 1)) for p in ps),
+                                                            default=None),
+                                  "note": "Monte Carlo standard errors at this path count; horizons beyond the "
+                                          "contract are censored as reported in incidence"}
+            pols[name] = row
+        out[label] = {"amount": b, "ltv": b / max(m.mv, 1e-12), "hypothetical": hyp,
+                      "provenance": {"engine": ENGINE, "surface_version": SURFACE_VERSION, "paths": n,
+                                     "seed": m.seed, "surface_fingerprints": getattr(m, "surface_fingerprints", None),
+                                     "valuation": "LTV on market value", "horizons": "incidence by 5 sessions, "
+                                     "1/3/6/12 months and maturity (censoring reported)"},
+                      "label": ("HYPOTHETICAL: exposure outside approved limits (risk shown for comparison only)"
+                                if hyp else "within approved limits"),
+                      "policies": pols}
     return out
 
 
@@ -872,7 +976,7 @@ def compare(m: Model, borrower: lc.Borrower, econ: lc.Economics, cri_amount: flo
     cri = cri_policy or lc.Policy()
     out: dict[str, Any] = {"matched_exposure": {}, "own_amounts": {}}
     for name, (ltv, maint) in FIXED_REFERENCES.items():
-        b_req = ltv * m.value
+        b_req = ltv * m.mv
         b_fixed = min(m.ceiling, b_req)
         conv_simple = lc.Policy(monitoring="conventional", recovery="sell_all", maintenance_ltv=maint, restore_ltv=ltv)
         conv_cri = lc.Policy(monitoring="conventional", recovery="selective", maintenance_ltv=maint, restore_ltv=ltv)
@@ -881,7 +985,7 @@ def compare(m: Model, borrower: lc.Borrower, econ: lc.Economics, cri_amount: flo
                            ("fixed+selected_policy", cri)):
             rows[label] = _slim(evaluate(m, b_fixed, borrower, pol, econ, baseline=True))
         out["matched_exposure"][name] = {"reference_ltv": ltv, "evaluated_amount": b_fixed,
-                                         "evaluated_ltv": b_fixed / m.value, "capped_at_ceiling": b_req > m.ceiling,
+                                         "evaluated_ltv": b_fixed / m.mv, "capped_at_ceiling": b_req > m.ceiling,
                                          "policies": rows}
     if cri_amount > 0:
         out["own_amounts"]["selected_policy_decision"] = {"amount": cri_amount, "policy": asdict(cri),
@@ -913,8 +1017,11 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
 
     * ``direct_a``, ``direct_b``: direct nested recovery on two independent inner seeds;
     * ``surface``: the tabulated value (what the lifecycle simulation uses);
-    * ``decision``: the surface inside its domain, otherwise a direct computation on a third
-      seed (what the advisory monitor uses).
+    * ``decision``: the estimator the lifecycle actually uses (the surface, clamped at the
+      grid edge outside its domain). The advisory monitor computes directly at the exact
+      state, so its error is the direct-vs-direct noise.
+
+    A third of the states are drawn from out-of-domain scenario states when any exist.
 
     Errors are against ``direct_a``. Near-threshold classification: for debts at
     direct_a x (1 + b), b in [-5%, +5%], the share classified differently from direct_a, for
@@ -933,16 +1040,33 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
     s_all = (m.sc.sigma[:, 1:tmax] / np.maximum(m.sigma0, 1e-12) * w0).sum(axis=2)
     x_all = ((m.sc.x[:, 1:tmax] - mu) * w0).sum(axis=2)
     stressed = np.argwhere((s_all >= np.quantile(s_all, 0.9)) | (x_all <= np.quantile(x_all, 0.1)))
+    # States outside the surface grid (volatility, volume state or outstanding carry beyond the
+    # tabulated range): the lifecycle clamps them to the grid edge, so they are sampled on
+    # purpose and the clamped value is what is measured.
+    sf0 = surfs[d["next_observation"]]
+    dx_all = (((m.sc.x[:, 1:tmax] - mu) / np.maximum(sdx, 1e-9)) * w0).sum(axis=2)
+    car_all = ((m.sc.carry[:, 1:tmax] * w0).sum(axis=2) if m.sc.carry is not None else np.zeros_like(s_all))
+    ood_mask = ((s_all < sf0.grid_s[0]) | (s_all > sf0.grid_s[-1]) | (dx_all < sf0.grid_dx[0])
+                | (dx_all > sf0.grid_dx[-1]))
+    if sf0.grid_c is not None:
+        ood_mask |= (car_all < sf0.grid_c[0]) | (car_all > sf0.grid_c[-1])
+    ood_states = np.argwhere(ood_mask)
     a_ = m.surface_args
     labels = {"call": d["next_observation"], "urgent": d["urgent"]}
     dl = sorted(set(labels.values()))
     rows: dict[str, list[dict[str, Any]]] = {lab: [] for lab in labels}
     t0 = time.perf_counter()
     for j in range(k):
-        if j % 2 and stressed.size:
+        kind = ("random", "stressed", "out_of_domain")[j % 3]
+        if kind == "out_of_domain" and ood_states.size:
+            i, t = (int(v) for v in ood_states[int(rng.integers(len(ood_states)))])
+            t += 1
+        elif kind != "random" and stressed.size:
             i, t = (int(v) for v in stressed[int(rng.integers(len(stressed)))])
             t += 1
+            kind = "stressed"
         else:
+            kind = "random"
             i, t = int(rng.integers(m.sc.level.shape[0])), int(rng.integers(1, tmax))
         u = rng.uniform(0.25, 1.0, size=n)
         qres = m.qty * u
@@ -968,14 +1092,17 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
         qs_, qmin_ = float(u.max()), float(u.min())
         dom = bool(surfs[dl[0]].in_domain(np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([qmin_]),
                                           np.array([sus_]), np.array([car_]))[0])
-        dc = None if dom else direct(int(rng.integers(2**62)))
         for lab, dd in labels.items():
             sur = float(surfs[dd](np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([sus_]),
                                   np.array([car_]))[0])
-            rows[lab].append({"direct_a": da[dd], "direct_b": db[dd], "surface": sur,
-                              "decision": sur if dom else (dc or {}).get(dd, sur), "in_domain": dom,
-                              "stressed": bool(j % 2), "s": s_, "dx": dx_, "susp_frac": sus_, "carry": car_,
-                              "qshare_max": qs_, "qshare_min": qmin_, "session": t})
+            # ``decision`` is the estimator the lifecycle actually uses for origination decisions:
+            # the surface, clamped at the grid edge outside its domain (no direct fallback there).
+            # The advisory monitor computes directly at the exact state (``direct_b`` is its
+            # independent-seed equivalent).
+            rows[lab].append({"direct_a": da[dd], "direct_b": db[dd], "surface": sur, "decision": sur,
+                              "in_domain": dom, "sample": kind, "stressed": kind != "random", "s": s_, "dx": dx_,
+                              "susp_frac": sus_, "carry": car_, "qshare_max": qs_, "qshare_min": qmin_,
+                              "session": t})
     out: dict[str, Any] = {}
     band = np.linspace(-0.05, 0.05, 21)
 
@@ -990,8 +1117,14 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
                     "max_abs": float(np.abs(e).max())}
         dec_e, sur_e, noise = err("decision"), err("surface"), err("direct_b")
         mis_dec, mis_noise = mis(rs, "decision"), mis(rs, "direct_b")
+        ood_rows = [r for r in rs if not r["in_domain"]]
         out[lab] = {"delay_sessions": labels[lab], "states": len(rs),
-                    "out_of_domain_states": int(sum(not r["in_domain"] for r in rs)),
+                    "estimator": "lifecycle surface (clamped outside its domain): the value origination decisions use",
+                    "out_of_domain_states": len(ood_rows),
+                    "out_of_domain_error": err("decision", ood_rows) if ood_rows else None,
+                    "in_domain_error": (err("decision", [r for r in rs if r["in_domain"]])
+                                        if len(ood_rows) < len(rs) else None),
+                    "monitor_estimator_error": noise,
                     "decision_error": dec_e, "surface_error": sur_e, "direct_noise": noise,
                     "near_threshold_misclassification": {"decision": mis_dec, "surface": mis(rs, "surface"),
                                                          "direct_b_noise": mis_noise},
@@ -1023,80 +1156,104 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
              with_compare: bool = True, requested_amount: float | None = None,
              with_comparators: bool = True, verify: bool = True, escalate: bool = True) -> dict[str, Any]:
     """Lending decision under the institution-selected policy (default: the approved CRI
-    five-stage policy). Comparators are reported, labelled, beside it; the decision never
+    five-stage policy): the independent CRI amount, the institutional maximum and the
+    approved amount = MIN(CRI, institutional maximum), each reported separately. The
+    approved exposure is evaluated and independently verified; if independent paths do not
+    confirm it, the whole decision is re-made on a larger path set and every final figure
+    comes from that set. Comparators are reported beside it, labelled; the decision never
     switches policy because a comparator lends more."""
-    r = search(m, appetite, borrower, policy, econ, lp.capacity_utilisation, rounding)
-    final = r.final
+    r = search(m, appetite, borrower, policy, econ, rounding)
+    ap = approve(m, r.final, appetite, borrower, policy, econ, rounding)
+    dm, dr = m, r                                    # the model and search behind the final figures
     iv: dict[str, Any] | None = None
     pe: dict[str, Any] | None = None
     if verify:
-        iv = verify_independent(m, r.final, appetite, borrower, policy, econ)
+        iv = verify_independent(m, ap["approved_amount"], appetite, borrower, policy, econ)
         if escalate and not iv.get("all_satisfied_pooled", True):
             pe = precision_escalation(m, appetite, borrower, policy, econ, lp, rounding)
-            final = pe["final_amount"]
-    at = evaluate(m, final, borrower, policy, econ, baseline=True) if final > 0 else {}
+            dm, dr, ap = pe["model"], pe["search"], pe["approval"]
+    final = ap["approved_amount"]
+    at = evaluate(dm, final, borrower, policy, econ, baseline=True) if final > 0 else {}
+    mv = dm.mv
     hypothetical = m.mode != "admissible"
+    chk = appetite.check(at) if at else {}
     out: dict[str, Any] = {"engine": ENGINE, "mode": m.mode,
            "status": ("HYPOTHETICAL STRESS SCENARIO: not a lending decision" if hypothetical else
                       "decision under an approved appetite" if appetite.approved else
                       "conditional research assessment: no institutional appetite approved"),
-           "collateral_value": m.value, "institutional_ceiling": m.ceiling,
-           "institutional_ceiling_ltv": m.ceiling / max(m.value, 1e-12),
-           "risk_capacity_sup": r.sup, "risk_capacity_ltv": r.sup / max(m.value, 1e-12),
-           "utilised_target": r.target, "final_amount": final, "final_ltv": final / max(m.value, 1e-12),
-           "constraint_satisfaction": ({"amount": final, "constraints": appetite.check(at) if at else {},
-                                        "all_satisfied": final <= 0 or all(x["ok"] for x in appetite.check(at).values()),
-                                        "evaluated_at_final": final > 0, "paths": m.paths}
-                                       if pe else r.verified),
+           "origination_rule": "approved = MIN(CRI amount, institutional maximum); CRI amount determined "
+                               "independently of the institutional maximum; no utilisation factor",
+           "valuation": {"market_value": mv, "executable_value": dm.value,
+                         "convention": "LTVs and the institutional maximum are on market value (closing prices plus "
+                                       "cash); spreads, costs and impact enter only the risk calculation through the "
+                                       "executable value and the recovery simulation"},
+           "collateral_value": mv,
+           "cri_amount": dr.final, "cri_ltv": dr.final / max(mv, 1e-12),
+           "risk_capacity_sup": dr.sup, "risk_capacity_ltv": dr.sup / max(mv, 1e-12),
+           "search_domain": SEARCH_DOMAIN,
+           "institutional_maximum": ap["institutional_maximum"],
+           "institutional_maximum_ltv": ap["institutional_maximum"] / max(mv, 1e-12),
+           "institutional_ceiling": ap["institutional_maximum"],
+           "institutional_ceiling_ltv": ap["institutional_maximum"] / max(mv, 1e-12),
+           "approved_amount": final, "approved_ltv": final / max(mv, 1e-12),
+           "final_amount": final, "final_ltv": final / max(mv, 1e-12),
+           "approval": {k: v for k, v in ap.items()},
+           "constraint_satisfaction": {"amount": final, "constraints": chk,
+                                       "all_satisfied": final <= 0 or all(x["ok"] for x in chk.values()),
+                                       "evaluated_at_final": final > 0, "paths": dm.paths},
            "appetite": asdict(appetite),
            "policy": asdict(policy), "policy_label": "institution-selected policy",
-           "at_final": at, "search": {"evaluations": r.evaluations, "tolerance": r.tolerance,
-                                      "grid_step": r.grid_step, "grid": r.grid,
+           "at_final": at, "search": {"evaluations": dr.evaluations, "tolerance": dr.tolerance,
+                                      "grid_step": dr.grid_step, "grid": dr.grid, "domain": SEARCH_DOMAIN,
                                       "resolution_note": "a feasible region narrower than one grid step between two "
                                                          "infeasible grid points can be missed; validation bounds it"},
-           "binding": _binding(m, appetite, r, at),
+           "binding": _binding(appetite, ap, dr, at),
            "eligibility": m.eligibility, "excluded_collateral": m.excluded,
            "evidence": m.evidence, "session_audit": m.audits, "contract": m.contract.to_dict(),
            "borrower_scenario": asdict(borrower), "economics": asdict(econ),
            "scenario_process": m.sc.meta,
-           "reproducibility": {"engine": ENGINE, "seed": m.seed, "paths": m.paths,
+           "reproducibility": {"engine": ENGINE, "seed": dm.seed, "paths": dm.paths,
+                               "first_estimate_paths": m.paths, "escalated": pe is not None,
+                               "surface_version": SURFACE_VERSION,
                                "surface_inner_paths": m.surf_mc.inner_paths, "horizon_sessions": m.sc.horizon,
-                               "surface_delays": sorted(m.surfaces), "timings_seconds": m.timings}}
+                               "surface_delays": sorted(m.surfaces), "surface_fingerprints": m.surface_fingerprints,
+                               "timings_seconds": m.timings}}
     comps = comparator_policies() if with_comparators else {}
     # Advisory stage 1 measured against this loan's own origination capacity (no cash-flow effect).
-    advisory = replace(policy, origination_capacity=r.sup) if policy.monitoring == "cri" else policy
+    advisory = replace(policy, origination_capacity=dr.final) if policy.monitoring == "cri" else policy
     pols = {"selected": advisory, **comps}
-    amounts: dict[str, float | None] = {"recommended": final, "requested": requested_amount,
-                                        "institutional_ceiling": m.ceiling}
-    out["profiles"] = profiles(m, amounts, borrower, pols, econ)
+    amounts: dict[str, float | None] = {"cri_capacity": dr.final, "requested": requested_amount,
+                                        "institutional_maximum": ap["institutional_maximum"], "approved": final}
+    out["profiles"] = profiles(dm, amounts, borrower, pols, econ, approved=final)
+    out["profiles"]["recommended"] = out["profiles"]["approved"]          # alias (earlier field name)
+    out["profiles"]["institutional_ceiling"] = out["profiles"]["institutional_maximum"]
     if with_comparators:
         cap = {}
         for name, pol in comps.items():
-            rc = search(m, appetite, borrower, pol, econ, lp.capacity_utilisation, rounding)
-            cap[name] = {"amount": rc.final, "ltv": rc.final / max(m.value, 1e-12),
+            rc = search(dm, appetite, borrower, pol, econ, rounding)
+            cap[name] = {"cri_amount": rc.final, "ltv": rc.final / max(mv, 1e-12),
+                         "approved_amount": min(rc.final, ap["institutional_maximum"]),
                          "verified": rc.verified["all_satisfied"],
                          "label": "comparator capacity under the same appetite (research reference, not the decision)"}
         out["comparator_capacity"] = cap
     if policy.monitoring == "cri":
-        st0 = lc._State(m.sc, m.ins, m.qty, m.sigma0, m.sd_x)
-        V0, s0, dx0, su0, qs0 = st0(0, m.qty[None, :], np.array([0]))
-        dn = policy.delays(m.contract)["next_observation"]
+        st0 = lc._State(dm.sc, dm.ins, dm.qty, dm.sigma0, dm.sd_x)
+        V0, s0, dx0, su0, qs0 = st0(0, dm.qty[None, :], np.array([0]))
+        dn = policy.delays(dm.contract)["next_observation"]
         out["monitoring_reference"] = {
-            "origination_capacity": r.sup,
-            "origination_recoverable": float(m.cash + V0[0] * m.surfaces_for(policy)[dn](s0, dx0, qs0, su0)[0]),
-            "use": "pass both to the monitoring endpoint: stage 1 compares debt with the origination capacity "
-                   "recalculated at the current state"}
+            "origination_capacity": dr.final,
+            "origination_recoverable": float(dm.cash + V0[0] * dm.surfaces_for(policy)[dn](s0, dx0, qs0, su0)[0]),
+            "use": "stage 1 compares the obligation with the CRI capacity recalculated at the current state; the "
+                   "origination figures serve only as a labelled approximation when no refreshed capacity exists"}
     if iv is not None:
         out["independent_verification"] = iv
     if pe is not None:
-        out["precision_escalation"] = pe
-        out["decision_before_escalation"] = {"final_amount": r.final, "final_ltv": r.final / max(m.value, 1e-12)}
-        out["status"] += ("; amount re-made on a larger independent path set because independent paths did not "
-                          "confirm the first estimate")
-        if pe["final_amount"] > 0 and not pe["verified_in_sample"]:
-            out["status"] += " (escalated amount not verified in sample)"
-    # Decision status (SRC-1 F5.2): an amount is CONFIRMED only when independent path sets
-    # confirm its constraints, directly or after precision escalation.
+        out["precision_escalation"] = {k: v for k, v in pe.items() if k not in ("model", "search")}
+        out["precision_escalation"]["independent_verification"] = pe["independent_verification"]
+        out["decision_before_escalation"] = {"cri_amount": r.final, "approved_amount": min(r.final, m.ceiling),
+                                             "paths": m.paths}
+        out["status"] += ("; decision re-made on a larger independent path set because independent paths did not "
+                          "confirm the first estimate; all final figures come from that set")
     if not verify:
         out["decision_status"] = "UNVERIFIED"
     elif pe is not None:
@@ -1109,22 +1266,21 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
         out["status"] += ("; UNCONFIRMED: independent paths do not confirm this amount, so it is not a lending "
                           "recommendation" if out["decision_status"] == "UNCONFIRMED" else
                           "; UNVERIFIED: independent verification was not run")
-    if final < 0.05 * m.value:
-        out["low_ltv_explanation"] = explain_low(m, appetite, borrower, policy, econ, r)
+    if dr.final < 0.05 * mv:
+        out["low_ltv_explanation"] = explain_low(dm, appetite, borrower, policy, econ, dr)
     if with_frontier:
-        out["frontier"] = frontier(m, borrower, policy, econ, lp.capacity_utilisation, rounding, base=appetite)
+        out["frontier"] = frontier(dm, borrower, policy, econ, rounding, base=appetite)
     if with_compare:
-        out["comparison"] = compare(m, borrower, econ, final, policy)
+        out["comparison"] = compare(dm, borrower, econ, final, policy)
     return out
 
 
-def _binding(m: Model, appetite: Appetite, r: SearchResult, at: dict[str, Any]) -> str:
-    if r.sup >= m.ceiling - r.tolerance:
-        return "institutional ceiling"
+def _binding(appetite: Appetite, ap: dict[str, Any], r: SearchResult, at: dict[str, Any]) -> str:
+    if ap["binding_rule"].startswith("institutional maximum"):
+        return ap["binding_rule"]
     if r.final <= 0:
         return "risk appetite (no positive amount satisfies it)"
-    # The constraint closest to its limit at the final amount.
-    chk = appetite.check(at)
+    chk = appetite.check(at) if at else {}
     ratios = {k: (v["value"] or 0.0) / v["limit"] for k, v in chk.items() if v["limit"]}
     return f"risk appetite ({max(ratios, key=lambda k: ratios[k])})" if ratios else "risk appetite"
 
@@ -1136,7 +1292,7 @@ def explain_low(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.
     constraint fails, and where the losses come from."""
     rows = {}
     for share in (0.05, 0.25):
-        b = min(m.ceiling, share * m.value)
+        b = share * m.mv
         s = evaluate(m, b, borrower, policy, econ)
         rows[f"{share:.0%}"] = {"constraints": appetite.check(s), "expected_loss_lifetime": s["expected_loss_lifetime"],
                                 "loss_es": s["loss_es"], "p_loss": s["p_loss"], "p_margin_call": s["p_margin_call"],
@@ -1146,8 +1302,8 @@ def explain_low(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.
                                 "p_sale_window_capped": s.get("p_sale_window_capped")}
     ev = [(float(k[0]), c) for k, c in m.cache.items() if isinstance(k[0], float) and float(k[0]) > 0]
     best = min(ev, key=lambda x: x[1]["expected_loss_lifetime"]) if ev else None
-    return {"final_ltv": r.final / max(m.value, 1e-12),
-            "lowest_expected_loss_evaluated": ({"ltv": best[0] / m.value, "expected_loss_lifetime":
+    return {"final_ltv": r.final / max(m.mv, 1e-12),
+            "lowest_expected_loss_evaluated": ({"ltv": best[0] / m.mv, "expected_loss_lifetime":
                                                 best[1]["expected_loss_lifetime"]} if best else None),
             "at": rows,
             "reading": "the appetite fails at every evaluated amount above the final one; see the losses by cause "

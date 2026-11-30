@@ -25,11 +25,12 @@ from app.platform.db import current_connection
 from app.product import compute, scope
 
 PRODUCT_VERSION = "src-1"
-ENGINE_VERSION = "rc2-v0.3.2"
-POLICY_SCHEMA = "rc2-v0.3.2-product-1"
+ENGINE_VERSION = "rc2-v0.4.0"
+POLICY_SCHEMA = "rc2-v0.4.0-product-1"
 JOB_LEASE = timedelta(minutes=45)
 MAX_JOB_ATTEMPTS = 3
-CAPACITY_REFRESH_MAX_SESSIONS = 21
+CAPACITY_REFRESH_MAX_SESSIONS = 5      # Stage 1 compares with a capacity at most this old
+CONDITIONAL_RISK_MAX_SESSIONS = 1      # forward-looking conditional risk: refreshed every session
 STALL_SESSIONS = 10
 
 
@@ -251,7 +252,7 @@ _POLICY_KEYS = {"label", "market", "lender_policy", "contract", "monitoring", "b
 
 
 def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
-    """Validate a v0.3.2 product lending policy; returns the normalised body. Every field is
+    """Validate a v0.4.0 product lending policy; returns the normalised body. Every field is
     checked against its declared domain (``app.rc2.v3.schema``) and the supported scope."""
     from app.lab.service import LabDataError, parse_contract, parse_policy
     from app.rc2.v3 import schema as SCH
@@ -630,6 +631,25 @@ def _queue_evaluation(loan: dict[str, Any], purpose: str) -> dict[str, Any]:
     return job
 
 
+def _open_job(loan_id: str, kind: str, purpose: str | None = None) -> bool:
+    p = require_principal()
+    rows = current_connection().fetchall(
+        "SELECT request FROM product_jobs WHERE tenant_id=%s AND loan_id=%s AND kind=%s AND status IN "
+        "('queued','running')", (p.tenant_id, loan_id, kind))
+    return any(purpose is None or _load(r["request"]).get("purpose") == purpose for r in rows)
+
+
+def _conditional_risk_view(loan: dict[str, Any], as_of: date) -> dict[str, Any] | None:
+    """The cached forward-looking conditional risk with its freshness and provenance."""
+    cr = loan["body"].get("conditional_risk")
+    if not cr:
+        return None
+    age = sessions_between(loan["market"], date.fromisoformat(cr["as_of"]), as_of)
+    return {**cr, "age_sessions": age, "fresh": age <= CONDITIONAL_RISK_MAX_SESSIONS and not cr.get("error"),
+            "label": "cached asynchronous result" + ("" if age <= CONDITIONAL_RISK_MAX_SESSIONS
+                                                     else f" (STALE: {age} sessions old; refresh queued)")}
+
+
 def create_job(kind: str, loan_id: str | None, req: dict[str, Any]) -> dict[str, Any]:
     p = require_principal()
     jid = _id("job")
@@ -689,6 +709,9 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
         emit("loan.evaluated", loan["loan_id"], {"job_id": job["job_id"], "decision_status": result.get("decision_status"),
                                                 "recommended_amount": rec, "state": loan["state"],
                                                 "binding_constraint": result.get("binding_constraint"),
+                                                "cri_amount": result.get("cri_amount"),
+                                                "institutional_maximum": result.get("institutional_maximum"),
+                                                "approved_amount": result.get("approved_amount"),
                                                 "institutional_ceiling": result.get("institutional_ceiling"),
                                                 "requested_amount": result.get("requested_amount")},
              "info", req["as_of"])
@@ -698,6 +721,24 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
                                             "decision_status": result.get("decision_status")}
         _save(loan)
         emit("loan.capacity_refreshed", loan["loan_id"], loan["body"]["current_capacity"], "info", req["as_of"])
+    elif job["kind"] == "conditional_risk":
+        loan["body"]["conditional_risk"] = {
+            "as_of": req["as_of"], "job_id": job["job_id"], "computed_at": _now(), "error": (error or "")[:300] or None,
+            "trigger_run_id": req.get("trigger_run_id"), "engine": ENGINE_VERSION,
+            "provenance": {"request_sha256": hashlib.sha256(_dump(req).encode()).hexdigest(),
+                           "estimator": "integrated lifecycle from the current state (paths from the scenario model)",
+                           "paths": (result or {}).get("paths")},
+            "conditional_from_now": (result or {}).get("conditional_from_now"),
+            "expected_loss_from_now": (result or {}).get("expected_loss_from_now"),
+            "conditional_on": (result or {}).get("conditional_on"), "stage_at_compute": (result or {}).get("stage")}
+        lm = loan["body"].get("latest_monitoring")
+        if lm and lm.get("as_of"):
+            # Publish the completed result into the monitoring snapshot the views expose.
+            lm["conditional_risk"] = _conditional_risk_view(loan, date.fromisoformat(lm["as_of"]))
+        _save(loan)
+        emit("loan.conditional_risk_ready", loan["loan_id"],
+             {k: loan["body"]["conditional_risk"][k] for k in ("as_of", "job_id", "expected_loss_from_now", "error")},
+             "info", req["as_of"])
     elif job["kind"] == "recovery_plan":
         rid = req.get("rec_id")
         r = conn.fetchone("SELECT * FROM product_recommendations WHERE tenant_id=%s AND rec_id=%s", (p.tenant_id, rid))
@@ -767,6 +808,8 @@ def _compute(job: dict[str, Any]) -> dict[str, Any]:
         return compute.evaluate(req)
     if job["kind"] == "recovery_plan":
         return compute.recovery_plan(req)
+    if job["kind"] == "conditional_risk":
+        return compute.monitor(req)
     raise ProductError(f"unknown job kind {job['kind']}")
 
 
@@ -916,7 +959,8 @@ def loan_view(loan_id: str) -> dict[str, Any]:
             "stage": loan["stage"], "call_open": bool(loan["call_open"]), "call_opened_on": loan["call_opened_on"],
             "last_monitored_on": loan["last_monitored_on"], "debt": debt(loan) if b.get("balance") else None,
             "balance": b.get("balance"), "assessment": b.get("assessment"), "order": b.get("order"),
-            "current_capacity": b.get("current_capacity"), "latest_monitoring": b.get("latest_monitoring"),
+            "current_capacity": b.get("current_capacity"), "conditional_risk": b.get("conditional_risk"),
+            "latest_monitoring": b.get("latest_monitoring"),
             "evaluation_job_id": loan["evaluation_job_id"], "monitoring_history": mon, "recommendations": recs,
             "simulated": bool(loan["sandbox"]), "advisory_only": True}
 
@@ -1227,8 +1271,14 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
         return {"loan_id": loan_id, "as_of": as_of.isoformat(), "status": "AWAITING_SETTLEMENT", "execution": ex,
                 "pending_proceeds": pending, "note": "all collateral sold; waiting for the sale proceeds to settle"}
     cap = loan["body"].get("current_capacity") or {}
-    fresh = cap.get("value") is not None and sessions_between(
-        loan["market"], date.fromisoformat(cap["as_of"]), as_of) <= CAPACITY_REFRESH_MAX_SESSIONS
+    cap_age = (sessions_between(loan["market"], date.fromisoformat(cap["as_of"]), as_of)
+               if cap.get("as_of") else None)
+    fresh = cap.get("value") is not None and cap_age is not None and cap_age <= CAPACITY_REFRESH_MAX_SESSIONS
+    # Stage 1 must use a CURRENT capacity: a stale one triggers an automatic asynchronous
+    # refresh, and until it lands the pass says so explicitly (never silently stale).
+    refresh_job = None
+    if not fresh and not _open_job(loan_id, "evaluation", "capacity_refresh"):
+        refresh_job = _queue_evaluation(loan, purpose="capacity_refresh")["job_id"]
     org = loan["body"].get("origination") or {}
     req = {"policy": pol, "market": loan["market"], "holdings": held, "cash": float(pf["cash"]),
            "as_of": as_of.isoformat(), "debt": debt(loan), "remaining_days": max(1, remaining),
@@ -1259,8 +1309,16 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
                "safe_waiting_sessions": res.get("safe_waiting_sessions"), "warning_level": res.get("warning_level"),
                "warning_basis": res.get("warning_basis"), "restoration_level": res.get("restoration_level"),
                "recoverable_by_action_delay": res.get("recoverable_by_action_delay"), "seconds": secs,
-               "simulated_prices": bool(req["overlay"]), "execution": ex}
+               "simulated_prices": bool(req["overlay"]), "execution": ex,
+               "capacity_freshness": {"current_capacity": cap.get("value") if fresh else None,
+                                      "as_of": cap.get("as_of"), "age_sessions": cap_age,
+                                      "max_age_sessions": CAPACITY_REFRESH_MAX_SESSIONS, "fresh": fresh,
+                                      "refresh_job_queued": refresh_job,
+                                      "stage1_basis": res.get("warning_basis")},
+               "conditional_risk": _conditional_risk_view(loan, as_of)}
     loan["body"]["latest_monitoring"] = summary
+    if not _open_job(loan_id, "conditional_risk") and (summary["conditional_risk"] or {}).get("fresh") is not True:
+        create_job("conditional_risk", loan_id, {**req, "conditional": True, "trigger_run_id": run_id})
     out = {"loan_id": loan_id, **summary, "recommendations": []}
     plan_req = {"policy": pol, "market": loan["market"], "holdings": held, "cash": float(pf["cash"]),
                 "as_of": as_of.isoformat(), "debt": debt(loan), "remaining_days": max(1, remaining),

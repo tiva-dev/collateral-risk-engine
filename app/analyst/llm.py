@@ -139,7 +139,10 @@ class VertexGemini(_Priced):
         body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
                 "tools": [{"functionDeclarations": [{"name": t["name"], "description": t["description"],
                                                      "parameters": _gemini_schema(t["parameters"])} for t in tools]}],
-                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048}}
+                # A bounded thinking budget keeps each step to seconds (unbounded thinking took about a
+                # minute per step on staging) and leaves output room for the answer.
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096,
+                                     "thinkingConfig": {"thinkingBudget": 512}}}
         host = "aiplatform.googleapis.com" if self.region == "global" else f"{self.region}-aiplatform.googleapis.com"
         url = (f"https://{host}/v1/projects/{self.project}/locations/{self.region}"
                f"/publishers/google/models/{self.model}:generateContent")

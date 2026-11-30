@@ -63,7 +63,7 @@ CREATE INDEX IF NOT EXISTS product_loans_state ON product_loans(tenant_id, state
 CREATE TABLE IF NOT EXISTS product_jobs (
   tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
   job_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan')),
+  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk')),
   loan_id TEXT,
   status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed')),
   request TEXT NOT NULL,
@@ -171,6 +171,14 @@ CREATE TABLE IF NOT EXISTS product_clock (
   updated_at {TS} NOT NULL,
   PRIMARY KEY (tenant_id, market)
 );
+"""
+
+
+# Migration 10: asynchronous forward-looking conditional risk jobs (postgres; a fresh sqlite
+# database is created from M9, which already allows the kind).
+M10_POSTGRES = """
+ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk'));
 """
 
 

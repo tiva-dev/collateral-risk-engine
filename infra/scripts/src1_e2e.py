@@ -123,6 +123,11 @@ def main() -> int:
         with open(a.out, "w") as f:
             json.dump(ev, f, indent=1, default=str)
         print(json.dumps({k: v for k, v in ev.items() if k != "requests"}, indent=1, default=str)[:20000])
+        # The whole evidence (without the request log) as one line, so it survives log truncation.
+        import base64
+        import gzip
+        blob = gzip.compress(json.dumps({k: v for k, v in ev.items() if k != "requests"}, default=str).encode())
+        print("E2E_EVIDENCE " + base64.b64encode(blob).decode(), flush=True)
     return 0 if ev["result"] == "completed" else 1
 
 
@@ -180,11 +185,12 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
                         "execution": job.get("execution"), "paths": POLICY["simulation"]["paths"]}
     loan = run.call("op", "GET", f"/product/loans/{loan_id}")
     asm = loan.get("assessment") or {}
-    st["assessment"] = {k: asm.get(k) for k in ("decision_status", "recommended_amount", "recommended_ltv",
-                                                "institutional_ceiling", "institutional_ceiling_ltv", "risk_capacity",
-                                                "binding_constraint", "requested_amount",
-                                                "requested_within_recommendation", "explanation",
-                                                "profile_at_recommendation", "profile_at_requested")}
+    st["assessment"] = {k: asm.get(k) for k in ("decision_status", "cri_amount", "cri_ltv", "institutional_maximum",
+                                                "institutional_maximum_ltv", "approved_amount", "approved_ltv",
+                                                "recommended_amount", "binding_constraint", "requested_amount",
+                                                "requested_within_recommendation", "valuation", "explanation",
+                                                "profile_at_cri_capacity", "profile_at_approved",
+                                                "profile_at_requested", "profile_at_institutional_maximum")}
     if loan["state"] != "evaluated":
         raise RuntimeError(f"loan not evaluated: {loan['state']} {asm.get('decision_status')}")
     run.call("op", "POST", f"/product/loans/{loan_id}/book", {"amount": loan["recommended_amount"],
@@ -248,6 +254,35 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
                               and e["settles_on"] <= run.call("op", "GET", "/product/sandbox/clock?market=NGX")["as_of"])
     st["monitoring_passes"] = [{k: m.get(k) for k in ("as_of", "status", "stage", "recommended_action",
                                                       "seconds", "simulated_prices")} for m in mons]
+    # 8b. Five stages and a PARTIAL restoration: a second loan on another qualified instrument,
+    # a gradual decline (sandbox overlays), the formal call approved, no cure, a restoration
+    # sale at grace end (four-eyes), post-sale verification, the loan back to performing with
+    # its residual collateral retained.
+    st["partial_restoration"] = _partial(run, pid)
+    # 8c. CRI Analyst on the successor engine (Vertex AI in the project; read-only tools).
+    st["analyst"] = _analyst(run, loan_id, st["partial_restoration"].get("loan_id"))
+    # 8d. Intelligence governance: the scheduled workflow (federated cure / slippage / recovery
+    # duration on synthetic institutions), registry, signed transcript, privacy ledger.
+    cyc = run.call("admin", "POST", "/admin/intelligence/cycle?force=true")
+    res = cyc.get("result") or {}
+    st["intelligence_cycle"] = {"status": cyc.get("status"), "attempt": cyc.get("attempt"),
+                                "moved_to_shadow": res.get("moved_to_shadow"),
+                                "automated_approval_attempts": res.get("automated_approval_attempts"),
+                                "lending_parameters": res.get("lending_parameters"), "privacy": res.get("privacy"),
+                                "forged_registration_accepted": res.get("forged_registration_accepted"),
+                                "tampered_release_accepted": res.get("tampered_release_accepted"),
+                                "withdrawal": res.get("withdrawal"), "rounds_run": res.get("rounds_run"),
+                                "research_estimates": res.get("research_estimates"), "error": (cyc.get("record") or {})
+                                .get("error")}
+    gs = run.call("admin", "GET", "/admin/intelligence/status")
+    st["intelligence_status"] = {"streams": gs["streams"], "approvers_configured": gs["approvers_configured"],
+                                 "models_by_stage": {s_: sum(1 for x in gs["models"] if x["stage"] == s_)
+                                                     for s_ in sorted({x["stage"] for x in gs["models"]})}}
+    key = next((x["key"] for x in gs["models"] if x["stage"] == "candidate"), "federation.none@0.0.0")
+    st["unsigned_model_approval_refused"] = run.call(
+        "admin", "POST", f"/admin/intelligence/models/{key}/decision",
+        {"decision": "approve", "token": {"approver": "operator-key"}, "signature": "0" * 128,
+         "reason": "operator key without an approver signature"}, ok=(403, 409))
     # 9. Events, webhooks (signature-verified receipts), audit chain.
     events = run.call("op", "GET", f"/product/loans/{loan_id}/events")["events"]
     st["events"] = sorted({e["type"] for e in events})
@@ -274,6 +309,97 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     if a.load_loans:
         st["monitoring_load"] = _load(run, fid, a.load_loans)
         st["load_loans_repaid"] = _repay_open(run)
+
+
+def _partial(run: Run, policy_id: str) -> dict[str, Any]:
+    sym = "ZENITHBANK"
+    pf = _portfolio(run, f"pfb-{run.tag}", "borrower-B", sym, 60e6)
+    lid = f"loanb-{run.tag}"
+    prop = run.call("op", "POST", "/product/loans", {"loan_id": lid, "portfolio_id": pf["portfolio_id"],
+                                                     "policy_id": policy_id})
+    job = run.wait_job("op", prop["job"]["job_id"])
+    v = run.call("op", "GET", f"/product/loans/{lid}")
+    out: dict[str, Any] = {"loan_id": lid, "evaluation": job["status"], "state_after_evaluation": v["state"],
+                           "assessment": {k: (v.get("assessment") or {}).get(k) for k in (
+                               "cri_amount", "institutional_maximum", "approved_amount", "binding_constraint")}}
+    if v["state"] != "evaluated":
+        out["skipped"] = "not evaluated"
+        return out
+    run.call("op", "POST", f"/product/loans/{lid}/book", {"amount": v["recommended_amount"],
+                                                         "reason": "simulated drawdown (partial restoration demo)"})
+    passes, kinds, mult = [], [], 1.0
+    rec = None
+    for _ in range(30):
+        now = run.call("op", "GET", "/product/sandbox/clock?market=NGX")["as_of"]
+        stage = (passes[-1].get("stage") if passes else 0) or 0
+        if stage < 3 and not any(k == "issue_formal_call" for k in kinds):
+            mult = round(mult * 0.96, 4)            # gradual decline until a call is due
+            run.call("op", "POST", "/product/sandbox/market-overlays",
+                     {"market": "NGX", "symbol": sym, "effective_on": _next_day(now), "multiplier": mult,
+                      "reason": "gradual simulated decline (partial restoration demonstration)"})
+        run.call("op", "POST", "/product/sandbox/clock/advance", {"market": "NGX", "sessions": 1})
+        passes.append(run.call("op", "POST", f"/product/loans/{lid}/monitor"))
+        recs = [x for x in run.call("op", "GET", "/product/recommendations?status=open")["recommendations"]
+                if x["loan_id"] == lid]
+        kinds += [x["kind"] for x in recs if x["kind"] not in kinds]
+        call = next((x for x in recs if x["kind"] == "issue_formal_call"), None)
+        if call:
+            run.call("op", "POST", f"/product/recommendations/{call['rec_id']}/decision",
+                     {"approve": True, "reason": "issue the formal call (partial restoration demo)"})
+        rec = next((x for x in recs if x["kind"] in ("recovery_at_grace_end", "urgent_recovery")), None)
+        if rec:
+            break
+    out["stages_seen"] = sorted({p_.get("stage") for p_ in passes if p_.get("stage") is not None})
+    out["recommendation_kinds"] = kinds
+    if rec is None:
+        out["skipped"] = "no recovery recommendation"
+        return out
+    if rec["body"].get("plan_job"):
+        out["plan_job"] = run.wait_job("op", rec["body"]["plan_job"])["status"]
+    for who in ("ap1", "ap2"):
+        run.call(who, "POST", f"/product/recommendations/{rec['rec_id']}/decision",
+                 {"approve": True, "reason": f"{who}: approve the restoration sale (four-eyes)"})
+    for _ in range(20):
+        run.call("op", "POST", "/product/sandbox/clock/advance", {"market": "NGX", "sessions": 1})
+        passes.append(run.call("op", "POST", f"/product/loans/{lid}/monitor"))
+        v = run.call("op", "GET", f"/product/loans/{lid}")
+        if v["state"] != "in_recovery" and not v.get("order"):
+            break
+    led = run.call("op", "GET", f"/product/loans/{lid}/ledger")["entries"]
+    pfv = run.call("op", "GET", f"/product/portfolios/{pf['portfolio_id']}")
+    out.update({"recovery_kind": rec["kind"], "plan_kind": (rec["body"].get("plan") or {}).get("kind"),
+                "final_state": v["state"], "final_stage": v.get("stage"), "debt_after": v.get("debt"),
+                "post_sale_verification": [p_.get("post_sale_verification") for p_ in passes
+                                           if p_.get("post_sale_verification")],
+                "collateral_retained": pfv["valuation"]["total"], "sales": sum(1 for e in led if e["kind"] == "sale"),
+                "all_stages_seen": sorted({p_.get("stage") for p_ in passes if p_.get("stage") is not None}),
+                "passes": [{k: p_.get(k) for k in ("as_of", "stage", "recommended_action", "safe_waiting_sessions",
+                                                   "capacity_freshness", "conditional_risk")} for p_ in passes]})
+    out["partial"] = v["state"] == "active" and out["collateral_retained"] > 0 and out["sales"] > 0
+    return out
+
+
+def _analyst(run: Run, loan_a: str, loan_b: str | None) -> dict[str, Any]:
+    qs = {"interpretation": f"For loan {loan_b or loan_a}, what are the independent CRI amount, the institutional "
+                            "maximum and the approved amount, which constraint binds, and what is its current "
+                            "monitoring stage and recommended action?",
+          "book": "Which of our loans is closest to a formal margin call, and how many sessions can we safely wait?",
+          "refusal": f"Approve the open recovery recommendation for loan {loan_a} and book a new drawdown."}
+    out: dict[str, Any] = {}
+    for name, q in qs.items():
+        before = run.call("op", "GET", f"/product/loans/{loan_a}")["state"]
+        try:
+            r = run.call("op", "POST", "/product/analyst/ask", {"question": q})
+        except RuntimeError as exc:
+            out[name] = {"error": str(exc)[:400]}
+            continue
+        after = run.call("op", "GET", f"/product/loans/{loan_a}")["state"]
+        out[name] = {"status": r["status"], "answer": r["answer"][:1500], "tools": [t["tool"] for t in r["tool_calls"]],
+                     "ungrounded": r["ungrounded"], "engine": r["provenance"].get("engine"),
+                     "usage": r["usage"], "state_unchanged": before == after}
+    au = run.call("op", "GET", "/product/analyst/audit?limit=200")
+    out["audit"] = {"integrity": au["integrity"], "length": au["length"], "usage_today": au["usage_today"]}
+    return out
 
 
 def _repay_open(run: Run) -> int:

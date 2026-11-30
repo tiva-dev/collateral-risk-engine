@@ -546,3 +546,45 @@ def test_vectorised_surface_interpolation_equals_the_nested_reference() -> None:
     one = np.ones(1)
     assert with_c.in_domain(one, 0 * one, one, one, 0 * one, 0.4 * one)[0]
     assert not with_c.in_domain(one, 0 * one, one, one, 0 * one, (CARRY_GRID.max() + 0.5) * one)[0]
+
+
+# --- Final acceptance: the approved origination rule ------------------------------------------
+
+@pytest.mark.parametrize("cri, inst, want", [(0.80, 0.60, 0.60), (0.80, 0.50, 0.50), (0.50, 0.60, 0.50),
+                                              (0.60, 0.60, 0.60), (0.00, 0.60, 0.00)])
+def test_approved_ltv_is_the_minimum_of_cri_and_the_institutional_maximum(cri: float, inst: float,
+                                                                           want: float) -> None:
+    from app.rc2.v3 import engine as E
+    assert E.approved_ltv(cri, inst) == pytest.approx(want)
+
+
+class _ApModel:
+    """Minimal model for ``engine.approve``: a market value and an institutional maximum."""
+
+    def __init__(self, ceiling: float) -> None:
+        self.ceiling, self.mv, self.value = ceiling, 100.0, 99.0
+
+
+@pytest.mark.parametrize("cri, inst, want, binding", [
+    (80.0, 60.0, 60.0, "institutional maximum"), (80.0, 50.0, 50.0, "institutional maximum"),
+    (50.0, 60.0, 50.0, "risk appetite"), (60.0, 60.0, 60.0, "institutional maximum and risk appetite (equal)"),
+    (0.0, 60.0, 0.0, "risk appetite")])
+def test_approve_applies_the_ceiling_after_the_independent_cri_amount(monkeypatch: pytest.MonkeyPatch, cri: float,
+                                                                      inst: float, want: float, binding: str) -> None:
+    from app.rc2.v3 import engine as E
+    monkeypatch.setattr(E, "evaluate", lambda *a, **k: {"expected_loss_lifetime": 0.0})
+    ap = E.approve(_ApModel(inst), cri, E.Appetite(expected_loss_lifetime=0.01, p_first_call_5_sessions=None),
+                   lc.Borrower(), lc.Policy(), lc.Economics(), rounding=1.0)
+    assert ap["approved_amount"] == pytest.approx(want) and ap["binding_rule"] == binding
+    assert ap["resolution"] is None
+
+
+def test_approved_exposure_is_verified_not_assumed_feasible(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Non-monotone risk: 80 feasible (the CRI amount), 60 (the ceiling) infeasible, 55 feasible.
+    from app.rc2.v3 import engine as E
+    feasible = {80.0: 0.0, 60.0: 0.05, 55.0: 0.0}
+    monkeypatch.setattr(E, "evaluate", lambda m, b, *a, **k: {"expected_loss_lifetime": feasible.get(round(b, 6),
+                                                                                                        0.05 if 55 < b < 65 else 0.0)})
+    ap = E.approve(_ApModel(60.0), 80.0, E.Appetite(expected_loss_lifetime=0.01, p_first_call_5_sessions=None),
+                   lc.Borrower(), lc.Policy(), lc.Economics(), rounding=1.0)
+    assert ap["resolution"] is not None and ap["approved_amount"] <= 55.0 + 1e-9

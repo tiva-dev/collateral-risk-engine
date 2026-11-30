@@ -161,7 +161,7 @@ class Analyst:
         repaired = False
         try:
             for _ in range(self.max_turns):
-                r = self.provider.complete(SYSTEM, msgs, specs)
+                r = self.provider.complete(getattr(self.gw.toolset, "system_prompt", SYSTEM), msgs, specs)
                 tin, tout = tin + r.input_tokens, tout + r.output_tokens
                 c = self.provider.cost_usd(r)
                 cost += c
@@ -195,8 +195,9 @@ class Analyst:
                 usage = {"provider": self.provider.name, "model": r.model or self.provider.model,
                          "input_tokens": tin, "output_tokens": tout, "estimated_cost_usd": round(cost, 6)}
                 from app.analyst.tools import simulation_info
-                prov = {**release_info(), "simulation": simulation_info(self.gw.toolset.n_paths),
-                        "tools_used": sorted({c["tool"] for c in calls_log}),
+                base = (self.gw.toolset.provenance() if hasattr(self.gw.toolset, "provenance")
+                        else {**release_info(), "simulation": simulation_info(self.gw.toolset.n_paths)})
+                prov = {**base, "tools_used": sorted({c["tool"] for c in calls_log}),
                         "evidence_class": "tenant book as supplied; synthetic in sandbox"}
                 text = self.gw.restore_refs(answer)
                 if bad:

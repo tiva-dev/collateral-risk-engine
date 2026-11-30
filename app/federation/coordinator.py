@@ -26,6 +26,7 @@ monitoring of the aggregate (norm and global holdout metrics) with rollback.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -59,9 +60,28 @@ class Coordinator:
     models: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     audit: list[dict[str, Any]] = field(default_factory=list)
     round_no: int = 0
+    transcript: Any = None      # persistent DB stream: every audit record, signed by the coordinator
+
+    def __post_init__(self) -> None:
+        if self.transcript is not None:
+            # Resume after a restart: round numbers continue from the persisted transcript.
+            recs = [e["record"] for e in self.transcript.events()]
+            self.round_no = max([int(r.get("round") or 0) for r in recs if r.get("event") == "round_started"],
+                                default=0)
+            for r in recs:
+                if r.get("event") == "model_version":
+                    self.models.setdefault(r["algorithm"], []).append(r["entry"])
+                elif r.get("event") == "rollback" and self.models.get(r["algorithm"]):
+                    self.models[r["algorithm"]] = [x for x in self.models[r["algorithm"]]
+                                                   if x["version"] != r.get("removed")]
 
     def _log(self, event: str, **kw: Any) -> None:
-        self.audit.append({"at": datetime.now(UTC).isoformat(), "event": event, **kw})
+        rec = {"at": datetime.now(UTC).isoformat(), "event": event, **kw}
+        self.audit.append(rec)
+        if self.transcript is not None:
+            body = json.loads(json.dumps(rec, default=str))
+            self.transcript.append({"record": body, "coordinator_public": self.identity.public.hex(),
+                                    "signature": self.identity.sign(body).hex()})
 
     # ---------------------------------------------------- registration
 
@@ -102,6 +122,7 @@ class Coordinator:
             raise RoundError(f"only {len(eligible)} eligible participants; minimum is {self.min_participants}")
         z = float(params.get("noise_multiplier", 0.0))
         self.round_no += 1
+        self._log("round_started", round=self.round_no, algorithm=algorithm, planned=len(eligible))
         history = list(self.models.get(algorithm, []))          # copy: appended to below
         parent = history[-1]["version"] if history else None
         k = len(feature_mean)
@@ -203,6 +224,7 @@ class Coordinator:
         version = f"0.{self.round_no}.0"
         entry = {"version": version, "model": [float(x) for x in new], "round": self.round_no}
         self.models.setdefault(algorithm, []).append(entry)
+        self._log("model_version", algorithm=algorithm, entry=entry)
         self.registry.register(ModelRecord(f"federation.{algorithm}", version, "federation", alg.schema,
                                            crypto.canonical(params).hex()[:16], [f"round-{self.round_no}"],
                                            "2026-11-25", origin="federated",

@@ -46,7 +46,8 @@ def env() -> Iterator[dict]:
     saved = dict(SC.SCOPE)
     # Synthetic instruments (S0, S1, ...) are not on the qualified list: lift the allow-list and
     # the size ceiling for these workflow tests only (scope rules have their own test).
-    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, max_collateral_value=1e13)
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, qualified_baskets=None,
+                                   max_collateral_value=1e13)
     old = os.environ.get("CRI_LAB_DATASET_DIR")
     os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
     labdata._CACHE.clear()
@@ -310,3 +311,32 @@ def test_supported_scope_excludes_unqualified_segments() -> None:
     assert any("tenor" in r for r in _chk("US", [{"symbol": "AAPL"}], {"AAPL": 1e6}, {"tenor_days": 120}))
     assert any("cross-currency" in r for r in _chk("US", [{"symbol": "AAPL"}], {"AAPL": 1e6},
                                                        {"tenor_days": 91, "currency": "NGN"}))
+    # v0.4.0 runtime scope = qualified scope: failed instruments and untested combinations.
+    assert any("MSFT" in r for r in _chk("US", [{"symbol": "MSFT"}], {"MSFT": 1e6}, None))
+    assert any("QQQ" in r for r in _chk("US", [{"symbol": "QQQ"}], {"QQQ": 1e6}, None))
+    assert any("combination" in r for r in _chk("US", [{"symbol": "AAPL"}, {"symbol": "JPM"}],
+                                                  {"AAPL": 1e6, "JPM": 1e6}, None))
+    assert _chk("NGX", [{"symbol": "GTCO"}, {"symbol": "UBA"}], {"GTCO": 1e6, "UBA": 1e6}, None) == []
+    assert any("combination" in r for r in _chk("NGX", [{"symbol": "GTCO"}, {"symbol": "MTNN"}],
+                                                  {"GTCO": 1e6, "MTNN": 1e6}, None))
+
+
+def test_stale_leg_cannot_pass_eligibility_through_an_earlier_common_date(env) -> None:
+    # #69: when one leg stops trading, build_position values at the last COMMON session, but
+    # freshness must be measured at the requested decision date.
+    from app.rc2.eligibility import check_instrument
+    ds = labdata.dataset("NGX")
+    saved = ds["bars"]["S1"]
+    try:
+        ds["bars"]["S1"] = saved[:-10]                                   # S1 stale for 10 sessions
+        want = ds["bars"]["S0"][-1]["date"]
+        pos = labdata.build_position("NGX", [{"symbol": "S0", "quantity": 10.0}, {"symbol": "S1", "quantity": 10.0}],
+                                     want)
+        assert pos.decision_date == want
+        assert pos.data_notes["valuation_date"] < want.isoformat()
+        stale = next(h for h in pos.holdings if h.asset_id == "S1")
+        from app.candidate.engine import data_key
+        e = check_instrument("S1", "NGX", pos.bars[data_key(stale)], pos.decision_date, stale.currency, pos.currency)
+        assert not e.eligible
+    finally:
+        ds["bars"]["S1"] = saved

@@ -1,1 +1,1 @@
-{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": true, "note": "SRC-1 final staging demonstration against the deployed revisions of the previous deploy (report-only); earlier demonstration loans are repaid (simulated) before the clock is set", "report_only": true}
+{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": false, "report_only": false, "note": "RC2 v0.4.0 final plus review fixes: loan ids pseudonymised for external LLM providers, per-loan grounding, completed conditional risk published to the monitoring view."}
