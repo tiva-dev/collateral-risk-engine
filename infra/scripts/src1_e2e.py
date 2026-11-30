@@ -123,6 +123,11 @@ def main() -> int:
         with open(a.out, "w") as f:
             json.dump(ev, f, indent=1, default=str)
         print(json.dumps({k: v for k, v in ev.items() if k != "requests"}, indent=1, default=str)[:20000])
+        # The whole evidence (without the request log) as one line, so it survives log truncation.
+        import base64
+        import gzip
+        blob = gzip.compress(json.dumps({k: v for k, v in ev.items() if k != "requests"}, default=str).encode())
+        print("E2E_EVIDENCE " + base64.b64encode(blob).decode(), flush=True)
     return 0 if ev["result"] == "completed" else 1
 
 
