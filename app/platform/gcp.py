@@ -46,10 +46,12 @@ def _get(url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     return r.json()
 
 
-def run_job(project: str, region: str, job: str, args: list[str]) -> dict[str, Any]:
+def run_job(project: str, region: str, job: str, args: list[str] | None) -> dict[str, Any]:
+    """Start a Cloud Run job execution. ``args=None`` runs the job's own arguments, which
+    needs only run.invoker (argument overrides need run.jobs.runWithOverrides)."""
     import httpx
 
-    body = {"overrides": {"containerOverrides": [{"args": args}]}}
+    body: dict[str, Any] = {"overrides": {"containerOverrides": [{"args": args}]}} if args is not None else {}
     r = httpx.post(f"https://run.googleapis.com/v2/projects/{project}/locations/{region}/jobs/{job}:run",
                    json=body, headers={"Authorization": f"Bearer {access_token()}"}, timeout=30.0)
     r.raise_for_status()

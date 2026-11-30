@@ -1,0 +1,261 @@
+{
+ "tenant": "src1-demo",
+ "run_tag": "58aa09",
+ "steps": {
+  "roles": {
+   "op": [
+    "operator",
+    "viewer"
+   ],
+   "ap1": [
+    "approver",
+    "operator",
+    "viewer"
+   ],
+   "ap2": [
+    "approver",
+    "operator",
+    "viewer"
+   ]
+  },
+  "scope": "src1-scope-2",
+  "self_approval_refused": {
+   "detail": "the approver product role is required"
+  },
+  "earlier_loans_repaid": 10,
+  "clock_start": "2026-06-26",
+  "portfolio_value": {
+   "as_of": "2026-06-26",
+   "by_instrument": {
+    "GTCO": 80000043.10000001
+   },
+   "securities_value": 80000043.10000001,
+   "cash": 0.0,
+   "total": 80000043.10000001,
+   "simulated_prices": false
+  },
+  "portfolio_eligibility": [
+   {
+    "instrument": "GTCO",
+    "market": "NGX",
+    "decision_date": "2026-06-26",
+    "eligible": true,
+    "reasons": [],
+    "counts": {
+     "price_sessions_behind": 0,
+     "price_sessions_in_window": 299,
+     "price_window_sessions": 300,
+     "longest_missing_run_last252": 1,
+     "volume_reported_in_window": 119,
+     "volume_window_sessions": 120,
+     "observed_zero_volume_in_window": 0,
+     "volume_missing_in_window": 0,
+     "volume_assumed_in_window": 0
+    },
+    "classes": [],
+    "version": "rc2-eligibility-1.0"
+   }
+  ],
+  "portfolio_scope": [],
+  "evaluation": {
+   "job_status": "succeeded",
+   "wall_seconds": 152.4868094921112,
+   "compute_seconds": 116.21610798599998,
+   "error": null,
+   "execution": "projects/tiva-cri-stg-cda9/locations/europe-west1/jobs/cri-product/executions/cri-product-wt44x",
+   "paths": 2000
+  },
+  "assessment": {
+   "decision_status": "CONFIRMED",
+   "recommended_amount": 37000000.0,
+   "recommended_ltv": 0.4636588980734428,
+   "institutional_ceiling": 40000021.550000004,
+   "institutional_ceiling_ltv": 0.5012531328320802,
+   "risk_capacity": 40000021.550000004,
+   "binding_constraint": "institutional ceiling",
+   "requested_amount": 24000012.930000003,
+   "requested_within_recommendation": true,
+   "explanation": [
+    "binding constraint: institutional ceiling",
+    "recommended 37,000,000 = 46.37% of collateral value 79,800,043",
+    "institutional ceiling 40,000,022 (50.13%); risk capacity 40,000,022",
+    "expected_loss_lifetime: 0.0 against limit 0.001 (ok)",
+    "p_first_call_5_sessions: 0.0 against limit 0.05 (ok)",
+    "requested 24,000,013: within the recommendation"
+   ],
+   "profile_at_recommendation": {
+    "amount": 37000000.0,
+    "borrower_execution_cost": 46267.91473588568,
+    "expected_loss_lifetime": 0.0,
+    "loss_es": 0.0,
+    "ltv": 0.4636588980734428,
+    "net_income": 457969.4458458317,
+    "p_complete_liquidation": null,
+    "p_escalation": 0.217,
+    "p_first_call_5_sessions": 0.0,
+    "p_full_recovery_order": null,
+    "p_loss": 0.0,
+    "p_margin_call": 0.108,
+    "p_sale": 0.0995,
+    "p_settled_repayment": null,
+    "p_warning": 0.6025
+   },
+   "profile_at_requested": {
+    "amount": 24000012.930000003,
+    "borrower_execution_cost": 16932.009506502636,
+    "expected_loss_lifetime": 0.0,
+    "loss_es": 0.0,
+    "ltv": 0.3007518796992481,
+    "net_income": 308583.82427978446,
+    "p_complete_liquidation": null,
+    "p_escalation": 0.048,
+    "p_first_call_5_sessions": 0.0,
+    "p_full_recovery_order": null,
+    "p_loss": 0.0,
+    "p_margin_call": 0.022,
+    "p_sale": 0.057,
+    "p_settled_repayment": null,
+    "p_warning": 0.1015
+   }
+  },
+  "recommendations_seen": [
+   "urgent_recovery"
+  ],
+  "recovery_plan_job": {
+   "status": "succeeded",
+   "wall_seconds": 91.19081544876099,
+   "error": null
+  },
+  "operator_cannot_approve_recovery": {
+   "detail": "recovery orders need the approver product role"
+  },
+  "same_approver_twice_refused": {
+   "detail": "four-eyes: this key has already approved; a different approver is required"
+  },
+  "final_loan": {
+   "state": "closed",
+   "stage": 2,
+   "debt": 0.0,
+   "close_reason": "repaid_from_recovery",
+   "call_open": false,
+   "principal": 37000000.0
+  },
+  "ledger_counts": {
+   "collateral_release": 1,
+   "disbursement": 1,
+   "interest": 6,
+   "sale": 2,
+   "settlement": 2
+  },
+  "sales_settled": true,
+  "monitoring_passes": [
+   {
+    "as_of": "2026-06-29",
+    "status": "MONITORED",
+    "stage": 0,
+    "recommended_action": "none",
+    "seconds": 0.3114100769998913,
+    "simulated_prices": false
+   },
+   {
+    "as_of": "2026-06-30",
+    "status": "MONITORED",
+    "stage": 4,
+    "recommended_action": "urgent recovery now (contractual immediate authority; remaining grace unsafe)",
+    "seconds": 0.30061466799998016,
+    "simulated_prices": true
+   },
+   {
+    "as_of": "2026-07-01",
+    "status": "MONITORED",
+    "stage": 2,
+    "recommended_action": "escalated advisory to the borrower",
+    "seconds": 0.3060826549999547,
+    "simulated_prices": true
+   },
+   {
+    "as_of": "2026-07-02",
+    "status": "AWAITING_SETTLEMENT",
+    "stage": null,
+    "recommended_action": null,
+    "seconds": null,
+    "simulated_prices": null
+   },
+   {
+    "as_of": "2026-07-03",
+    "status": "AWAITING_SETTLEMENT",
+    "stage": null,
+    "recommended_action": null,
+    "seconds": null,
+    "simulated_prices": null
+   },
+   {
+    "as_of": "2026-07-06",
+    "status": "CLOSED",
+    "stage": null,
+    "recommended_action": null,
+    "seconds": null,
+    "simulated_prices": null
+   }
+  ],
+  "events": [
+   "loan.booked",
+   "loan.closed",
+   "loan.evaluated",
+   "loan.recommendation",
+   "loan.recovery_order_approved",
+   "loan.recovery_plan_ready",
+   "loan.stage_changed"
+  ],
+  "webhook_receipts": {
+   "loan_events": 8,
+   "receipts": 8,
+   "events_received": 8,
+   "signature_valid": 8,
+   "types": [
+    "loan.booked",
+    "loan.closed",
+    "loan.evaluated",
+    "loan.recommendation",
+    "loan.recovery_order_approved",
+    "loan.recovery_plan_ready",
+    "loan.stage_changed"
+   ]
+  },
+  "audit_chain": {
+   "tenant_id": "src1-demo",
+   "valid": true,
+   "records": 158,
+   "head": "642540e501e5bebbacbb3b9fcaa317ea88815497ab59b408d89a2f5410560185"
+  },
+  "isolation_probe_status": 404,
+  "read_latency_seconds": {
+   "p50": 0.16393227800000432,
+   "p95": 0.1885004079999817
+  },
+  "monitoring_load": {
+   "loans": 10,
+   "evaluated_and_booked": 10,
+   "evaluation_job_status": [
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded"
+   ],
+   "monitoring_pass_wall_seconds": 2.9041280279999455,
+   "monitored": 10,
+   "deferred": 0,
+   "pass_seconds": 2.7093921960001808
+  },
+  "load_loans_repaid": 10
+ },
+ "result": "completed",
+ "job_timeouts": [],
+ "fallback_runs": []
+}

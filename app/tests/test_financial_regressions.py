@@ -169,8 +169,19 @@ def test_market_recovery_during_an_order_does_not_imply_restoration_without_veri
 # --- Founder decisions (PR #70): five-stage policy, no fixed timer as the trigger -------------
 
 def _cri_surfaces(c: ContractTerms, pol: lc.Policy, fr: dict[str, float]) -> dict[int, RecoverySurface]:
+    """Constant-recoverability surfaces at every delay the policy needs. Remaining-grace delays
+    L+k fall linearly from the urgent to the call-and-grace value; waits beyond the grace take
+    the next-observation value. The named values in ``fr`` take precedence."""
     d = pol.delays(c)
-    return {d[k]: _surface(v, d[k]) for k, v in fr.items()}
+    g = int(c.margin_call_grace_sessions)
+    out: dict[int, RecoverySurface] = {}
+    for k in range(1, g + 1):
+        v = fr["urgent"] + (fr["call_and_grace"] - fr["urgent"]) * k / g
+        out[d[f"grace_{k}"]] = _surface(v, d[f"grace_{k}"])
+    for w in pol.wait_grid:
+        out[d[f"wait_{w}"]] = _surface(fr["next_observation"], d[f"wait_{w}"])
+    out.update({d[k]: _surface(v, d[k]) for k, v in fr.items()})
+    return out
 
 
 def test_debt_above_warning_but_below_maintenance_is_advisory_not_a_call() -> None:
@@ -365,3 +376,173 @@ def test_replay_shorter_than_the_term_censors_instead_of_maturing() -> None:
                censor_at_horizon=True)
     assert r.details["censored"].all() and r.maturity_outcome[0] == 9 and r.loss[0] == 0.0
     assert r.reconciliation_error < 1e-12
+
+
+# --- #71 review A: execution continuity (F1.1-F1.4) -----------------------------------------
+
+def _adverse_jump(legacy: bool, decline: bool = False) -> lc.LifecycleResult:
+    # Restoration order working at 10 shares per session, then a 30% gap down makes restoration
+    # infeasible and escalates to full recovery. Latency L=2 makes any scheduling gap visible.
+    path = [1.0, 1.0, 1.0] + [1.0] * 4 + [0.7]
+    if decline:                                              # the market keeps falling after the gap
+        path += [0.7 * 0.95 ** k for k in range(1, 12)]
+    c = _contract(liquidation_delay_sessions=2)
+    pol = lc.Policy(monitoring="conventional", maintenance_ltv=0.75, restore_ltv=0.5, legacy_v031_scheduler=legacy)
+    return _run(_sc([path], volume=10.0), [_ins(median=10.0)], [100.0], 80.0, c, pol)
+
+
+def test_escalation_keeps_executable_orders_filling() -> None:
+    r = _adverse_jump(legacy=False)
+    tr = r.details["trace"][0]
+    jump_t = next(x["t"] for x in tr if x["price"][0] < 0.8)
+    sold = {x["t"]: x["sold_net_cum"] for x in tr}
+    # The live order keeps filling in every session after the jump (no gap of 1+L sessions).
+    for t in range(jump_t, jump_t + 4):
+        assert sold[t + 1] > sold[t] - 1e-12 and sold[t + 1] > sold[t - 1]
+    assert int(r.details["lost_executable_sessions"].sum()) == 0
+
+
+def test_v031_scheduler_reproduces_the_gap_and_its_counterfactual_cost() -> None:
+    new, old = _adverse_jump(legacy=False), _adverse_jump(legacy=True)
+    assert int(old.details["lost_executable_sessions"].sum()) > 0          # the defect is reproduced
+    assert int(new.details["lost_executable_sessions"].sum()) == 0         # and corrected
+    tr = old.details["trace"][0]
+    esc_t = next(x["t"] for x in tr if x["status"] == 5)
+    sold = {x["t"]: x["sold_net_cum"] for x in tr}
+    assert sold[esc_t + 1] == pytest.approx(sold[esc_t], abs=1e-12)          # the next session is lost
+    # Counterfactual: when the market keeps falling, the lost sessions cost the lender.
+    new_d, old_d = _adverse_jump(legacy=False, decline=True), _adverse_jump(legacy=True, decline=True)
+    assert new_d.loss[0] < old_d.loss[0] - 1e-6
+    assert new_d.sold_net[0] > old_d.sold_net[0] + 1e-6
+
+
+def test_new_quantity_waits_for_latency_and_no_fill_uses_a_later_close() -> None:
+    c = _contract(liquidation_delay_sessions=2)
+    r = _run(_sc([[1.0]], volume=10.0), [_ins(median=10.0)], [100.0], 80.0, c, _conventional())
+    tr = r.details["trace"][0]
+    order_t = r.first["recovery_order"][0]
+    first_fill = r.first["first_sale"][0]
+    assert first_fill == order_t + 1 + 2                       # decided at the close of t, eligible t+1+L
+    assert all(x["sold_net_cum"] == 0 for x in tr if x["t"] <= order_t + 2)
+
+
+def test_sale_window_is_cumulative_and_pending_proceeds_count() -> None:
+    # No volume after the first fill: the window, measured from the first order, ends and
+    # the loan is closed with the unsold collateral reconciled; pending proceeds were applied.
+    vol = [10.0]
+    sc = _sc([[1.0]], volume=10.0)
+    sc.volume[0, 5:] = 0.0
+    r = _run(sc, [_ins(median=10.0)], [100.0], 80.0, _contract(), _conventional(), max_sale_sessions=8)
+    del vol
+    tr = r.details["trace"][0]
+    start = r.first["recovery_order"][0]
+    closed = next(x["t"] for x in tr if x["status"] == 9)
+    assert closed <= start + 1 + 0 + 8 + 2 + 8 + 2              # restoration window, then the full-recovery window
+    assert r.reconciliation_error < 1e-12 and r.unsold_at_window_end[0] > 0
+
+
+# --- SRC-1 F3: one decision rule, exact remaining grace, prefix safe waiting ------------------
+
+def test_urgent_rule_uses_the_exact_remaining_grace_delay_not_an_interpolation() -> None:
+    # Recoverability is non-linear in the delay: adequate at L+1 and L+3 is not implied by
+    # the end points. With 1 session of grace left, only R[L+1] matters.
+    c = _contract(margin_call_grace_sessions=3)
+    pol = lc.Policy()
+    d = pol.delays(c)
+    rd = {d["urgent"]: np.array([0.95]), d["grace_1"]: np.array([0.70]), d["grace_2"]: np.array([0.69]),
+          d["grace_3"]: np.array([0.68]), d["next_observation"]: np.array([0.6]), d["escalation"]: np.array([0.5])}
+    ob = np.array([0.75])
+    dec = lc.cri_decision(ob, rd, d, np.array([True]), np.array([2]), 3, True, np.array([0.5]), np.array([0.4]))
+    assert int(dec["remaining_grace"][0]) == 1
+    assert bool(dec["urgent"][0])                                # 0.75 > R[L+1] = 0.70
+    # A linear interpolation between R[L]=0.95 and R[L+3]=0.68 at 1/3 would give 0.86: no action.
+    assert 0.95 + (0.68 - 0.95) * (1 / 3) > 0.75
+    safe = lc.cri_decision(np.array([0.69]), rd, d, np.array([True]), np.array([2]), 3, True, np.array([0.5]),
+                           np.array([0.4]))
+    assert not bool(safe["urgent"][0])
+    no_auth = lc.cri_decision(ob, rd, d, np.array([True]), np.array([2]), 3, False, np.array([0.5]), np.array([0.4]))
+    assert not bool(no_auth["urgent"][0]) and int(no_auth["stage"][0]) == 3
+
+
+def test_safe_wait_is_a_prefix_and_never_beyond_the_grid() -> None:
+    c = _contract(margin_call_grace_sessions=3)
+    pol = lc.Policy()
+    d = pol.delays(c)
+    vals = {"call_and_grace": 0.9, "wait_1": 0.88, "wait_2": 0.80, "wait_3": 0.86, "wait_5": 0.86,
+            "wait_10": 0.86, "wait_21": 0.86, "wait_42": 0.86, "wait_63": 0.86}
+    rd = {d[k]: np.array([v]) for k, v in vals.items()}
+    # 0.85 is covered at wait 3+ but not at wait 2: the safe wait is 1 (a prefix), not 63.
+    assert int(lc.safe_wait(np.array([0.85]), rd, d, pol.wait_grid)[0]) == 1
+    assert int(lc.safe_wait(np.array([0.91]), rd, d, pol.wait_grid)[0]) == -1
+    flat = {d[k]: np.array([0.9]) for k in vals}
+    assert int(lc.safe_wait(np.array([0.5]), flat, d, pol.wait_grid)[0]) == max(pol.wait_grid)
+
+
+def test_lifecycle_and_decision_function_agree_on_the_same_state() -> None:
+    # The lifecycle's first observation (session 1, so the open call is one session older)
+    # takes the action cri_decision gives for the same values.
+    c = _contract(margin_call_grace_sessions=3)
+    pol = lc.Policy()
+    fr = {"urgent": 0.95, "call_and_grace": 0.9, "next_observation": 0.85, "escalation": 0.8, "warning": 0.6}
+    s = _cri_surfaces(c, pol, fr)
+    d = pol.delays(c)
+    rd = {dd: np.array([float(s[dd].table.max()) * 100.0]) for dd in s}
+    for debt, age, order in ((94.0, 0, 1), (88.0, 0, 3), (84.0, 2, -1)):
+        r = lc.run(_sc([[1.0]]), [_ins()], np.array([100.0]), 0.0, debt, c, _never_cure(), pol, lc.Economics(),
+                   1, 0.0, s, np.array([1e-6]), _draws(), open_call_age=age)
+        dec = lc.cri_decision(np.array([debt]), rd, d, np.array([True]), np.array([age + 1]), 3, True,
+                              np.array([80.0]), np.array([60.0]))
+        assert bool(dec["urgent"][0]) == (order == 1)
+        assert int(r.first["recovery_order"][0]) == order
+
+
+# --- SRC-1 F4.3/F4.4: separated event profiles and honest censoring ---------------------------
+
+def test_order_sale_liquidation_repayment_and_loss_are_separate_events() -> None:
+    r = _adverse_jump(legacy=False, decline=True)
+    inc = r.incidence()
+    assert inc["full_recovery"]["report_name"] == "full_recovery_order"
+    # Some recovery order precedes every sale (a restoration sale can precede the full-recovery
+    # order: they are different events); liquidation never precedes a sale.
+    o, s_, liq = r.first["recovery_order"], r.first["first_sale"], r.first["complete_liquidation"]
+    assert (r.first["full_recovery"] >= 0).any() and (r.first["full_recovery"] != s_).any()
+    assert ((s_ < 0) | (o <= s_)).all() and ((liq < 0) | (s_ <= liq)).all()
+    # A closed path either settled in full or recorded a loss, never both.
+    both = (r.first["settled_repayment"] >= 0) & (r.first["loss"] >= 0)
+    assert not both.any()
+    sm = r.summary()
+    assert sm["p_in_term_sale"] + sm["p_maturity_sale"] >= sm["p_sale"] - 1e-12
+
+
+def test_replay_suppresses_horizons_beyond_the_observed_history() -> None:
+    c = _contract()
+    pol = _conventional()
+    sc = _sc([[1.0]], horizon=8)
+    r = lc.run(sc, [_ins()], np.array([100.0]), 0.0, 50.0, c, _never_cure(), pol, lc.Economics(), 1, 0.0, {},
+               np.array([1e-6]), _draws(), censor_at_horizon=True)
+    inc = r.incidence()
+    assert inc["formal_call"]["5_sessions"] is not None
+    assert inc["formal_call"]["1_month"] is None and inc["formal_call"]["ever"] is None
+    assert inc["formal_call"]["paths_without_event_censored"] == r.paths
+
+
+def test_vectorised_surface_interpolation_equals_the_nested_reference() -> None:
+    from app.rc2.v3.recovery import CARRY_GRID, DX_GRID, Q_GRID, S_GRID, stack_eval
+    rng = np.random.default_rng(1)
+    with_c = RecoverySurface(S_GRID, DX_GRID, Q_GRID, rng.uniform(0.3, 1, (2, CARRY_GRID.size, S_GRID.size,
+                                                                          DX_GRID.size, Q_GRID.size)),
+                             1, 0.99, 1, 0.0, {}, CARRY_GRID)
+    no_c = RecoverySurface(S_GRID, DX_GRID, Q_GRID, rng.uniform(0.3, 1, (2, S_GRID.size, DX_GRID.size, Q_GRID.size)),
+                           1, 0.99, 1, 0.0, {})
+    m = 400
+    s, dx = np.exp(rng.uniform(-1, 2, m)), rng.uniform(-4, 4, m)
+    q, su, c = rng.uniform(0, 1.2, m), rng.choice([0.0, 0.3, 1.0], m), rng.uniform(-3, 1.5, m)
+    assert np.abs(with_c(s, dx, q, su, c) - with_c._call_nested(s, dx, q, su, c)).max() < 1e-12
+    assert np.abs(no_c(s, dx, q, su) - no_c._call_nested(s, dx, q, su)).max() < 1e-12
+    assert np.abs(stack_eval([with_c, with_c], s, dx, q, su, c)[1] - with_c._call_nested(s, dx, q, su, c)).max() < 1e-12
+    # Positive outstanding carry (a limit-up close or a suspension during a rise) is tabulated,
+    # not clipped to zero, and lies inside the domain up to the grid maximum.
+    assert CARRY_GRID.min() < 0 < CARRY_GRID.max()
+    one = np.ones(1)
+    assert with_c.in_domain(one, 0 * one, one, one, 0 * one, 0.4 * one)[0]
+    assert not with_c.in_domain(one, 0 * one, one, one, 0 * one, (CARRY_GRID.max() + 0.5) * one)[0]

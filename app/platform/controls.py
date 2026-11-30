@@ -23,6 +23,10 @@ DEFAULTS: dict[str, Any] = {
     "ingestion_enabled": True,
     "webhooks_enabled": True,
     "maintenance_mode": False,
+    # Kill switch for the recurring RC2 advisory monitoring of product loans (SRC-1 P5).
+    "rc2_advisory_monitoring": True,
+    # Kill switch for new RC2 loan evaluations (jobs already running finish).
+    "rc2_evaluations_enabled": True,
 }
 
 PERMIT_REQUIRED = {

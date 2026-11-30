@@ -76,14 +76,22 @@ import numpy as np
 
 from app.liquidation.planning import calendar_days
 from app.rc2.contract import ContractTerms
-from app.rc2.v3.recovery import RecoverySurface
+from app.rc2.v3.recovery import RecoverySurface, stack_eval
 from app.rc2.v3.scenarios import Instrument, Scenarios
 
 SELECTIVE_TARGET_SESSIONS = 10      # PR #65: only what sells within 10 sessions counts towards the need
 PRICE_RISK_Z = 1.645                # validated selective buffer (app/candidate/lifecycle.py)
 BUFFER_FLOOR, BUFFER_CAP = 0.02, 0.5
 HORIZONS = {"5_sessions": 5, "1_month": 21, "3_months": 63, "6_months": 126, "12_months": 252}
-EVENTS = ("warning", "escalation", "formal_call", "recovery_order", "first_sale", "full_recovery", "loss")
+EVENTS = ("warning", "escalation", "formal_call", "recovery_order", "first_sale", "full_recovery", "loss",
+          "in_term_sale", "maturity_sale", "complete_liquidation", "settled_repayment")
+# Event meanings (SRC-1 F4.4). ``full_recovery`` is the *order* to recover the whole
+# obligation (kept under its historical name; ``full_recovery_order`` in reports), not a
+# completed liquidation. ``first_sale``: first executed sale, of which ``in_term_sale``
+# (before maturity) and ``maturity_sale`` (at or after maturity) are the split.
+# ``complete_liquidation``: all collateral sold. ``settled_repayment``: the loan closed with
+# its obligation fully settled (no write-off), by any means. ``loss``: closed with a write-off.
+EVENT_LABELS = {"full_recovery": "full_recovery_order"}
 
 
 @dataclass(frozen=True)
@@ -128,11 +136,24 @@ class Policy:
     # to performing without verification. Used to measure how much of v0.3's low capacity it
     # caused (review #71 §2).
     legacy_v03_restoration: bool = False
+    # ATTRIBUTION ONLY: reproduces the v0.3.1 scheduling defect (escalation cancels executable
+    # quantity and restarts it at t+1+L; review #71 A). Never a decision setting.
+    legacy_v031_scheduler: bool = False
+
+    wait_grid: tuple[int, ...] = (1, 2, 3, 5, 10, 21, 42, 63)   # sessions beyond call-and-grace
 
     def delays(self, c: ContractTerms) -> dict[str, int]:
+        """Named action delays (sessions from now until a recovery could start): immediate
+        (``urgent``, latency only), every remaining enforceable grace ``grace_k`` (L+k,
+        k=1..g), call now (``call_and_grace``), and waiting w further sessions (``wait_w``)."""
         g, L, m = int(c.margin_call_grace_sessions), int(c.liquidation_delay_sessions), max(1, self.monitor_every)
-        return {"urgent": L, "call_and_grace": g + L, "next_observation": g + L + m,
-                "escalation": g + L + self.escalation_lead, "warning": g + L + self.warning_horizon}
+        out = {"urgent": L, "call_and_grace": g + L, "next_observation": g + L + m,
+               "escalation": g + L + self.escalation_lead, "warning": g + L + self.warning_horizon}
+        for k in range(1, g + 1):
+            out[f"grace_{k}"] = L + k
+        for w in self.wait_grid:
+            out[f"wait_{w}"] = g + L + w
+        return out
 
 
 @dataclass(frozen=True)
@@ -142,6 +163,45 @@ class Economics:
     servicing_rate: float = 0.0025     # annual, on outstanding principal
     recovery_cost_rate: float = 0.005  # on recovery proceeds applied to the lender's claim
     label: str = "illustrative (not approved)"
+
+
+def cri_decision(Ob: np.ndarray, Rd: dict[int, np.ndarray], d: dict[str, int], open_call: np.ndarray,
+                 call_age: np.ndarray, g: int, immediate: bool, restore: np.ndarray, Rw: np.ndarray) -> dict[str, Any]:
+    """The approved CRI stage decision, shared by the lifecycle and the advisory monitor.
+
+    ``Rd[delay]``: recoverable obligation if a recovery started after ``delay`` sessions.
+    A formal call is due when waiting to the next observation would leave the call-plus-grace
+    recovery inadequate. With a call open for ``call_age`` sessions, urgent recovery is due
+    (where the contract grants immediate authority) when even waiting the *remaining*
+    enforceable grace is unsafe, evaluated at its exact delay L+g_rem. An open call is
+    cancelled when the obligation is back at or below the restoration level."""
+    L = d["urgent"]
+    new_call = ~open_call & (Ob > Rd[d["next_observation"]])
+    called = open_call | new_call
+    age = np.where(new_call, 0, call_age)
+    g_rem = np.clip(g - age, 0, g)
+    if g > 0:
+        stack = np.stack([np.broadcast_to(Rd[L + k], np.shape(Ob)) for k in range(g + 1)])
+        R_rem = np.take_along_axis(stack, np.clip(g_rem, 0, g)[None, :].astype(int), axis=0)[0]
+    else:
+        R_rem = Rd[L]
+    urgent = called & immediate & (g_rem > 0) & (Ob > R_rem)
+    cancel = open_call & ~new_call & (Ob <= restore)
+    stage = np.where(urgent, 4, np.where(called & ~cancel, 3, np.where(Ob > Rd[d["escalation"]], 2,
+                                                                       np.where(Ob > Rw, 1, 0))))
+    return {"new_call": new_call, "urgent": urgent, "cancel": cancel, "stage": stage, "remaining_grace": g_rem}
+
+
+def safe_wait(Ob: np.ndarray, Rd: dict[int, np.ndarray], d: dict[str, int], wait_grid: tuple[int, ...]) -> np.ndarray:
+    """Largest further wait w (sessions beyond calling now) on the grid such that calling after
+    w, and after every smaller grid wait, still leaves the recovery adequate. -1: calling now
+    is already inadequate. Never extrapolated beyond the grid."""
+    ok = Ob <= Rd[d["call_and_grace"]]
+    out = np.where(ok, 0, -1)
+    for w in sorted(wait_grid):
+        ok = ok & (Ob <= Rd[d[f"wait_{w}"]])
+        out = np.where(ok, w, out)
+    return out
 
 
 def required_delays(policy: Policy, c: ContractTerms) -> list[int]:
@@ -191,21 +251,34 @@ class LifecycleResult:
     details: dict[str, Any] = field(default_factory=dict)
 
     def incidence(self) -> dict[str, Any]:
+        """First-event incidence by horizon, with censoring made explicit. A path without the
+        event is either *closed* (the event can no longer occur) or *open at the end*
+        (censored: the event may still occur). With realised-history replay, horizons
+        beyond the observed sessions are not reported (None), never counted as no event."""
         T = self.term_sessions
         hz = {k: h for k, h in HORIZONS.items() if h <= T}
         hz["maturity"] = T
+        obs = self.details.get("observed_sessions")
+        open_end = np.asarray(self.details.get("open_at_end", np.zeros(self.paths, dtype=bool)), dtype=bool)
         out: dict[str, Any] = {}
         for ev in EVENTS:
             t = self.first[ev]
             hit = t >= 0
-            row: dict[str, Any] = {k: float((hit & (t <= h)).mean()) for k, h in hz.items()}
-            row["ever"] = float(hit.mean())
+            row: dict[str, Any] = {k: (None if (obs is not None and h > obs) else float((hit & (t <= h)).mean()))
+                                   for k, h in hz.items()}
+            row["ever"] = float(hit.mean()) if (obs is None or obs >= T) else None
+            row["ever_observed"] = float(hit.mean())
             row["paths_with_event"] = int(hit.sum())
-            row["paths_without_event_censored"] = int((~hit).sum())
+            row["paths_without_event_censored"] = int((~hit & open_end).sum())
+            row["paths_without_event_closed"] = int((~hit & ~open_end).sum())
+            row["report_name"] = EVENT_LABELS.get(ev, ev)
+            if obs is not None:
+                row["observed_sessions"] = int(obs)
             if hit.sum():
                 q = np.quantile(t[hit], [0.1, 0.5, 0.9])
                 row["conditional_session_quantiles"] = {"p10": float(q[0]), "p50": float(q[1]), "p90": float(q[2])}
-            se = np.sqrt(np.maximum(row["ever"] * (1 - row["ever"]), 0.0) / max(1, t.size))
+            pe = row["ever_observed"]
+            se = np.sqrt(np.maximum(pe * (1 - pe), 0.0) / max(1, t.size))
             row["ever_se"] = float(se)
             out[ev] = row
         return out
@@ -245,6 +318,13 @@ class LifecycleResult:
             "mean_calls": float(self.calls.mean()), "p_repeated_call": float((self.calls > 1).mean()),
             "p_recovery": inc["recovery_order"]["ever"], "p_sale": inc["first_sale"]["ever"],
             "p_full_recovery": inc["full_recovery"]["ever"],
+            "p_full_recovery_order": inc["full_recovery"]["ever"],
+            "p_in_term_sale": inc["in_term_sale"]["ever"], "p_maturity_sale": inc["maturity_sale"]["ever"],
+            "p_complete_liquidation": inc["complete_liquidation"]["ever"],
+            "p_settled_repayment": inc["settled_repayment"]["ever"],
+            "event_profile_note": ("p_full_recovery is the probability of an ORDER to recover the whole obligation; "
+                                   "executed sales, complete liquidation, settled repayment and loss are separate "
+                                   "events (see incidence, with censoring)"),
             "p_restoration_failed": float(self.restoration_failed.mean()),
             "mean_recovery_duration_sessions": (float(self.recovery_duration[self.recovery_duration >= 0].mean())
                                                 if (self.recovery_duration >= 0).any() else None),
@@ -261,6 +341,11 @@ class LifecycleResult:
             "incidence": inc,
             "unresolved_paths": int(self.unresolved.sum()), "reconciliation_max_error": self.reconciliation_error,
             "paths": self.paths}
+        le = self.details.get("lost_executable_sessions")
+        if le is not None:
+            out["executable_sessions_lost_to_replanning"] = int(np.asarray(le).sum())
+            out["quantity_cancelled_as_not_needed_mean"] = float(np.asarray(self.details["cancelled_quantity"]).mean())
+            out["surface_out_of_domain_share"] = self.details.get("surface_out_of_domain_share")
         lb = self.details.get("loss_by_cause")
         if lb is not None:
             tot = max(float(lb.sum()), 1e-12)
@@ -303,6 +388,11 @@ class _State:
         # Remaining liquidation burden: the largest remaining share of any instrument
         # (conservative for heterogeneous residuals; exact for pro-rata residuals).
         qs = (q / self.qty0).max(axis=1)
+        held = q > 1e-12
+        self.last_qmin = np.where(held, q / self.qty0, np.inf).min(axis=1)
+        self.last_qmin = np.where(np.isfinite(self.last_qmin), self.last_qmin, qs)
+        self.last_carry = ((w * sc.carry[rows, t]).sum(axis=1) if sc.carry is not None
+                           else np.zeros(np.shape(V)))
         return V, s, dx, sus, qs
 
 
@@ -355,9 +445,16 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     status = np.zeros(m, dtype=int)
     stage = np.zeros(m, dtype=int)
     call_t = np.full(m, -1)
-    order = np.zeros((m, n))                         # open order quantities
-    order_start = np.zeros(m, dtype=int)
+    # Orders are quantity tranches. ``live``: executable in the current session (placed
+    # earlier). ``sched[:, k]``: quantities that become executable at session k (decided at
+    # the close of k-1-L). A decision taken at the close of t affects session t+1+L onward,
+    # never a fill of session t; replanning never removes or delays live quantity except by
+    # an explicit end-of-day cancellation of quantity no longer needed (effective next session).
+    live = np.zeros((m, n))
+    sched = np.zeros((m, H + L + 4, n))
     order_mode = np.zeros(m, dtype=int)              # 1 restore, 2 repay in full, 3 sell all
+    lost_exec = np.zeros(m, dtype=int)               # executable sessions lost to replanning (must stay 0)
+    cancelled_q = np.zeros(m)                        # quantity cancelled as no longer needed
     rec_start = np.full(m, -1)
     last_sale = np.full(m, -10**6)
     pend = np.zeros((m, H + settle + 3))
@@ -392,6 +489,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     restore_failed = np.zeros(m, dtype=bool)
     rec_dur = np.full(m, -1)
     first = {e: np.full(m, -1) for e in EVENTS}
+    ood = [0, 0]                                     # out-of-domain surface evaluations / all (full-row)
     u_pay, u_call, u_mat = draws["pay"], draws["call"], draws["mat"]
     period = float(c.accrual_period_days)
     n_periods = max(1, int(np.ceil(c.tenor_days / period)))
@@ -427,7 +525,23 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     def R(delay: int, t: int, qm: np.ndarray, cm: np.ndarray, rr: np.ndarray | slice = slice(None)) -> np.ndarray:
         """Recoverable obligation if a full recovery of holdings ``qm`` started after ``delay``."""
         V, s, dx, sus, qs = st(t, qm, rr)
-        return cm + V * surfaces[delay](s, dx, qs, sus)
+        sf = surfaces[delay]
+        car = st.last_carry
+        return cm + V * sf(s, dx, qs, sus, car)
+
+    def Rmany(delays: list[int], t: int, qm: np.ndarray, cm: np.ndarray) -> dict[int, np.ndarray]:
+        """``R`` at several delays for all paths with one shared interpolation (the decision
+        state); also records how often the state lies outside the surface domain."""
+        V, s, dx, sus, qs = st(t, qm, slice(None))
+        car = st.last_carry
+        ds = sorted(set(delays))
+        sfs = [surfaces[x] for x in ds]
+        live = V > 1e-12                              # paths still holding collateral
+        dom = sfs[0].in_domain(s, dx, qs, st.last_qmin, sus, car)
+        ood[0] += int((~dom & live).sum())
+        ood[1] += int(live.sum())
+        vals = stack_eval(sfs, s, dx, qs, sus, car)
+        return {x: cm + V * vals[i] for i, x in enumerate(ds)}
 
     def restore_level(t: int, qm: np.ndarray, cm: np.ndarray, rr: np.ndarray | slice = slice(None)) -> np.ndarray:
         if policy.monitoring == "conventional":
@@ -511,20 +625,53 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         qq = np.where(feasible[:, None], qq, 0.0)
         return qq, feasible
 
+    def open_qty(idx: np.ndarray | slice = slice(None)) -> np.ndarray:
+        return live[idx] + sched[idx].sum(axis=1)
+
+    def set_target(idx: np.ndarray, target: np.ndarray, t: int) -> None:
+        """Bring the total open quantity of paths ``idx`` to ``target`` (per leg): increments
+        are scheduled from t+1+L; reductions cancel not-yet-executable tranches first, then live
+        quantity, effective from the next session."""
+        if idx.size == 0:
+            return
+        target = np.minimum(np.maximum(target, 0.0), q[idx])
+        cur = open_qty(idx)
+        inc = np.maximum(target - cur, 0.0)
+        sched[idx, min(t + 1 + L, sched.shape[1] - 1)] += inc
+        dec = np.maximum(cur - target, 0.0)
+        if (dec > 1e-12).any():
+            cancelled_q[idx] += dec.sum(axis=1)
+            ks = np.flatnonzero(sched[idx, t + 1:].any(axis=(0, 2))) + t + 1
+            for k in ks[::-1]:                                  # latest tranches first
+                cut = np.minimum(dec, sched[idx, k])
+                sched[idx, k] -= cut
+                dec = dec - cut
+            live[idx] = np.maximum(live[idx] - dec, 0.0)
+
+    def cancel_all(mask: np.ndarray) -> None:
+        live[mask] = 0.0
+        sched[mask] = 0.0
+
     def start_full(mask: np.ndarray, t: int, why: int) -> None:
-        """Full recovery: repay the obligation in full (selective) or sell everything."""
+        """Full recovery: repay the obligation in full (selective) or sell everything. Quantity
+        already executable keeps executing; only the increment waits for t+1+L."""
         if not mask.any():
             return
         idx = np.flatnonzero(mask)
+        if policy.legacy_v031_scheduler:
+            had_live = live[idx].sum(axis=1) > 1e-12
+            lost_exec[idx] += had_live.astype(int) * (1 + L)
+            cancel_all(mask)                                    # v0.3.1 defect (attribution only)
         if policy.recovery == "sell_all":
-            order[idx] = q[idx]
+            set_target(idx, q[idx], t)
             order_mode[idx] = 3
         else:
             pending_now = pend[idx, t + 1:].sum(axis=1)
             qq, ok = plan(t, idx, q[idx], debt()[idx] - pending_now, cash[idx], repay_full=True)
-            order[idx] = np.where(ok[:, None], qq, q[idx])
+            # Never below what is already open: escalation adds, it does not cancel.
+            tgt = np.where(ok[:, None], np.maximum(qq, open_qty(idx)), q[idx])
+            set_target(idx, tgt, t)
             order_mode[idx] = np.where(ok, 2, 3)
-        order_start[idx] = t + 1 + L
         status[idx] = 5
         orders_n[idx] += 1
         cause[idx] = np.where(cause[idx] == 0, why, cause[idx])
@@ -549,9 +696,8 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         else:
             qq, ok = plan(t, idx, q[idx], debt()[idx], cash[idx], repay_full=False)
         good, bad = idx[ok], idx[~ok]
-        order[good] = qq[ok]
+        set_target(good, qq[ok], t)
         order_mode[good] = 1
-        order_start[good] = t + 1 + L
         status[good] = 4
         orders_n[good] += 1
         cause[good] = np.where(cause[good] == 0, why, cause[good])
@@ -578,6 +724,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         loss[:] += np.where(wo, Ob, 0.0)
         loss_by[rows, np.clip(cause, 0, 5)] += np.where(wo, Ob, 0.0)
         mark("loss", wo, t)
+        mark("settled_repayment", mask & ~wo, t)
         Vl = (q * price0 * sc.level[:, t]).sum(axis=1)
         held = mask & wo & (Vl > 1e-9)
         capped[:] |= held
@@ -587,7 +734,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         C[:] = np.where(wo, 0.0, C)
         P[:] = np.where(wo, 0.0, P)
         q[mask] = 0.0
-        order[mask] = 0.0
+        cancel_all(mask)
         cash[:] = np.where(mask, 0.0, cash)
         rec_dur[:] = np.where(mask & (rec_start >= 0) & (rec_dur < 0), t - rec_start, rec_dur)
         mat[:] = np.where(mask & (mat == 9), 4, mat)
@@ -640,6 +787,31 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         unsettled = pend[:, t + 1:].sum(axis=1)
         repaid = open_ & (debt() <= 1e-9) & (unsettled <= 1e-9) & (status != 3)
         close(repaid, t)
+        # Session trading: tranches due today join the live orders; live orders fill within
+        # participation of the session's executable volume at the session price. Decisions
+        # below use today's close and affect t+1+L onward.
+        live += sched[:, t]
+        sched[:, t] = 0.0
+        selling = (status >= 4) & (status != 9) & (live.sum(axis=1) > 1e-12)
+        if selling.any():
+            vol = sc.volume[:, t]
+            capq = np.where(selling[:, None], np.minimum(np.minimum(live, q), part * vol), 0.0)
+            frac = np.where(vol > 0, capq / np.maximum(vol, 1e-12), 0.0)
+            px = price0 * sc.level[:, t]
+            net = px * np.maximum(0.0, 1 - extra - impact_k * sc.sigma[:, t] * np.sqrt(frac))
+            netv = (capq * net).sum(axis=1)
+            grossv = (capq * px).sum(axis=1)
+            q -= capq
+            live -= capq
+            sold_g += grossv
+            sold_n += netv
+            pend[:, min(t + settle, pend.shape[1] - 1)] += netv
+            filled = netv > 0
+            last_sale[:] = np.where(filled, t, last_sale)
+            mark("first_sale", filled, t)
+            mark("in_term_sale", filled & (t < T), t)
+            mark("maturity_sale", filled & (t >= T), t)
+            mark("complete_liquidation", filled & (q.sum(axis=1) <= 1e-12), t)
         open_ = status != 9
         Ob = debt()
         # Maturity.
@@ -666,6 +838,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                         cash[:] = np.where(msk, 0.0, cash)
                         mat[:] = np.where(msk, code, mat)
                         status[:] = np.where(msk, 9, status)
+                        mark("settled_repayment", msk, t)
                 if dflt.any():
                     mat[:] = np.where(dflt, 3, mat)
                     start_full(dflt, t, 3)
@@ -677,38 +850,40 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             perf = open_ & (status == 0)
             callv = call_level(t, q, cash)
             if policy.monitoring == "cri":
+                Rd = Rmany([dl["urgent"], dl["next_observation"], dl["escalation"], dl["warning"],
+                            *[dl["urgent"] + k for k in range(g + 1)]], t, q, cash)
                 if policy.origination_capacity is not None:
-                    Rw = policy.origination_capacity * R(dl["next_observation"], t, q, cash) / max(R0_next, 1e-12)
+                    Rw = policy.origination_capacity * Rd[dl["next_observation"]] / max(R0_next, 1e-12)
                 else:
-                    Rw = R(dl["warning"], t, q, cash)
-                Re = R(dl["escalation"], t, q, cash)
+                    Rw = Rd[dl["warning"]]
+                Re = Rd[dl["escalation"]]
                 new_stage = np.where(Ob > Re, 2, np.where(Ob > Rw, 1, 0))
                 warns += perf & (new_stage >= 1) & (stage < 1)
                 escs += perf & (new_stage >= 2) & (stage < 2)
                 mark("warning", perf & (new_stage >= 1), t)
                 mark("escalation", perf & (new_stage >= 2), t)
                 stage[:] = np.where(perf, new_stage, stage)
-            new_call = perf & (Ob > callv)
-            calls += new_call
-            call_t[:] = np.where(new_call, t, call_t)
-            status[:] = np.where(new_call, 3, status)
-            mark("formal_call", new_call, t)
+            if policy.monitoring == "cri":
+                # The shared CRI decision (identical to the advisory monitor).
+                open_call = (status == 3)
+                dec = cri_decision(Ob, Rd, dl, open_call, np.where(call_t >= 0, t - call_t, 0), g,
+                                   bool(policy.immediate_threshold and c.immediate_recovery_allowed),
+                                   restore_level(t, q, cash), Rw)
+                new_call = perf & dec["new_call"]
+                calls += new_call
+                call_t[:] = np.where(new_call, t, call_t)
+                status[:] = np.where(new_call, 3, status)
+                mark("formal_call", new_call, t)
+                status[:] = np.where(open_call & dec["cancel"], 0, status)
+                start_restore((status == 3) & dec["urgent"], t, 2)
+            else:
+                new_call = perf & (Ob > callv)
+                calls += new_call
+                call_t[:] = np.where(new_call, t, call_t)
+                status[:] = np.where(new_call, 3, status)
+                mark("formal_call", new_call, t)
             open_call = status == 3
-            if policy.monitoring == "cri" and open_call.any():
-                # Re-evaluate open calls: cancel when restored by the market; urgent recovery
-                # when waiting for the rest of the grace is unsafe.
-                rest = restore_level(t, q, cash)
-                cancel = open_call & ~new_call & (Ob <= rest)
-                status[:] = np.where(cancel, 0, status)
-                if policy.immediate_threshold and c.immediate_recovery_allowed:
-                    g_rem = np.clip(call_t + g - t, 0, g)
-                    Ru = R(dl["urgent"], t, q, cash)
-                    Rg = R(dl["call_and_grace"], t, q, cash)
-                    wgt = g_rem / max(g, 1)
-                    R_rest = Ru + (Rg - Ru) * wgt
-                    urgent = (status == 3) & (Ob > R_rest) & (g_rem > 0)
-                    start_restore(urgent, t, 2)
-            elif (policy.monitoring == "cri_fixed_grace" and open_call.any() and policy.immediate_threshold
+            if (policy.monitoring == "cri_fixed_grace" and open_call.any() and policy.immediate_threshold
                   and c.immediate_recovery_allowed):
                 urgent = (status == 3) & (Ob > R(dl["urgent"], t, q, cash))
                 start_restore(urgent, t, 2)
@@ -731,57 +906,43 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             still = due_c & (Ob > call_level(t, q, cash) + 1e-9)
             status[:] = np.where(due_c & ~still, 0, status)
             start_restore(still, t, 1)
-        # Re-planning of open restoration orders on the residual after open orders and pending
-        # proceeds: top up when the market moved against the plan.
-        working = (status == 4) & (order.sum(axis=1) > 1e-12)
+        # End-of-day re-planning of working restorations on the current residual, with pending
+        # proceeds applied: the open quantity is brought to what the plan now requires (top-up
+        # scheduled from t+1+L; quantity no longer needed cancelled from the next session).
+        working = (status == 4) & (open_qty().sum(axis=1) > 1e-12)
         if working.any() and observe and not policy.legacy_v03_restoration:
             idx = np.flatnonzero(working)
-            px = price0 * sc.level[idx, t]
-            sig = sc.sigma[idx, t]
-            exp_unit = px * np.maximum(0.0, 1 - extra - impact_k * sig * np.sqrt(part))
-            ob_after = debt()[idx] - pend[idx, t + 1:].sum(axis=1) - (order[idx] * exp_unit).sum(axis=1)
-            q_after = q[idx] - order[idx]
-            short = ob_after > restore_level(t, q_after, cash[idx], idx) + 1e-9
-            if short.any():
-                j = idx[short]
-                add, ok = plan(t, j, q_after[short], ob_after[short], cash[j], repay_full=False)
-                order[j[ok]] += add[ok]
-                if (~ok).any():
-                    bm = np.zeros(m, dtype=bool)
-                    bm[j[~ok]] = True
-                    order[bm] = 0.0
-                    start_full(bm, t, 5)
-                    restore_failed[:] |= bm
-        # Execution: quantity orders filled within participation in executable volume.
-        selling = (status >= 4) & (status != 9) & (t >= order_start) & (order.sum(axis=1) > 1e-12)
-        if selling.any():
-            vol = sc.volume[:, t]
-            capq = np.where(selling[:, None], np.minimum(np.minimum(order, q), part * vol), 0.0)
-            frac = np.where(vol > 0, capq / np.maximum(vol, 1e-12), 0.0)
-            px = price0 * sc.level[:, t]
-            net = px * np.maximum(0.0, 1 - extra - impact_k * sc.sigma[:, t] * np.sqrt(frac))
-            netv = (capq * net).sum(axis=1)
-            grossv = (capq * px).sum(axis=1)
-            q -= capq
-            order -= capq
-            sold_g += grossv
-            sold_n += netv
-            pend[:, min(t + settle, pend.shape[1] - 1)] += netv
-            filled = netv > 0
-            last_sale[:] = np.where(filled, t, last_sale)
-            mark("first_sale", filled, t)
-        # Completion after the last fill has settled: verify, never assume.
+            ob_now = debt()[idx] - pend[idx, t + 1:].sum(axis=1)
+            req, ok = plan(t, idx, q[idx], ob_now, cash[idx], repay_full=False)
+            if policy.legacy_v031_scheduler:
+                req = np.maximum(req, open_qty(idx))            # v0.3.1: top-up only
+            set_target(idx[ok], req[ok], t)
+            if (~ok).any():
+                bm = np.zeros(m, dtype=bool)
+                bm[idx[~ok]] = True
+                start_full(bm, t, 5)
+                restore_failed[:] |= bm
+        working5 = (status == 5) & (order_mode == 2) & (q.sum(axis=1) > 1e-12)
+        if working5.any() and observe:
+            idx = np.flatnonzero(working5)
+            ob_now = debt()[idx] - pend[idx, t + 1:].sum(axis=1)
+            req, ok = plan(t, idx, q[idx], ob_now, cash[idx], repay_full=True)
+            tgt = np.where(ok[:, None], np.maximum(req, live[idx]), q[idx])
+            set_target(idx, tgt, t)
+            order_mode[idx] = np.where(ok, 2, 3)
+        # Completion after the last fill has settled: verify, never assume. The sale window is
+        # cumulative from the first recovery order.
         settled = t >= last_sale + settle
-        window_over = t >= order_start + max_sale_sessions
-        idle = (order.sum(axis=1) <= 1e-12) | (q.sum(axis=1) <= 1e-12)
+        window_over = (rec_start >= 0) & (t >= rec_start + 1 + L + max_sale_sessions)
+        idle = (open_qty().sum(axis=1) <= 1e-12) | (q.sum(axis=1) <= 1e-12)
         done4 = (status == 4) & settled & (idle | window_over)
         if done4.any():
             ok = done4 & ((debt() <= restore_level(t, q, cash) + 1e-9) | policy.legacy_v03_restoration)
             status[:] = np.where(ok, 0, status)
-            order[ok] = 0.0
+            cancel_all(ok)
             rec_dur[:] = np.where(ok & (rec_dur < 0), t - rec_start, rec_dur)
+            rec_start[:] = np.where(ok, -1, rec_start)          # a later recovery opens a new window
             fail = done4 & ~ok
-            order[fail] = 0.0
             restore_failed[:] |= fail
             start_full(fail, t, 5)
         done5 = (status == 5) & settled & (idle | window_over)
@@ -794,7 +955,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             if topup.any():
                 idx = np.flatnonzero(topup)
                 qq, okp = plan(t, idx, q[idx], debt()[idx], cash[idx], repay_full=True)
-                order[idx] = np.where(okp[:, None], qq, q[idx])
+                set_target(idx, np.where(okp[:, None], qq, q[idx]), t)
             close(done5 & ~topup, t)
         for i, rec in trace.items():
             pxi = price0 * sc.level[i, t]
@@ -803,7 +964,8 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                         "suspended": sc.susp[i, t].tolist(), "locked": sc.lock[i, t].tolist(),
                         "holdings": q[i].tolist(), "value": float(q[i] @ pxi), "cash": float(cash[i]),
                         "debt": float(debt()[i]), "pending_proceeds": float(pend[i, t + 1:].sum()),
-                        "status": int(status[i]), "stage": int(stage[i]), "open_order": order[i].tolist(),
+                        "status": int(status[i]), "stage": int(stage[i]), "open_order": open_qty(np.array([i]))[0].tolist(),
+                        "live_order": live[i].tolist(),
                         "order_mode": int(order_mode[i]), "sold_net_cum": float(sold_n[i]),
                         "loss": float(loss[i]), "cause": int(cause[i])})
     # Horizon: anything still open is unresolved; pending proceeds applied, collateral still
@@ -825,7 +987,11 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                            restore_failed, recon, disbursed,
                            {"policy": asdict(policy), "borrower": asdict(borrower), "economics": asdict(econ),
                             "delays": policy.delays(c), "loss_by_cause": loss_by, "sale_window_capped": capped,
-                            "trace": trace, "censored": still if censor_at_horizon else np.zeros(m, dtype=bool)})
+                            "trace": trace, "censored": still if censor_at_horizon else np.zeros(m, dtype=bool),
+                            "lost_executable_sessions": lost_exec, "cancelled_quantity": cancelled_q,
+                            "surface_out_of_domain_share": ood[0] / max(1, ood[1]),
+                            "open_at_end": still.copy(),
+                            "observed_sessions": (H if censor_at_horizon else None)})
 
 
 def _cal_days(sessions: np.ndarray) -> np.ndarray:

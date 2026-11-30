@@ -98,14 +98,123 @@ class RecoverySurface:
     grid_s: np.ndarray
     grid_dx: np.ndarray
     grid_q: np.ndarray
-    table: np.ndarray            # (2 susp, s, dx, q)
+    table: np.ndarray            # (2 susp, s, dx, q), or (2 susp, carry, s, dx, q) with ``grid_c``
     grace: int
     alpha: float
     inner_paths: int
     seconds: float
     meta: dict[str, Any] = field(default_factory=dict)
+    grid_c: np.ndarray | None = None     # outstanding carry (weighted log move), ascending, both signs
 
-    def __call__(self, s: np.ndarray, dx: np.ndarray, qshare: np.ndarray, susp: np.ndarray) -> np.ndarray:
+    def in_domain(self, s: np.ndarray, dx: np.ndarray, qmax: np.ndarray, qmin: np.ndarray, susp: np.ndarray,
+                  carry: np.ndarray | None = None) -> np.ndarray:
+        """True where the summary state lies inside the tabulated grid: volatility and volume
+        state within range, outstanding carry (from a limit close or a suspension, either
+        sign) within the tabulated range, residual legs proportional within a factor 1.5 and
+        suspension all-or-nothing. Outside it the surface clips, and decisions that matter
+        are made by the direct computation (``recoverable_direct_multi``)."""
+        ok = (s >= self.grid_s[0] - 1e-9) & (s <= self.grid_s[-1] + 1e-9)
+        ok &= (dx >= self.grid_dx[0] - 1e-9) & (dx <= self.grid_dx[-1] + 1e-9)
+        ok &= (qmin >= qmax / 1.5 - 1e-12)
+        ok &= (susp <= 1e-9) | (susp >= 1 - 1e-9)
+        if self.grid_c is not None and carry is not None:
+            ok &= (carry >= self.grid_c[0] - 1e-9) & (carry <= self.grid_c[-1] + 1e-9)
+        elif carry is not None:
+            ok &= np.abs(carry) <= 1e-9
+        return np.asarray(ok)
+
+    def weights(self, s: np.ndarray, dx: np.ndarray, qshare: np.ndarray, susp: np.ndarray,
+                carry: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Flat table indices and weights of the multilinear interpolation (log volatility,
+        volume state, remaining share, carry when tabulated; suspension blended linearly):
+        value = (table.ravel()[idx] * w).sum(axis=1). Identical to the nested form, and
+        reusable across surfaces with the same grids (``stack_eval``)."""
+        s = np.atleast_1d(np.asarray(s, dtype=float))
+        m = s.size
+        ls = np.log(np.clip(s, self.grid_s[0], self.grid_s[-1]))
+        lg = np.log(self.grid_s)
+        d = np.clip(np.broadcast_to(dx, (m,)), self.grid_dx[0], self.grid_dx[-1])
+        qq = np.clip(np.broadcast_to(qshare, (m,)), self.grid_q[0], self.grid_q[-1])
+        f = np.clip(np.broadcast_to(susp, (m,)), 0.0, 1.0)
+        i = np.clip(np.searchsorted(lg, ls) - 1, 0, lg.size - 2)
+        j = np.clip(np.searchsorted(self.grid_dx, d) - 1, 0, self.grid_dx.size - 2)
+        k = np.clip(np.searchsorted(self.grid_q, qq) - 1, 0, self.grid_q.size - 2)
+        a = (ls - lg[i]) / (lg[i + 1] - lg[i])
+        b = (d - self.grid_dx[j]) / (self.grid_dx[j + 1] - self.grid_dx[j])
+        c = (qq - self.grid_q[k]) / (self.grid_q[k + 1] - self.grid_q[k])
+        axes: list[tuple[np.ndarray, np.ndarray]] = [(np.zeros(m, dtype=int), 1 - f)]   # susp corner 0 ...
+        axes_hi: list[tuple[np.ndarray, np.ndarray]] = [(np.ones(m, dtype=int), f)]
+        if self.grid_c is not None:
+            cv = np.clip(np.zeros(m) if carry is None else np.broadcast_to(carry, (m,)), self.grid_c[0],
+                         self.grid_c[-1])
+            ci = np.clip(np.searchsorted(self.grid_c, cv) - 1, 0, self.grid_c.size - 2)
+            wc = (cv - self.grid_c[ci]) / (self.grid_c[ci + 1] - self.grid_c[ci])
+            axes.append((ci, 1 - wc))
+            axes_hi.append((ci + 1, wc))
+        for lo_i, w in ((i, a), (j, b), (k, c)):
+            axes.append((lo_i, 1 - w))
+            axes_hi.append((lo_i + 1, w))
+        shape = self.table.shape
+        strides = [int(np.prod(shape[ax + 1:])) for ax in range(len(shape))]
+        idx = np.zeros((m, 1), dtype=np.int64)
+        wt = np.ones((m, 1))
+        for ax in range(len(axes)):
+            lo_i, w_lo = axes[ax]
+            hi_i, w_hi = axes_hi[ax]
+            idx = np.concatenate([idx + (lo_i * strides[ax])[:, None], idx + (hi_i * strides[ax])[:, None]], axis=1)
+            wt = np.concatenate([wt * w_lo[:, None], wt * w_hi[:, None]], axis=1)
+        return idx, wt
+
+    def __call__(self, s: np.ndarray, dx: np.ndarray, qshare: np.ndarray, susp: np.ndarray,
+                 carry: np.ndarray | None = None) -> np.ndarray:
+        shape = np.shape(s)
+        idx, w = self.weights(s, dx, qshare, susp, carry)
+        return (self.table.reshape(-1)[idx] * w).sum(axis=1).reshape(shape)
+
+    def _call_nested(self, s: np.ndarray, dx: np.ndarray, qshare: np.ndarray, susp: np.ndarray,
+                     carry: np.ndarray | None = None) -> np.ndarray:
+        """Reference implementation (nested loops), kept for the equivalence test."""
+        if self.grid_c is not None:
+            c = np.clip(np.zeros_like(np.asarray(s, dtype=float)) if carry is None else carry,
+                        self.grid_c[0], self.grid_c[-1])
+            ci = np.clip(np.searchsorted(self.grid_c, c) - 1, 0, self.grid_c.size - 2)
+            w = (c - self.grid_c[ci]) / (self.grid_c[ci + 1] - self.grid_c[ci])
+            out = np.zeros(np.shape(c))
+            for dc, wc in ((0, 1 - w), (1, w)):
+                tabs = self.table[:, ci + dc]                     # (2, M, s, dx, q) via fancy index
+                out = out + wc * self._interp_rows(np.broadcast_to(s, c.shape), np.broadcast_to(dx, c.shape),
+                                                   np.broadcast_to(qshare, c.shape),
+                                                   np.broadcast_to(susp, c.shape), tabs)
+            return out
+        return self._interp(s, dx, qshare, susp, self.table)
+
+    def _interp_rows(self, s: np.ndarray, dx: np.ndarray, qshare: np.ndarray, susp: np.ndarray,
+                     tabs: np.ndarray) -> np.ndarray:
+        """Like ``_interp`` with a per-row table (tabs: (2, M, s, dx, q))."""
+        ls = np.log(np.clip(s, self.grid_s[0], self.grid_s[-1]))
+        lg = np.log(self.grid_s)
+        d = np.clip(dx, self.grid_dx[0], self.grid_dx[-1])
+        qq = np.clip(qshare, self.grid_q[0], self.grid_q[-1])
+        i = np.clip(np.searchsorted(lg, ls) - 1, 0, lg.size - 2)
+        j = np.clip(np.searchsorted(self.grid_dx, d) - 1, 0, self.grid_dx.size - 2)
+        k = np.clip(np.searchsorted(self.grid_q, qq) - 1, 0, self.grid_q.size - 2)
+        a = (ls - lg[i]) / (lg[i + 1] - lg[i])
+        b = (d - self.grid_dx[j]) / (self.grid_dx[j + 1] - self.grid_dx[j])
+        cc = (qq - self.grid_q[k]) / (self.grid_q[k + 1] - self.grid_q[k])
+        r = np.arange(np.size(ls))
+        res = []
+        for sus in (0, 1):
+            out = 0.0
+            for di, wa in ((0, 1 - a), (1, a)):
+                for dj, wb in ((0, 1 - b), (1, b)):
+                    for dk, wcq in ((0, 1 - cc), (1, cc)):
+                        out = out + wa * wb * wcq * tabs[sus][r, i + di, j + dj, k + dk]
+            res.append(np.asarray(out))
+        f = np.clip(susp, 0.0, 1.0)
+        return (1 - f) * res[0] + f * res[1]
+
+    def _interp(self, s: np.ndarray, dx: np.ndarray, qshare: np.ndarray, susp: np.ndarray,
+                table: np.ndarray) -> np.ndarray:
         ls = np.log(np.clip(s, self.grid_s[0], self.grid_s[-1]))
         lg = np.log(self.grid_s)
         d = np.clip(dx, self.grid_dx[0], self.grid_dx[-1])
@@ -125,7 +234,16 @@ class RecoverySurface:
                         out = out + wa * wb * wc * tab[i + di, j + dj, k + dk]
             return np.asarray(out)
         f = np.clip(susp, 0.0, 1.0)
-        return (1 - f) * interp3(self.table[0]) + f * interp3(self.table[1])
+        return (1 - f) * interp3(table[0]) + f * interp3(table[1])
+
+
+def stack_eval(surfaces: list[RecoverySurface], s: np.ndarray, dx: np.ndarray, qshare: np.ndarray,
+               susp: np.ndarray, carry: np.ndarray | None = None) -> np.ndarray:
+    """Values of several surfaces with identical grids at the same states: (len(surfaces), m)."""
+    first = surfaces[0]
+    idx, w = first.weights(s, dx, qshare, susp, carry)
+    tabs = np.stack([sf.table.reshape(-1) for sf in surfaces])
+    return np.asarray((tabs[:, idx] * w[None]).sum(axis=2))
 
 
 def recoverable_direct(ins: list[Instrument], qty: np.ndarray, var_mult: np.ndarray, x0: np.ndarray,
@@ -147,6 +265,118 @@ def recoverable_direct(ins: list[Instrument], qty: np.ndarray, var_mult: np.ndar
     cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v, 1e-12)
     k = max(1, math.ceil((1 - alpha) * cover.size))
     return float(np.sort(cover)[:k].mean())
+
+
+def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: list[float], var_mult: np.ndarray,
+                             x0: np.ndarray, susp0: np.ndarray, delays: list[int], settle: int, g_dist: np.ndarray,
+                             alpha: float, m_in: int, horizon: int, impact_k: float, rng: np.random.Generator,
+                             lam: float, process: dict[str, Any] | None = None,
+                             susp_remaining: np.ndarray | None = None, carry0: np.ndarray | None = None,
+                             growth_from: int = 0) -> np.ndarray:
+    """Direct nested recoverable share for a block of ``B`` starting states at once.
+
+    ``var_mult`` and ``x0`` are (B, n): each state gets its own ``m_in`` inner paths (one
+    vectorised simulation for the block). Within a state the same inner paths serve every
+    remaining-share scale in ``qscales`` and every action delay (the market evolution does
+    not depend on the quantity sold, so quantity and delay comparisons are exact common-path
+    comparisons). Returns (B, len(qscales), len(delays)), delays sorted ascending."""
+    vm = np.atleast_2d(np.asarray(var_mult, dtype=float))
+    xs = np.atleast_2d(np.asarray(x0, dtype=float))
+    b = vm.shape[0]
+    n = len(ins)
+    rem = np.where(susp0, np.array([max(1.0, i.susp_mean) for i in ins]), 0.0) if susp_remaining is None \
+        else susp_remaining
+    ds = sorted({int(d) for d in delays})
+    sc = simulate(ins, b * m_in, ds[-1] + horizon + 1, rng, var_mult=np.repeat(vm, m_in, axis=0),
+                  x0=np.repeat(xs, m_in, axis=0), susp0=np.broadcast_to(susp0, (b * m_in, n)),
+                  susp_remaining=np.broadcast_to(rem, (b * m_in, n)), lam=lam,
+                  carry0=(None if carry0 is None else np.broadcast_to(carry0, (b * m_in, n))), **(process or {}))
+    v = float(qty @ np.array([i.price for i in ins]))
+    g0 = g_dist[min(growth_from, g_dist.size - 1)]
+    k = max(1, math.ceil((1 - alpha) * m_in))
+    out = np.empty((b, len(qscales), len(ds)))
+    for qi, qs in enumerate(qscales):
+        for di, d in enumerate(ds):
+            ex = execute(sc, ins, qty * qs, np.full(b * m_in, d + 1), impact_k, None, horizon)
+            cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v * qs, 1e-12)
+            out[:, qi, di] = np.sort(cover.reshape(b, m_in), axis=1)[:, :k].mean(axis=1)
+    return out
+
+
+def recoverable_direct_multi(ins: list[Instrument], qty: np.ndarray, var_mult: np.ndarray, x0: np.ndarray,
+                             susp0: np.ndarray, delays: list[int], settle: int, g_dist: np.ndarray, alpha: float,
+                             m_in: int, horizon: int, impact_k: float, rng: np.random.Generator, lam: float,
+                             process: dict[str, Any] | None = None, susp_remaining: np.ndarray | None = None,
+                             carry0: np.ndarray | None = None, growth_from: int = 0) -> dict[int, float]:
+    """Direct nested recoverable share at several action delays from one set of inner paths
+    (the same market evolution, sale starting after each delay): consistent across delays
+    and one simulation instead of one per delay."""
+    ds = sorted({int(d) for d in delays})
+    r = recoverable_direct_block(ins, qty, [1.0], np.asarray(var_mult, dtype=float)[None, :],
+                                 np.asarray(x0, dtype=float)[None, :], susp0, ds, settle, g_dist, alpha, m_in,
+                                 horizon, impact_k, rng, lam, process, susp_remaining, carry0, growth_from)
+    return {d: float(r[0, 0, i]) for i, d in enumerate(ds)}
+
+
+# Outstanding carry (weighted log move still to be realised after a limit close or a
+# suspension). Both signs: a limit-up or a suspension during a rise carries a positive move
+# (SRC-1 qualification: clipping it to 0 underestimated recovery by up to 69 pp).
+CARRY_GRID = np.array([-2.5, -1.2, -0.5, -0.15, 0.0, 0.15, 0.5, 1.2])
+S_GRID = np.array([0.6, 0.85, 1.2, 1.7, 2.4, 3.4, 5.0])          # 5.0 = sqrt(var_cap): the simulator's maximum
+DX_GRID = np.array([-3.0, -2.0, -1.0, -0.4, 0.2, 0.8, 1.6, 2.8])
+Q_GRID = np.array([0.25, 0.5, 1.0])
+
+
+def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], settle: int, g_dist: np.ndarray,
+                   alpha: float, impact_k: float, seed: int, lam: float, m_in: int = 1000, horizon: int = 120,
+                   process: dict[str, Any] | None = None) -> dict[int, RecoverySurface]:
+    """Recovery surfaces at all ``delays`` on a shared grid (volatility multiplier up to the
+    simulator's cap, volume state +/-3 sd, remaining share, suspension, and outstanding limit
+    carry for instruments with price limits). Each grid state is one nested simulation used
+    for every delay. Shape constraints are imposed per delay (isotonic, see ``build_surface``)."""
+    t0 = time.perf_counter()
+    rng = np.random.default_rng(seed)
+    limited = any(i.limit for i in ins)
+    gc = CARRY_GRID if limited else np.array([0.0])
+    sd_x = [float(np.std(i.vol.eta_pool)) / math.sqrt(max(1e-6, 1 - i.vol.rho ** 2)) for i in ins]
+    mu = np.array([i.vol.mu for i in ins])
+    has_lim = np.array([1.0 if i.limit else 0.0 for i in ins])
+    ds = sorted({int(d) for d in delays})
+    tab = np.empty((len(ds), 2, gc.size, S_GRID.size, DX_GRID.size, Q_GRID.size))
+    n = len(ins)
+    vm_rows = np.repeat(S_GRID[:, None], n, axis=1)                       # one block: every s at one dx
+    for si, sus in enumerate((False, True)):
+        for ci, cv in enumerate(gc):
+            for b, dxs in enumerate(DX_GRID):
+                x0 = np.broadcast_to(mu + dxs * np.array(sd_x), (S_GRID.size, n))
+                sub = np.random.default_rng(rng.integers(2**62))
+                r = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows, x0, np.full(n, sus), ds, settle,
+                                             g_dist, alpha, m_in, horizon, impact_k, sub, lam, process,
+                                             carry0=cv * has_lim)
+                # r: (s, q, delay) -> tab[delay, sus, carry, s, dx, q]
+                tab[:, si, ci, :, b, :] = np.transpose(r, (2, 0, 1))
+    raw = tab.copy()
+    for di in range(len(ds)):
+        t_ = tab[di]
+        for _ in range(4):
+            t_ = np.apply_along_axis(lambda y: -pav(-y), 2, t_)       # non-increasing in s
+            t_ = np.apply_along_axis(pav, 3, t_)                      # non-decreasing in dx
+            t_ = np.apply_along_axis(lambda y: -pav(-y), 4, t_)       # non-increasing in remaining share
+            t_ = np.apply_along_axis(pav, 1, t_)                      # non-decreasing in carry (less adverse)
+            t_[1] = np.minimum(t_[1], t_[0])
+        tab[di] = t_
+    # Across delays (same inner paths): waiting longer never helps recovery.
+    for di in range(1, len(ds)):
+        tab[di] = np.minimum(tab[di], tab[di - 1])
+    secs = time.perf_counter() - t0
+    out = {}
+    for di, d in enumerate(ds):
+        out[d] = RecoverySurface(S_GRID, DX_GRID, Q_GRID, tab[di] if limited else tab[di][:, 0], d, alpha, m_in,
+                                 secs / len(ds), {"sd_x": sd_x, "horizon": horizon, "process": dict(process or {}),
+                                                  "shape_adjustment_max": float(np.abs(tab[di] - raw[di]).max()),
+                                                  "shared_build_delays": ds, "build_seconds_total": secs,
+                                                  "seed": seed}, gc if limited else None)
+    return out
 
 
 def build_surface(ins: list[Instrument], qty: np.ndarray, grace: int, settle: int, g_dist: np.ndarray, alpha: float,

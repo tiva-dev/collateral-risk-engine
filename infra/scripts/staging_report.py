@@ -141,7 +141,15 @@ def lending_lab_v3_check(c: httpx.Client, ad: dict[str, str]) -> dict:
 
     def post(path: str, b: dict, label: str) -> tuple[int, dict, float]:
         t0 = time.time()
-        r = c.post(path, headers={**ad, "Idempotency-Key": f"lab-v31-{label}-{time.time_ns()}"}, json=b, timeout=295)
+        try:
+            r = c.post(path, headers={**ad, "Idempotency-Key": f"lab-v31-{label}-{time.time_ns()}"}, json=b,
+                       timeout=295)
+        except httpx.TimeoutException:
+            # A full v3 decision (independent verification and precision escalation on by
+            # default) can exceed one 300 s request; institutional decisions run as product jobs.
+            return 504, {"status": "TIMEOUT", "detail": "synchronous Lab request exceeded 295 s; "
+                                                         "decisions run as product evaluation jobs"}, \
+                round(time.time() - t0, 1)
         secs = round(time.time() - t0, 1)
         try:
             return r.status_code, r.json(), secs
@@ -151,6 +159,7 @@ def lending_lab_v3_check(c: httpx.Client, ad: dict[str, str]) -> dict:
                                                                       "recovery_validation": False}}, "decision")
     if st == 200:
         out["decision"] = {"status": st, "seconds": secs, "final_ltv": d.get("final_ltv"), "binding": d.get("binding"),
+                           "decision_status": d.get("decision_status"), "engine": d.get("engine"),
                            "policy": (d.get("policy") or {}).get("monitoring"),
                            "verified": (d.get("constraint_satisfaction") or {}).get("all_satisfied"),
                            "p_first_call_5_sessions": (d.get("at_final") or {}).get("p_first_call_5_sessions"),

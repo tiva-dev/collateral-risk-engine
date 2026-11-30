@@ -34,6 +34,7 @@ jobs:
       report_only: ${{ steps.r.outputs.report_only }}
       sync: ${{ steps.r.outputs.sync }}
       jobs: ${{ steps.r.outputs.jobs }}
+      src1: ${{ steps.r.outputs.src1 }}
     steps:
       - uses: actions/checkout@v4
       - id: r
@@ -44,6 +45,7 @@ jobs:
             sync=$(jq -r '.sync_provider_secrets // false' infra/requests/deploy.json)
             echo "report_only=$(jq -r '.report_only // false' infra/requests/deploy.json)" >> "$GITHUB_OUTPUT"
             echo "jobs=$(jq -c '.run_jobs // []' infra/requests/deploy.json)" >> "$GITHUB_OUTPUT"
+            echo "src1=$(jq -r '.src1_e2e // false' infra/requests/deploy.json)" >> "$GITHUB_OUTPUT"
           else
             env="${{ inputs.environment }}"; seed="${{ inputs.seed_sandbox }}"; sync=false
           fi
@@ -152,7 +154,7 @@ jobs:
           P=${{ steps.cfg.outputs.project }}
           gcloud run jobs update cri-migrate --project $P --region $REGION --image "$SERVICE_IMAGE" --quiet
           gcloud run jobs execute cri-migrate --project $P --region $REGION --wait
-          for j in cri-research cri-backtest; do
+          for j in cri-research cri-backtest cri-product; do
             gcloud run jobs update $j --project $P --region $REGION --image "$RESEARCH_IMAGE" --quiet
           done
       - name: Deploy new revisions without traffic
@@ -228,6 +230,32 @@ jobs:
           ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }})
           python infra/scripts/staging_report.py --url "$URL" --key "$KEY" --admin-key "$ADMIN" \
             --request-backtest "$(jq -r '.request_backtest // ""' infra/requests/deploy.json)"
+      - name: SRC-1 end-to-end demonstration (sandbox tenant, simulated loans)
+        # Runs even when the operational report flagged a check: the demonstration is its own evidence.
+        if: (success() || failure()) && needs.request.outputs.src1 == 'true' && needs.request.outputs.environment == 'staging'
+        timeout-minutes: 180
+        run: |
+          pip install -q httpx
+          URL=$(gcloud run services describe cri-api --project ${{ steps.cfg.outputs.project }} --region $REGION --format='value(status.url)')
+          KEY=$(gcloud secrets versions access latest --secret cri-sandbox-api-key --project ${{ steps.cfg.outputs.project }})
+          ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }})
+          python infra/scripts/src1_e2e.py --url "$URL" --admin-key "$ADMIN" --sandbox-key "$KEY" --out src1_e2e.json \
+            --gcp-project ${{ steps.cfg.outputs.project }} --gcp-region $REGION
+      - name: SRC-1 job runner diagnostics (Cloud Run job executions and logs)
+        if: always() && needs.request.outputs.src1 == 'true'
+        run: |
+          P=${{ steps.cfg.outputs.project }}
+          gcloud run jobs executions list --job cri-backtest --project $P --region $REGION --limit 30 \
+            --format='table(name.basename(), createTime, completionTime, succeededCount, failedCount, runningCount)' || true
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-backtest"' \
+            --project $P --freshness=4h --limit=120 --format='table(timestamp, severity, textPayload.slice(0:220))' || true
+      - name: Upload SRC-1 demonstration evidence
+        if: always() && needs.request.outputs.src1 == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: src1-e2e
+          path: src1_e2e.json
+          if-no-files-found: warn
       - name: Recent worker and scheduler logs
         if: always()
         run: |

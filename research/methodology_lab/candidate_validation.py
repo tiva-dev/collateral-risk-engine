@@ -797,6 +797,149 @@ def run_rc2v31(t: dict[str, Any]) -> dict[str, Any]:
             "traces": traces, "historical_replay": replay, "seconds": _t.perf_counter() - t0, "timings": m.timings}
 
 
+SRC1_CONTRACT_CASES = {"NGX": (("GTCO", 100e6, "2026-11-25"), ("banks", 100e6, "2026-11-25"),
+                                ("MTNN", 5e6, "2026-07-07")),
+                        "US": (("AAPL", 25e6, "2026-11-25"), ("diversified", 25e6, "2026-11-25"),
+                               ("SPY", 250e3, "2026-07-07"))}
+SRC1_TENORS = (91, 182, 365)
+
+
+def src1_tasks(market: str, bars_by_symbol: dict[str, list[Any]], kind: str) -> list[dict[str, Any]]:
+    """SRC-1 qualification: ``src1q`` every admissible v0.3 case (F1.2, F1.3, F2.1, F2.2,
+    F4.1, F4.2, F5.1, F5.2); ``src1c`` contract coverage on representative cases (F5.4)."""
+    base = [t for t in rc2v31_tasks(market, bars_by_symbol) if t["mode"] == "admissible"]
+    if kind == "src1q":
+        return [dict(t, kind="src1q", group=t["group"].replace("rc2v31|", "src1q|")) for t in base]
+    want = {(p, float(sz), d) for p, sz, d in SRC1_CONTRACT_CASES[market]}
+    out = []
+    for t in base:
+        lab = t["labels"]
+        if (lab["position"], float(lab["position_value"]), lab["date"]) not in want:
+            continue
+        for tenor in SRC1_TENORS:
+            for interest in ("capitalised", "serviced"):
+                for refi in (True, False):
+                    out.append(dict(t, kind="src1c", contract={"tenor_days": tenor, "interest_treatment": interest,
+                                                               "refinancing_allowed": refi},
+                                    group=f"src1c|{lab['position']}|{lab['position_value']:g}|{lab['date']}|"
+                                          f"{tenor}|{interest}|refi={refi}",
+                                    labels={**lab, "tenor_days": tenor, "interest_treatment": interest,
+                                            "refinancing_allowed": refi}))
+    return out
+
+
+def _src1_model(t: dict[str, Any], seed: int | None = None, contract: dict[str, Any] | None = None,
+                lp: Any = None) -> Any:
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as V3
+    pos = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    c = ContractTerms(annual_rate=t["rate"], **(contract or {}))
+    return V3.build(pos, c, lp or LenderPolicy(), paths=V31_PATHS, seed=seed, cash=t["cash"], liquidity=t["liquidity"],
+                    mode=t["mode"], surface_paths=V31_SURFACE_PATHS)
+
+
+_SRC1_KEYS = ("expected_loss_lifetime", "expected_loss_se", "loss_es", "p_loss", "p_first_call_5_sessions",
+              "p_margin_call", "p_sale", "p_in_term_sale", "p_maturity_sale", "p_full_recovery_order",
+              "p_complete_liquidation", "p_settled_repayment", "borrower_execution_cost", "reconciliation_max_error",
+              "unresolved_paths", "executable_sessions_lost_to_replanning", "surface_out_of_domain_share",
+              "p_restoration_failed")
+
+
+def run_src1(t: dict[str, Any]) -> dict[str, Any]:
+    import time as _t
+    from dataclasses import replace as _replace
+
+    from app.rc2.assess import LenderPolicy
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    t0 = _t.perf_counter()
+    base = {"origination": t["origination"].isoformat(), "group": t["group"], "labels": t["labels"],
+            "engine": V3.ENGINE}
+    econ = LC.Economics(funding_rate=0.20 if t["ccy"] == "NGN" else 0.05)
+    pol, ap, lp = LC.Policy(), V3.Appetite(), LenderPolicy()
+
+    def decide(m: Any) -> dict[str, Any]:
+        d = V3.decision(m, ap, LC.Borrower(), pol, econ, lp, requested_amount=0.5 * m.value, with_frontier=False,
+                        with_compare=False, with_comparators=False)
+        return {"decision_status": d["decision_status"], "final_amount": d["final_amount"],
+                "final_ltv": d["final_ltv"], "ceiling_ltv": d["institutional_ceiling_ltv"],
+                "risk_capacity_ltv": d["risk_capacity_ltv"], "binding": d["binding"], "seed": m.seed,
+                "surface_fingerprints": m.surface_fingerprints, "timings": m.timings,
+                "at_final": {k: (d.get("at_final") or {}).get(k) for k in _SRC1_KEYS}}
+    try:
+        m = _src1_model(t, contract=t.get("contract"))
+    except UnsupportedData as exc:
+        return {**base, "unsupported": exc.payload()}
+    except ValueError as exc:
+        return {**base, "error": str(exc)[:400]}
+    d0 = decide(m)
+    if t["kind"] == "src1c":
+        return {**base, "contract": t["contract"], "decision": d0, "seconds": _t.perf_counter() - t0}
+    # F5.1: two further independent builds (fresh outer paths and fresh surface inner seeds).
+    builds = [d0]
+    for k in (1, 2):
+        mk = _src1_model(t, seed=m.seed + 7919 * k)
+        builds.append(decide(mk))
+    ltvs = [b["final_ltv"] for b in builds]
+    # "At the ceiling": the risk capacity reaches the institutional ceiling in every build
+    # (the final amount is then the utilised ceiling, identical by construction).
+    at_ceiling = all(b["binding"] == "institutional ceiling" for b in builds)
+    repro = {"final_ltvs": ltvs, "range_pp": 100 * (max(ltvs) - min(ltvs)), "all_at_ceiling": at_ceiling,
+             "statuses": [b["decision_status"] for b in builds],
+             "passes": bool((max(ltvs) - min(ltvs) <= 0.05 or at_ceiling)
+                            and all(str(b["decision_status"]).startswith("CONFIRMED") for b in builds))}
+    # F2.1/F2.2: accuracy of the recoverable value used for decisions.
+    rv = V3.recovery_validation(m, k=24, m_direct=4000, policy=pol)
+    rv_slim = {k: ({q: w for q, w in v.items() if q != "rows"} if isinstance(v, dict) else v) for k, v in rv.items()}
+    rv_slim["worst_rows"] = {lab: sorted(rv[lab]["rows"], key=lambda r: -abs(r["decision"] - r["direct_a"]))[:4]
+                             for lab in ("call", "urgent")}
+    # F4.1: stress at the same exposure (the recommended amount of build 1).
+    b = d0["final_amount"]
+    stress: dict[str, Any] = {}
+    if b > 0:
+        nc = LC.Borrower(p_cure_full=0.0, p_cure_partial=0.0, label="no cure")
+        ncr = LC.Borrower(p_cure_full=0.0, p_cure_partial=0.0, p_repay_maturity=0.0, p_refinance_maturity=0.0,
+                          p_paydown_refinance=0.0, label="no cure, no repayment or refinancing at maturity")
+        for name, bor in (("no_cure", nc), ("no_cure_no_repay_no_refi", ncr)):
+            e = V3.evaluate(m, b, bor, pol, econ)
+            stress[name] = {k: e.get(k) for k in _SRC1_KEYS} | {"constraints": ap.check(e)}
+        c2 = {"liquidation_delay_sessions": m.contract.liquidation_delay_sessions + 2}
+        lp2 = _replace(lp, max_participation_rate=0.5 * lp.max_participation_rate)
+        try:
+            mx = _src1_model(t, seed=m.seed, contract=c2, lp=lp2)
+            e = V3.evaluate(mx, b, LC.Borrower(), pol, econ)
+            stress["execution_restricted"] = {k: e.get(k) for k in _SRC1_KEYS} | {
+                "constraints": ap.check(e), "participation": lp2.max_participation_rate,
+                "liquidation_delay_sessions": c2["liquidation_delay_sessions"]}
+        except Exception as exc:  # noqa: BLE001 - reported
+            stress["execution_restricted"] = {"error": str(exc)[:300]}
+    # F1.2/F1.3: scheduler counterfactual (the GTCO adverse path) on identical paths.
+    sched = None
+    lab = t["labels"]
+    if lab["position"] == "GTCO" and float(lab["position_value"]) == 100e6 and lab["date"] == "2026-11-25":
+        sched = {}
+        for share in (max(d0["final_ltv"], 0.01), 0.25):
+            amt = share * m.value
+            row = {}
+            for legacy in (False, True):
+                pl = _replace(pol, legacy_v031_scheduler=legacy)
+                r = V3.run(m, amt, LC.Borrower(), pl, econ, trace_paths=[829] if m.paths > 829 else [])
+                key = "v0.3.1_scheduler" if legacy else "v0.3.2"
+                row[key] = {"path_829": ({"loss": float(r.loss[829]), "sold_net": float(r.sold_net[829]),
+                                          "lost_sessions": int(r.details["lost_executable_sessions"][829])}
+                                         if m.paths > 829 else None),
+                            "lost_sessions_all_paths": int(r.details["lost_executable_sessions"].sum()),
+                            "paths_with_lost_sessions": int((r.details["lost_executable_sessions"] > 0).sum()),
+                            "expected_loss_lifetime": r.summary()["expected_loss_lifetime"]}
+            sched[f"ltv_{share:.4f}"] = row
+    lost = (d0["at_final"] or {}).get("executable_sessions_lost_to_replanning")
+    return {**base, "decision": d0, "reproducibility": repro, "builds": builds[1:], "recovery_validation": rv_slim,
+            "stress_at_recommended": stress, "scheduler_counterfactual": sched,
+            "lost_executable_sessions_at_final": lost, "seconds": _t.perf_counter() - t0}
+
+
 def rc2adm_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
     """Admissible comparison (gate #69): the commercial matrix on observed data only, every
     method on the same eligible cohort; ineligible dates are excluded and counted."""
@@ -823,10 +966,17 @@ def run_rc2adm(t: dict[str, Any]) -> dict[str, Any]:
     pos1 = Position(t["holdings"], t["bars"], t["prices"], t["origination"], t["priors"], t["ccy"])
     pos2 = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
     c = ContractTerms(annual_rate=t["rate"])
-    res = [_slim(assess(pos1, "rc1", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False),
-           _slim(assess(pos2, "fixed_regT_50", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False),
-           _slim(assess(pos2, "rc2", c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False)]
-    return {**base, "eligibility": "eligible", "results": res}
+    res = []
+    for method, pos in (("rc1", pos1), ("fixed_regT_50", pos2), ("rc2", pos2)):
+        try:
+            res.append(_slim(assess(pos, method, c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False))
+        except Exception as exc:  # noqa: BLE001 - counted: a failed method breaks the pair
+            res.append({"method": method, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+    ok = [r.get("error") is None and r.get("risk_supported_ltv") is not None for r in res]
+    # F7: the admissible denominator is the number of SUCCESSFUL PAIRED outcomes (every
+    # method produced a number on the same eligible case), not the eligibility count.
+    return {**base, "eligibility": "eligible", "results": res, "paired_success": all(ok),
+            "method_success": dict(zip(["rc1", "fixed_regT_50", "rc2"], ok, strict=True))}
 
 
 def _attribution(t: dict[str, Any], factory: Any) -> list[dict[str, Any]]:
@@ -965,6 +1115,9 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
         return rc2v31_tasks(market, bars_by_symbol), {"mode": "rc2v31", "cases": V3_CASES[market]}
     if mode == "rc2adm":
         return rc2adm_tasks(market, bars_by_symbol), {"mode": "rc2adm", "sizes": MATRIX_SIZES[market]}
+    if mode in ("src1q", "src1c"):
+        return src1_tasks(market, bars_by_symbol, mode), {"mode": mode, "cases": V3_CASES[market],
+                                                          "contract_cases": SRC1_CONTRACT_CASES[market]}
     if mode == "procdiag":
         return procdiag_tasks(market, bars_by_symbol), {"mode": "procdiag", "symbols": PROC_SYMBOLS[market]}
     if mode == "rc2matrix":
@@ -1202,7 +1355,8 @@ def main() -> None:
                                                                           "frontier2", "fstress", "workout",
                                                                           "bench", "lvattr", "diag", "wstress",
                                                                           "rc2orig", "rc2matrix", "rc2v3",
-                                                                          "rc2v31", "rc2adm", "procdiag")
+                                                                          "rc2v31", "rc2adm", "procdiag", "src1q",
+                                                                          "src1c")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -1247,12 +1401,12 @@ def main() -> None:
     if a.part.startswith("diag"):
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
-    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag")):
+    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c")):
         import base64
         import gzip
         fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix,
               "rc2v3": run_rc2v3, "rc2v31": run_rc2v31, "rc2adm": run_rc2adm,
-              "procdiag": run_procdiag}[a.part.split("-")[0]]
+              "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
             att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)

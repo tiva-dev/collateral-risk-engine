@@ -109,13 +109,40 @@ def _priors(market: str, all_rows: dict[str, list[dict[str, Any]]], d: date) -> 
     return {market: p} if p else {}
 
 
+def apply_overlay(rows: list[dict[str, Any]], overlay: list[tuple[date, float]] | tuple[date, float] | None
+                  ) -> list[dict[str, Any]]:
+    """Sandbox market overlay: each multiplier applies to prices on and after its own
+    effective date (several compose only where they overlap); volumes unchanged. Copies rows;
+    the cached dataset is never modified. Results on overlaid prices are hypothetical
+    (sandbox simulation), never evidence."""
+    if not overlay:
+        return rows
+    steps = sorted([overlay] if isinstance(overlay, tuple) else overlay)
+    out = []
+    for r in rows:
+        k = 1.0
+        for d0, mult in steps:
+            if r["date"] >= d0:
+                k *= mult
+        if k != 1.0:
+            r = dict(r)
+            for f in ("open", "high", "low", "close", "adj_close"):
+                if r.get(f) is not None:
+                    r[f] = float(r[f]) * k
+        out.append(r)
+    return out
+
+
 def build_position(market: str, legs: list[dict[str, Any]], decision_date: date | None,
                    volume_assumption: str = "observed_only", volume_multiplier: float = 1.0,
-                   value_scale: float = 1.0) -> Position:
+                   value_scale: float = 1.0, price_overlay: dict[str, Any] | None = None) -> Position:
     """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}]. decision_date None:
-    the latest session common to every leg."""
+    the latest session common to every leg. ``price_overlay``: sandbox price multipliers by
+    symbol (see ``apply_overlay``)."""
     ds = dataset(market)
     bars_all = ds["bars"]
+    if price_overlay:
+        bars_all = {s: apply_overlay(rows, price_overlay.get(s)) for s, rows in bars_all.items()}
     if not legs:
         raise LabDataError("at least one security is required")
     syms = [str(x["symbol"]).upper() for x in legs]
@@ -153,6 +180,10 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                 for s in syms]
     bars: dict[str, list[dict[str, Any]]] = {}
     notes: dict[str, Any] = {"source": f"examined dataset {ds['meta'].get('dataset_id')}",
+                             "price_overlay": ({k: [[d0.isoformat(), m] for d0, m in
+                                                    ([v] if isinstance(v, tuple) else v)]
+                                                for k, v in price_overlay.items() if k in syms} or None)
+                             if price_overlay else None,
                              "dataset_boundary": ds["meta"].get("boundary"), "decision_date": d.isoformat(),
                              "volume_assumption": volume_assumption, "volume_multiplier": volume_multiplier,
                              "instruments": {}}

@@ -2,7 +2,7 @@
 // CRI Control Centre. Every figure on screen comes from the platform API;
 // nothing is computed or invented client-side beyond formatting.
 
-const S = { key: null, who: null, tenant: null, tab: "overview", account: null };
+const S = { key: null, who: null, tenant: null, tab: "loans", account: null, loan: null, market: "NGX" };
 const COLORS = ["#4f8cff", "#2fb47c", "#e0a526", "#e5484d", "#b07cff", "#3cc7d6", "#ff6a3d"];
 
 function h(tag, attrs, ...kids) {
@@ -88,6 +88,9 @@ function lineChart(series, { yfmt = (v) => fmt(v), title = "" } = {}) {
 
 // ---------------------------------------------------------------- tabs
 const TABS = [
+  ["loans", "Loans (RC2)", renderLoans],
+  ["recs", "Recommendations", renderRecs],
+  ["sandbox", "Sandbox", renderSandbox],
   ["overview", "Portfolios", renderOverview],
   ["account", "Account analysis", renderAccount],
   ["alerts", "Margin calls & advisories", renderAlerts],
@@ -618,6 +621,7 @@ function labResults(out) {
     h("tbody", {}, rows.map(([label, f]) => h("tr", {}, h("td", {}, label), R.map((r) => h("td", { class: "n" }, r.error ? (label === "Approved LTV" ? r.error : "") : f(r)))))));
   const inst = Object.entries(P.instruments || {}).map(([s, x]) => ({ s, ...x }));
   return h("div", {},
+    out.legacy_surface ? h("div", { class: "notice" }, out.legacy_surface) : null,
     h("h3", {}, `Results · decision date ${P.decision_date} · ${P.source}`),
     h("div", { class: "card lab-scroll" }, cmp),
     h("h3", {}, "Observed and assumed market data (last 60 sessions)"),
@@ -843,6 +847,106 @@ function v3Results(o) {
       appetite: o.appetite, borrower: o.borrower_scenario, policy: o.policy, economics: o.economics, contract: o.contract, liquidity: o.liquidity_scenario }, null, 2))));
 }
 
+// ---------------------------------------------------------------- RC2 product (SRC-1)
+const STAGES = ["performing", "warning", "escalated", "formal call", "urgent recovery"];
+const stagePill = (st) => st === null || st === undefined ? pill("—") : h("span", { class: `pill s-${["ok", "warn", "warn", "bad", "bad"][st] || ""}` }, `${st} · ${STAGES[st] || ""}`);
+const ask = (msg) => { const r = window.prompt(msg); return r && r.trim().length >= 10 ? r.trim() : null; };
+
+async function renderLoans() {
+  const [loans, book] = await Promise.all([api("/product/loans"), api("/product/book")]);
+  const list = loans.loans || [];
+  if (S.loan && !list.find((l) => l.loan_id === S.loan)) S.loan = null;
+  const detail = S.loan ? await renderLoanDetail(S.loan) : h("div", { class: "muted" }, "Select a loan.");
+  return h("div", {}, h("h2", {}, "Loans — origination, monitoring and recovery (RC2 v0.3.2, advisory)"),
+    h("div", { class: "notice" }, "Sandbox loans, ledger and execution are simulated. Nothing here lends, places an order or moves money."),
+    h("div", { class: "grid" }, ...Object.entries(book.by_market || {}).map(([m, v]) => kpi(`${m}: active loans · debt`, `${v.loans} · ${fmt(v.debt)}`))),
+    table([{ t: "Loan", k: "loan_id" }, { t: "Portfolio", k: "portfolio_id" }, { t: "Policy", f: (r) => `${r.policy_id} v${r.policy_version}` },
+      { t: "State", f: (r) => pill(r.state) }, { t: "Decision", f: (r) => pill(r.decision_status) },
+      { t: "Recommended", n: 1, f: (r) => fmt(r.recommended_amount) }, { t: "Principal", n: 1, f: (r) => fmt(r.principal) },
+      { t: "Stage", f: (r) => stagePill(r.stage) }, { t: "Call", f: (r) => r.call_open ? pill("open") : "—" },
+      { t: "Monitored", f: (r) => r.last_monitored_on || "—" }],
+      list, (r) => { S.loan = r.loan_id; go("loans"); }), detail);
+}
+
+async function renderLoanDetail(id) {
+  const [v, led] = await Promise.all([api(`/product/loans/${encodeURIComponent(id)}`), api(`/product/loans/${encodeURIComponent(id)}/ledger`)]);
+  const a = v.assessment || {}, mon = v.latest_monitoring || {};
+  const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, x]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, x)))));
+  const prof = (p) => p ? `EL ${pct(p.expected_loss_lifetime, 3)} · call within 5 sessions ${pct(p.p_first_call_5_sessions, 1)} · sale ${pct(p.p_sale, 1)} · loss ${pct(p.p_loss, 2)}` : "—";
+  const act = async (path, body) => { try { await api(path, { method: "POST", body }); go("loans"); } catch (e) { window.alert(e.message); } };
+  const book = async () => { const amt = window.prompt(`Simulated drawdown amount (at most ${fmt(v.recommended_amount)}):`, String(v.recommended_amount || ""));
+    if (!amt) return; const reason = ask("Reason (min 10 characters):"); if (!reason) return; act(`/product/loans/${encodeURIComponent(id)}/book`, { amount: Number(amt), reason }); };
+  return h("div", {}, h("h3", {}, `Loan ${id} — ${v.state}${v.simulated ? " (simulated)" : ""}`),
+    h("div", { class: "row" },
+      v.state === "evaluated" ? h("button", { onclick: book }, "Book (simulated)…") : null,
+      ["evaluated", "declined"].includes(v.state) ? h("button", { class: "ghost", onclick: () => act(`/product/loans/${encodeURIComponent(id)}/evaluate`) }, "Re-evaluate") : null,
+      ["active", "in_recovery"].includes(v.state) ? h("button", { class: "ghost", onclick: () => act(`/product/loans/${encodeURIComponent(id)}/monitor`) }, "Monitor now") : null,
+      ["active", "in_recovery"].includes(v.state) ? h("button", { class: "ghost", onclick: () => act(`/product/loans/${encodeURIComponent(id)}/refresh-capacity`) }, "Refresh capacity") : null),
+    h("h3", {}, "Assessment"),
+    a.decision_status ? kv([["Decision status", pill(a.decision_status)], ["Collateral value", fmt(a.collateral_value)],
+      [h("b", {}, "Recommended amount"), h("b", {}, `${fmt(a.recommended_amount)} (${pct(a.recommended_ltv, 2)})`)],
+      ["Institutional ceiling", `${fmt(a.institutional_ceiling)} (${pct(a.institutional_ceiling_ltv, 1)})`],
+      ["Risk capacity", `${fmt(a.risk_capacity)} (${pct(a.risk_capacity_ltv, 2)})`], ["Binding constraint", a.binding_constraint || "—"],
+      ["Requested", a.requested_amount ? `${fmt(a.requested_amount)} — ${a.requested_within_recommendation ? "within" : "ABOVE"} the recommendation` : "—"],
+      ["Profile at recommendation", prof(a.profile_at_recommendation)], ["Profile at requested", prof(a.profile_at_requested)],
+      ["Profile at ceiling", prof(a.profile_at_ceiling)]]) : h("div", { class: "muted" }, `No assessment yet (job ${v.evaluation_job_id || "—"}).`),
+    (a.explanation || []).length ? h("ul", { class: "small" }, a.explanation.map((x) => h("li", {}, x))) : null,
+    h("h3", {}, "Monitoring"),
+    mon.as_of ? kv([["As of", mon.as_of + (mon.simulated_prices ? " (simulated prices)" : "")], ["Stage", stagePill(mon.stage)],
+      ["Recommended action", mon.recommended_action || "—"], ["Obligation", fmt(mon.debt)], ["Pending sale proceeds", fmt(mon.pending_proceeds)],
+      ["Collateral value", fmt(mon.collateral_value)], ["Safe waiting (sessions)", mon.safe_waiting_sessions ?? "—"],
+      ["Warning level", `${fmt(mon.warning_level)} — ${mon.warning_basis || ""}`], ["Restoration level", fmt(mon.restoration_level)]]) : h("div", { class: "muted" }, "Not monitored yet."),
+    mon.recoverable_by_action_delay ? table([{ t: "Action", k: "k" }, { t: "Delay (sessions)", n: 1, f: (r) => r.delay_sessions }, { t: "Recoverable obligation", n: 1, f: (r) => fmt(r.recoverable_obligation) }],
+      Object.entries(mon.recoverable_by_action_delay).map(([k, x]) => ({ k, ...x })).sort((p, q) => p.delay_sessions - q.delay_sessions)) : null,
+    h("h3", {}, "Monitoring history"),
+    table([{ t: "As of", k: "as_of" }, { t: "Status", f: (r) => pill(r.status) }, { t: "Stage", f: (r) => stagePill(r.stage) }, { t: "Action", k: "recommended_action" }, { t: "Seconds", n: 1, f: (r) => fmt(r.seconds, 1) }], v.monitoring_history || []),
+    h("h3", {}, "Recommendations"),
+    table([{ t: "Kind", k: "kind" }, { t: "Status", f: (r) => pill(r.status) }, { t: "Approvals", f: (r) => `${(r.approvals || []).length}/${r.approvals_required}` }, { t: "As of", k: "as_of" }], v.recommendations || []),
+    h("h3", {}, "Simulated ledger"),
+    table([{ t: "Date", k: "value_date" }, { t: "Kind", f: (r) => pill(r.kind) }, { t: "Amount", n: 1, f: (r) => fmt(r.amount, 2) }, { t: "Instrument", f: (r) => r.instrument || "" },
+      { t: "Quantity", n: 1, f: (r) => r.quantity ? fmt(r.quantity, 2) : "" }, { t: "Price", n: 1, f: (r) => r.price ? fmt(r.price, 4) : "" },
+      { t: "Settles", f: (r) => r.settles_on ? `${r.settles_on}${r.settled ? " ✓" : ""}` : "" }, { t: "Note", f: (r) => h("span", { class: "small" }, r.ref || "") }], led.entries || []));
+}
+
+async function renderRecs() {
+  const recs = (await api("/product/recommendations?status=open")).recommendations || [];
+  const decide = async (r, approve) => { const reason = ask(`${approve ? "Approve" : "Reject"} ${r.kind} for ${r.loan_id}? Reason (min 10 characters):`); if (!reason) return;
+    try { const o = await api(`/product/recommendations/${encodeURIComponent(r.rec_id)}/decision`, { method: "POST", body: { approve, reason } });
+      if (o.status === "open") window.alert(`Approval recorded (${o.approvals}/${o.approvals_required}); a different approver must also approve.`); go("recs"); } catch (e) { window.alert(e.message); } };
+  return h("div", {}, h("h2", {}, "Open recommendations"),
+    h("div", { class: "notice" }, "Recovery orders need two different approvers (four-eyes). Execution is simulated in the sandbox."),
+    table([{ t: "Loan", k: "loan_id" }, { t: "Kind", f: (r) => pill(r.kind) }, { t: "As of", k: "as_of" }, { t: "Summary", f: (r) => h("span", { class: "small" }, r.body.summary || "") },
+      { t: "Plan", f: (r) => r.body.plan ? h("span", { class: "small mono" }, JSON.stringify(r.body.plan.order_quantity || r.body.plan.reason || {})) : (r.body.plan_status || "—") },
+      { t: "Approvals", f: (r) => `${(r.approvals || []).length}/${r.approvals_required}` },
+      { t: "", f: (r) => h("span", {}, h("button", { onclick: (e) => { e.stopPropagation(); decide(r, true); } }, "Approve…"), " ",
+        h("button", { class: "ghost", onclick: (e) => { e.stopPropagation(); decide(r, false); } }, "Reject…")) }], recs));
+}
+
+async function renderSandbox() {
+  const who = await api("/product/whoami");
+  const market = h("select", {}, ["NGX", "US"].map((m) => h("option", { value: m, selected: m === (S.market || "NGX") }, m)));
+  market.onchange = () => { S.market = market.value; go("sandbox"); };
+  const mk = S.market || "NGX";
+  const [clk, ovs, pfs] = await Promise.all([api(`/product/sandbox/clock?market=${mk}`), api("/product/sandbox/market-overlays"), api("/product/portfolios")]);
+  const msg = h("span", { class: "small muted" });
+  const run = async (fn) => { try { await fn(); go("sandbox"); } catch (e) { msg.textContent = e.message; } };
+  const adv = h("input", { type: "number", value: "1", min: "1", max: "63", style: "width:5em" });
+  const sym = h("input", { placeholder: "symbol" }), mult = h("input", { type: "number", step: "0.01", value: "0.8", style: "width:6em" });
+  return h("div", {}, h("h2", {}, "Sandbox controls"),
+    h("div", { class: "notice" }, `Tenant kind: ${who.tenant_kind}. Product roles: ${who.product_roles.join(", ")}. Simulated clock and overlays exist only for sandbox tenants; overlaid prices are hypothetical and never evidence.`),
+    card(h("div", { class: "row" }, market, h("b", {}, `As of ${clk.as_of}`), h("span", { class: "small muted" }, `history ${clk.history_starts} – ${clk.history_ends}`),
+      adv, h("button", { onclick: () => run(() => api("/product/sandbox/clock/advance", { method: "POST", body: { market: mk, sessions: Number(adv.value) } })) }, "Advance sessions"),
+      h("button", { class: "ghost", onclick: () => run(() => api("/product/monitoring/run", { method: "POST", body: {} })) }, "Run monitoring pass"), msg)),
+    h("h3", {}, "Market overlays"),
+    card(h("div", { class: "row" }, sym, mult, h("button", { onclick: () => { const reason = ask("Reason for the overlay (min 10 characters):"); if (!reason) return;
+      run(() => api("/product/sandbox/market-overlays", { method: "POST", body: { market: mk, symbol: sym.value, effective_on: clk.as_of, multiplier: Number(mult.value), reason } })); } }, "Add overlay from today"))),
+    table([{ t: "Symbol", k: "symbol" }, { t: "From", k: "effective_on" }, { t: "Multiplier", n: 1, k: "multiplier" }, { t: "Active", f: (r) => r.active ? "yes" : "no" }, { t: "Reason", k: "reason" },
+      { t: "", f: (r) => r.active ? h("button", { class: "ghost", onclick: () => run(() => api(`/product/sandbox/market-overlays/${r.overlay_id}`, { method: "DELETE" })) }, "Remove") : "" }], ovs.overlays || []),
+    h("h3", {}, "Registered collateral portfolios"),
+    table([{ t: "Portfolio", k: "portfolio_id" }, { t: "Borrower", k: "borrower_ref" }, { t: "Market", k: "market" },
+      { t: "Holdings", f: (r) => h("span", { class: "mono small" }, r.holdings.map((x) => `${x.symbol} ${fmt(x.quantity, 2)}`).join(", ")) }, { t: "Status", f: (r) => pill(r.status) }], pfs.portfolios || []));
+}
+
 // ---------------------------------------------------------------- session
 function showLogin(message) {
   $("shell").hidden = true; $("login").hidden = false;
@@ -878,7 +982,7 @@ async function start() {
     sel.value = S.tenant; sel.onchange = () => { S.tenant = sel.value; sessionStorage.setItem("cri_tenant", S.tenant); S.account = null; go(S.tab); };
   } else { sel.hidden = true; S.tenant = null; }
   showApp();
-  go("overview");
+  go("loans");
 }
 
 document.addEventListener("DOMContentLoaded", () => {

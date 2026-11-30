@@ -900,6 +900,19 @@ locals {
         CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
       }
     }
+    # SRC-1 product runner: recurring advisory monitoring of product loans and queued
+    # product jobs (evaluations, recovery plans). Fixed arguments, so callers need only
+    # run.invoker (no argument overrides).
+    "cri-product" = {
+      args    = ["python", "-m", "app.platform.cli", "product-pass"]
+      timeout = "3600s"
+      memory  = "4Gi"
+      cpu     = "2"
+      secrets = {
+        CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
+        CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
+      }
+    }
   }
 }
 
@@ -1289,4 +1302,14 @@ resource "google_cloud_run_v2_job_iam_member" "api_runs_backtests" {
   name     = google_cloud_run_v2_job.jobs["cri-backtest"].name
   role     = "roles/run.invoker"
   member   = "serviceAccount:${google_service_account.api.email}"
+}
+
+# The API (on a tenant request) and the worker (recurring tick) start the product runner.
+resource "google_cloud_run_v2_job_iam_member" "product_runner" {
+  for_each = { api = google_service_account.api.email, worker = google_service_account.worker.email }
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.jobs["cri-product"].name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${each.value}"
 }

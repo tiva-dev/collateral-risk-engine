@@ -1,1 +1,1 @@
-{"environment": "staging", "seed_sandbox": false, "run_jobs": ["apply-exclusions", "shadow", "lifecycle-all"], "note": "RC1 frozen-config shadow with release fingerprint; migration 8 (approved vs uncapped LTV); locked-period enforcement"}
+{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": true, "note": "SRC-1 final staging demonstration against the deployed revisions of the previous deploy (report-only); earlier demonstration loans are repaid (simulated) before the clock is set", "report_only": true}

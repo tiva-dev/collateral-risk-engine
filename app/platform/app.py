@@ -123,7 +123,8 @@ class PlatformMiddleware(BaseHTTPMiddleware):
                     append_audit("operator_acted_as_tenant", {"tenant_id": act_as, "method": method, "path": path},
                                  tenant_id="*", actor=principal.actor)
             principal = Principal(tenant_id=act_as, role="admin", key_id=principal.key_id, tenant_kind=t["kind"])
-        if path.startswith("/admin") and principal.role != "admin":
+        if path.startswith("/admin") and (principal.role != "admin" or principal.tenant_kind != "internal"):
+            # Administration is for Tiva operator keys of the internal tenant only.
             return _json_error(403, "admin role required")
         if principal.role == "readonly" and mutating and not path.startswith(("/risk/", "/portfolio/", "/market-data/normalize")):
             return _json_error(403, "read-only key")
@@ -332,9 +333,11 @@ def build_router(p: Platform) -> APIRouter:
         sig = request.headers.get("x-cri-signature", "")
         url = str(request.url).split("?")[0].replace("http://", "https://", 1)
         with p.db.transaction("*") as conn:
-            ep = conn.fetchone("SELECT signing_secret FROM webhook_endpoints WHERE tenant_id=%s AND url=%s AND active=1",
-                               (tenant_id, url))
-            valid = ep is not None and hmac.compare_digest(webhooks.sign(ep["signing_secret"], ts, body), sig)
+            # Several active endpoints may share this receiver URL (one per test run): the
+            # delivery is genuine when it carries the signature of any of them.
+            eps = conn.fetchall("SELECT signing_secret FROM webhook_endpoints WHERE tenant_id=%s AND url=%s AND "
+                                "active=1", (tenant_id, url))
+            valid = any(hmac.compare_digest(webhooks.sign(e["signing_secret"], ts, body), sig) for e in eps)
             try:
                 event_type = json.loads(body).get("type")
             except ValueError:
@@ -635,6 +638,9 @@ def build_router(p: Platform) -> APIRouter:
         conn = current_connection()
         if not conn.fetchone("SELECT tenant_id FROM tenants WHERE tenant_id=%s", (tenant_id,)):
             raise HTTPException(404, "tenant not found")
+        kind = conn.fetchone("SELECT kind FROM tenants WHERE tenant_id=%s", (tenant_id,))
+        if req.role == "admin" and (kind or {}).get("kind") != "internal":
+            raise HTTPException(422, "admin keys are issued to the internal operator tenant only")
         key_id, raw = keymod.issue_key(conn, tenant_id, req.role, req.label, p.settings.api_key_pepper,
                                        p.settings.environment)
         append_audit("api_key_issued", {"tenant_id": tenant_id, "key_id": key_id, "role": req.role}, tenant_id="*")
@@ -891,7 +897,34 @@ def build_internal_router(p: Platform) -> APIRouter:
         if not _controls()["monitoring_enabled"]:
             return {"skipped": "monitoring_enabled is false"}
         results = _per_tenant(lambda svc: svc.tick_all())
-        return {"tenants": len(results), "results": results}
+        return {"tenants": len(results), "results": results, "product": _launch_product_pass()}
+
+    def _launch_product_pass() -> dict[str, Any]:
+        """Recurring RC2 advisory monitoring of product loans and queued product jobs run on
+        the Cloud Run job runner (long computations do not belong in this request)."""
+        c = _controls()
+        if not c.get("rc2_advisory_monitoring", True):
+            return {"skipped": "rc2_advisory_monitoring is off"}
+        with p.db.transaction("*") as conn:
+            # Work exists when a queued job waits, or an active loan has not been monitored at its
+            # tenant's current date (sandbox clock) or has never been monitored.
+            n = conn.fetchone(
+                "SELECT (SELECT COUNT(*) FROM product_loans l LEFT JOIN product_clock c ON c.tenant_id=l.tenant_id "
+                "AND c.market=l.market WHERE l.state IN ('active','in_recovery') AND (l.last_monitored_on IS NULL "
+                "OR (c.as_of IS NOT NULL AND l.last_monitored_on < c.as_of))) + "
+                "(SELECT COUNT(*) FROM product_jobs WHERE status='queued' OR (status='running' AND lease_until < %s)) "
+                "AS n", (datetime.now(UTC).isoformat(),))
+        if not n or not int(n["n"]):
+            return {"skipped": "no active product loans or queued jobs"}
+        if not p.settings.gcp_project:
+            return {"skipped": "no job runner configured (run app.platform.cli product-pass)"}
+        from app.platform import gcp
+
+        try:
+            op = gcp.run_job(p.settings.gcp_project, p.settings.gcp_region, "cri-product", None)
+            return {"launched": (op.get("metadata") or {}).get("name") or op.get("name")}
+        except Exception as exc:  # noqa: BLE001 - reported; the next tick retries
+            return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
     @r.post("/market-data/ingest")
     def ingest() -> dict[str, Any]:
@@ -993,8 +1026,17 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
         console_dir = Path(__file__).parent / "console"
         if console_dir.exists():
             application.mount("/console", StaticFiles(directory=console_dir, html=True), name="console")
+    from app.product.routes import (
+        build_product_admin_router,
+        build_product_internal_router,
+        build_product_router,
+    )
+
     application.include_router(build_router(platform))
+    application.include_router(build_product_router(platform))
+    application.include_router(build_product_admin_router())
     application.include_router(build_internal_router(platform))
+    application.include_router(build_product_internal_router(platform))
     application.include_router(engine_routes.router)
     application.add_middleware(PlatformMiddleware, platform=platform)
     application.state.platform = platform

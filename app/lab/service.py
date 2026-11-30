@@ -137,7 +137,8 @@ def _date(x: Any) -> date | None:
         raise LabDataError("as_of must be YYYY-MM-DD or 'latest'") from exc
 
 
-def _common(req: dict[str, Any]) -> tuple[str, Any, ContractTerms, LenderPolicy, int, int | None]:
+def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
+            ) -> tuple[str, Any, ContractTerms, LenderPolicy, int, int | None]:
     market = str(req.get("market", "")).upper()
     if market not in DATASETS:
         raise LabDataError(f"market must be one of {sorted(DATASETS)}")
@@ -146,7 +147,8 @@ def _common(req: dict[str, Any]) -> tuple[str, Any, ContractTerms, LenderPolicy,
                                        and va[7:-1].isdigit() and 1 <= int(va[7:-1]) <= 250):
         raise LabDataError("volume_assumption must be observed_only or assume_<N>d (N sessions at 10%)")
     pos = build_position(market, list(req.get("positions") or []), _date(req.get("as_of")), va,
-                         _num(req.get("volume_multiplier", 1.0), "volume_multiplier", 0.01, 100))
+                         _num(req.get("volume_multiplier", 1.0), "volume_multiplier", 0.01, 100),
+                         price_overlay=price_overlay)
     n_paths = int(_num(req.get("n_paths", 1000), "n_paths", 200, MAX_PATHS))
     seed = None if req.get("seed") in (None, "") else int(_num(req["seed"], "seed", 0, 2**62))
     return market, pos, parse_contract(req.get("contract"), market), parse_policy(req.get("policy")), n_paths, seed
@@ -171,6 +173,13 @@ def list_instruments(market: str) -> dict[str, Any]:
     return {"market": m, "dataset": dataset(m)["meta"], "instruments": instruments(m)}
 
 
+# Gate #69 / F7: the v0.2 methods (RC1, RC2 v0.2, fixed rules) are research comparators,
+# quarantined behind operator-only routes. Their outputs are never lending decisions; the
+# decision surface is RC2 v0.3.2 (``v3_decision``) and the institutional product.
+LEGACY_LABEL = ("QUARANTINED LEGACY RESEARCH SURFACE (v0.2 methods, operator-only): not a lending decision; "
+                "the decision engine is RC2 v0.3.2")
+
+
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     _market, pos, c, lp, n_paths, seed = _common(req)
     methods = list(req.get("methods") or ["rc1", "rc2", "fixed_regT_50"])
@@ -181,7 +190,8 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     for r in results:
         _admit(r, adm)
     return {"position": pos.data_notes, "results": results, "admission": adm,
-            "status": "advisory research only: no lending, no liquidation"}
+            "status": "advisory research only: no lending, no liquidation",
+            "legacy_surface": LEGACY_LABEL}
 
 
 def admission(req: dict[str, Any], pos: Any) -> dict[str, Any]:
@@ -225,7 +235,7 @@ def run_attribution(req: dict[str, Any]) -> dict[str, Any]:
     if method not in METHODS:
         raise LabDataError(f"method must be one of {list(METHODS)}")
     return {"position": pos.data_notes, "attribution": attribution(pos, method, c, lp, n_paths=min(n_paths, 1000),
-                                                                    seed=seed)}
+                                                                    seed=seed), "legacy_surface": LEGACY_LABEL}
 
 
 def sensitivity(req: dict[str, Any]) -> dict[str, Any]:
@@ -283,7 +293,7 @@ def sensitivity(req: dict[str, Any]) -> dict[str, Any]:
             row[m]["sessions_to_margin_call_on_obligation_growth_alone"] = (res.get("intervention") or {}).get(
                 "sessions_to_margin_call_on_obligation_growth_alone")
         rows.append(row)
-    return {"knob": knob, "label": SENSITIVITY_KNOBS[knob], "rows": rows,
+    return {"knob": knob, "label": SENSITIVITY_KNOBS[knob], "rows": rows, "legacy_surface": LEGACY_LABEL,
             "note": "Each value is a full engine re-evaluation with the same seed and data; "
                     "engine parameters changed here are experiments, not RC1 or RC2 settings."}
 
@@ -313,48 +323,24 @@ def _sanitize(x: Any) -> Any:
     return x
 
 
-def _dc(cls: Any, d: dict[str, Any] | None, name: str) -> Any:
-    d = dict(d or {})
-    names = {f.name for f in fields(cls)}
-    bad = set(d) - names
-    if bad:
-        raise LabDataError(f"unknown {name} inputs: {sorted(bad)}")
-    out: dict[str, Any] = {}
-    for f in fields(cls):
-        if f.name not in d or d[f.name] in ("", None):
-            continue
-        v = d[f.name]
-        if f.name in ("label", "monitoring", "recovery"):
-            out[f.name] = str(v)
-        elif f.name in ("approved", "immediate_threshold"):
-            out[f.name] = bool(v)
-        elif f.name == "monitor_every":
-            out[f.name] = int(_num(v, f.name, 1, 21))
-        else:
-            out[f.name] = _num(v, f.name, 0, 1)        # probabilities, shares, LTVs and annual rates
-    try:
-        return cls(**out)
-    except (TypeError, ValueError) as exc:
-        raise LabDataError(str(exc)) from exc
-
-
-def _v3_inputs(req: dict[str, Any]) -> tuple[Any, ...]:
-    from app.rc2.v3 import lifecycle as LC
-    market, pos, c, lp, n_paths, seed = _common(req)
+def _v3_inputs(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> tuple[Any, ...]:
+    market, pos, c, lp, n_paths, seed = _common(req, price_overlay)
     mode = str(req.get("mode", "admissible"))
     if mode not in ("admissible", "hypothetical_stress"):
         raise LabDataError("mode must be admissible or hypothetical_stress")
+    if pos.data_notes.get("price_overlay") and mode == "admissible":
+        raise LabDataError("prices under a sandbox market overlay are hypothetical: set mode to hypothetical_stress")
     if mode == "admissible" and (str(req.get("volume_assumption", "observed_only")) != "observed_only"
                                  or float(req.get("volume_multiplier", 1.0)) != 1.0):
         raise LabDataError("assumed or scaled volume is a hypothetical stress input: set mode to hypothetical_stress "
                            "(results are never lending decisions)")
-    borrower = _dc(LC.Borrower, req.get("borrower"), "borrower")
-    policy = _dc(LC.Policy, req.get("monitoring"), "monitoring")
-    if policy.monitoring not in ("cri", "cri_fixed_grace", "conventional", "none") or \
-            policy.recovery not in ("selective", "sell_all"):
-        raise LabDataError("monitoring must be cri|cri_fixed_grace|conventional|none; recovery selective|sell_all")
-    econ = _dc(LC.Economics, req.get("economics") or {"funding_rate": 0.20 if market == "NGX" else 0.05},
-               "economics")
+    from app.rc2.v3 import schema as SCH
+    try:
+        borrower = SCH.borrower(req.get("borrower"))
+        policy = SCH.policy(req.get("monitoring"), admissible=(mode == "admissible"))
+        econ = SCH.economics(req.get("economics") or {"funding_rate": 0.20 if market == "NGX" else 0.05})
+    except SCH.InputError as exc:
+        raise LabDataError(str(exc)) from exc
     liquidity = {str(k).upper(): _num(v, f"liquidity[{k}]", 1, 1e13) for k, v in (req.get("liquidity") or {}).items()}
     cash = _num(req.get("cash", 0.0), "cash", 0, 1e13)
     partial = bool(req.get("allow_partial_collateral", False))
@@ -362,13 +348,14 @@ def _v3_inputs(req: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def _v3_model(pos: Any, c: Any, lp: Any, n_paths: int, seed: int | None, cash: float, liquidity: dict[str, float],
-              mode: str, partial: bool, policy: Any) -> Any:
+              mode: str, partial: bool, policy: Any, surfaces: bool = True, surface_paths: int = 1000) -> Any:
     from app.rc2.v3 import engine as V3
     return V3.build(pos, c, lp, paths=min(n_paths, MAX_PATHS), seed=seed, cash=cash, liquidity=liquidity or None,
-                    mode=mode, allow_partial_collateral=partial, policy=policy)
+                    mode=mode, allow_partial_collateral=partial, policy=policy, build_surfaces=surfaces,
+                    surface_paths=surface_paths)
 
 
-def v3_decision(req: dict[str, Any]) -> dict[str, Any]:
+def v3_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     """RC2 v0.3.1 lending decision under the institution-selected policy (default: the
     approved CRI five-stage policy), with labelled comparators, profiles at the recommended,
     requested and ceiling amounts, independent-path verification, the frontier and
@@ -376,12 +363,17 @@ def v3_decision(req: dict[str, Any]) -> dict[str, Any]:
     from app.rc2.eligibility import UnsupportedData
     from app.rc2.v3 import engine as V3
     (_market, pos, c, lp, n_paths, seed, mode, borrower, policy, econ, liquidity, cash,
-     partial) = _v3_inputs(req)
-    appetite = _dc(V3.Appetite, req.get("appetite"), "appetite")
+     partial) = _v3_inputs(req, price_overlay)
+    from app.rc2.v3 import schema as SCH
+    try:
+        appetite = SCH.appetite(req.get("appetite"))
+    except SCH.InputError as exc:
+        raise LabDataError(str(exc)) from exc
     opts = dict(req.get("options") or {})
     requested = req.get("requested_amount")
     try:
-        m = _v3_model(pos, c, lp, n_paths, seed, cash, liquidity, mode, partial, policy)
+        m = _v3_model(pos, c, lp, n_paths, seed, cash, liquidity, mode, partial, policy,
+                      surface_paths=int(_num(opts.get("surface_paths", 1000), "surface_paths", 100, 4000)))
     except UnsupportedData as exc:
         return _sanitize({**exc.payload(), "position": pos.data_notes,
                           "advisory": "advisory research only: no lending, no liquidation"})
@@ -393,7 +385,8 @@ def v3_decision(req: dict[str, Any]) -> dict[str, Any]:
                       requested_amount=(None if requested in (None, "") else
                                         _num(requested, "requested_amount", 0, 1e13)),
                       with_comparators=bool(opts.get("comparators", True)),
-                      verify=bool(opts.get("independent_verification", True)))
+                      verify=bool(opts.get("independent_verification", True)),
+                      escalate=bool(opts.get("precision_escalation", True)))
     if opts.get("recovery_validation", True):
         rv = V3.recovery_validation(m, k=8, m_direct=1500, policy=policy if policy.monitoring == "cri" else None)
         out["recovery_validation"] = {k: ({q: w for q, w in v.items() if q != "rows"} if isinstance(v, dict) else v)
@@ -404,7 +397,7 @@ def v3_decision(req: dict[str, Any]) -> dict[str, Any]:
     return _sanitize(out)
 
 
-def v3_monitor(req: dict[str, Any]) -> dict[str, Any]:
+def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     """Advisory monitoring of an existing loan under the approved CRI policy: stage, safe
     waiting duration, conditional time to call and sale. Data that fails the eligibility
     contract is a data outage: restrict new borrowing, escalate for review, no automatic
@@ -412,14 +405,18 @@ def v3_monitor(req: dict[str, Any]) -> dict[str, Any]:
     from app.rc2.eligibility import UnsupportedData
     from app.rc2.v3 import engine as V3
     (_market, pos, c, lp, n_paths, seed, mode, borrower, policy, econ, liquidity, cash,
-     partial) = _v3_inputs(req)
+     partial) = _v3_inputs(req, price_overlay)
     debt = _num(req.get("debt"), "debt", 0, 1e13)
+    conditional = bool(req.get("conditional", True))
+    pending = _num(req.get("pending_proceeds", 0.0), "pending_proceeds", 0, 1e13)
+    ccap = req.get("current_capacity")
     remaining = int(_num(req.get("remaining_days", c.tenor_days), "remaining_days", 1, 730))
     c = replace(c, tenor_days=remaining)
     cap = req.get("origination_capacity")
     rec0 = req.get("origination_recoverable")
     try:
-        m = _v3_model(pos, c, lp, min(n_paths, 1000), seed, cash, liquidity, mode, partial, policy)
+        m = _v3_model(pos, c, lp, min(n_paths, 1000), seed, cash, liquidity, mode, partial, policy,
+                      surfaces=conditional)
     except UnsupportedData as exc:
         return _sanitize({"status": "DATA_REVIEW", "data": exc.payload(),
                           "actions": ["restrict new borrowing", "escalate for data review",
@@ -435,7 +432,11 @@ def v3_monitor(req: dict[str, Any]) -> dict[str, Any]:
                      None if cap in (None, "") else _num(cap, "origination_capacity", 0, 1e13),
                      None if rec0 in (None, "") else _num(rec0, "origination_recoverable", 0, 1e13),
                      bool(req.get("open_call", False)),
-                     int(_num(req.get("call_age_sessions", 0), "call_age_sessions", 0, 250)))
+                     int(_num(req.get("call_age_sessions", 0), "call_age_sessions", 0, 250)),
+                     pending_proceeds=pending,
+                     current_capacity=None if ccap in (None, "") else _num(ccap, "current_capacity", 0, 1e13),
+                     current_capacity_as_of=req.get("current_capacity_as_of"), conditional=conditional)
+    out["status"] = "MONITORED"
     out["position"] = pos.data_notes
     out["advisory"] = "advisory research only: no orders are placed"
     return _sanitize(out)

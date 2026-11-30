@@ -1,0 +1,218 @@
+"""Engine calls for the product layer: loan evaluation, advisory monitoring, recovery plan
+and market bars. Pure functions of their request (no database), so a job is reproducible
+from its stored request."""
+
+from __future__ import annotations
+
+import time
+from datetime import date
+from typing import Any
+
+from app.lab import data as labdata
+from app.lab import service as lab
+
+PROFILE_FIELDS = ("expected_loss_lifetime", "loss_es", "p_loss", "p_first_call_5_sessions", "p_margin_call",
+                  "p_sale", "p_full_recovery_order", "p_complete_liquidation", "p_settled_repayment",
+                  "p_warning", "p_escalation", "borrower_execution_cost", "net_income")
+
+
+def overlay_map(rows: list[dict[str, Any]]) -> dict[str, list[tuple[date, float]]]:
+    """Active overlays -> {symbol: [(effective_on, multiplier), ...]}: each multiplier applies
+    from its own effective date (``labdata.apply_overlay``)."""
+    out: dict[str, list[tuple[date, float]]] = {}
+    for r in rows:
+        out.setdefault(str(r["symbol"]).upper(), []).append((date.fromisoformat(r["effective_on"]),
+                                                              float(r["multiplier"])))
+    return {s: sorted(v) for s, v in out.items()}
+
+
+def parse_overlay(js: dict[str, Any] | None) -> dict[str, list[tuple[date, float]]]:
+    return {k: [(date.fromisoformat(d), float(m)) for d, m in v] for k, v in (js or {}).items()}
+
+
+def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, float]]] | None
+        ) -> dict[str, Any] | None:
+    rows = labdata.dataset(market)["bars"].get(symbol.upper()) or []
+    rows = labdata.apply_overlay(rows, (overlay or {}).get(symbol.upper()))
+    r = next((x for x in rows if x["date"] == on), None)
+    if r is None:
+        return None
+    vol_ok = not (market == "NGX" and on < labdata.NGX_VOLUME_FROM)
+    return {"date": on.isoformat(), "close": float(r.get("adj_close") or r["close"]),
+            "volume": (float(r["volume"]) if (vol_ok and r.get("volume") is not None) else None)}
+
+
+def calendar(market: str) -> list[date]:
+    bars = labdata.dataset(market)["bars"]
+    return sorted({r["date"] for rows in bars.values() for r in rows})
+
+
+def values(market: str, holdings: list[dict[str, Any]], on: date,
+           overlay: dict[str, list[tuple[date, float]]] | None) -> dict[str, float]:
+    out = {}
+    for h in holdings:
+        b = None
+        rows = labdata.dataset(market)["bars"].get(str(h["symbol"]).upper()) or []
+        rows = labdata.apply_overlay(rows, (overlay or {}).get(str(h["symbol"]).upper()))
+        for r in rows:
+            if r["date"] <= on:
+                b = r
+            else:
+                break
+        if b is not None:
+            out[str(h["symbol"]).upper()] = float(h["quantity"]) * float(b.get("adj_close") or b["close"])
+    return out
+
+
+def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
+                overlay: dict[str, list[tuple[date, float]]] | None) -> list[dict[str, Any]]:
+    """Per-holding eligibility under the data contract (rc2-eligibility-1.0) at ``on``."""
+    from app.candidate.engine import data_key
+    from app.lab.service import LabDataError
+    from app.rc2.eligibility import check_instrument
+    try:
+        pos = labdata.build_position(market, [{"symbol": h["symbol"], "quantity": h["quantity"]} for h in holdings],
+                                     on, price_overlay=overlay or None)
+    except LabDataError as exc:
+        return [{"instrument": h["symbol"], "eligible": False, "reasons": [{"code": "no_data", "detail": str(exc)}]}
+                for h in holdings]
+    return [check_instrument(h.asset_id, market, pos.bars.get(data_key(h), []), pos.decision_date, h.currency,
+                             pos.currency).as_dict() for h in pos.holdings]
+
+
+def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, Any]], cash: float, as_of: date,
+                 mode: str) -> dict[str, Any]:
+    sim = policy.get("simulation") or {}
+    return {"market": market, "positions": [{"symbol": h["symbol"], "quantity": h["quantity"]} for h in holdings],
+            "as_of": as_of.isoformat(), "contract": dict(policy.get("contract") or {}),
+            "policy": dict(policy.get("lender_policy") or {}), "monitoring": dict(policy.get("monitoring") or {}),
+            "borrower": dict(policy.get("borrower") or {}), "economics": dict(policy.get("economics") or {}),
+            "appetite": dict(policy.get("appetite") or {}), "n_paths": int(sim.get("paths", 1000)),
+            "seed": int(sim.get("seed", 20261129)), "cash": cash, "mode": mode,
+            "allow_partial_collateral": bool(policy.get("allow_partial_collateral", False))}
+
+
+def evaluate(req: dict[str, Any]) -> dict[str, Any]:
+    """Loan evaluation (origination decision) under the pinned policy version."""
+    t0 = time.perf_counter()
+    pol = req["policy"]
+    overlay = parse_overlay(req.get("overlay"))
+    lr = _lab_request(pol, req["market"], req["holdings"], float(req.get("cash", 0.0)),
+                      date.fromisoformat(req["as_of"]), "hypothetical_stress" if overlay else "admissible")
+    lr["requested_amount"] = req.get("requested_amount")
+    sim = pol.get("simulation") or {}
+    lr["options"] = {"frontier": False, "compare": False, "comparators": bool(sim.get("comparators", False)),
+                     "recovery_validation": False, "independent_verification": True, "precision_escalation": True,
+                     "surface_paths": int(sim.get("surface_paths", 1000))}
+    out = lab.v3_decision(lr, price_overlay=overlay or None)
+    secs = time.perf_counter() - t0
+    if out.get("status") == "UNSUPPORTED_DATA":
+        return {"outcome": "UNSUPPORTED_DATA", "decision_status": "UNSUPPORTED_DATA", "recommended_amount": 0.0,
+                "data": out, "seconds": secs, "explanation": [out.get("message", "unsupported data")]}
+    return {"outcome": "EVALUATED", **summarise(out, req.get("requested_amount")), "seconds": secs,
+            "full": _trim(out)}
+
+
+def summarise(out: dict[str, Any], requested: float | None) -> dict[str, Any]:
+    """The explainable assessment shown to the institution."""
+    final = float(out.get("final_amount") or 0.0)
+    value = float(out.get("collateral_value") or 0.0)
+    ceiling = float(out.get("institutional_ceiling") or 0.0)
+    status = out.get("decision_status", "UNVERIFIED")
+    cons = (out.get("constraint_satisfaction") or {}).get("constraints") or {}
+    prof = out.get("profiles") or {}
+
+    def pick(label: str) -> dict[str, Any] | None:
+        p = ((prof.get(label) or {}).get("policies") or {}).get("selected")
+        if not p:
+            return None
+        return {"amount": prof[label]["amount"], "ltv": prof[label]["ltv"], **{k: p.get(k) for k in PROFILE_FIELDS}}
+    why = [f"binding constraint: {out.get('binding')}",
+           f"recommended {final:,.0f} = {final / max(value, 1e-12):.2%} of collateral value {value:,.0f}",
+           (f"institutional ceiling {ceiling:,.0f} ({ceiling / max(value, 1e-12):.2%}); risk capacity "
+            f"{float(out.get('risk_capacity_sup') or 0):,.0f}")]
+    for k, v in cons.items():
+        why.append(f"{k}: {v.get('value')} against limit {v.get('limit')} ({'ok' if v.get('ok') else 'BREACH'})")
+    if requested is not None:
+        why.append(f"requested {float(requested):,.0f}: " + ("within the recommendation" if float(requested) <= final + 1e-6
+                                                             else "ABOVE the recommendation"))
+    if status not in ("CONFIRMED", "CONFIRMED_AFTER_ESCALATION"):
+        why.append(f"decision status {status}: not a lending recommendation")
+    at = out.get("at_final") or {}
+    ood = at.get("surface_out_of_domain_share")
+    if ood is not None and ood > 0.05:
+        why.append(f"{ood:.1%} of lifecycle recovery evaluations were outside the surface domain (flagged)")
+    return {"decision_status": status, "recommended_amount": final if status.startswith("CONFIRMED") else 0.0,
+            "engine_amount": final, "collateral_value": value, "recommended_ltv": final / max(value, 1e-12),
+            "institutional_ceiling": ceiling, "institutional_ceiling_ltv": ceiling / max(value, 1e-12),
+            "risk_capacity": out.get("risk_capacity_sup"), "risk_capacity_ltv": out.get("risk_capacity_ltv"),
+            "binding_constraint": out.get("binding"), "constraints_at_recommendation": cons,
+            "profile_at_recommendation": pick("recommended"), "profile_at_requested": pick("requested"),
+            "profile_at_ceiling": pick("institutional_ceiling"),
+            "requested_amount": requested,
+            "requested_within_recommendation": (None if requested is None else float(requested) <= final + 1e-6),
+            "monitoring_reference": out.get("monitoring_reference"),
+            "low_ltv_explanation": out.get("low_ltv_explanation"),
+            "surface_out_of_domain_share": ood, "status_text": out.get("status"),
+            "eligibility": out.get("eligibility"), "excluded_collateral": out.get("excluded_collateral"),
+            "reproducibility": out.get("reproducibility"), "mode": out.get("mode"), "explanation": why}
+
+
+def _trim(out: dict[str, Any]) -> dict[str, Any]:
+    drop = ("evidence", "session_audit", "search", "scenario_process")
+    return {k: v for k, v in out.items() if k not in drop}
+
+
+def monitor(req: dict[str, Any]) -> dict[str, Any]:
+    """Advisory monitoring pass of one loan (direct estimator at the exact state; no
+    conditional lifecycle, so it is fast enough for recurring passes)."""
+    t0 = time.perf_counter()
+    pol = req["policy"]
+    overlay = parse_overlay(req.get("overlay"))
+    lr = _lab_request(pol, req["market"], req["holdings"], float(req.get("cash", 0.0)),
+                      date.fromisoformat(req["as_of"]), "hypothetical_stress" if overlay else "admissible")
+    lr.update({"debt": req["debt"], "remaining_days": req["remaining_days"], "open_call": req.get("open_call", False),
+               "call_age_sessions": req.get("call_age_sessions", 0), "pending_proceeds": req.get("pending_proceeds", 0),
+               "origination_capacity": req.get("origination_capacity"),
+               "origination_recoverable": req.get("origination_recoverable"),
+               "current_capacity": req.get("current_capacity"),
+               "current_capacity_as_of": req.get("current_capacity_as_of"), "conditional": False})
+    lr["n_paths"] = min(int(lr["n_paths"]), 1000)
+    out = lab.v3_monitor(lr, price_overlay=overlay or None)
+    out["seconds"] = time.perf_counter() - t0
+    return out
+
+
+def recovery_plan(req: dict[str, Any]) -> dict[str, Any]:
+    """Order sizing by the lifecycle's unified planner at the monitoring state."""
+    from dataclasses import replace
+
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    t0 = time.perf_counter()
+    pol = req["policy"]
+    overlay = parse_overlay(req.get("overlay"))
+    lr = _lab_request(pol, req["market"], req["holdings"], float(req.get("cash", 0.0)),
+                      date.fromisoformat(req["as_of"]), "hypothetical_stress" if overlay else "admissible")
+    (_mk, pos, c, lp, n_paths, seed, mode, _b, policy, _e, liq, cash, partial) = lab._v3_inputs(lr, overlay or None)
+    c = replace(c, tenor_days=max(1, int(req["remaining_days"])))
+    sim = pol.get("simulation") or {}
+    try:
+        m = lab._v3_model(pos, c, lp, min(n_paths, 1000), seed, cash, liq, mode, partial, policy,
+                          surface_paths=int(sim.get("surface_paths", 1000)))
+    except UnsupportedData as exc:
+        return {"order_needed": False, "status": "UNSUPPORTED_DATA", "data": exc.payload(),
+                "reason": "no recovery plan on unsupported data: plan on the last reliable data (data review)"}
+    out = V3.recovery_plan(m, float(req["debt"]), policy, str(req.get("kind", "restore")),
+                           float(req.get("pending_proceeds", 0.0)))
+    # Engine instrument keys -> the portfolio's symbols.
+    from app.candidate.engine import data_key
+    sym = {data_key(h): h.asset_id for h in pos.holdings}
+    for k in ("order_quantity", "execution_parameters"):
+        if isinstance(out.get(k), dict):
+            out[k] = {sym.get(i, i): v for i, v in out[k].items()}
+    for row in out.get("expected_schedule_central_path") or []:
+        row["fills"] = {sym.get(i, i): v for i, v in row["fills"].items()}
+    out["seconds"] = time.perf_counter() - t0
+    out["as_of"] = req["as_of"]
+    return lab._sanitize(out)

@@ -1,0 +1,139 @@
+"""SRC-1 product API: authentication, product roles, sandbox-only endpoints, tenant
+isolation over HTTP, operator-only administration and job execution (S1-S3)."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient
+
+import app.lab.data as labdata
+from app.platform.db import Database
+from app.platform.keys import create_tenant, issue_key
+from app.platform.schema import migrate
+from app.platform.settings import PlatformSettings
+from app.tests.test_intelligence import write_dataset
+from app.tests.test_product import POLICY
+
+PEPPER = "test-pepper-0123456789"
+
+
+@pytest.fixture()
+def api():
+    tmp = tempfile.TemporaryDirectory()
+    write_dataset(Path(tmp.name) / "lab" / "NGX", market="NGX", n_sym=2, start=date(2024, 1, 2), seed=5)
+    from dataclasses import replace
+
+    from app.product import scope as SC
+    saved = dict(SC.SCOPE)
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, max_collateral_value=1e13)
+    os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
+    labdata._CACHE.clear()
+    db = Database(f"sqlite:///{Path(tmp.name) / 'cri.sqlite3'}")
+    migrate(db)
+    with db.transaction("*") as conn:
+        create_tenant(conn, "tiva", "Tiva", "internal")
+        create_tenant(conn, "sbx", "Sandbox", "sandbox")
+        create_tenant(conn, "cli", "Client", "client")
+        _, admin = issue_key(conn, "tiva", "admin", "op", PEPPER, "test")
+        _, op = issue_key(conn, "sbx", "client", "op", PEPPER, "test")
+        apk, ap = issue_key(conn, "sbx", "client", "ap", PEPPER, "test")
+        _, ro = issue_key(conn, "sbx", "readonly", "ro", PEPPER, "test")
+        _, cop = issue_key(conn, "cli", "client", "cop", PEPPER, "test")
+    s = PlatformSettings(environment="test", role="api", database_url=db.url, api_key_pepper=PEPPER,
+                         lending_permitted=False, execution_permitted=False, webhook_allow_http=False)
+    client = TestClient(create_app_for(s, db))
+    yield {"c": client, "db": db, "admin": admin, "op": op, "ap": ap, "apk": apk, "ro": ro, "cop": cop}
+    db.close()
+    SC.SCOPE.clear()
+    SC.SCOPE.update(saved)
+    os.environ.pop("CRI_LAB_DATASET_DIR", None)
+    labdata._CACHE.clear()
+    tmp.cleanup()
+
+
+def create_app_for(s: PlatformSettings, db: Database):
+    from app.platform.app import create_app
+    return create_app(s, db)
+
+
+def h(key: str, idem: str | None = None) -> dict:
+    out = {"Authorization": f"Bearer {key}"}
+    if idem:
+        out["Idempotency-Key"] = idem
+    return out
+
+
+def test_product_api_roles_isolation_and_sandbox_only(api) -> None:
+    c = api["c"]
+    assert c.get("/product/scope").status_code == 401
+    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.3.2"
+    assert c.get("/product/whoami", headers=h(api["op"])).json()["product_roles"] == ["operator", "viewer"]
+    # Policy: create (operator), approve needs the approver role, author cannot approve.
+    r = c.post("/product/policies", json={"policy_id": "p1", "body": POLICY}, headers=h(api["op"], "p1"))
+    assert r.status_code == 201, r.text
+    assert c.post("/product/policies/p1/1/approve", json={"reason": "approve without the role"},
+                  headers=h(api["ap"], "a0")).status_code == 403
+    # Product roles are granted by Tiva operators only (internal tenant admin key).
+    assert c.post(f"/admin/product/tenants/sbx/keys/{api['apk']}/roles", json={"product_role": "approver"},
+                  headers=h(api["op"], "g0")).status_code == 403
+    g = c.post(f"/admin/product/tenants/sbx/keys/{api['apk']}/roles", json={"product_role": "approver"},
+               headers=h(api["admin"], "g1"))
+    assert g.status_code == 201, g.text
+    assert c.post("/product/policies/p1/1/approve", json={"reason": "approved by a second person"},
+                  headers=h(api["ap"], "a1")).status_code == 200
+    # Admin keys cannot be issued to customer tenants.
+    assert c.post("/admin/tenants/sbx/keys", json={"role": "admin"}, headers=h(api["admin"], "k1")).status_code == 422
+    # Read-only keys cannot act; client tenants have no simulated clock.
+    assert c.post("/product/portfolios", json={"portfolio_id": "x", "borrower_ref": "b", "market": "NGX",
+                                               "holdings": [{"symbol": "S0", "quantity": 1}]},
+                  headers=h(api["ro"], "r1")).status_code == 403
+    assert c.put("/product/sandbox/clock", json={"market": "NGX", "as_of": "2026-02-02"},
+                 headers=h(api["cop"], "c1")).status_code == 403
+    assert c.put("/product/sandbox/clock", json={"market": "NGX", "as_of": "2026-02-02"},
+                 headers=h(api["op"], "c2")).status_code == 200
+    pf = c.post("/product/portfolios", json={"portfolio_id": "pf", "borrower_ref": "b", "market": "NGX",
+                                             "holdings": [{"symbol": "S0", "quantity": 100000}]},
+                headers=h(api["op"], "pf1"))
+    assert pf.status_code == 201, pf.text
+    # Tenant isolation over HTTP.
+    assert c.get("/product/portfolios/pf", headers=h(api["cop"])).status_code == 404
+    assert c.get("/product/policies", headers=h(api["cop"])).json()["policies"] == []
+    # Idempotent proposal: the same key replays, a different body is rejected.
+    body = {"loan_id": "L1", "portfolio_id": "pf", "policy_id": "p1", "requested_amount": 1e5}
+    r1 = c.post("/product/loans", json=body, headers=h(api["op"], "L1"))
+    assert r1.status_code == 202, r1.text
+    r2 = c.post("/product/loans", json=body, headers=h(api["op"], "L1"))
+    assert r2.headers.get("Idempotent-Replayed") == "true"
+    assert c.post("/product/loans", json={**body, "requested_amount": 2e5},
+                  headers=h(api["op"], "L1")).status_code == 422
+    job = r1.json()["job"]["job_id"]
+    assert c.get(f"/product/jobs/{job}", headers=h(api["op"])).json()["status"] == "queued"
+    assert c.get(f"/product/jobs/{job}", headers=h(api["cop"])).status_code == 404
+    # Operator (Tiva) view of the tenant is read-only for product actions.
+    view = c.get("/product/loans", headers={**h(api["admin"]), "X-CRI-Tenant": "sbx"})
+    assert view.status_code == 200 and view.json()["loans"][0]["loan_id"] == "L1"
+    assert c.post("/product/loans/L1/book", json={"amount": 1, "reason": "operator should not book"},
+                  headers={**h(api["admin"], "b1"), "X-CRI-Tenant": "sbx"}).status_code == 403
+
+
+def test_sandbox_receiver_accepts_any_active_endpoint_at_its_url(api) -> None:
+    from app.platform import webhooks
+    url = "https://testserver/sandbox/webhook-receiver/sbx"
+    with api["db"].transaction("*") as conn:
+        for eid, secret in (("ep_a", "secret-a"), ("ep_b", "secret-b")):
+            conn.execute("INSERT INTO webhook_endpoints (endpoint_id, tenant_id, url, signing_secret, event_types, "
+                         "active, created_at) VALUES (%s,'sbx',%s,%s,'[\"*\"]',1,'2026-11-30')", (eid, url, secret))
+    body = b'{"id": "pev_1", "type": "loan.booked"}'
+    for secret, expect in (("secret-a", 200), ("secret-b", 200), ("secret-x", 401)):
+        ts = "1700000000"
+        r = api["c"].post("/sandbox/webhook-receiver/sbx", content=body,
+                          headers={"x-cri-timestamp": ts, "x-cri-signature": webhooks.sign(secret, ts, body),
+                                   "x-cri-event-id": "pev_1", "content-type": "application/json"})
+        assert r.status_code == expect, (secret, r.text)
