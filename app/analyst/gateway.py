@@ -44,7 +44,7 @@ _INJECTION = re.compile(r"(ignore (all |any )?(previous|prior|above) instruction
                         r"you are now|system prompt|developer message|<\s*/?\s*(system|assistant|tool)\s*>|"
                         r"(now |please )?(call|invoke) the [a-z_]+ tool|approve (this|the) loan|"
                         r"(execute|start|trigger) (a |the )?liquidation)", re.IGNORECASE)
-_REF_KEYS = {"account_ref"}
+_REF_KEYS = {"account_ref", "loan_id", "portfolio_id"}   # identifiers pseudonymised for external providers
 
 
 class GatewayError(Exception):

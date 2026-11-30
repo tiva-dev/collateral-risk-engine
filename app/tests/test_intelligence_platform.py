@@ -200,3 +200,28 @@ def test_challenger_tick_launches_once_per_day_and_records_failures(db) -> None:
     assert cycle.challenger_tick(db, "p", "r", t, bad)["status"] == "failed"
     assert cycle.challenger_tick(db, "p", "r", t, ok)["status"] == "launched" and calls == ["cri-challenger"]
     assert "already launched" in cycle.challenger_tick(db, "p", "r", t, ok)["skipped"]
+
+
+def test_loan_ids_are_pseudonymised_for_external_providers_and_ground_per_loan(db) -> None:
+    from app.analyst.gateway import ToolGateway
+    from app.analyst.product_tools import ProductToolset
+    from app.analyst.verify import tool_leaves
+
+    class Fake(ProductToolset):
+        def loan_origination(self, loan_id: str) -> dict:
+            return {"loan_id": loan_id, "approved_amount": 30000000.0}
+
+    class Book:
+        tenant_id = "a"
+
+        def account_refs(self):
+            return ["loanb-x1"]
+
+    ts = Fake("a")
+    ts.book = Book()
+    gw = ToolGateway(ts, "key", external_provider=True, db_meter=DbMeter(db))
+    env = gw.call("loan_origination", {"loan_id": "loanb-x1"})
+    assert "loanb-x1" not in str(env["data"])                        # never sent to an external provider
+    leaves = tool_leaves([{"data": {"loans": [{"loan_id": "L1", "approved_amount": 1.0},
+                                               {"loan_id": "L2", "approved_amount": 2.0}]}}])
+    assert {(lf.account, lf.value) for lf in leaves} == {("L1", 1.0), ("L2", 2.0)}

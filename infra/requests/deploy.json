@@ -1,1 +1,1 @@
-{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": false, "report_only": false, "note": "RC2 v0.4.0 final: qualified runtime scope rc2-v0.4.0-scope-1, Google sign-in, Analyst without a long-held transaction and with a bounded thinking budget, acceptance package."}
+{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": false, "report_only": false, "note": "RC2 v0.4.0 final plus review fixes: loan ids pseudonymised for external LLM providers, per-loan grounding, completed conditional risk published to the monitoring view."}

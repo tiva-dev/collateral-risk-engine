@@ -66,7 +66,9 @@ class Leaf:
 def _leaves(obj: Any, field: str = "", account: str | None = None, path: str = "") -> list[tuple[str, Leaf]]:
     out: list[tuple[str, Leaf]] = []
     if isinstance(obj, dict):
-        acct = obj.get("account_ref") if isinstance(obj.get("account_ref"), str) else account
+        # A record's owner: an account (monitoring book) or a loan (institutional product).
+        own = obj.get("account_ref") if isinstance(obj.get("account_ref"), str) else obj.get("loan_id")
+        acct = own if isinstance(own, str) else account
         for k, v in obj.items():
             out += _leaves(v, str(k), acct, f"{path}.{k}" if path else str(k))
     elif isinstance(obj, list):

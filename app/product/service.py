@@ -731,6 +731,10 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
             "conditional_from_now": (result or {}).get("conditional_from_now"),
             "expected_loss_from_now": (result or {}).get("expected_loss_from_now"),
             "conditional_on": (result or {}).get("conditional_on"), "stage_at_compute": (result or {}).get("stage")}
+        lm = loan["body"].get("latest_monitoring")
+        if lm and lm.get("as_of"):
+            # Publish the completed result into the monitoring snapshot the views expose.
+            lm["conditional_risk"] = _conditional_risk_view(loan, date.fromisoformat(lm["as_of"]))
         _save(loan)
         emit("loan.conditional_risk_ready", loan["loan_id"],
              {k: loan["body"]["conditional_risk"][k] for k in ("as_of", "job_id", "expected_loss_from_now", "error")},
@@ -955,7 +959,8 @@ def loan_view(loan_id: str) -> dict[str, Any]:
             "stage": loan["stage"], "call_open": bool(loan["call_open"]), "call_opened_on": loan["call_opened_on"],
             "last_monitored_on": loan["last_monitored_on"], "debt": debt(loan) if b.get("balance") else None,
             "balance": b.get("balance"), "assessment": b.get("assessment"), "order": b.get("order"),
-            "current_capacity": b.get("current_capacity"), "latest_monitoring": b.get("latest_monitoring"),
+            "current_capacity": b.get("current_capacity"), "conditional_risk": b.get("conditional_risk"),
+            "latest_monitoring": b.get("latest_monitoring"),
             "evaluation_job_id": loan["evaluation_job_id"], "monitoring_history": mon, "recommendations": recs,
             "simulated": bool(loan["sandbox"]), "advisory_only": True}
 
