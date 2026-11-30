@@ -1,1 +1,1 @@
-{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": false, "report_only": false, "note": "Control Centre Google sign-in (migration 12: staff identities and server-side sessions; cookie auth with the console header; API keys for integrations only). The v0.4.0 end-to-end demonstration already ran in deploy 46424293986."}
+{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": false, "report_only": false, "note": "Control Centre Google sign-in (rerun after the route-annotation fix)"}

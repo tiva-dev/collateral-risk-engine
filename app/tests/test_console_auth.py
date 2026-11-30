@@ -123,6 +123,12 @@ def test_google_sign_in_end_to_end_through_the_api(signer, monkeypatch) -> None:
     with db.transaction("*") as conn:
         create_tenant(conn, "tiva", "Tiva", "internal")
         create_tenant(conn, "sbx", "Sandbox", "sandbox")
+    # create_app wires the platform into module-level routes; restore them after this test.
+    from app.api import routes as engine_routes
+    for attr in ("audit_logger", "monitoring_service", "monitoring_event_repo"):
+        monkeypatch.setattr(engine_routes, attr, getattr(engine_routes, attr, None), raising=False)
+    for obj in (engine_routes.engine, engine_routes.lifecycle_engine):
+        monkeypatch.setattr(obj, "audit_logger", getattr(obj, "audit_logger", None), raising=False)
     s = PlatformSettings(environment="test", role="api", database_url=db.url, api_key_pepper="p" * 20)
     c = TestClient(create_app(s, db), base_url="https://testserver")
     assert c.get("/console/auth/config").json() == {"google": True}

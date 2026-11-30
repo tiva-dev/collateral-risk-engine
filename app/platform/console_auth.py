@@ -37,6 +37,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
+try:  # route annotations are resolved from this module's globals (``from __future__ import annotations``)
+    from fastapi import Request
+except ImportError:  # pragma: no cover - fastapi is a runtime dependency of the API service
+    Request = Any  # type: ignore[misc,assignment]
+
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_CERTS = "https://www.googleapis.com/oauth2/v3/certs"
 ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
@@ -214,7 +219,7 @@ def revoke_session(db: Any, raw: str | None) -> None:
 
 
 def build_router(platform: Any, cfg: ConsoleAuthSettings | None = None) -> Any:
-    from fastapi import APIRouter, Request
+    from fastapi import APIRouter
     from fastapi.responses import JSONResponse, RedirectResponse
 
     from app.platform.audit import append_audit
