@@ -147,23 +147,38 @@ class ProductToolset:
         return {"loan_id": loan_id, "events": [{k: e.get(k) for k in ("type", "severity", "as_of", "data")}
                                                for e in service.list_events(loan_id, limit)]}
 
+    @staticmethod
+    def _safe(fn: Any) -> Any:
+        """Product errors become gateway outcomes: a loan of another tenant (or none) is
+        "not found"; any other product refusal is a refused tool call, never a 500."""
+        def call(**kw: Any) -> dict[str, Any]:
+            from app.analyst.gateway import GatewayError
+            from app.product.service import NotFound, ProductError
+            try:
+                return fn(**kw)
+            except NotFound as exc:
+                raise KeyError(str(exc)) from exc
+            except ProductError as exc:
+                raise GatewayError(str(exc)) from exc
+        return call
+
     def tools(self) -> dict[str, Tool]:
         lid = {"type": "object", "properties": {"loan_id": _ID}, "required": ["loan_id"],
                "additionalProperties": False}
         return {t.name: t for t in (
             Tool("list_loans", "The tenant's loans (state, approved amount, stage) and book exposure by market.",
-                 {"type": "object", "properties": {}, "additionalProperties": False}, self.list_loans),
+                 {"type": "object", "properties": {}, "additionalProperties": False}, self._safe(self.list_loans)),
             Tool("loan_origination", "Origination assessment: independent CRI amount, institutional maximum, "
                  "approved = MIN of the two, binding constraint, valuation and lifecycle profiles at the CRI, "
                  "requested, institutional-maximum and approved exposures (hypothetical ones flagged).",
-                 lid, self.loan_origination),
+                 lid, self._safe(self.loan_origination)),
             Tool("loan_monitoring", "Latest monitoring pass: stage, recommended action, safe waiting, warning "
                  "level and its basis, capacity freshness and cached forward-looking conditional risk.",
-                 lid, self.loan_monitoring),
+                 lid, self._safe(self.loan_monitoring)),
             Tool("loan_recovery", "Recovery state: open sale order, recommendations and their four-eyes "
-                 "status, simulated ledger totals.", lid, self.loan_recovery),
+                 "status, simulated ledger totals.", lid, self._safe(self.loan_recovery)),
             Tool("loan_events", "Recent product events of a loan.",
                  {"type": "object", "properties": {"loan_id": _ID, "limit": {"type": "integer", "minimum": 1,
                                                                              "maximum": 50}},
-                  "required": ["loan_id"], "additionalProperties": False}, self.loan_events),
+                  "required": ["loan_id"], "additionalProperties": False}, self._safe(self.loan_events)),
         )}

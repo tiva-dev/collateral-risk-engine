@@ -126,7 +126,8 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         if path.startswith("/admin") and (principal.role != "admin" or principal.tenant_kind != "internal"):
             # Administration is for Tiva operator keys of the internal tenant only.
             return _json_error(403, "admin role required")
-        if principal.role == "readonly" and mutating and not path.startswith(("/risk/", "/portfolio/", "/market-data/normalize")):
+        if principal.role == "readonly" and mutating and not path.startswith(("/risk/", "/portfolio/", "/market-data/normalize",
+                                                                                     "/product/analyst/ask")):
             return _json_error(403, "read-only key")
         with self.p.db.transaction("*"):
             controls = ctl.effective(s)

@@ -16,7 +16,8 @@ Every delivery has `advisory_only: true`. `simulated` is `true` for sandbox tena
 
 | Type | When | `data` |
 |---|---|---|
-| `loan.evaluated` | An origination evaluation finished | `decision_status`, `recommended_amount`, `state`, `binding_constraint`, `institutional_ceiling`, `requested_amount`, `job_id` |
+| `loan.evaluated` | An origination evaluation finished | `decision_status`, `recommended_amount` (= approved), `cri_amount`, `institutional_maximum`, `approved_amount`, `state`, `binding_constraint`, `requested_amount`, `job_id` (`institutional_ceiling` kept as an alias) |
+| `loan.conditional_risk_ready` | The asynchronous forward-looking conditional risk finished | `as_of`, `job_id`, `expected_loss_from_now`, `error` |
 | `loan.evaluation_failed` | The evaluation job failed | `job_id`, `error` |
 | `loan.capacity_refreshed` | A capacity refresh finished | `value`, `as_of`, `decision_status` |
 | `loan.booked` | Simulated drawdown | `amount`, `maturity_on` |
