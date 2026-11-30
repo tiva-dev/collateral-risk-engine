@@ -1518,9 +1518,6 @@ def main() -> None:
         print("POOLED " + json.dumps(line, default=str), flush=True)
 
 
-if __name__ == "__main__":
-    main()
-
 
 # ---------------------------------------------------------------- final acceptance (v0.4.0)
 # Studies required by the Final Completion and Acceptance Directive, on the qualified
@@ -1877,3 +1874,7 @@ def _reverse(m: Any, b: float, econ: Any, pol: Any, ap: Any) -> dict[str, Any]:
     out["definition"] = ("instantaneous common price drop applied to every simulated path from session 1 (and executable "
                          "volume scaled as stated), at the approved exposure; bisection to 0.35pp")
     return out
+
+
+if __name__ == "__main__":
+    main()

@@ -74,7 +74,9 @@ PATCH = [
 ]
 
 RUNNER = r'''
-import json, sys
+import json, os, sys
+# The worktree's code only (cwd stays the data root: the manifest's paths are relative to it).
+sys.path[:] = [sys.argv[5]] + [p for p in sys.path if p not in ("", os.getcwd())]
 import numpy as np
 import research.methodology_lab.candidate_validation as CV
 from app.simulations.run_official_validation import _load_replay_inputs
@@ -91,7 +93,8 @@ m = V3.build(pos, ContractTerms(annual_rate=t["rate"]), LenderPolicy(), paths=CV
              liquidity=t["liquidity"], mode=t["mode"], surface_paths=CV.V31_SURFACE_PATHS)
 econ = LC.Economics(funding_rate=0.20 if t["ccy"] == "NGN" else 0.05)
 pol = LC.Policy()
-out = {"paths": m.paths, "seed": m.seed, "contract": {"grace": m.contract.margin_call_grace_sessions,
+out = {"modules": {"candidate_validation": CV.__file__, "engine": V3.__file__, "lifecycle": LC.__file__},
+       "paths": m.paths, "seed": m.seed, "contract": {"grace": m.contract.margin_call_grace_sessions,
        "latency": m.contract.liquidation_delay_sessions}}
 if amount == "decide":
     dec = V3.decision(m, V3.Appetite(), LC.Borrower(), pol, econ, LenderPolicy(), requested_amount=0.5 * m.value,
@@ -128,15 +131,17 @@ def _variant(src: Path, dst: Path, patch: bool) -> None:
 
 
 def _run(root: Path, manifest: str, amount: str) -> dict:
-    env = {"PYTHONPATH": str(root), "PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
     import os
-    env = {**os.environ, **env}
-    r = subprocess.run([sys.executable, "-c", RUNNER, str(Path(manifest).resolve()), GROUP, json.dumps(TRACE), amount],
-                       cwd=root, env=env, capture_output=True, text=True, timeout=5400, check=False)
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    r = subprocess.run([sys.executable, "-c", RUNNER, str(Path(manifest).resolve()), GROUP, json.dumps(TRACE), amount,
+                        str(root)], cwd=Path.cwd(), env=env, capture_output=True, text=True, timeout=5400, check=False)
     line = next((x for x in r.stdout.splitlines() if x.startswith("RESULT ")), None)
     if line is None:
         raise SystemExit(f"{root} failed: {r.stderr[-3000:]}")
-    return json.loads(line[7:])
+    out = json.loads(line[7:])
+    out["code_root"] = str(root)
+    return out
 
 
 def main() -> None:
