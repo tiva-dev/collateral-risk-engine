@@ -46,6 +46,9 @@ module "cri" {
   # could read these values from state).
   db_credential_rotation = "2026-11-27"
   analyst_llm_enabled    = true
+  # Control Centre Google sign-in (OAuth client "CRI Control Centre (staging)", Internal audience).
+  console_google_client_id = "792931274300-uul8sb01lrp9fqoq7fd3gvge834n6ep2.apps.googleusercontent.com"
+  console_allowed_emails   = ["gilchrist.e@tivafinance.com"]
   watchlist = [
     "NASDAQ:TSLA:USD:LISTED_EQUITY", "NASDAQ:NVDA:USD:LISTED_EQUITY", "NASDAQ:AAPL:USD:LISTED_EQUITY",
     "NYSE:SPY:USD:ETF", "NASDAQ:QQQ:USD:ETF",

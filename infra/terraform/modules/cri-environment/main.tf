@@ -807,8 +807,13 @@ resource "google_cloud_run_v2_service" "api" {
         cpu_idle = true
       }
       dynamic "env" {
-        for_each = merge(local.common_env, { CRI_SERVICE_ROLE = "api", CRI_WORKER_URL = local.worker_url,
-        CRI_RESEARCH_DATA_BUCKET = google_storage_bucket.research_data.name })
+        for_each = merge(local.common_env, {
+          CRI_SERVICE_ROLE             = "api"
+          CRI_WORKER_URL               = local.worker_url
+          CRI_RESEARCH_DATA_BUCKET     = google_storage_bucket.research_data.name
+          CRI_CONSOLE_GOOGLE_CLIENT_ID = var.console_google_client_id
+          CRI_CONSOLE_ALLOWED_EMAILS   = join(",", var.console_allowed_emails)
+        })
         content {
           name  = env.key
           value = env.value

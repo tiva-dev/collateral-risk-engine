@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.learning import store as _intel
+from app.platform import console_auth as _console
 from app.platform.db import Database
 from app.product import store as _product
 
@@ -380,6 +381,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
           "privacy ledger, workflows, Analyst audit and usage"),
      {"postgres": _intel.M11 + _intel.M11_POSTGRES_EXTRA + _intel.rls() + _grants() + _intel.revoke(),
       "sqlite": _intel.M11}),
+    (12, "Control Centre Google sign-in: staff identities and server-side sessions",
+     {"postgres": _console.M12 + _grants() + _intel.revoke(), "sqlite": _console.M12}),
 ]
 
 

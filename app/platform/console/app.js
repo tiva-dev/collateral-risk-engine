@@ -29,11 +29,12 @@ const pill = (v) => h("span", { class: `pill s-${String(v || "").toLowerCase()}`
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
 
 async function api(path, opts = {}) {
-  const headers = { Authorization: `Bearer ${S.key}` };
+  // API key (integration testing) or the HttpOnly Google sign-in session cookie.
+  const headers = S.key ? { Authorization: `Bearer ${S.key}` } : { "X-CRI-Console": "1" };
   if (S.tenant && S.who && S.who.role === "admin" && !path.startsWith("/admin")) headers["X-CRI-Tenant"] = S.tenant;
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (opts.method && opts.method !== "GET") headers["Idempotency-Key"] = opts.idem || uuid();
-  const r = await fetch(path, { method: opts.method || "GET", headers,
+  const r = await fetch(path, { method: opts.method || "GET", headers, credentials: "same-origin",
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
   const text = await r.text();
   let data; try { data = JSON.parse(text); } catch { data = text; }
@@ -1032,16 +1033,22 @@ async function start() {
 document.addEventListener("DOMContentLoaded", () => {
   $("login-form").addEventListener("submit", async (e) => {
     e.preventDefault(); S.key = $("login-key").value.trim(); $("login-error").textContent = "";
+    if (!S.key) { showLogin("Enter an API key, or sign in with Google."); return; }
     try { await start(); sessionStorage.setItem("cri_key", S.key); }
     catch (err) { S.key = null; S.who = null; showLogin(err.message || "Sign-in failed"); }
   });
-  $("logout").addEventListener("click", () => {
+  $("logout").addEventListener("click", async () => {
+    if (!S.key) { try { await fetch("/console/auth/logout", { method: "POST", credentials: "same-origin" }); } catch { /* signed out locally */ } }
     sessionStorage.clear(); S.key = null; S.who = null; S.tenant = null; S.account = null;
     showLogin("Signed out.");
   });
+  fetch("/console/auth/config").then((r) => r.json()).then((c) => { $("google-signin").hidden = !c.google; }).catch(() => {});
+  if (new URLSearchParams(location.search).get("signin") === "failed") showLogin("Google sign-in was refused for this account.");
   const saved = sessionStorage.getItem("cri_key");
   if (saved) {
     S.key = saved;
     start().catch(() => { sessionStorage.clear(); S.key = null; showLogin("Session expired. Sign in again."); });
+  } else {
+    start().catch(() => { /* no staff session: stay on the sign-in screen */ });
   }
 });

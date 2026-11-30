@@ -105,15 +105,21 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         auth = request.headers.get("authorization", "")
         raw = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         principal = keymod.authenticate(self.p.db, raw, s.api_key_pepper) if raw else None
-        if principal is None:
-            return _json_error(401, "missing or invalid API key")
         method = request.method.upper()
         mutating = method in {"POST", "PUT", "PATCH", "DELETE"}
+        if principal is None and not raw and s.role == "api":
+            # Control Centre staff session (Google sign-in; app.platform.console_auth).
+            from app.platform import console_auth
+            principal = console_auth.session_principal(self.p.db, request.cookies.get(console_auth.SESSION_COOKIE))
+            if principal is not None and mutating and request.headers.get("x-cri-console") != "1":
+                return _json_error(403, "console session requests must come from the Control Centre")
+        if principal is None:
+            return _json_error(401, "missing or invalid API key")
         act_as = request.headers.get("x-cri-tenant")
         if act_as and principal.role == "admin" and not path.startswith("/admin"):
             # Operator view of a tenant: reads, plus backtest requests. Every
             # use is recorded in the operator audit chain.
-            if mutating and not path.startswith("/backtests"):
+            if mutating and not path.startswith(("/backtests", "/product/analyst/ask")):
                 return _json_error(403, "operators may only read tenant data or request backtests")
             with self.p.db.transaction("*") as conn:
                 t = conn.fetchone("SELECT kind, status FROM tenants WHERE tenant_id=%s", (act_as,))
@@ -1100,6 +1106,9 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
 
         from fastapi.staticfiles import StaticFiles
 
+        from app.platform import console_auth
+
+        application.include_router(console_auth.build_router(platform))
         console_dir = Path(__file__).parent / "console"
         if console_dir.exists():
             application.mount("/console", StaticFiles(directory=console_dir, html=True), name="console")

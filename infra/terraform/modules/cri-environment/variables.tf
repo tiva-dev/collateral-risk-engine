@@ -122,3 +122,15 @@ variable "analyst_llm_enabled" {
   type        = bool
   default     = false
 }
+
+variable "console_google_client_id" {
+  description = "OAuth web client ID for Control Centre Google sign-in (not a secret; ID-token flow, no client secret used). Empty disables Google sign-in."
+  type        = string
+  default     = ""
+}
+
+variable "console_allowed_emails" {
+  description = "Google accounts allowed to sign in to the Control Centre (operators of the internal tenant)."
+  type        = list(string)
+  default     = []
+}
