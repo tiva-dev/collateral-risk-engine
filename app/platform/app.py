@@ -235,6 +235,8 @@ class PlatformMiddleware(BaseHTTPMiddleware):
 
 
 class Platform:
+    _analyst_provider: Any = None
+
     def analyst_provider(self) -> Any:
         """The Analyst's LLM provider (CRI_LLM_PROVIDER; Vertex AI inside Tiva's GCP project by
         default). Tests replace this with a deterministic planner."""
@@ -244,7 +246,6 @@ class Platform:
         return self._analyst_provider
 
     def __init__(self, settings: PlatformSettings, db: Database) -> None:
-        self._analyst_provider: Any = None
         self.settings = settings
         self.db = db
         file_logger = AuditLogger(os.environ.get("CRI_FALLBACK_AUDIT_PATH", "./data/audit/audit_log.jsonl"))
@@ -1037,8 +1038,11 @@ def build_internal_router(p: Platform) -> APIRouter:
         if not _controls()["monitoring_enabled"]:
             return {"skipped": "monitoring_enabled is false"}
         out = shadow.run_all(p.db, p.services)
-        # The scheduled intelligence workflow shares this tick (daily, idempotent, retried once).
+        # The scheduled intelligence workflow shares this tick (daily, idempotent, retried once),
+        # and so does the daily prospective challenger record (after the US close).
         out["intelligence_cycle"] = intelligence_cycle()
+        from app.learning import cycle
+        out["challenger_forecast"] = cycle.challenger_tick(p.db, p.settings.gcp_project, p.settings.gcp_region)
         return out
 
     @r.post("/intelligence/cycle")

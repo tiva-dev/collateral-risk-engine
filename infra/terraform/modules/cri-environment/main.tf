@@ -900,6 +900,19 @@ locals {
         CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
       }
     }
+    # Prospective challenger record (RC2 research): fixed arguments, so the worker's daily
+    # intelligence tick needs only run.invoker. Create-only records in the research bucket;
+    # the GitHub schedule (challenger-shadow.yml) remains a second trigger.
+    "cri-challenger" = {
+      args    = ["python", "-m", "app.intelligence.challenger", "forecast", "--out", "gs://${var.project_id}-research"]
+      timeout = "1800s"
+      memory  = "2Gi"
+      cpu     = "1"
+      secrets = {
+        ALPACA_API_KEY    = ["provider", "alpaca-api-key"]
+        ALPACA_SECRET_KEY = ["provider", "alpaca-secret-key"]
+      }
+    }
     # SRC-1 product runner: recurring advisory monitoring of product loans and queued
     # product jobs (evaluations, recovery plans). Fixed arguments, so callers need only
     # run.invoker (no argument overrides).
@@ -1302,6 +1315,16 @@ resource "google_cloud_run_v2_job_iam_member" "api_runs_backtests" {
   name     = google_cloud_run_v2_job.jobs["cri-backtest"].name
   role     = "roles/run.invoker"
   member   = "serviceAccount:${google_service_account.api.email}"
+}
+
+# The worker's daily intelligence tick starts the prospective challenger record.
+resource "google_cloud_run_v2_job_iam_member" "challenger_runner" {
+  for_each = { api = google_service_account.api.email, worker = google_service_account.worker.email }
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.jobs["cri-challenger"].name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${each.value}"
 }
 
 # The API (on a tenant request) and the worker (recurring tick) start the product runner.

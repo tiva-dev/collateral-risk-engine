@@ -206,3 +206,38 @@ def status(db: Any) -> dict[str, Any]:
     out["workflows"] = stream(db, "workflows").events()[-10:]
     out["lending_parameter_fingerprint"] = lending_parameter_fingerprint()
     return out
+
+
+CHALLENGER_WORKFLOW = "challenger-forecast"
+
+
+def challenger_tick(db: Any, project: str, region: str, now: datetime | None = None,
+                    launcher: Any = None) -> dict[str, Any]:
+    """Daily prospective challenger record: after the US close and SIP daily-bar
+    availability (22:30 UTC, weekdays) start the ``cri-challenger`` job once per day.
+    Launches and failures are recorded in the ``workflows`` stream; a failed launch is
+    retried on the next tick (at most three attempts per day). The job's records are
+    create-only, so a duplicate launch cannot change an existing record."""
+    now = now or datetime.now(UTC)
+    if not project:
+        return {"skipped": "no cloud project (local)"}
+    if now.weekday() >= 5 or (now.hour, now.minute) < (22, 30):
+        return {"skipped": "outside the daily window (weekdays after 22:30 UTC)"}
+    day = now.date().isoformat()
+    wf = stream(db, "workflows")
+    today = [e for e in wf.events() if e.get("workflow") == CHALLENGER_WORKFLOW and e.get("day") == day]
+    if any(e.get("status") == "launched" for e in today):
+        return {"skipped": f"already launched on {day}"}
+    if len(today) >= 3:
+        return {"skipped": f"three failed launches on {day}; recorded for review"}
+    if launcher is None:
+        from app.platform import gcp
+        launcher = gcp.run_job
+    try:
+        op = launcher(project, region, "cri-challenger", None)
+        rec = wf.append({"workflow": CHALLENGER_WORKFLOW, "day": day, "attempt": len(today) + 1, "status": "launched",
+                         "execution": (op.get("metadata") or {}).get("name") or op.get("name")})
+    except Exception as exc:  # noqa: BLE001 - recorded; retried on the next tick
+        rec = wf.append({"workflow": CHALLENGER_WORKFLOW, "day": day, "attempt": len(today) + 1, "status": "failed",
+                         "error": f"{type(exc).__name__}: {str(exc)[:300]}"})
+    return rec

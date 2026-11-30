@@ -98,7 +98,7 @@ class Session:
 
 
 class ToolGateway:
-    def __init__(self, toolset: Toolset, principal: str, *, external_provider: bool, limits: Limits | None = None,
+    def __init__(self, toolset: Toolset | Any, principal: str, *, external_provider: bool, limits: Limits | None = None,
                  audit_path: str | Path | None = None, meter: _TenantMeter = METER,
                  audit_stream: Any = None, db_meter: Any = None):
         """``audit_stream`` (``app.learning.store.Stream``) and ``db_meter``

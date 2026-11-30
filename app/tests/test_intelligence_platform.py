@@ -182,3 +182,21 @@ def test_product_analyst_contains_injected_text_and_persists_its_audit(db) -> No
     assert gw.call("approve_loan", {"loan_id": "L1"})["type"] == "cri_tool_error"
     assert [e["tool"] for e in Stream(db, "a", "analyst").events()] == ["loan_events", "approve_loan"]
     assert Stream(db, "b", "analyst").events() == []
+
+
+def test_challenger_tick_launches_once_per_day_and_records_failures(db) -> None:
+    from datetime import UTC, datetime
+    calls = []
+
+    def ok(project, region, job, args):
+        calls.append(job)
+        return {"metadata": {"name": "exec-1"}}
+
+    def bad(project, region, job, args):
+        raise RuntimeError("quota")
+    t = datetime(2026, 11, 30, 22, 37, tzinfo=UTC)
+    assert "skipped" in cycle.challenger_tick(db, "", "r", t, ok)                       # local
+    assert "skipped" in cycle.challenger_tick(db, "p", "r", datetime(2026, 11, 30, 12, 0, tzinfo=UTC), ok)
+    assert cycle.challenger_tick(db, "p", "r", t, bad)["status"] == "failed"
+    assert cycle.challenger_tick(db, "p", "r", t, ok)["status"] == "launched" and calls == ["cri-challenger"]
+    assert "already launched" in cycle.challenger_tick(db, "p", "r", t, ok)["skipped"]

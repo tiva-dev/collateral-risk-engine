@@ -154,7 +154,7 @@ jobs:
           P=${{ steps.cfg.outputs.project }}
           gcloud run jobs update cri-migrate --project $P --region $REGION --image "$SERVICE_IMAGE" --quiet
           gcloud run jobs execute cri-migrate --project $P --region $REGION --wait
-          for j in cri-research cri-backtest cri-product; do
+          for j in cri-research cri-backtest cri-product cri-challenger; do
             gcloud run jobs update $j --project $P --region $REGION --image "$RESEARCH_IMAGE" --quiet
           done
       - name: Deploy new revisions without traffic
