@@ -136,7 +136,8 @@ def summarise(out: dict[str, Any], requested: float | None) -> dict[str, Any]:
         if not p:
             return None
         return {"amount": e["amount"], "ltv": e["ltv"], "hypothetical": e.get("hypothetical", False),
-                "label": e.get("label"), **{k: p.get(k) for k in PROFILE_FIELDS}, "uncertainty": p.get("uncertainty"),
+                "label": e.get("label"), "provenance": e.get("provenance"), **{k: p.get(k) for k in PROFILE_FIELDS},
+                "uncertainty": p.get("uncertainty"),
                 "incidence": p.get("incidence")}
     why = [f"independent CRI amount {cri:,.0f} ({cri / max(value, 1e-12):.2%} of market value {value:,.0f})",
            f"institutional maximum {ceiling:,.0f} ({ceiling / max(value, 1e-12):.2%})",

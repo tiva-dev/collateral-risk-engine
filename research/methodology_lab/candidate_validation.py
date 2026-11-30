@@ -550,6 +550,9 @@ V3_CASES = {
             "sizes": (5e6, 100e6, 2e9), "dates": ("2026-07-07", "2026-11-25")},
     "US": {"positions": {"TSLA": {"TSLA": 1.0}, "AAPL": {"AAPL": 1.0}, "SPY": {"SPY": 1.0}, "QQQ": {"QQQ": 1.0},
                          "diversified": {"AAPL": .2, "MSFT": .2, "JPM": .2, "XOM": .2, "SPY": .2},
+                         # Standalone qualification of the instruments the runtime scope admits
+                         # (directive §6: runtime scope must match the qualified scope).
+                         "MSFT": {"MSFT": 1.0}, "JPM": {"JPM": 1.0}, "XOM": {"XOM": 1.0},
                          "AAPL_plus_cash": {"AAPL": 1.0}},
            "sizes": (250e3, 25e6), "dates": ("2026-07-07", "2026-11-25")},
 }

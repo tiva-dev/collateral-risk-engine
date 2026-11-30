@@ -957,6 +957,10 @@ def profiles(m: Model, amounts: dict[str, float | None], borrower: lc.Borrower, 
                                           "contract are censored as reported in incidence"}
             pols[name] = row
         out[label] = {"amount": b, "ltv": b / max(m.mv, 1e-12), "hypothetical": hyp,
+                      "provenance": {"engine": ENGINE, "surface_version": SURFACE_VERSION, "paths": n,
+                                     "seed": m.seed, "surface_fingerprints": getattr(m, "surface_fingerprints", None),
+                                     "valuation": "LTV on market value", "horizons": "incidence by 5 sessions, "
+                                     "1/3/6/12 months and maturity (censoring reported)"},
                       "label": ("HYPOTHETICAL: exposure outside approved limits (risk shown for comparison only)"
                                 if hyp else "within approved limits"),
                       "policies": pols}
