@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      # Leave runners for CI, deploys and Terraform while a long validation runs.
+      max-parallel: 14
       matrix:
         part:
         - hist-US
