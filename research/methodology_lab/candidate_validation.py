@@ -978,11 +978,26 @@ def run_rc2adm(t: dict[str, Any]) -> dict[str, Any]:
             res.append(_slim(assess(pos, method, c, LenderPolicy(), n_paths=CFG.n_paths, seed=t["seed"]), False))
         except Exception as exc:  # noqa: BLE001 - counted: a failed method breaks the pair
             res.append({"method": method, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+    # The successor engine (v0.4.0) on the same eligible case: independent CRI LTV, institutional
+    # maximum and approved LTV reported separately (directive §6: historical comparisons).
+    try:
+        from app.rc2.v3 import engine as V3
+        from app.rc2.v3 import lifecycle as LC
+        m = V3.build(pos2, c, LenderPolicy(), paths=V31_PATHS, seed=t["seed"], cash=t.get("cash", 0.0),
+                     liquidity=t.get("liquidity"), mode="admissible", surface_paths=V31_SURFACE_PATHS)
+        d = V3.decision(m, V3.Appetite(), LC.Borrower(), LC.Policy(),
+                        LC.Economics(funding_rate=0.20 if t["ccy"] == "NGN" else 0.05), LenderPolicy(),
+                        requested_amount=0.5 * m.mv, with_frontier=False, with_compare=False, with_comparators=False)
+        res.append({"method": "rc2_v040", "risk_supported_ltv": d["cri_ltv"], "approved_ltv": d["approved_ltv"],
+                    "institutional_ceiling_ltv": d["institutional_maximum_ltv"], "decision_status": d["decision_status"],
+                    "binding": d["binding"], "at_approved": {k: (d.get("at_final") or {}).get(k) for k in _FIN_KEYS}})
+    except Exception as exc:  # noqa: BLE001 - counted: a failed method breaks the pair
+        res.append({"method": "rc2_v040", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
     ok = [r.get("error") is None and r.get("risk_supported_ltv") is not None for r in res]
     # F7: the admissible denominator is the number of SUCCESSFUL PAIRED outcomes (every
     # method produced a number on the same eligible case), not the eligibility count.
     return {**base, "eligibility": "eligible", "results": res, "paired_success": all(ok),
-            "method_success": dict(zip(["rc1", "fixed_regT_50", "rc2"], ok, strict=True))}
+            "method_success": dict(zip(["rc1", "fixed_regT_50", "rc2_v02_legacy", "rc2_v040"], ok, strict=True))}
 
 
 def _attribution(t: dict[str, Any], factory: Any) -> list[dict[str, Any]]:
