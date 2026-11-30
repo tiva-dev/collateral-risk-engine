@@ -158,6 +158,8 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     run.call("op", "POST", "/product/policies", {"policy_id": fid, "body": FAST})
     run.call("ap2", "POST", f"/product/policies/{fid}/1/approve", {"reason": "approved for the monitoring load test"})
     # 4. Simulated clock: far enough before the end of the recorded history for the term.
+    # Loans left active by an earlier run are repaid first (simulated), so the clock may move.
+    st["earlier_loans_repaid"] = _repay_open(run)
     clk = run.call("op", "GET", "/product/sandbox/clock?market=NGX")
     start = date.fromisoformat(clk["history_ends"]) - timedelta(days=150)
     clk = run.call("op", "PUT", "/product/sandbox/clock", {"market": "NGX", "as_of": start.isoformat()})
@@ -271,6 +273,21 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     st["read_latency_seconds"] = {"p50": statistics.median(lat), "p95": sorted(lat)[int(0.95 * len(lat)) - 1]}
     if a.load_loans:
         st["monitoring_load"] = _load(run, fid, a.load_loans)
+        st["load_loans_repaid"] = _repay_open(run)
+
+
+def _repay_open(run: Run) -> int:
+    """Close every active simulated loan of the demonstration tenant by a simulated borrower
+    repayment of its full obligation."""
+    n = 0
+    for state in ("active", "in_recovery"):
+        for ln in run.call("op", "GET", f"/product/loans?state={state}")["loans"]:
+            v = run.call("op", "GET", f"/product/loans/{ln['loan_id']}")
+            if (v.get("debt") or 0) > 0:
+                run.call("op", "POST", f"/product/loans/{ln['loan_id']}/borrower-payment",
+                         {"amount": float(v["debt"]) * 1.01 + 1.0, "reason": "end of a demonstration run: repaid"})
+                n += 1
+    return n
 
 
 def _load(run: Run, policy_id: str, n: int) -> dict[str, Any]:

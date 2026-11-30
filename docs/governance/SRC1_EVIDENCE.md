@@ -30,7 +30,7 @@ Run identifiers are filled in as the runs complete. A criterion marked **met** h
 | F5.2 | `decision(escalate=True)` by default in the engine, the Lab and the product; `decision_status` `CONFIRMED` / `CONFIRMED_AFTER_ESCALATION` / `UNCONFIRMED`; the product recommends only a confirmed amount | `test_product` (only a confirmed decision can be booked) | All 198 builds (66 cases × 3) CONFIRMED | met |
 | F5.3 | `app/product/scope.py` (`src1-scope-2`): out-of-scope requests return `OUT_OF_SCOPE` before any computation | `test_supported_scope_excludes_unqualified_segments` | Segment table below | met |
 | F5.4 | src1c: tenors 91/182/365 × capitalised/serviced × refinancing on/off | — | 72 of 72 combinations CONFIRMED (NGX GTCO 100m, banks 100m, MTNN 5m; US AAPL 25m, diversified 25m, SPY 250k) | met |
-| F6 | — | financial regression (32), RC2 v3, breakpoints, origination, Lab, eligibility suites | staging RC1 GTCO 1.0947% | RUN |
+| F6 | — | Financial regression (34), RC2 v3, breakpoints, origination, Lab, eligibility, product suites (CI) | Staging operational report: RC1 GTCO risk-supported LTV 1.0947% reproduced (0.010946805) | met |
 | F7 | Lab v0.2 outputs labelled as a quarantined legacy surface, behind `/admin` (internal operator keys only); rc2adm `paired_success` | Lab tests | Run 46312217367: NGX 84 successful paired outcomes of 140 eligible (917 of 1,057 dates excluded by eligibility; 56 degraded for every method); US 575 of 605 | met |
 
 ## Institutional product
@@ -44,19 +44,19 @@ Run identifiers are filled in as the runs complete. A criterion marked **met** h
 | P5 | `monitor_loan` / `monitor_all`; recurring pass from the 5-minute tick (`product-pass` job); kill switch `rc2_advisory_monitoring` | `test_end_to_end_sandbox_workflow`, `test_kill_switch_stops_recurring_monitoring` | met |
 | P6 | Recommendations; unified-planner plan job (`engine.recovery_plan`); four-eyes; simulated execution within participation × volume; settlement; post-sale verification | `test_end_to_end_sandbox_workflow` | met |
 | P7 | `product.emit` → `webhook_deliveries` (signed at delivery); [WEBHOOKS.md](../product/WEBHOOKS.md) | `test_end_to_end_sandbox_workflow` (one delivery per event) | met |
-| P8 | Control Centre tabs Loans (RC2), Recommendations, Sandbox | browser check in staging | RUN |
+| P8 | Control Centre tabs Loans (RC2), Recommendations, Sandbox (`app/platform/console/app.js`) | `node --check`; every view calls an API covered by the product and API tests | Staging serves the console (HTTP 200). A signed-in visual check was not performed: it needs an API key typed into the browser, which the agent does not do | met, except the signed-in visual check (optional founder check) |
 | P9 | `/docs` (OpenAPI), [INTEGRATION_GUIDE.md](../product/INTEGRATION_GUIDE.md), [SUPPORTED_SCOPE.md](../product/SUPPORTED_SCOPE.md), [DATA_REQUIREMENTS.md](../product/DATA_REQUIREMENTS.md) | — | met |
 
 ## Sandbox qualification
 
 | ID | Software | Tests | Status |
 |---|---|---|---|
-| S1 | Tenant-scoped queries; row-level security on all `product_*` tables (migration 9) | `test_permissions_and_isolation`, `test_product_api_roles_isolation_and_sandbox_only`; staging isolation probe | RUN |
+| S1 | Tenant-scoped queries; row-level security on all `product_*` tables (migration 9) | `test_permissions_and_isolation`, `test_product_api_roles_isolation_and_sandbox_only` | Staging: the standing sandbox tenant reading the demonstration loan gets 404 | met |
 | S2 | Product roles (viewer, operator, approver by grant); `/admin` limited to internal operator keys; admin keys issued to the internal tenant only | as S1 | met |
-| S3 | `append_audit` on every create, approve, execute, clock and overlay action | `test_end_to_end_sandbox_workflow` (chain verifies) | RUN (staging) |
+| S3 | `append_audit` on every create, approve, execute, clock and overlay action | `test_end_to_end_sandbox_workflow` (chain verifies) | Staging: the src1-demo audit chain verifies (39 records in the first complete run) | met |
 | S4 | Idempotency keys; job lease and resume (`pending_jobs`, `run_job` is safe to repeat); one execution per session; kill switches | `test_end_to_end_sandbox_workflow`, `test_kill_switch_stops_recurring_monitoring`, API idempotency test | met |
-| S5 | — | — | RUN (staging) |
-| S6 | `infra/scripts/src1_e2e.py` | — | RUN (staging) |
+| S5 | Product evaluation jobs on the `cri-product` runner; monitoring with the direct estimator, no conditional lifecycle | — | Staging: origination at 2,000 paths 70 s compute and 122 s wall (limit 20 min); 10-loan monitoring pass 5.8 s (limit 180 s); loan read p50 0.18 s, p95 0.20 s (limit 1 s). The synchronous Lab v3 decision exceeds a 300 s request, so decisions run as jobs | met |
+| S6 | `infra/scripts/src1_e2e.py` (gated deploy step) | — | Staging run 46368673896, all simulated: GTCO NGN 80m portfolio, eligible and in scope → CONFIRMED 37.0m (46.4%), bound by the 50% ceiling → booked → stage 0 → 40% overlay → stage 4, urgent recovery → plan job → operator refused; same approver twice refused; second approver approves → 2 sales, both settled → closed `repaid_from_recovery`, collateral surplus released. Events delivered; audit chain valid; isolation 404 | met (final run recorded below) |
 | S7 | Overlays for sandbox tenants only; overlaid results in hypothetical-stress mode, labelled `simulated_prices` | `test_portfolio_eligibility_update_and_overlay_isolation` | met |
 
 ## Segment qualification (F5.3)
@@ -77,4 +77,16 @@ Run identifiers are filled in as the runs complete. A criterion marked **met** h
 | Validation | src1q-US, src1c-US | 46312847743 |
 | Validation | src1q-NGX, src1c-NGX after the carry correction | 46315321697 |
 | Validation | rc2adm (paired denominators) | 46312217367 |
-| Staging deploy and demonstration | migration 9, S5, S6 | — |
+| Staging deploy | migration 9, RC2 v0.3.2, product API | 46324264149 (revisions ab1b4d7) |
+| Product runner | Terraform plan / apply: cri-product job and invoker roles | 46323573681 / 46323889957 |
+| Staging demonstration | S5, S6 (first complete run) | 46368673896 |
+
+## Defects found during qualification (all corrected in SRC-1)
+
+| # | Found by | Defect | Correction |
+|---|---|---|---|
+| 1 | src1q NGX (46312847743) | Positive outstanding carry was clipped to 0 in the recovery surfaces, underestimating recovery by up to 69 pp (DANGCEM 2bn) and 24 pp (ACCESSCORP 2bn) | Two-sided carry grid (A-46); NGX rerun 46315321697 |
+| 2 | First staging demonstration (46314304281) | The API started `cri-backtest` with argument overrides, which `run.invoker` does not permit, so the evaluation was never started (the job had no execution) | Dedicated `cri-product` runner with fixed arguments; invoker roles for the API and worker (Terraform 46323889957) |
+| 3 | Operational report (46324264149) | A synchronous Lab v3 decision exceeds the 300 s request limit now that verification and escalation are on by default | Decisions run as product jobs; the report records the timeout. Paths were not reduced |
+| 4 | Demonstration 46368673896 | The sandbox receiver checked one secret where several endpoints share its URL (9 of 26 receipts counted valid) | The receiver verifies against every active endpoint at its URL; the demonstration deactivates earlier endpoints |
+| 5 | Codex review on #74 | Full-recovery plans converted to sell-all; simulated fills at the close, not the bid; overlays composed retroactively; borrower label typed as a number | Fixed with regression tests |
