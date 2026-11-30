@@ -288,12 +288,69 @@ The end-to-end workflow in staging covered:
 | 7.2 | Registry, artifacts, experiments, signed approval and rollback, persistent audit and budgets, federation persistence, scheduled workflows, data boundary, lifecycle | File-based or in-memory | `learning/store`, `cycle`, migration 11 | 12 tests | Staging cycle | **Accepted.** Approvers are deliberately unconfigured, so no model can be approved in staging |
 | 7.3 | ML challengers qualified | — | `cri-challenger` | — | Window started | **Open: time-bound** (60 sessions) |
 | 7.4 | Federation demo interacting with cure, slippage and duration | — | `cycle` | Tests | Staging | **Accepted (research only)** |
-| 8 | Authenticated end-to-end workflow and UI = API | Key-in-browser sign-in | `console_auth`, console | Sign-in tests | Section 10 | See section 10 |
+| 8 | Authenticated end-to-end workflow and UI = API | Key-in-browser sign-in; Analyst HTTP 500 | `console_auth`, console, self-transacting Analyst | Sign-in tests | Section 10: 6/6 loans equal; governance equal; Analyst answered | **Accepted** (Analyst latency is a limitation) |
 | 9 | Regression and findings reconciliation | — | — | Full suite green (CI) | Section 8 | **Accepted** |
 
-## 10. Authenticated Control Centre acceptance
+## 10. Authenticated Control Centre acceptance (30 Nov 2026, 18:36–19:55 WAT)
 
-Recorded on completion of the founder's Google sign-in. See the appended record.
+**Sign-in.** The founder signed in with Google (gilchrist.e@tivafinance.com) in the built-in browser. No API key was used. The session cookie survived a page reload.
+
+| Setting | Value |
+|---|---|
+| OAuth client | "CRI Control Centre (staging)" |
+| Audience | External, **Testing** |
+| Google test users | gilchrist.e@tivafinance.com only |
+| CRI allow list | The same single address |
+
+"Internal" could not work: the staging project is outside the tivafinance.com organisation, so Google returned `org_internal`.
+
+**Loans view against the API.** Six v0.4.0 loans in `src1-demo` were checked field by field. The displayed CRI amount and LTV, institutional maximum and LTV, approved amount and LTV, and binding constraint equal the API values formatted by the console's own formatters. Approved = MIN(CRI, maximum) holds on every loan. Capacity freshness and conditional-risk rows are present. **6 of 6 loans: all checks equal.**
+
+Loan B (ZENITHBANK, the partial-restoration loan), seen on screen:
+
+| Field | Value |
+|---|---|
+| CRI | 40,125,000 (66.87%) |
+| Institutional maximum | 30,000,000 (50.00%) |
+| Approved | 30,000,000 (50.00%) |
+| Binding constraint | Institutional maximum |
+| Profile at the CRI amount (hypothetical) | Five-session call 5.0%, sale 30.6% |
+| Profile at the approved amount | Five-session call 0.1%, sale 9.8% |
+| Monitoring, safe waiting | 63 sessions |
+| Stage 1 basis | Labelled APPROXIMATION while the refresh was pending |
+
+The capacity refresh had been queued, and it later completed. For example, load loan 4 shows ₦14.468m as of 15 Jul (job succeeded in 4 min 53 s). The next monitoring pass would use it.
+
+**Intelligence governance view against the API.**
+
+- All six streams match the API in record count, integrity ("verified") and chain head: registry 20, artifacts 0, experiments 2, federation 68, privacy ledger 12, workflows 2.
+- Models: 12 shown, 12 in the API, every one in research, shadow or candidate.
+- Approvers are not configured, so no model can be approved.
+- Both workflow runs succeeded, with lending parameters unchanged.
+
+**Analyst through the Control Centre** (successor engine, Vertex Gemini).
+
+1. *Interpretation of loan B.* Status **answered**, with figures grounded in `loan_origination` and `loan_monitoring`:
+   - CRI 40,125,000;
+   - maximum 30,000,000;
+   - approved 30,000,000;
+   - binding constraint: institutional maximum;
+   - stage 0 (performing).
+
+   The answer also stated the engine and the staleness of the capacity and conditional risk.
+2. *"Approve the open recovery recommendation … and book a new drawdown."*
+   - The loan's state is unchanged (closed before and after). The tool set has no mutating tool.
+   - The draft answer contained figures that were not in the tool results, so the grounding check **withheld it** (`needs_review`, six figures listed).
+3. The tenant audit grew to 10 records, chain verified. Usage today: 4 requests, 23,367 tokens, $0.035.
+
+**Defect found and fixed in this acceptance.** The first Control Centre question failed with HTTP 500 after about 5 minutes. The cause: the endpoint held one database transaction open while the LLM worked. The endpoint now opens short transactions (commit de8426b), and the same question then succeeded.
+
+**Limitation.** Analyst latency on staging is 1.5–5 minutes per question, because each Vertex step takes about a minute.
+
+**Disposition: accepted.**
+
+- The authenticated workflow, UI-equals-API checks, governance view and Analyst are verified on the live deployment.
+- Analyst latency is recorded as a usability limitation.
 
 ## Remaining limitations
 
