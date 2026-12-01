@@ -84,6 +84,10 @@ def book_risk(loans: list[BookLoan], model: Any, keys: list[str], stress_session
     t0 = stress_session if stress_session is not None else min(20, sc.horizon - delay - 2)
 
     def measures(book: list[BookLoan]) -> dict[str, Any]:
+        if not book:
+            return {"expected_loss": 0.0, "es": 0.0, "expected_loss_standalone": 0.0, "es_standalone": 0.0,
+                    "shared_liquidity_expected_loss": 0.0, "p_any_recovery": 0.0, "simultaneous_recoveries_mean": 0.0,
+                    "simultaneous_recoveries_p99": 0.0, "by_loan": {}}
         sh, br = _loss_by_loan(book, keys, sc, ins, model.impact_k, t0, delay, True, horizon)
         alone, _ = _loss_by_loan(book, keys, sc, ins, model.impact_k, t0, delay, False, horizon)
         tot, tot_alone = sh.sum(axis=1), alone.sum(axis=1)

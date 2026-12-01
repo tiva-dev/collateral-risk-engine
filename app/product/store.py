@@ -258,3 +258,88 @@ def custody_rls() -> str:
             "tenant_id = current_setting('cri.tenant_id', true));"
         )
     return "\n".join(out)
+
+
+# ---------------------------------------------------------------- migration 14
+# Contract amendments in the ledger (refinancing, resizing); authenticated, idempotent
+# external events from custodian/broker adapters (F53); function, account and integration
+# permissions on keys (F45).
+LEDGER_KINDS = ("disbursement", "interest", "borrower_payment", "sale", "settlement", "write_off", "collateral_release",
+                "collateral_change", "order_cancelled", "contract_amendment")
+EXTERNAL_TABLES = ("product_external_events",)
+_LEDGER_CHECK = "kind IN (" + ",".join(f"'{k}'" for k in LEDGER_KINDS) + ")"
+_ROLE_CHECK = ("product_role IN ('approver','integration') OR substr(product_role, 1, 3) = 'fn:' OR "
+               "substr(product_role, 1, 8) = 'account:'")
+_M14_EXTERNAL = """
+CREATE TABLE IF NOT EXISTS product_external_events (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  source TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  loan_id TEXT,
+  seq {BIGINT} NOT NULL,
+  event_type TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('applied','late_applied','discrepancy','rejected','corrected')),
+  detail TEXT,
+  received_by TEXT NOT NULL,
+  received_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, source, event_id)
+);
+CREATE INDEX IF NOT EXISTS product_external_seq ON product_external_events(tenant_id, source, loan_id, seq);
+"""
+M14_POSTGRES = (
+    "ALTER TABLE product_ledger DROP CONSTRAINT IF EXISTS product_ledger_kind_check;\n"
+    f"ALTER TABLE product_ledger ADD CONSTRAINT product_ledger_kind_check CHECK ({_LEDGER_CHECK});\n"
+    "ALTER TABLE product_key_roles DROP CONSTRAINT IF EXISTS product_key_roles_product_role_check;\n"
+    f"ALTER TABLE product_key_roles ADD CONSTRAINT product_key_roles_product_role_check CHECK ({_ROLE_CHECK});\n"
+) + _M14_EXTERNAL
+M14_SQLITE = f"""
+CREATE TABLE product_ledger_m14 (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  entry_id TEXT NOT NULL,
+  loan_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK ({_LEDGER_CHECK}),
+  amount DOUBLE PRECISION NOT NULL,
+  instrument TEXT,
+  quantity DOUBLE PRECISION,
+  price DOUBLE PRECISION,
+  value_date TEXT NOT NULL,
+  settles_on TEXT,
+  settled INTEGER NOT NULL DEFAULT 0,
+  ref TEXT,
+  simulated INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, entry_id)
+);
+INSERT INTO product_ledger_m14 SELECT tenant_id, entry_id, loan_id, kind, amount, instrument, quantity, price, value_date,
+  settles_on, settled, ref, simulated, created_at FROM product_ledger;
+DROP TABLE product_ledger;
+ALTER TABLE product_ledger_m14 RENAME TO product_ledger;
+CREATE INDEX IF NOT EXISTS product_ledger_loan ON product_ledger(tenant_id, loan_id, value_date);
+CREATE TABLE product_key_roles_m14 (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  key_id TEXT NOT NULL,
+  product_role TEXT NOT NULL CHECK ({_ROLE_CHECK}),
+  granted_by TEXT NOT NULL,
+  granted_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, key_id, product_role)
+);
+INSERT INTO product_key_roles_m14 SELECT tenant_id, key_id, product_role, granted_by, granted_at FROM product_key_roles;
+DROP TABLE product_key_roles;
+ALTER TABLE product_key_roles_m14 RENAME TO product_key_roles;
+""" + _M14_EXTERNAL
+
+
+def external_rls() -> str:
+    out = []
+    for table in EXTERNAL_TABLES:
+        out.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        out.append(f"DROP POLICY IF EXISTS tenant_isolation ON {table};")
+        out.append(
+            f"CREATE POLICY tenant_isolation ON {table} USING ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true)) WITH CHECK ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true));"
+        )
+    return "\n".join(out)

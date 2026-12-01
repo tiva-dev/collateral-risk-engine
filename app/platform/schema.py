@@ -387,6 +387,10 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
           "keys bound to individual persons for four-eyes"),
      {"postgres": (_product.M13_POSTGRES_HEAD + _product.M13_POSTGRES + _product._M13_CUSTODY
                    + _product.custody_rls() + _grants()), "sqlite": _product.M13_SQLITE}),
+    (14, ("contract amendments in the ledger; authenticated idempotent external events (custodian/broker "
+          "adapters); function, account and integration permissions on keys"),
+     {"postgres": _product.M14_POSTGRES + _product.external_rls() + _grants() + _intel.revoke(),
+      "sqlite": _product.M14_SQLITE}),
 ]
 
 

@@ -86,7 +86,11 @@ def sync_after_change(conn: Any, tenant: str, account: str, loan_id: str | None,
         d = n.get(s_, 0.0) - o.get(s_, 0.0)
         if abs(d) <= EPS:
             continue
-        if sold and d < 0:
+        exists = conn.fetchone("SELECT 1 AS x FROM product_custody_positions WHERE tenant_id=%s AND custody_account=%s "
+                               "AND symbol=%s", (tenant, account, s_)) is not None
+        if sold and exists:
+            # Traded through the account (a sale, or a purchase inside a pledged account):
+            # the custody position itself changes.
             conn.execute("UPDATE product_custody_positions SET quantity=quantity+%s, verified_at=%s WHERE tenant_id=%s "
                          "AND custody_account=%s AND symbol=%s", (d, _now(), tenant, account, s_))
         elif d > 0:
@@ -97,6 +101,27 @@ def sync_after_change(conn: Any, tenant: str, account: str, loan_id: str | None,
         status = st["status"] if st else "pledged"
         reserve(conn, tenant, account, [{"symbol": k, "quantity": v} for k, v in n.items() if v > EPS], loan_id)
         set_status(conn, tenant, loan_id, status)
+
+
+def move_position(conn: Any, tenant: str, src: str, dst: str, holdings: list[dict[str, Any]]) -> None:
+    """A transfer between custody accounts (simulated): the quantities leave ``src`` and
+    enter ``dst``. Only unencumbered quantities can leave (the caller has already released
+    the source loan's lien on them)."""
+    if src == dst:
+        return
+    conn.advisory_lock(f"custody:{tenant}:{src}")
+    for h in holdings:
+        q = float(h["quantity"])
+        if q > available(conn, tenant, src, h["symbol"]) + EPS:
+            raise ValueError(f"{h['symbol']}: {q:,.4f} is not unencumbered in custody account {src}")
+        conn.execute("UPDATE product_custody_positions SET quantity=quantity-%s, verified_at=%s WHERE tenant_id=%s AND "
+                     "custody_account=%s AND symbol=%s", (q, _now(), tenant, src, h["symbol"]))
+        if conn.fetchone("SELECT 1 AS x FROM product_custody_positions WHERE tenant_id=%s AND custody_account=%s AND "
+                         "symbol=%s", (tenant, dst, h["symbol"])) is None:
+            register(conn, tenant, dst, [{"symbol": h["symbol"], "quantity": q}])
+        else:
+            conn.execute("UPDATE product_custody_positions SET quantity=quantity+%s, verified_at=%s WHERE tenant_id=%s "
+                         "AND custody_account=%s AND symbol=%s", (q, _now(), tenant, dst, h["symbol"]))
 
 
 def liens(conn: Any, tenant: str, loan_id: str) -> list[dict[str, Any]]:

@@ -234,6 +234,12 @@ def build_product_router(platform: Any) -> APIRouter:
     def execute_transaction(loan_id: str, tx_id: str, req: Reason) -> dict[str, Any]:
         return _call(S.execute_transaction, loan_id, tx_id, req.reason)
 
+    @r.post("/integrations/{source}/events")
+    def external_event(source: str, ev: dict[str, Any]) -> dict[str, Any]:
+        """Authenticated, idempotent external notification from a custodian/broker adapter
+        (integration credentials only)."""
+        return _call(S.ingest_external_event, source, ev)
+
     @r.post("/loans/{loan_id}/borrower-payment")
     def payment(loan_id: str, req: PaymentIn) -> dict[str, Any]:
         return _call(S.borrower_payment, loan_id, req.amount, req.reason)
@@ -388,7 +394,9 @@ def monitor_all_tenants(platform: Any, budget_seconds: float = 200.0) -> list[di
     with platform.db.transaction("*") as conn:
         tenants = conn.fetchall("SELECT DISTINCT l.tenant_id, t.kind FROM product_loans l JOIN tenants t ON "
                                 "t.tenant_id=l.tenant_id WHERE t.status='active' AND l.state IN "
-                                "('active','in_recovery')")
+                                "('active','in_recovery','settling')")
+    # F50: parallel workers (Cloud Run job tasks) partition the tenants.
+    tenants = [t for t in tenants if S.in_partition(t["tenant_id"])]
     out = []
     t0 = time.perf_counter()
     for t in tenants:

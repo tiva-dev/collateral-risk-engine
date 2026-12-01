@@ -141,6 +141,8 @@ class Model:
     # Direct resolution of out-of-domain lifecycle states, one per scenario set (keyed by the
     # identity of the scenarios it caches results for).
     fallback_state: dict[int, tuple[Any, DirectFallback]] = field(default_factory=dict)
+    # Calendar days from the decision date to each exchange session (F13).
+    session_days: np.ndarray | None = None
 
     @property
     def mv(self) -> float:
@@ -217,6 +219,29 @@ def _surface_key(m: Model, delays: list[int], inner_seed: int) -> str:
     h.update(np.asarray(a["gdist"], dtype=float).tobytes())
     h.update(repr(sorted((a.get("grids") or {}).items())).encode())
     return h.hexdigest()[:24]
+
+
+_EST_CACHE: dict[str, Any] = {}
+
+
+def _estimate_shared(key: str, bars: list[dict[str, Any]], as_of: Any, prior: Any, floor: Any, fallback: Any,
+                     cfg: Any) -> Any:
+    """Instrument-level estimation shared across loans and passes (F50): the return model of
+    one instrument at one date from the same bars is computed once. The key covers every
+    input exactly (a fingerprint of all bars), so results are identical to recomputation; a
+    deep copy is returned so no caller can alter the shared estimate."""
+    import copy
+    import hashlib as _h
+    fp = _h.sha256(repr((key, str(as_of), repr(prior), floor, fallback, repr(cfg),
+                         [(str(b.get("bar_date")), b.get("close"), b.get("adj_close"), b.get("volume"),
+                           b.get("high"), b.get("low"), b.get("open")) for b in bars])).encode()).hexdigest()
+    hit = _EST_CACHE.get(fp)
+    if hit is None:
+        hit = estimate_instrument(key, bars, as_of, prior, floor, fallback, cfg)
+        if len(_EST_CACHE) > 512:
+            _EST_CACHE.clear()
+        _EST_CACHE[fp] = hit
+    return copy.deepcopy(hit)
 
 
 FALLBACK_BUDGET_STATES = 4000
@@ -309,15 +334,15 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
         mk = "NGX" if prof.code == "NGX" else "US"
         bars = p.bars.get(data_key(h), [])
         kept, audit, cls = classify(mk, bars, prof.daily_price_limit)
-        est_all = estimate_instrument(data_key(h), kept, p.decision_date, p.priors.get(prof.code), prof.spread_floor,
-                                      prof.spread_fallback, cfg)
+        est_all = _estimate_shared(data_key(h), kept, p.decision_date, p.priors.get(prof.code), prof.spread_floor,
+                                   prof.spread_fallback, cfg)
         # Return model on sessions with confirmed trading where there are enough of them
         # (A-35); both estimators are reported.
         traded = [b for b in kept if cls.get(b["bar_date"]) in ("traded", "off_calendar_traded")]
         est, return_basis = est_all, "all stored sessions (fewer than 250 sessions with confirmed trading)"
         if len(traded) >= MIN_TRADED_RETURN_SESSIONS:
-            est_t = estimate_instrument(data_key(h), traded, p.decision_date, p.priors.get(prof.code),
-                                        prof.spread_floor, prof.spread_fallback, cfg)
+            est_t = _estimate_shared(data_key(h), traded, p.decision_date, p.priors.get(prof.code),
+                                     prof.spread_floor, prof.spread_fallback, cfg)
             if math.isfinite(est_t.sigma_used) and est_t.residuals.size >= 60:
                 est, return_basis = est_t, f"sessions with confirmed trading ({len(traded)})"
         if not (math.isfinite(est.sigma_used) and est.residuals.size >= 60):
@@ -389,6 +414,18 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
               {k: v.as_dict() for k, v in audits.items()}, evidence, seed, paths)
     m.surface_args = {"gdist": gdist, "alpha": cfg.margin_call_confidence, "lam": cfg.ewma_lambda,
                       "m_in": surface_paths, "process": proc, "inner_seed_offset": inner_seed_offset}
+    # F13: exchange sessions from the market's authoritative calendar (calendar, trading and
+    # settlement time are not interchangeable).
+    try:
+        from datetime import timedelta as _td
+
+        from app.rc2.v3.market import calendar_for as _calendar_for
+        d0 = p.decision_date
+        cal = _calendar_for(mk, d0, d0 + _td(days=int(H * 7 / 5) + 60))
+        ses = [x for x in cal.sessions(d0 + _td(days=1), d0 + _td(days=int(H * 7 / 5) + 60))][:H]
+        m.session_days = np.array([0.0] + [float((x - d0).days) for x in ses])
+    except Exception:  # noqa: BLE001 - recorded; the approximation is then used and stated
+        m.session_days = None
     # Surface grids cover the support of the model's own scenarios (no clamping inside it).
     m.surface_args["grids"] = support_grids(sc, ins, m.sigma0, m.sd_x)
     m.market_value = float(sum(h.quantity * p.prices[h.asset_id] for h in p.holdings) + cash)
@@ -416,7 +453,7 @@ def evaluate(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Poli
 def run(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
         trace_paths: list[int] | None = None) -> lc.LifecycleResult:
     return lc.run(m.sc, m.ins, m.qty, m.cash, obligation, m.contract, borrower, policy, econ, m.settle, m.impact_k,
-                  m.surfaces_for(policy), m.sigma0, m.draws, trace_paths=trace_paths, fallback=direct_fallback(m))
+                  m.surfaces_for(policy), m.sigma0, m.draws, trace_paths=trace_paths, fallback=direct_fallback(m), session_days=m.session_days)
 
 
 def _evaluate(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
@@ -615,7 +652,7 @@ def replay(m: Model, future: dict[str, list[dict[str, Any]]], market: str, start
                    sc1.horizon, True, rep(sc1.lock_dn) if sc1.lock_dn is not None else None, sc1.meta)
     r = lc.run(sc, m.ins, m.qty, m.cash, obligation, m.contract, borrower, policy, econ, m.settle, m.impact_k,
                m.surfaces_for(policy), m.sigma0, lc.draws_for(k, seed), censor_at_horizon=True,
-               fallback=direct_fallback(m, sc))
+               fallback=direct_fallback(m, sc), session_days=m.session_days)
     s = r.summary()
     cens = r.details["censored"]
     return {"sessions_observed": sc1.horizon, "history_end": sc1.meta["end"],
@@ -645,7 +682,8 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
             origination_recoverable: float | None = None, open_call: bool = False,
             call_age_sessions: int = 0, pending_proceeds: float = 0.0, current_capacity: float | None = None,
             current_capacity_as_of: str | None = None, estimator: str = "direct",
-            m_direct: int = 4000, conditional: bool = True) -> dict[str, Any]:
+            m_direct: int = 4000, conditional: bool = True,
+            initial_state: dict[str, Any] | None = None) -> dict[str, Any]:
     """Advisory monitoring of an existing loan, using the same decision rule as the lifecycle
     (``lifecycle.cri_decision`` and ``lifecycle.safe_wait``).
 
@@ -751,9 +789,12 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
     cond: dict[str, Any] | None = None
     el_now: float | None = None
     if conditional:
-        r = lc.run(m.sc, m.ins, m.qty, m.cash, ob, m.contract, bor, pol, eco, m.settle, m.impact_k,
-                   surfs, m.sigma0, m.draws, open_call_age=(call_age_sessions if open_call else None),
-                   fallback=direct_fallback(m))
+        # F19: with the loan's exact state the simulation continues the contract (balances,
+        # period boundaries, unsettled proceeds, the open order) instead of restarting it.
+        r = lc.run(m.sc, m.ins, m.qty, m.cash, (float(debt) if initial_state else ob), m.contract, bor, pol, eco,
+                   m.settle, m.impact_k, surfs, m.sigma0, m.draws,
+                   open_call_age=(call_age_sessions if open_call else None), fallback=direct_fallback(m), session_days=m.session_days,
+                   initial_state=initial_state)
         inc = r.incidence()
         cond = {k: inc[k] for k in ("escalation", "formal_call", "recovery_order", "first_sale", "full_recovery",
                                      "loss", "complete_liquidation", "settled_repayment")}
@@ -784,6 +825,9 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
                                    "adequate; -1 = calling now is already inadequate; never beyond the grid"),
             "warning_level": warn_level, "warning_basis": warn_basis, "restoration_level": restore,
             "conditional_from_now": cond, "expected_loss_from_now": el_now,
+            "conditional_state": ("exact loan state continued (balances, period boundaries, unsettled proceeds, "
+                                  "open order)" if initial_state else
+                                  "obligation net of pending proceeds over the remaining term (restart)"),
             "conditional_on": (f"an open formal call aged {call_age_sessions} sessions (remaining grace and borrower "
                                "response modelled)") if open_call else "no open call",
             "decision_rule": "lifecycle.cri_decision (identical to the lifecycle simulation)",
@@ -823,12 +867,12 @@ def recovery_plan(m: Model, debt: float, policy: lc.Policy | None = None, kind: 
                             p_refinance_maturity=0.0, p_paydown_refinance=0.0)
         r = lc.run(sc, m.ins, m.qty, m.cash, ob, replace(m.contract, tenor_days=1), nopay, pol, eco0, m.settle,
                    m.impact_k, m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0],
-                   fallback=direct_fallback(m, sc))
+                   fallback=direct_fallback(m, sc), session_days=m.session_days)
     else:
         never = lc.Borrower(p_miss_payment=0.0, p_cure_full=0.0, p_cure_partial=0.0)
         r = lc.run(sc, m.ins, m.qty, m.cash, ob, m.contract, never, pol, eco0, m.settle, m.impact_k,
                    m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0], open_call_age=g,
-                   fallback=direct_fallback(m, sc))
+                   fallback=direct_fallback(m, sc), session_days=m.session_days)
     tr = r.details["trace"][0]
     start = next((x for x in tr if x["status"] in (4, 5)), None)
     keys = [i.key for i in m.ins]

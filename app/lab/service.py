@@ -400,6 +400,44 @@ def v3_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
     return _sanitize(out)
 
 
+def _initial_state(js: Any, _unused: Any, m: Any) -> dict[str, Any] | None:
+    """Validate an existing loan's state (F19) and map per-symbol order quantities onto the
+    model's instrument order. Strict types; unknown keys are refused."""
+    if not js:
+        return None
+    if not isinstance(js, dict):
+        raise LabDataError("initial_state must be an object")
+    bad = sorted(set(js) - {"principal", "accrued", "arrears", "days_elapsed", "pending", "open_order"})
+    if bad:
+        raise LabDataError(f"unknown initial_state fields: {bad}")
+    out: dict[str, Any] = {}
+    for k in ("principal", "accrued", "arrears", "days_elapsed"):
+        if k in js:
+            out[k] = _num(js[k], f"initial_state.{k}", 0, 1e13)
+    out["pending"] = [[int(_num(a, "initial_state.pending sessions", 1, 60)), _num(b, "initial_state.pending amount",
+                                                                                     0, 1e13)]
+                      for a, b in (js.get("pending") or [])]
+    oo = js.get("open_order")
+    if oo:
+        names = [str(i.key).upper() for i in m.ins]
+
+        def vec(d: dict[str, Any]) -> list[float]:
+            v = [0.0] * len(names)
+            for sym, qv in (d or {}).items():
+                hit = [j for j, nm in enumerate(names) if str(sym).upper() in nm.replace(":", " ").replace("|", " ").split()]
+                if not hit:
+                    raise LabDataError(f"initial_state.open_order: {sym} is not in the collateral")
+                v[hit[0]] = _num(qv, "initial_state.open_order quantity", 0, 1e13)
+            return v
+        mode = oo.get("mode", 1)
+        if mode not in (1, 2, 3):
+            raise LabDataError("initial_state.open_order.mode must be 1, 2 or 3")
+        out["open_order"] = {"live": vec(oo.get("live") or {}), "mode": mode,
+                             "scheduled": [[int(_num(k, "scheduled sessions", 1, 60)), vec(d)]
+                                           for k, d in (oo.get("scheduled") or [])]}
+    return out
+
+
 def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     """Advisory monitoring of an existing loan under the approved CRI policy: stage, safe
     waiting duration, conditional time to call and sale. Data that fails the eligibility
@@ -438,7 +476,8 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
                      int(_num(req.get("call_age_sessions", 0), "call_age_sessions", 0, 250)),
                      pending_proceeds=pending,
                      current_capacity=None if ccap in (None, "") else _num(ccap, "current_capacity", 0, 1e13),
-                     current_capacity_as_of=req.get("current_capacity_as_of"), conditional=conditional)
+                     current_capacity_as_of=req.get("current_capacity_as_of"), conditional=conditional,
+                     initial_state=_initial_state(req.get("initial_state"), None, m))
     out["status"] = "MONITORED"
     out["position"] = pos.data_notes
     out["advisory"] = "advisory research only: no orders are placed"

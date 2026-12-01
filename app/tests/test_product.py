@@ -450,6 +450,61 @@ def test_transaction_control_on_the_successor_f17_f27(env) -> None:
                 S.execute_transaction("loan-tx", rel["tx_id"], "cannot execute a declined release")
 
 
+def test_trades_transfers_refinancing_and_resizing_are_assessed_f27(env) -> None:
+    """F27: purchases and sales inside the pledged account, transfers, refinancing and
+    resizing are successor assessments on the resulting state; execution follows the
+    custody position and the contract history is kept."""
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 3, 9))
+        S.create_portfolio("pf-tk", "borrower-tk", "NGX", [{"symbol": "S0", "quantity": 300_000.0}], 0.0)
+        S.create_portfolio("pf-tk2", "borrower-tk2", "NGX", [{"symbol": "S1", "quantity": 1000.0}], 0.0)
+        S.propose_loan("loan-tk", "pf-tk", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        rec = S.loan_view("loan-tk")["recommended_amount"]
+        S.book_loan("loan-tk", rec, "simulated drawdown for the transaction kinds test")
+        with pytest.raises(S.ProductError, match="cash"):
+            S.propose_transaction("loan-tk", "portfolio_trade", {"buy": [{"symbol": "S1", "quantity": 1e9}]},
+                                  "purchase larger than the account cash")
+        with pytest.raises(S.ProductError, match="tenor_days"):
+            S.propose_transaction("loan-tk", "refinancing", {"tenor_days": "90"}, "string tenor is not a number")
+        txs = {
+            "sell": S.propose_transaction("loan-tk", "portfolio_trade", {"sell": [{"symbol": "S0", "quantity": 1000.0}]},
+                                          "sell part of the pledged shares inside the account"),
+            "move": S.propose_transaction("loan-tk", "transfer", {"remove": [{"symbol": "S0", "quantity": 500.0}],
+                                                                   "to_portfolio_id": "pf-tk2"},
+                                          "transfer shares to another account"),
+            "refi": S.propose_transaction("loan-tk", "refinancing", {"tenor_days": 120},
+                                          "roll the outstanding obligation onto 120 days"),
+            "size": S.propose_transaction("loan-tk", "resizing", {"limit": round(1.05 * rec, 2)},
+                                          "raise the facility limit by five percent"),
+        }
+        assert txs["sell"]["holdings_after"][0]["quantity"] == pytest.approx(299_000.0)
+    _run_jobs(env)
+    with as_(env, "op"):
+        view = {t["tx_id"]: t for t in S.loan_view("loan-tk")["transactions"]}
+        for k, t in txs.items():
+            got = view[t["tx_id"]]
+            assert got["status"] in ("authorized", "declined"), (k, got)
+            assert got["assessment"]["risk_increasing"] is True and got["assessment"]["reason"]
+        # Only one transaction can execute on an assessed state; the others become stale.
+        done = None
+        for k in ("refi", "sell", "move", "size"):
+            if view[txs[k]["tx_id"]]["status"] == "authorized":
+                S.execute_transaction("loan-tk", txs[k]["tx_id"], f"execute the assessed {k} transaction")
+                done = k
+                break
+        if done == "refi":
+            ln = S._loan("loan-tk")
+            assert ln["body"]["amendments"][0]["previous"]["tenor_days"] == 91       # contract history kept
+            assert any(e["kind"] == "contract_amendment" for e in S.ledger("loan-tk"))
+        if done is not None:
+            other = next(k for k in txs if k != done)
+            if view[txs[other]["tx_id"]]["status"] == "authorized":
+                with pytest.raises(S.Conflict, match="changed"):
+                    S.execute_transaction("loan-tk", txs[other]["tx_id"], "a stale assessment cannot execute")
+
+
 def test_book_risk_is_computed_on_the_successor_f30(env) -> None:
     with as_(env, "op"):
         r = S.book_risk("NGX", paths=200)
@@ -498,3 +553,117 @@ def test_open_order_is_replanned_on_the_residual_f23(env) -> None:
         assert any(e["kind"] == "order_cancelled" for e in S.ledger("loan-rp"))
         top = [r for r in v["recommendations"] if r["kind"] == "recovery_top_up"]
         assert top and top[0]["approvals_required"] >= 2 and top[0]["status"] == "open"
+
+
+def _new_key(env: dict, name: str, grants: list[str]) -> str:
+    with env["db"].transaction("*") as conn:
+        kid, _ = issue_key(conn, "sbx", "client", name, PEPPER, "test", person=f"test-person-{name}")
+        env["keys"][name] = Principal(tenant_id="sbx", role="client", key_id=kid, tenant_kind="sandbox",
+                                      person=f"test-person-{name}")
+    with as_(env, "op"):
+        for g in grants:
+            S.grant_role("sbx", kid, g, "test")
+    return kid
+
+
+def test_function_account_and_integration_permissions_f45(env) -> None:
+    """F45: least privilege beyond product roles: a key limited to functions or borrower
+    accounts cannot act outside them; an integration credential only ingests events."""
+    _new_key(env, "fn-acc", ["fn:accounts", "account:borrower-perm"])
+    _new_key(env, "integ", ["integration"])
+    with as_(env, "op"), pytest.raises(S.ProductError):
+        S.grant_role("sbx", env["keys"]["integ"].key_id, "fn:everything", "test")
+    with as_(env, "fn-acc"):
+        S.create_portfolio("pf-perm", "borrower-perm", "NGX", [{"symbol": "S2", "quantity": 10.0}])
+        with pytest.raises(S.Forbidden, match="borrower account"):
+            S.create_portfolio("pf-perm2", "someone-else", "NGX", [{"symbol": "S2", "quantity": 10.0}])
+        with pytest.raises(S.Forbidden, match="origination"):
+            S.propose_loan("loan-perm", "pf-perm", "margin", None)
+        with pytest.raises(S.Forbidden):
+            S.ingest_external_event("custodian-x", {"event_id": "e0", "seq": 0, "type": "position_update",
+                                                    "data": {}})
+    with as_(env, "integ"):
+        assert "operator" not in S.roles()
+        with pytest.raises(S.Forbidden):
+            S.create_portfolio("pf-int", "borrower-int", "NGX", [{"symbol": "S2", "quantity": 10.0}])
+
+
+def test_external_events_are_idempotent_ordered_and_reconciled_f53(env) -> None:
+    """F53: duplicate, late and contradictory notifications; a failed settlement restores
+    the shares and removes the pending proceeds."""
+    if "integ2" not in env["keys"]:
+        _new_key(env, "integ2", ["integration"])
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 3, 9))
+        S.create_portfolio("pf-ext", "borrower-ext", "NGX", [{"symbol": "S1", "quantity": 50_000.0}])
+        S.propose_loan("loan-ext", "pf-ext", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        rec = S.loan_view("loan-ext")["recommended_amount"]
+        S.book_loan("loan-ext", rec, "simulated drawdown for the external events test")
+        on = S.clock("NGX")
+        S._ledger("loan-ext", "sale", 1000.0, on, instrument="S1", quantity=100.0, price=10.0,
+                  settles_on=S.session_after("NGX", on, 2), ref="test sale")
+        sale = next(e for e in S.ledger("loan-ext") if e["kind"] == "sale")
+        pf = S.get_portfolio("pf-ext")
+        acct = "SIM:" + pf["borrower_ref"]
+        held0 = next(h["quantity"] for h in pf["holdings"] if h["symbol"] == "S1")
+        pend0 = S._pending("loan-ext")
+    with as_(env, "integ2"):
+        ev = {"event_id": "c1", "seq": 5, "type": "settlement_confirmed", "loan_id": "loan-ext",
+              "data": {"entry_id": sale["entry_id"], "amount": 1000.0}}
+        a = S.ingest_external_event("custodian-sim", ev)
+        assert a["status"] == "applied" and not a["duplicate"]
+        b = S.ingest_external_event("custodian-sim", ev)                      # replay
+        assert b["duplicate"] and b["status"] == "applied"
+        with pytest.raises(S.Conflict, match="different content"):
+            S.ingest_external_event("custodian-sim", {**ev, "data": {**ev["data"], "amount": 999.0}})
+        bad = S.ingest_external_event("custodian-sim", {**ev, "event_id": "c2", "seq": 6,
+                                                        "data": {**ev["data"], "amount": 900.0}})
+        assert bad["status"] == "discrepancy"
+        late = S.ingest_external_event("custodian-sim", {"event_id": "p0", "seq": 1, "type": "position_update",
+                                                         "loan_id": "loan-ext",
+                                                         "data": {"custody_account": acct, "symbol": "S1",
+                                                                  "quantity": 1.0}})
+        assert late["late"] and "not applied" in late["detail"]["reason"]
+        failed = S.ingest_external_event("custodian-sim", {"event_id": "f1", "seq": 7, "type": "settlement_failed",
+                                                           "loan_id": "loan-ext",
+                                                           "data": {"entry_id": sale["entry_id"]}})
+        assert failed["status"] == "discrepancy" and "back in" in failed["detail"]["reason"]
+        short = S.ingest_external_event("custodian-sim", {"event_id": "p1", "seq": 8, "type": "position_update",
+                                                          "loan_id": "loan-ext",
+                                                          "data": {"custody_account": acct, "symbol": "S1",
+                                                                   "quantity": 1.0}})
+        assert short["status"] == "discrepancy"                                  # fewer shares than liens
+    with as_(env, "op"):
+        assert S._pending("loan-ext") == pytest.approx(pend0 - 1000.0)
+        held1 = next(h["quantity"] for h in S.get_portfolio("pf-ext")["holdings"] if h["symbol"] == "S1")
+        assert held1 == pytest.approx(held0 + 100.0)
+        assert any(e["type"] == "loan.reconciliation_discrepancy" for e in S.list_events("loan-ext"))
+
+
+def test_jobs_run_by_priority_and_fairly_across_tenants_f50(env) -> None:
+    """F50: urgent risk work first (recovery plans, transaction assessments), then capacity
+    refreshes and conditional assessments, then origination; round-robin across tenants;
+    parallel workers partition the tenants."""
+    import json as _json
+    db = env["db"]
+    rows = [("sbx", "j-orig-1", "evaluation", {"purpose": "origination"}), ("sbx", "j-orig-2", "evaluation",
+                                                                            {"purpose": "origination"}),
+            ("cli", "j-orig-3", "evaluation", {"purpose": "origination"}), ("sbx", "j-rec", "recovery_plan", {}),
+            ("cli", "j-refresh", "evaluation", {"purpose": "capacity_refresh"}), ("sbx", "j-tx", "transaction", {})]
+    with db.transaction("*") as conn:
+        for i, (t, j, k, rq) in enumerate(rows):
+            conn.execute("INSERT INTO product_jobs (tenant_id, job_id, kind, loan_id, status, request, request_sha256, "
+                         "engine, attempts, created_by, created_at) VALUES (%s,%s,%s,NULL,'queued',%s,'x','e',0,'t',%s)",
+                         (t, j, k, _json.dumps(rq), f"2026-01-01T00:00:0{i}"))
+    try:
+        order = [r["job_id"] for r in S.pending_jobs(db, limit=50) if r["job_id"].startswith("j-")]
+        assert order[:3] == ["j-rec", "j-tx", "j-refresh"]
+        assert order[3:] == ["j-orig-3", "j-orig-1", "j-orig-2"]            # round-robin: cli, sbx, sbx
+        parts = [{r["job_id"] for r in S.pending_jobs(db, limit=50, part=(k, 2)) if r["job_id"].startswith("j-")}
+                 for k in (0, 1)]
+        assert parts[0].isdisjoint(parts[1]) and parts[0] | parts[1] == set(order)
+    finally:
+        with db.transaction("*") as conn:
+            conn.execute("DELETE FROM product_jobs WHERE job_id LIKE 'j-%'")

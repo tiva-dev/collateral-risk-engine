@@ -78,7 +78,16 @@ resource "google_service_account" "worker" {
 resource "google_service_account" "jobs" {
   project      = var.project_id
   account_id   = "cri-jobs"
-  display_name = "CRI jobs: migrations, research, backtests (Cloud Run Jobs)"
+  display_name = "CRI analytical jobs: research, backtests, challenger, product pass (Cloud Run Jobs)"
+  depends_on   = [google_project_service.apis]
+}
+
+# F49: administrative authority (schema owner, bootstrap keys) is a separate identity used
+# only by the migration/operations job. Compromising an analytical job does not grant it.
+resource "google_service_account" "migrator" {
+  project      = var.project_id
+  account_id   = "cri-migrator"
+  display_name = "CRI administration: migrations, bootstrap, DR verification (Cloud Run Job)"
   depends_on   = [google_project_service.apis]
 }
 
@@ -122,7 +131,7 @@ resource "google_project_iam_member" "deployer_roles" {
 }
 
 resource "google_service_account_iam_member" "deployer_acts_as" {
-  for_each           = { api = google_service_account.api.name, worker = google_service_account.worker.name, jobs = google_service_account.jobs.name }
+  for_each           = { api = google_service_account.api.name, worker = google_service_account.worker.name, jobs = google_service_account.jobs.name, migrator = google_service_account.migrator.name }
   service_account_id = each.value
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.deployer.email}"
@@ -163,6 +172,8 @@ resource "google_project_iam_member" "runtime_roles" {
     "worker-tasks"  = ["roles/cloudtasks.enqueuer", google_service_account.worker.email]
     "jobs-log"      = ["roles/logging.logWriter", google_service_account.jobs.email]
     "jobs-metric"   = ["roles/monitoring.metricWriter", google_service_account.jobs.email]
+    "migr-log"      = ["roles/logging.logWriter", google_service_account.migrator.email]
+    "migr-metric"   = ["roles/monitoring.metricWriter", google_service_account.migrator.email]
   }
   project = var.project_id
   role    = each.value[0]
@@ -420,11 +431,12 @@ resource "google_secret_manager_secret_iam_member" "access" {
     "api-pepper"     = ["cri-api-key-pepper", google_service_account.api.email]
     "worker-db"      = ["cri-database-url-app", google_service_account.worker.email]
     "worker-pepper"  = ["cri-api-key-pepper", google_service_account.worker.email]
-    "jobs-db-owner"  = ["cri-database-url-owner", google_service_account.jobs.email]
     "jobs-db"        = ["cri-database-url-app", google_service_account.jobs.email]
     "jobs-pepper"    = ["cri-api-key-pepper", google_service_account.jobs.email]
-    "jobs-admin"     = ["cri-admin-api-key", google_service_account.jobs.email]
-    "jobs-sandbox"   = ["cri-sandbox-api-key", google_service_account.jobs.email]
+    "migr-db-owner"  = ["cri-database-url-owner", google_service_account.migrator.email]
+    "migr-pepper"    = ["cri-api-key-pepper", google_service_account.migrator.email]
+    "migr-admin"     = ["cri-admin-api-key", google_service_account.migrator.email]
+    "migr-sandbox"   = ["cri-sandbox-api-key", google_service_account.migrator.email]
     "deploy-sandbox" = ["cri-sandbox-api-key", google_service_account.deployer.email]
     "deploy-admin"   = ["cri-admin-api-key", google_service_account.deployer.email]
   }
@@ -872,6 +884,7 @@ resource "google_cloud_run_v2_service" "api" {
 locals {
   jobs = {
     "cri-migrate" = {
+      sa      = "migrator"
       args    = ["python", "-m", "app.platform.cli", "bootstrap"]
       timeout = "600s"
       memory  = "512Mi"
@@ -884,6 +897,7 @@ locals {
       }
     }
     "cri-research" = {
+      sa      = "jobs"
       args    = ["python", "-m", "research.methodology_lab.run_experiments"]
       timeout = "21600s"
       memory  = "8Gi"
@@ -896,6 +910,7 @@ locals {
       }
     }
     "cri-backtest" = {
+      sa      = "jobs"
       args    = ["python", "-m", "app.platform.cli", "backtest"]
       timeout = "3600s"
       memory  = "4Gi"
@@ -909,6 +924,7 @@ locals {
     # intelligence tick needs only run.invoker. Create-only records in the research bucket;
     # the GitHub schedule (challenger-shadow.yml) remains a second trigger.
     "cri-challenger" = {
+      sa      = "jobs"
       args    = ["python", "-m", "app.intelligence.challenger", "forecast", "--out", "gs://${var.project_id}-research"]
       timeout = "1800s"
       memory  = "2Gi"
@@ -922,6 +938,7 @@ locals {
     # product jobs (evaluations, recovery plans). Fixed arguments, so callers need only
     # run.invoker (no argument overrides).
     "cri-product" = {
+      sa      = "jobs"
       args    = ["python", "-m", "app.platform.cli", "product-pass"]
       timeout = "3600s"
       memory  = "4Gi"
@@ -945,7 +962,7 @@ resource "google_cloud_run_v2_job" "jobs" {
   template {
     task_count = 1
     template {
-      service_account = google_service_account.jobs.email
+      service_account = each.value.sa == "migrator" ? google_service_account.migrator.email : google_service_account.jobs.email
       timeout         = each.value.timeout
       max_retries     = each.key == "cri-migrate" ? 0 : 1
       vpc_access {

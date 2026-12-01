@@ -439,9 +439,24 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         surfaces: dict[int, RecoverySurface] | None, sigma0: np.ndarray, draws: dict[str, np.ndarray],
         max_sale_sessions: int = 120, trace_paths: list[int] | None = None,
         censor_at_horizon: bool = False, open_call_age: int | None = None,
-        fallback: DirectFallback | None = None) -> LifecycleResult:
+        fallback: DirectFallback | None = None, initial_state: dict[str, Any] | None = None,
+        session_days: np.ndarray | None = None) -> LifecycleResult:
     """``censor_at_horizon``: loans still open when the paths end are censored (historical
     replay with history ending before the loan resolved) rather than written off.
+    ``initial_state`` (F19): an existing loan's exact financial state, so a conditional
+    assessment continues the contract rather than restarting it: ``principal``, ``accrued``
+    (unpaid current-period interest) and ``arrears`` (capitalised or missed) replace the
+    opening balance; ``days_elapsed`` keeps the contractual period boundaries (capitalisation
+    and payment dates) where they are; ``pending`` lists unsettled sale proceeds as
+    [sessions until settlement, amount]; ``open_order`` continues an outstanding recovery
+    order ({"live": per-instrument quantity executable now, "scheduled": [[sessions ahead,
+    per-instrument quantity], ...], "mode": 1 restore | 2 repay in full | 3 sell all}).
+    Drawdown cash flows and upfront fees are history, not repeated: the economics are from
+    now.
+    ``session_days`` (F13): calendar days from the start to each exchange session (index 0 =
+    start), from the market's authoritative calendar: interest accrues on actual calendar
+    days and maturity falls on the first session on or after the contractual maturity date.
+    Without it, the 5-sessions-per-7-days approximation is used.
     ``open_call_age``: the loan starts with a formal call already open for this many sessions
     (monitoring of an existing call: its remaining grace and the borrower's response are
     modelled from now)."""
@@ -454,7 +469,21 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     H = hp1 - 1
     # A replayed history shorter than the term must not bring maturity forward: loans still
     # open when it ends are censored.
-    T = c.tenor_sessions if censor_at_horizon else min(c.tenor_sessions, H)
+    sdays = None if session_days is None else np.asarray(session_days, dtype=float)
+    T_c = c.tenor_sessions
+    if sdays is not None:
+        hit = np.flatnonzero(sdays >= float(c.tenor_days) - 1e-9)
+        T_c = int(hit[0]) if hit.size else c.tenor_sessions
+
+    def cal_days(t: int) -> float:
+        if sdays is None:
+            return float(calendar_days(t))
+        if t <= 0:
+            return 0.0
+        if t < sdays.size:
+            return float(sdays[t])
+        return float(sdays[-1]) + float(calendar_days(t - (sdays.size - 1)))
+    T = T_c if censor_at_horizon else min(T_c, H)
     price0 = np.array([i.price for i in ins])
     extra = np.array([i.extra_cost for i in ins])
     part = np.array([i.participation for i in ins])
@@ -477,9 +506,14 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     L = int(c.liquidation_delay_sessions)
     g = int(c.margin_call_grace_sessions)
     dl = policy.delays(c)
+    ist = dict(initial_state or {})
+    if ist:
+        principal0 = float(ist.get("principal", B))
+        disbursed = 0.0
     P = np.full(m, principal0)
-    A = np.zeros(m)
-    C = np.zeros(m)
+    A = np.full(m, float(ist.get("accrued", 0.0)))
+    C = np.full(m, float(ist.get("arrears", 0.0)))
+    day0 = float(ist.get("days_elapsed", 0.0))
     q = np.broadcast_to(qty.astype(float), (m, n)).copy()
     cash = np.full(m, float(cash0))
     # status: 0 performing (advisory stages tracked separately), 3 call open, 4 restoration
@@ -501,7 +535,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     last_sale = np.full(m, -10**6)
     pend = np.zeros((m, H + settle + 3))
     interest_rcv = np.zeros(m)
-    fees_rcv = np.full(m, float(dd.cash_fee)) + prepaid
+    fees_rcv = np.zeros(m) if ist else np.full(m, float(dd.cash_fee)) + prepaid
     principal_rcv = np.zeros(m)
     interest_accrued = np.zeros(m)
     interest_wo = np.zeros(m)
@@ -854,11 +888,24 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         call_t[:] = -int(open_call_age)
         calls[:] = 1
         first["formal_call"][:] = 0
+    for k_, amt_ in ist.get("pending") or []:
+        pend[:, min(max(1, int(k_)), pend.shape[1] - 1)] += float(amt_)
+    oo = ist.get("open_order")
+    if oo:
+        lv = np.minimum(np.asarray(oo.get("live", np.zeros(n)), dtype=float), q)
+        live[:] = lv
+        for k_, qq_ in oo.get("scheduled") or []:
+            sched[:, min(max(1, int(k_)), sched.shape[1] - 1)] += np.asarray(qq_, dtype=float)
+        mode_ = int(oo.get("mode", 1))
+        order_mode[:] = mode_
+        status[:] = 5 if mode_ >= 2 else 4
+        orders_n[:] = 1
+        rec_start[:] = 0
     R0_next = float(R(dl["next_observation"], 0, q[:1], cash[:1])[0]) if (
         policy.monitoring == "cri" and policy.origination_capacity is not None) else 1.0
     for t in range(1, H + 1):
         open_ = status != 9
-        d0, d1 = calendar_days(t - 1), calendar_days(t)
+        d0, d1 = day0 + cal_days(t - 1), day0 + cal_days(t)
         dt = d1 - d0
         in_term = t <= T
         covered = c.interest_treatment == "prepaid" and in_term

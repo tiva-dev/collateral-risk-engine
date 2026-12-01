@@ -192,6 +192,22 @@ class ProductToolset:
         return {"market": r["market"], "as_of": r["as_of"], "material_drift": r["material_drift"],
                 "instruments": r["instruments"], "governance": r["governance"]}
 
+    def hypothetical_stress(self, loan_id: str, price_change: float) -> dict[str, Any]:
+        from app.product import service
+        return service.hypothetical_stress(loan_id, price_change)
+
+    def request_conditional_risk(self, loan_id: str) -> dict[str, Any]:
+        from app.product import service
+        return {**service.request_conditional_risk(loan_id),
+                "note": "asynchronous computation; read the result later with loan_monitoring (conditional_risk) "
+                        "or analysis_status"}
+
+    def analysis_status(self, job_id: str) -> dict[str, Any]:
+        from app.product import service
+        j = service.get_job(job_id)
+        return {"job_id": job_id, "kind": j.get("kind"), "status": j.get("status"), "loan_id": j.get("loan_id"),
+                "error": j.get("error"), "result_available": j.get("result") is not None}
+
     def scope_and_outcomes(self) -> dict[str, Any]:
         from app.product import scope
         return scope.describe()
@@ -243,6 +259,18 @@ class ProductToolset:
             Tool("assumption_drift", "Drift of volatility, volume and dependence between the estimation window "
                  "and recent sessions for the instruments of open loans (for human review).", mk,
                  self._safe(self.assumption_drift)),
+            Tool("hypothetical_stress", "HYPOTHETICAL: the advisory monitoring stage, LTV and safe waiting of an "
+                 "active loan if every pledged price moved by price_change today (e.g. -0.2). Records nothing.",
+                 {"type": "object", "properties": {"loan_id": _ID, "price_change": {"type": "number", "minimum": -0.95,
+                                                                                     "maximum": 1.0}},
+                  "required": ["loan_id", "price_change"], "additionalProperties": False},
+                 self._safe(self.hypothetical_stress)),
+            Tool("request_conditional_risk", "Queue the expensive forward-looking conditional assessment of an "
+                 "active loan from its exact current state (asynchronous; computation only, no financial change).",
+                 lid, self._safe(self.request_conditional_risk)),
+            Tool("analysis_status", "Status of an asynchronous analysis job (queued, running, succeeded, failed).",
+                 {"type": "object", "properties": {"job_id": {"type": "string", "maxLength": 64}},
+                  "required": ["job_id"], "additionalProperties": False}, self._safe(self.analysis_status)),
             Tool("scope_and_outcomes", "The legal, contractual and institutional scope and the assessment "
                  "outcome classes (no instrument whitelist).",
                  {"type": "object", "properties": {}, "additionalProperties": False}, self._safe(self.scope_and_outcomes)),

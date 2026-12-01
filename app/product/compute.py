@@ -50,8 +50,29 @@ def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, 
 
 
 def calendar(market: str) -> list[date]:
+    """Exchange sessions (F13): the authoritative calendar (XNSA for NGX, XNYS for US) over
+    the span of the recorded data, plus any recorded session it does not list (observed
+    trading is evidence of a session). A session without data stays a session (missing
+    observations never compress notice periods, grace or settlement); valuation then uses
+    the last actual close and the data gate judges its freshness."""
+    from app.historical_data.calendars import ngx_calendar, nyse_calendar
     bars = labdata.dataset(market)["bars"]
-    return sorted({r["date"] for rows in bars.values() for r in rows})
+    data = {r["date"] for rows in bars.values() for r in rows}
+    if not data:
+        return []
+    lo, hi = min(data), max(data)
+    key = (market, lo, hi, len(data))
+    hit = _CAL_CACHE.get(key)
+    if hit is None:
+        cal = (ngx_calendar if market == "NGX" else nyse_calendar)(lo, hi)
+        hit = sorted(set(cal.sessions(lo, hi)) | data)
+        if len(_CAL_CACHE) > 16:
+            _CAL_CACHE.clear()
+        _CAL_CACHE[key] = hit
+    return list(hit)
+
+
+_CAL_CACHE: dict[tuple[Any, ...], list[date]] = {}
 
 
 def values(market: str, holdings: list[dict[str, Any]], on: date,
@@ -221,7 +242,8 @@ def monitor(req: dict[str, Any]) -> dict[str, Any]:
                "origination_recoverable": req.get("origination_recoverable"),
                "current_capacity": req.get("current_capacity"),
                "current_capacity_as_of": req.get("current_capacity_as_of"),
-               "conditional": bool(req.get("conditional", False))})
+               "conditional": bool(req.get("conditional", False)),
+               "initial_state": req.get("initial_state")})
     lr["n_paths"] = min(int(lr["n_paths"]), 1000)
     out = lab.v3_monitor(lr, price_overlay=overlay or None)
     out["seconds"] = time.perf_counter() - t0
@@ -263,7 +285,8 @@ def recovery_plan(req: dict[str, Any]) -> dict[str, Any]:
     return lab._sanitize(out)
 
 
-RISK_INCREASING = ("drawdown", "initial_drawdown", "collateral_withdrawal", "substitution", "release")
+RISK_INCREASING = ("drawdown", "initial_drawdown", "collateral_withdrawal", "substitution", "release",
+                   "portfolio_trade", "transfer", "refinancing", "resizing")
 
 
 def assess_transaction(req: dict[str, Any]) -> dict[str, Any]:
