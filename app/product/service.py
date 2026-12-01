@@ -1211,7 +1211,13 @@ def _close(loan: dict[str, Any], on: date, reason: str) -> None:
         return
     loss = debt(loan)
     if loss > 1e-6:
-        _ledger(loan["loan_id"], "write_off", loss, on, ref=reason)
+        # F25: the unsecured residual is IMPAIRED in the simulated ledger; the claim against
+        # the borrower is not extinguished (legal extinguishment is outside CRI) and is kept.
+        _ledger(loan["loan_id"], "write_off", loss, on,
+                ref=f"impairment of the unsecured residual claim ({reason}); claim against the borrower retained, "
+                    "not legally extinguished")
+        loan["body"]["residual_claim"] = {"amount": loss, "as_of": on.isoformat(), "status": "impaired, outstanding",
+                                          "reason": reason}
         b = loan["body"]["balance"]
         b["principal"] = b["capitalised"] = b["accrued"] = 0.0
     pf = get_portfolio(loan["portfolio_id"])
@@ -1565,7 +1571,17 @@ def _execute_session(loan: dict[str, Any], on: date, ov: dict[str, list[tuple[da
             continue
         b = compute.bar(loan["market"], sym, on, ov)
         prm = order["params"][sym]
-        if b is None or not b["volume"]:
+        # F12: execution needs EVIDENCE of executable volume. A missing row (no data, a
+        # suspected suspension), a row without reported volume and an observed no-trade
+        # session are distinguished and recorded; none of them fills.
+        if b is None:
+            out.setdefault("no_fill", {})[sym] = "no market data for the session (missing or suspected suspension)"
+            continue
+        if b["volume"] is None:
+            out.setdefault("no_fill", {})[sym] = "volume not reported: no execution evidence"
+            continue
+        if not b["volume"]:
+            out.setdefault("no_fill", {})[sym] = "observed zero volume (no trade)"
             continue
         fill = min(rem, prm["participation"] * b["volume"], hold[sym]["quantity"])
         if fill <= 0:

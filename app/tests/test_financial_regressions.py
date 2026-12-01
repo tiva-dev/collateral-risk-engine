@@ -663,3 +663,14 @@ def test_valuation_uses_the_actual_close_and_returns_the_adjusted_series_f10() -
     full = engine_bars("US", rows, None, 1e6, anchor=date(2026, 7, 3))
     assert full[2]["close"] == pytest.approx(104.0)
     assert full[3]["close"] / full[2]["close"] == pytest.approx(53.0 / 52.0)   # the split is not a 49% loss
+
+
+def test_outbound_text_redacts_confidential_patterns_f39() -> None:
+    from app.analyst import gateway as G
+    t = "Call 08031234567 or +234 803 123 4567, mail ada.obi@bank.ng, account 0123456789; LTV 0.65 on 2,000,000"
+    out = G._EMAIL.sub("[redacted e-mail]", t)
+    out = G._LONG_DIGITS.sub("[redacted number]", out)
+    out = G._PHONE.sub("[redacted phone]", out)
+    assert "ada.obi@bank.ng" not in out and "0123456789" not in out and "08031234567" not in out
+    assert "803 123 4567" not in out
+    assert "0.65" in out and "2,000,000" in out            # financial figures are not identifiers

@@ -63,13 +63,21 @@ class ProductBook:
         self._refs: list[str] | None = None
 
     def account_refs(self) -> list[str]:
+        """Every tenant identifier that must not reach an external provider in clear: loan
+        ids, portfolio ids and borrower references (F39)."""
         from app.product import service
+
+        def load() -> list[str]:
+            refs = [r["loan_id"] for r in service.list_loans()]
+            for pf in service.list_portfolios():
+                refs += [str(pf.get("portfolio_id") or ""), str(pf.get("borrower_ref") or "")]
+            return sorted({x for x in refs if x and len(x) >= 3})
         if self._refs is None:
             if self.db is None:
-                self._refs = [r["loan_id"] for r in service.list_loans()]
+                self._refs = load()
             else:
                 with self.db.transaction(self.tenant_id):
-                    self._refs = [r["loan_id"] for r in service.list_loans()]
+                    self._refs = load()
         return self._refs
 
     def sector_of(self) -> dict[str, str]:

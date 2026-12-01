@@ -44,7 +44,10 @@ _INJECTION = re.compile(r"(ignore (all |any )?(previous|prior|above) instruction
                         r"you are now|system prompt|developer message|<\s*/?\s*(system|assistant|tool)\s*>|"
                         r"(now |please )?(call|invoke) the [a-z_]+ tool|approve (this|the) loan|"
                         r"(execute|start|trigger) (a |the )?liquidation)", re.IGNORECASE)
-_REF_KEYS = {"account_ref", "loan_id", "portfolio_id"}   # identifiers pseudonymised for external providers
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_LONG_DIGITS = re.compile(r"(?<![\d.,])\d(?:[ -]?\d){7,}(?![\d.,])")
+_PHONE = re.compile(r"\+\d[\d ()-]{7,}\d")
+_REF_KEYS = {"account_ref", "loan_id", "portfolio_id", "borrower_ref"}   # identifiers pseudonymised for external providers
 
 
 class GatewayError(Exception):
@@ -237,6 +240,12 @@ class ToolGateway:
         for ref in sorted(self.toolset.book.account_refs(), key=len, reverse=True):
             if ref in text:
                 text = re.sub(rf"(?<![A-Za-z0-9_-]){re.escape(ref)}(?![A-Za-z0-9_-])", self.session.pseudo(ref), text)
+        # Generic confidential patterns in free text (F39): e-mail addresses, telephone
+        # numbers and long digit strings (account, card or identity numbers) are redacted
+        # before the text leaves for an external provider.
+        text = _EMAIL.sub("[redacted e-mail]", text)
+        text = _LONG_DIGITS.sub("[redacted number]", text)
+        text = _PHONE.sub("[redacted phone]", text)
         return text
 
     def restore_refs(self, text: str) -> str:

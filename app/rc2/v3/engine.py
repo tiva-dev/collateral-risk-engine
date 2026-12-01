@@ -675,21 +675,28 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
     qmin = st.last_qmin
     car = np.zeros(1)
     delays = sorted(set(d.values()))
+    # F22: the safe-waiting boundary is resolved session by session (not only on the wait
+    # grid), up to twice the longest grid wait; beyond that it is reported as a lower bound.
+    cg = d["call_and_grace"]
+    w_max = 2 * max(pol.wait_grid or (1,))
+    fine = [cg + w for w in range(w_max + 1)]
+    delays_all = sorted(set(delays) | set(fine))
     surf_val: dict[int, float | None] = {dd: (float(m.cash + V[0] * surfs[dd](s_, dx, qs, sus, car)[0])
                                               if need_surfaces else None) for dd in delays}
     in_dom = bool(m.surf_mc.in_domain(s_, dx, qs, qmin, sus, car)[0]) if need_surfaces else None
     if estimator == "direct":
         a = m.surface_args
         dm = recoverable_direct_multi(m.ins, m.qty, np.ones(len(m.ins)), np.array([i.vol.x_last for i in m.ins]),
-                                      np.zeros(len(m.ins), dtype=bool), delays, m.settle, a["gdist"], a["alpha"],
-                                      m_direct, 120, m.impact_k, np.random.default_rng(m.seed + 404), a["lam"],
-                                      a["process"])
-        rec_val = {dd: float(m.cash + V[0] * dm[dd]) for dd in delays}
+                                      np.zeros(len(m.ins), dtype=bool), delays_all, m.settle, a["gdist"],
+                                      a["alpha"], m_direct, 120, m.impact_k, np.random.default_rng(m.seed + 404),
+                                      a["lam"], a["process"])
+        rec_all = {dd: float(m.cash + V[0] * dm[dd]) for dd in delays_all}
         # Waiting longer never helps (same inner paths; enforce against noise).
         prev = np.inf
-        for dd in delays:
-            rec_val[dd] = min(rec_val[dd], prev)
-            prev = rec_val[dd]
+        for dd in delays_all:
+            rec_all[dd] = min(rec_all[dd], prev)
+            prev = rec_all[dd]
+        rec_val = {dd: rec_all[dd] for dd in delays}
     else:
         rec_val = {dd: float(v) for dd, v in surf_val.items() if v is not None}
     ob = max(0.0, float(debt) - float(pending_proceeds))
@@ -727,9 +734,20 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
         action = {2: "escalated advisory to the borrower", 1: "restrict new draws; advisory warning",
                   0: "none"}[stage]
     sw = int(lc.safe_wait(np.array([ob]), Rd, d, pol.wait_grid)[0])
+    sw_exact: int | None = None
+    sw_lower_bound = False
+    if estimator == "direct":
+        sw_exact = -1
+        for w in range(w_max + 1):
+            if ob <= rec_all[cg + w]:
+                sw_exact = w
+            else:
+                break
+        sw_lower_bound = sw_exact == w_max
     if stage < 3:
-        action += (f"; safe to wait {sw} session(s) before a call would be required" if sw >= 0
-                   else "; calling now is already inadequate")
+        shown = sw_exact if sw_exact is not None else sw
+        action += ((f"; safe to wait {'at least ' if sw_lower_bound else ''}{shown} session(s) before a call "
+                    "would be required") if shown >= 0 else "; calling now is already inadequate")
     cond: dict[str, Any] | None = None
     el_now: float | None = None
     if conditional:
@@ -752,7 +770,12 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
             "recoverable_by_action_delay": {k: {"delay_sessions": dd, "recoverable_obligation": rec_val[dd],
                                                 "surface_value": surf_val[dd]} for k, dd in d.items()},
             "surface_in_domain_at_this_state": in_dom,
-            "safe_waiting_sessions": sw,
+            "safe_waiting_sessions": (sw_exact if sw_exact is not None else sw),
+            "safe_waiting_sessions_on_grid": sw,
+            "safe_waiting_is_lower_bound": sw_lower_bound,
+            "safe_waiting_resolution": ("every session up to " + str(w_max) + " sessions (direct estimator); "
+                                        "'lower bound' when the boundary lies beyond" if sw_exact is not None
+                                        else "wait grid only (surface estimator)"),
             "call_threshold": float(dec["call_threshold"][0]),
             "safe_waiting_drives_call": ("a formal call is due exactly when waiting until the next observation "
                                          f"({pol.monitor_every} session(s)) is not safe"),
