@@ -50,13 +50,14 @@ class Run:
         self.fallback: list[str] | None = None
 
     def call(self, who: str, method: str, path: str, body: Any = None, ok: tuple[int, ...] = (200, 201, 202),
-             note: str = "") -> Any:
+             note: str = "", timeout: float | None = None) -> Any:
         key = self.admin if who == "admin" else self.keys[who][1]
         h = {"Authorization": f"Bearer {key}"}
         if method != "GET":
             h["Idempotency-Key"] = uuid.uuid4().hex
         t0 = time.perf_counter()
-        r = self.c.request(method, path, headers=h, json=body)
+        r = (self.c.request(method, path, headers=h, json=body, timeout=timeout) if timeout else
+             self.c.request(method, path, headers=h, json=body))
         dt = time.perf_counter() - t0
         try:
             data = r.json()
@@ -302,7 +303,11 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     st["analyst"] = _analyst(run, loan_id, st["partial_restoration"].get("loan_id"))
     # 8d. Intelligence governance: the scheduled workflow (federated cure / slippage / recovery
     # duration on synthetic institutions), registry, signed transcript, privacy ledger.
-    cyc = run.call("admin", "POST", "/admin/intelligence/cycle?force=true")
+    # The cycle now evaluates learned recovery duration through rebuilt surfaces (F41): it can
+    # take several minutes, within the service's 900-second request limit.
+    t_cyc = time.perf_counter()
+    cyc = run.call("admin", "POST", "/admin/intelligence/cycle?force=true", timeout=880.0)
+    st["intelligence_cycle_seconds"] = round(time.perf_counter() - t_cyc, 1)
     res = cyc.get("result") or {}
     st["intelligence_cycle"] = {"status": cyc.get("status"), "attempt": cyc.get("attempt"),
                                 "moved_to_shadow": res.get("moved_to_shadow"),
