@@ -1183,6 +1183,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
         return procdiag_tasks(market, bars_by_symbol), {"mode": "procdiag", "symbols": PROC_SYMBOLS[market]}
     if mode == "mmv":
         return mmv_tasks(market, bars_by_symbol), {"mode": "mmv", "horizons": MMV_HORIZONS, "spacing": MMV_SPACING}
+    if mode == "cert":
+        return cert_tasks(market, bars_by_symbol), {"mode": "cert", "dense_points": 60}
     if mode == "rc2matrix":
         return rc2matrix_tasks(market, bars_by_symbol), {"mode": "rc2matrix", "sizes": MATRIX_SIZES[market],
                                                          "contracts": MATRIX_CONTRACTS}
@@ -1419,7 +1421,7 @@ def main() -> None:
                                                                           "bench", "lvattr", "diag", "wstress",
                                                                           "rc2orig", "rc2matrix", "rc2v3",
                                                                           "rc2v31", "rc2adm", "procdiag", "src1q",
-                                                                          "src1c", "fin", "mmv")
+                                                                          "src1c", "fin", "mmv", "cert")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -1436,7 +1438,7 @@ def main() -> None:
     bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
     if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3", "rc2adm",
-                                                          "procdiag", "mmv")):   # own variants
+                                                          "procdiag", "mmv", "cert")):   # own variants
         # Confirmation of the frozen RC: matched exposure at the RC's utilisation (0.925),
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]
@@ -1465,13 +1467,13 @@ def main() -> None:
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
     if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c", "fin",
-                          "mmv")):
+                          "mmv", "cert")):
         import base64
         import gzip
         fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix,
               "rc2v3": run_rc2v3, "rc2v31": run_rc2v31, "rc2adm": run_rc2adm,
               "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1, "fin": run_fin,
-              "mmv": run_mmv}[a.part.split("-")[0]]
+              "mmv": run_mmv, "cert": run_cert}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
             att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)
@@ -2120,6 +2122,59 @@ def run_mmv(t: dict[str, Any]) -> dict[str, Any]:
                                  "p_sim_at_least_that_many": float((sim_hits >= real_hits).mean()),
                                  "p_sim_two_or_more": float((sim_hits >= 2).mean())}
     return {**base, **res, "paths": int(m.paths), "data_until": t["origination"].isoformat()}
+
+
+
+
+# ---------------------------------------------------------------- search and surface independence (F07, F06)
+
+def cert_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """The src1q qualification cases (same data, dates and seeds)."""
+    return [dict(t, kind="cert", group=t["group"].replace("src1q|", "cert|"))
+            for t in src1_tasks(market, bars_by_symbol, "src1q")]
+
+
+def run_cert(t: dict[str, Any]) -> dict[str, Any]:
+    """F07: the search's largest feasible amount against a dense scan of the whole range
+    (a feasible region the grid-and-bisection search missed would show as a larger dense
+    amount). F06: the CRI capacity re-assessed on a model with fresh outer paths AND freshly
+    built recovery surfaces (independent inner seeds), so the confirmation does not rest on
+    the surfaces used to select it."""
+    import time as _t
+
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    t0 = _t.perf_counter()
+    base = {"group": t["group"], "labels": t["labels"], "engine": V3.ENGINE}
+    econ = LC.Economics(funding_rate=0.20 if t["ccy"] == "NGN" else 0.05)
+    pol, ap, lp = LC.Policy(), V3.Appetite(), LenderPolicy()
+    try:
+        m = _src1_model(t)
+    except (UnsupportedData, ValueError) as exc:
+        return {**base, "unsupported": str(exc)[:200]}
+    d = V3.decision(m, ap, LC.Borrower(), pol, econ, lp, with_frontier=False, with_compare=False,
+                    with_comparators=False)
+    dense = V3.dense_check(m, ap, LC.Borrower(), pol, econ, d["risk_capacity_sup"], points=60)
+    pos = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    mi = V3.build(pos, ContractTerms(annual_rate=t["rate"]), lp, paths=V31_PATHS, seed=m.seed + 104729, cash=t["cash"],
+                  liquidity=t["liquidity"], mode=t["mode"], surface_paths=V31_SURFACE_PATHS, inner_seed_offset=7)
+    cri = float(d["cri_amount"])
+    indep = None
+    if cri > 0:
+        e = V3.evaluate(mi, cri, LC.Borrower(), pol, econ)
+        chk = ap.check(e)
+        indep = {"amount": cri, "confirmed": all(x["ok"] for x in chk.values()),
+                 "constraints": {k: {"value": v["value"], "limit": v["limit"], "ok": v["ok"],
+                                     "monte_carlo_se": v.get("monte_carlo_se")} for k, v in chk.items()},
+                 "surface_fingerprints_differ": sorted(mi.surface_fingerprints.values())
+                 != sorted(m.surface_fingerprints.values())}
+    return {**base, "decision_status": d["decision_status"], "cri_amount": cri, "cri_ltv": d["cri_ltv"],
+            "search": {"tolerance": (d.get("granularity") or {}).get("search_tolerance"),
+                       "risk_capacity_sup": d["risk_capacity_sup"]},
+            "dense_check": dense, "independent_surfaces": indep, "seconds": _t.perf_counter() - t0}
 
 
 if __name__ == "__main__":      # last: every part's functions are defined above
