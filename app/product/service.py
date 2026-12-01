@@ -1325,6 +1325,7 @@ def borrower_payment(loan_id: str, amount: float, reason: str) -> dict[str, Any]
         _close(loan, as_of, "repaid")
     else:
         _save(loan)
+    _reassess(loan_id)
     return loan_view(loan_id)
 
 
@@ -1629,6 +1630,7 @@ def execute_transaction(loan_id: str, tx_id: str, reason: str) -> dict[str, Any]
         if kind == "release":
             _close(_loan(loan_id, lock=True), as_of, "released")
     append_audit("product_transaction_executed_simulated", {"loan_id": loan_id, "tx_id": tx_id, "kind": kind})
+    _reassess(loan_id)
     emit("loan.transaction_executed", loan_id, {"tx_id": tx_id, "kind": kind, "simulated": True}, "info",
          as_of.isoformat())
     return loan_view(loan_id)
@@ -1898,6 +1900,17 @@ def _initial_state(loan: dict[str, Any], as_of: date) -> dict[str, Any]:
     return st
 
 
+def _reassess(loan_id: str | None) -> None:
+    """Event-driven reassessment (F20): a change in a loan's financial state marks it for the
+    next monitoring tick (1, 5 or 15 minutes) instead of waiting for the next session."""
+    if not loan_id:
+        return
+    p = require_principal()
+    current_connection().execute(
+        "UPDATE product_loans SET last_monitored_on=NULL WHERE tenant_id=%s AND loan_id=%s AND state IN "
+        "('active','in_recovery','settling')", (p.tenant_id, loan_id))
+
+
 def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
     """One advisory monitoring pass of a loan at the tenant's current date: accrue, settle
     and execute (simulated), handle grace end and maturity, run the CRI decision, and raise
@@ -2164,7 +2177,7 @@ def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
         if r["last_monitored_on"] == clock(r["market"], p).isoformat():
             skipped.append(r["loan_id"])
             continue
-        done.append(monitor_loan(r["loan_id"]))
+        done.append(monitor_loan(r["loan_id"]))       # skips itself when nothing changed (F20)
     return {"monitored": done, "already_current": skipped, "deferred": remaining,
             "seconds": time.perf_counter() - t0}
 
@@ -2403,6 +2416,8 @@ def ingest_external_event(source: str, ev: dict[str, Any]) -> dict[str, Any]:
                   _dump(detail), p.actor, _now()))
     append_audit("product_external_event", {"source": source, "event_id": eid, "type": typ, "loan_id": loan_id,
                                             "status": status})
+    if loan_id is not None and status in ("applied", "late_applied", "discrepancy"):
+        _reassess(str(loan_id))
     if status == "discrepancy":
         emit("loan.reconciliation_discrepancy", loan_id, {"source": source, "event_id": eid, "type": typ,
                                                           "detail": detail}, "critical")
@@ -2517,6 +2532,18 @@ def ingest_market_bars(bars: list[dict[str, Any]], source: str) -> dict[str, Any
         raise ProductError(str(exc)) from exc
     append_audit("market_data_ingested", {"source": source, **{k: v for k, v in out.items() if k != "rejected"},
                                           "rejected": len(out["rejected"])})
+    # F20: new or corrected market data marks the loans holding those instruments for the
+    # next monitoring tick.
+    marked = 0
+    conn = current_connection()
+    for mk, sym in sorted({(str(b.get("market", "")).upper(), str(b.get("symbol", "")).upper()) for b in bars
+                           if isinstance(b, dict)}):
+        cur = conn.execute(
+            "UPDATE product_loans SET last_monitored_on=NULL WHERE market=%s AND state IN ('active','in_recovery',"
+            "'settling') AND portfolio_id IN (SELECT portfolio_id FROM product_portfolios p WHERE "
+            "p.tenant_id=product_loans.tenant_id AND p.holdings LIKE %s)", (mk, f'%"{sym}"%'))
+        marked += max(0, int(getattr(cur, "rowcount", 0) or 0))
+    out["loans_marked_for_reassessment"] = marked
     return out
 
 

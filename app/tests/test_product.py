@@ -765,3 +765,24 @@ def test_market_data_feed_revisions_and_statuses_f11(env) -> None:
         assert by[d0]["trade_status"] == "traded" and by[d1]["volume_reported"]
     with env["db"].transaction("*") as conn:
         conn.execute("DELETE FROM product_market_bars WHERE symbol='S2'")
+
+
+def test_state_changes_trigger_reassessment_within_the_session_f20(env) -> None:
+    """F20: a payment (or executed transaction, reconciled external event, new market data)
+    marks the loan for the next monitoring tick; without a change the pass is skipped."""
+    with as_(env, "op"):
+        S.create_portfolio("pf-ev", "borrower-ev", "NGX", [{"symbol": "S0", "quantity": 100_000.0}])
+        S.propose_loan("loan-ev", "pf-ev", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        rec = S.loan_view("loan-ev")["recommended_amount"]
+        S.book_loan("loan-ev", rec, "simulated drawdown for the reassessment test")
+        first = S.monitor_loan("loan-ev")
+        assert "skipped" not in first
+        again = S.monitor_loan("loan-ev")
+        assert "skipped" in again                                   # nothing changed: no recalculation
+        S.borrower_payment("loan-ev", 1000.0, "partial repayment within the session")
+        assert S._loan("loan-ev")["last_monitored_on"] is None     # marked for the next tick
+        out = S.monitor_all()
+        assert any(m.get("loan_id") == "loan-ev" and "skipped" not in m for m in out["monitored"])
+        assert S.loan_view("loan-ev")["latest_monitoring"]["freshness"]["trigger"] == "state change"
