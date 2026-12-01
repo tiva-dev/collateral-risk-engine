@@ -293,7 +293,7 @@ M14_POSTGRES = (
     "ALTER TABLE product_key_roles DROP CONSTRAINT IF EXISTS product_key_roles_product_role_check;\n"
     f"ALTER TABLE product_key_roles ADD CONSTRAINT product_key_roles_product_role_check CHECK ({_ROLE_CHECK});\n"
 ) + _M14_EXTERNAL
-M14_SQLITE = "".join(("""
+_M14_SQLITE_TEMPLATE = """
 CREATE TABLE product_ledger_m14 (
   tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
   entry_id TEXT NOT NULL,
@@ -327,7 +327,9 @@ CREATE TABLE product_key_roles_m14 (
 INSERT INTO product_key_roles_m14 SELECT tenant_id, key_id, product_role, granted_by, granted_at FROM product_key_roles;
 DROP TABLE product_key_roles;
 ALTER TABLE product_key_roles_m14 RENAME TO product_key_roles;
-""".replace("@LEDGER_CHECK@", _LEDGER_CHECK).replace("@ROLE_CHECK@", _ROLE_CHECK),
+"""
+M14_SQLITE = "".join((_M14_SQLITE_TEMPLATE.replace("@LEDGER_CHECK@", _LEDGER_CHECK).replace("@ROLE_CHECK@",
+                                                                                           _ROLE_CHECK),
                       _M14_EXTERNAL))
 
 
