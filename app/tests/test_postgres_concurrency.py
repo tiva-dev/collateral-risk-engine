@@ -85,4 +85,5 @@ class PostgresConcurrencyTests(unittest.TestCase):
         with self.db.transaction("sbx") as conn:
             r = conn.fetchone("SELECT status, result FROM product_jobs WHERE tenant_id='sbx' AND job_id='job1'")
         self.assertEqual(r["status"], "succeeded")
-        self.assertIn('"ok": 2', r["result"])
+        import json
+        self.assertEqual(json.loads(r["result"])["ok"], 2)
