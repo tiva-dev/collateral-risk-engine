@@ -347,6 +347,7 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     st["read_latency_seconds"] = {"p50": statistics.median(lat), "p95": sorted(lat)[int(0.95 * len(lat)) - 1]}
     if a.load_loans:
         st["monitoring_load"] = _load(run, fid, a.load_loans)
+        st["successor_workload"] = _successor_workload(run, fid)
         st["load_loans_repaid"] = _repay_open(run)
 
 
@@ -480,6 +481,146 @@ def _load(run: Run, policy_id: str, n: int) -> dict[str, Any]:
     return {"loans": n, "evaluated_and_booked": booked, "evaluation_job_status": [d["status"] for d in done],
             "monitoring_pass_wall_seconds": wall, "monitored": len(out.get("monitored", [])),
             "deferred": len(out.get("deferred", [])), "pass_seconds": out.get("seconds")}
+
+
+def _successor_workload(run: Run, policy_id: str) -> dict[str, Any]:
+    """F51: an integrated successor workload on staging, measured. A second sandbox tenant
+    competes with the first; both submit originations concurrently on overlapping collateral
+    (shared instruments, one borrower attempting a double pledge), then transaction
+    assessments, a market shock with a monitoring pass across tenants, conditional
+    assessments, external-event reconciliation by an integration credential and concurrent
+    reads. Reported: request latency by kind, job queue-to-completion times per tenant
+    (fairness), throughput and refusals."""
+    import concurrent.futures as cf
+    t_start = time.perf_counter()
+    other = f"{TENANT}-b"
+    run.call("admin", "POST", "/admin/tenants", {"tenant_id": other, "name": "SRC-1 second bank", "kind": "sandbox"},
+             ok=(201, 409))
+    k = run.call("admin", "POST", f"/admin/tenants/{other}/keys", {"role": "client", "label": "src1-b-op",
+                                                                    "person": "sandbox-test-person-b-op"})
+    run.keys["bop"] = (k["key_id"], k["api_key"])
+    k2 = run.call("admin", "POST", f"/admin/tenants/{other}/keys", {"role": "client", "label": "src1-b-ap",
+                                                                     "person": "sandbox-test-person-b-ap"})
+    run.keys["bap"] = (k2["key_id"], k2["api_key"])
+    run.call("admin", "POST", f"/admin/product/tenants/{other}/keys/{k2['key_id']}/roles", {"product_role": "approver"})
+    ki = run.call("admin", "POST", f"/admin/tenants/{TENANT}/keys", {"role": "client", "label": "src1-integration",
+                                                                      "person": "sandbox-test-adapter"})
+    run.keys["integ"] = (ki["key_id"], ki["api_key"])
+    run.call("admin", "POST", f"/admin/product/tenants/{TENANT}/keys/{ki['key_id']}/roles",
+             {"product_role": "integration"})
+    bpid = f"bfast-{run.tag}"
+    run.call("bop", "POST", "/product/policies", {"policy_id": bpid, "body": FAST})
+    run.call("bap", "POST", f"/product/policies/{bpid}/1/approve", {"reason": "approved for the successor workload"})
+    clk = run.call("op", "GET", "/product/sandbox/clock?market=NGX")
+    run.call("bop", "PUT", "/product/sandbox/clock", {"market": "NGX", "as_of": clk["as_of"]})
+    out: dict[str, Any] = {"tenants": [TENANT, other]}
+    # Overlapping collateral: the same borrower account cannot pledge the same shares twice.
+    _portfolio(run, f"wpf-{run.tag}-dup1", "w-dup", "GTCO", 10e6)
+    p2 = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"wpf-{run.tag}-dup2", "borrower_ref": "w-dup",
+                                                        "market": "NGX", "holdings": [{"symbol": "GTCO",
+                                                                                       "quantity": 1000}]})
+    run.call("op", "POST", "/product/loans", {"loan_id": f"wl-{run.tag}-dup1", "portfolio_id": f"wpf-{run.tag}-dup1",
+                                              "policy_id": policy_id})
+    out["double_pledge_refused_status"] = run.call(
+        "op", "POST", "/product/loans", {"loan_id": f"wl-{run.tag}-dup2", "portfolio_id": p2["portfolio_id"],
+                                         "policy_id": policy_id}, ok=(409, 202, 201))
+    # Concurrent originations from both tenants.
+    specs = []
+    for i in range(6):
+        for who, pol, tn in (("op", policy_id, "a"), ("bop", bpid, "b")):
+            sym = LOAD_SYMBOLS[i % len(LOAD_SYMBOLS)]
+            pid = f"w{tn}pf-{run.tag}-{i}"
+            px = run.call(who, "POST", "/product/portfolios", {"portfolio_id": pid, "borrower_ref": f"w{tn}{i}",
+                                                               "market": "NGX", "holdings": [{"symbol": sym,
+                                                                                              "quantity": 1000}]})
+            q = round(15e6 / (px["valuation"]["by_instrument"][sym] / 1000.0))
+            run.call(who, "PUT", f"/product/portfolios/{pid}", {"holdings": [{"symbol": sym, "quantity": q}], "cash": 0})
+            specs.append((who, tn, pid, pol, f"w{tn}l-{run.tag}-{i}"))
+
+    def propose(sp: tuple[str, str, str, str, str]) -> dict[str, Any]:
+        who, tn, pid, pol, lid = sp
+        t0 = time.perf_counter()
+        j = run.call(who, "POST", "/product/loans", {"loan_id": lid, "portfolio_id": pid, "policy_id": pol})
+        return {"tenant": tn, "loan_id": lid, "who": who, "job": j["job"]["job_id"],
+                "submit_seconds": time.perf_counter() - t0, "submitted_at": time.time()}
+    with cf.ThreadPoolExecutor(8) as ex:
+        subs = list(ex.map(propose, specs))
+    done = []
+    for sb in subs:
+        j = run.wait_job(sb["who"], sb["job"])
+        done.append({**sb, "status": j["status"], "completed_after_seconds": time.time() - sb["submitted_at"]})
+    per = {}
+    for tn in ("a", "b"):
+        xs = sorted(d["completed_after_seconds"] for d in done if d["tenant"] == tn)
+        per[tn] = {"jobs": len(xs), "p50": statistics.median(xs) if xs else None, "max": max(xs) if xs else None,
+                   "succeeded": sum(1 for d in done if d["tenant"] == tn and d["status"] == "succeeded")}
+    out["origination"] = {"per_tenant_completion_seconds": per,
+                          "submit_latency_p95": sorted(d["submit_seconds"] for d in subs)[int(0.95 * len(subs)) - 1],
+                          "fairness_ratio_p50": (per["a"]["p50"] / per["b"]["p50"]
+                                                 if per["a"]["p50"] and per["b"]["p50"] else None)}
+    booked = []
+    for d in done:
+        v = run.call(d["who"], "GET", f"/product/loans/{d['loan_id']}")
+        if v["state"] == "evaluated":
+            run.call(d["who"], "POST", f"/product/loans/{d['loan_id']}/book",
+                     {"amount": v["recommended_amount"], "reason": "simulated drawdown (successor workload)"})
+            booked.append(d)
+    out["booked"] = len(booked)
+    # Transaction assessments (drawdown and withdrawal) on booked loans, concurrently.
+    def tx(d: dict[str, Any]) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        r = run.call(d["who"], "POST", f"/product/loans/{d['loan_id']}/transactions",
+                     {"kind": "repayment", "params": {"amount": 1000.0}, "reason": "workload repayment assessment"})
+        j = run.wait_job(d["who"], r["job"]["job_id"])
+        return {"status": j["status"], "seconds": time.perf_counter() - t0}
+    with cf.ThreadPoolExecutor(6) as ex:
+        txs = list(ex.map(tx, booked[:6]))
+    out["transaction_assessments"] = {"n": len(txs), "succeeded": sum(1 for t in txs if t["status"] == "succeeded"),
+                                      "p50_seconds": statistics.median([t["seconds"] for t in txs]) if txs else None}
+    # Market shock and a monitoring pass across both tenants.
+    shock = run.call("op", "POST", "/product/sandbox/market-overlays",
+                     {"market": "NGX", "symbol": "GTCO", "effective_on": clk["as_of"], "multiplier": 0.8,
+                      "reason": "successor workload shock"})
+    run.call("bop", "POST", "/product/sandbox/market-overlays",
+             {"market": "NGX", "symbol": "GTCO", "effective_on": clk["as_of"], "multiplier": 0.8,
+              "reason": "successor workload shock"})
+    t0 = time.perf_counter()
+    with cf.ThreadPoolExecutor(2) as ex:
+        mons = list(ex.map(lambda w: run.call(w, "POST", "/product/monitoring/run", {}), ["op", "bop"]))
+    out["shock_monitoring"] = {"wall_seconds": time.perf_counter() - t0,
+                               "monitored": [len(m_.get("monitored", [])) for m_ in mons],
+                               "deferred": [len(m_.get("deferred", [])) for m_ in mons]}
+    run.call("op", "DELETE", f"/product/sandbox/market-overlays/{shock['overlay_id']}", ok=(200, 404))
+    # External events by the integration credential: duplicates and ordering.
+    t0 = time.perf_counter()
+    evs = []
+    for i in range(20):
+        e = {"event_id": f"w-{run.tag}-{i}", "seq": i, "type": "position_update",
+             "data": {"custody_account": f"SIM:w-{run.tag}", "symbol": "GTCO", "quantity": 100.0 + i}}
+        evs.append(run.call("integ", "POST", "/product/integrations/custodian-sim/events", e))
+        evs.append(run.call("integ", "POST", "/product/integrations/custodian-sim/events", e))      # replay
+    out["external_events"] = {"submitted": len(evs), "duplicates_detected": sum(1 for x in evs if x.get("duplicate")),
+                              "seconds": time.perf_counter() - t0,
+                              "integration_read_refused": bool(run.call(
+                                  "integ", "GET", "/product/loans", ok=(403,)))}
+    # Concurrent reads.
+    lat: list[float] = []
+
+    def rd(i: int) -> None:
+        t1 = time.perf_counter()
+        run.call("op", "GET", "/product/loans")
+        lat.append(time.perf_counter() - t1)
+    with cf.ThreadPoolExecutor(10) as ex:
+        list(ex.map(rd, range(50)))
+    out["concurrent_reads"] = {"n": len(lat), "p50": statistics.median(lat), "p95": sorted(lat)[int(0.95 * len(lat)) - 1]}
+    for d in booked:
+        v = run.call(d["who"], "GET", f"/product/loans/{d['loan_id']}")
+        if v["state"] in ("active", "in_recovery"):
+            run.call(d["who"], "POST", f"/product/loans/{d['loan_id']}/borrower-payment",
+                     {"amount": round(float(v.get("debt") or v["recommended_amount"]) * 1.05, 2),
+                      "reason": "simulated repayment after the workload"}, ok=(200, 409))
+    out["wall_seconds"] = time.perf_counter() - t_start
+    return out
 
 
 def _portfolio(run: Run, pid: str, borrower: str, symbol: str, value: float) -> dict[str, Any]:

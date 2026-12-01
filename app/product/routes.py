@@ -71,7 +71,7 @@ class PaymentIn(BaseModel):
 
 class TransactionIn(BaseModel):
     kind: str = Field(pattern=r"^(initial_drawdown|drawdown|repayment|collateral_addition|collateral_withdrawal|"
-                              r"substitution|release)$")
+                              r"substitution|release|portfolio_trade|transfer|refinancing|resizing)$")
     params: dict[str, Any] = Field(default_factory=dict)
     reason: str = Field(min_length=10, max_length=500)
 
@@ -103,8 +103,24 @@ class RoleIn(BaseModel):
     product_role: str = "approver"
 
 
+def _is_integration() -> bool:
+    try:
+        p = require_principal()
+    except Exception:  # noqa: BLE001 - no principal: the route's own checks apply
+        return False
+    if p.role != "client":
+        return False
+    try:
+        return "integration" in S.roles(p)
+    except Exception:  # noqa: BLE001 - no connection in this context: the service checks apply
+        return False
+
+
 def _call(fn: Any, *a: Any, **k: Any) -> Any:
     try:
+        if fn is not S.ingest_external_event and _is_integration():
+            # F45: an integration credential (custodian/broker adapter) only submits events.
+            raise S.Forbidden("an integration credential can only submit external events")
         return fn(*a, **k)
     except S.ProductError as exc:
         raise HTTPException(exc.status, str(exc)) from exc

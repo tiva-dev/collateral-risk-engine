@@ -94,3 +94,26 @@ def test_lifecycle_uses_the_exchange_calendar_f13(model: E.Model) -> None:
     t_exact = int(np.flatnonzero(sd >= model.contract.tenor_days)[0])
     assert abs(t_exact - model.contract.tenor_sessions) <= 6          # holidays move maturity by sessions
     assert exact.summary()["expected_loss_lifetime"] >= 0 and approx.summary()["expected_loss_lifetime"] >= 0
+
+
+def test_replay_distinguishes_missing_unreported_and_no_trade_f12(model: E.Model) -> None:
+    """F12: in the realised-path replay a missing row is a (suspected) suspension, a row
+    without reported volume gives no execution evidence, an observed no-trade session has
+    zero volume without being a suspension; only reported volume allows a sale."""
+    from datetime import timedelta
+
+    from app.rc2.v3.market import calendar_for
+    d0 = date(2026, 7, 7)
+    cal = calendar_for("NGX", d0, d0 + timedelta(days=30))
+    ses = [d for d in cal.sessions(d0, d0 + timedelta(days=30)) if d > d0][:5]
+    k = model.ins[0].key
+    px = model.ins[0].price
+    rows = [{"bar_date": ses[0], "close": px, "volume": 5e5, "volume_source": "observed"},
+            # ses[1] missing
+            {"bar_date": ses[2], "close": px, "volume": 7e5, "volume_source": "assumption_liq20"},
+            {"bar_date": ses[3], "close": px, "volume": 0.0, "volume_source": "observed_no_trade"},
+            {"bar_date": ses[4], "close": px, "volume": 6e5, "volume_source": "observed"}]
+    sc, sess = E.actual_path(model, {k: rows}, "NGX", d0, ses[4])
+    assert sess == ses
+    assert list(sc.susp[0, 1:, 0]) == [False, True, False, False, False]
+    assert list(sc.volume[0, 1:, 0] > 0) == [True, False, False, False, True]

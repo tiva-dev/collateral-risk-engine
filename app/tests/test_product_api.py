@@ -179,7 +179,7 @@ def test_analyst_on_the_successor_engine_is_grounded_read_only_isolated_and_audi
     names = set(ProductToolset("sbx").tools())
     assert names == {"list_loans", "loan_origination", "loan_monitoring", "loan_recovery", "loan_events",
                      "loan_transactions", "book_risk", "assumption_drift", "scope_and_outcomes",
-                     "hypothetical_stress", "request_conditional_risk", "analysis_status"}
+                     "hypothetical_stress", "request_conditional_risk", "analysis_status", "capital_allocation"}
     assert all(not t.mutates for t in ProductToolset("sbx").tools().values())
     # Tenant isolation: the client tenant cannot see the sandbox tenant's loan.
     platform._analyst_provider = ScriptedPlanner(script=[s1, s2])

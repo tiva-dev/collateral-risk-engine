@@ -39,3 +39,7 @@ def test_learned_parameters_change_engine_outcomes_on_identical_paths() -> None:
         labdata._CACHE.clear()
     assert r["applied"]["p_cure_full"] == learned["p_cure_full"] or r["applied"]["p_cure_full"] <= 1
     assert "cri_capacity" in r["delta"] and r["status"].startswith("research only")
+    # The learned recovery duration is mapped onto the liquidation delay and evaluated.
+    rd = r["recovery_duration"]
+    assert rd["learned_log"] is not None and "delay_shift_sessions" in rd
+    assert rd["applied"] == (rd["delay_shift_sessions"] != 0)

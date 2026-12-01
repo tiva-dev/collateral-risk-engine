@@ -6,8 +6,10 @@ execution slippage are substituted into the successor's borrower and execution m
 the SAME scenario paths, and capacity, expected loss and borrower outcomes are compared with
 the engine's current assumptions. Research only: nothing here changes a lending parameter;
 adoption needs a new methodology version, independent validation and signed human approval.
-Recovery duration maps to the execution delay, which needs rebuilt recovery surfaces; it is
-reported as a mapped value and evaluated by the delay sensitivity studies, not here."""
+The learned recovery duration is applied as a change of the liquidation delay: the learned
+duration (sessions) minus the engine's modelled mean recovery duration at the same exposure,
+bounded to [-L, +10] sessions; the recovery surfaces for the new delays are built for the
+variant (isolated research model)."""
 
 from __future__ import annotations
 
@@ -41,6 +43,21 @@ def financial_effect(model: Any, learned: dict[str, Any], appetite: Any, econ: A
         m1 = copy.copy(model)
         m1.impact_k = model.impact_k * factor
         m1.cache = {}
+    dur: dict[str, Any] = {"learned_log": learned.get("recovery_duration_log"), "applied": False}
+    if learned.get("recovery_duration_log") is not None:
+        import math
+        learned_sessions = float(math.exp(float(learned["recovery_duration_log"])))
+        modelled = float(base.get("mean_recovery_duration_sessions") or 0.0)
+        L0 = int(model.contract.liquidation_delay_sessions)
+        shift = int(max(-L0, min(10, round(learned_sessions - modelled)))) if modelled > 0 else 0
+        dur.update({"learned_sessions": learned_sessions, "modelled_sessions": modelled, "delay_shift_sessions": shift})
+        if shift != 0:
+            m1 = replace(m1, contract=replace(model.contract, liquidation_delay_sessions=L0 + shift), cache={},
+                         fallback_state={}, surfaces=dict(model.surfaces),
+                         surface_fingerprints=dict(model.surface_fingerprints))
+            dur["applied"] = True
+        else:
+            dur["reason"] = "learned duration matches the modelled one within a session (or no recoveries)"
     var = V3.evaluate(m1, b, bor1, pol, econ)
     cap1 = V3.search(m1, appetite, bor1, pol, econ)
     return {"exposure": b, "exposure_ltv": exposure_ltv,
@@ -51,6 +68,5 @@ def financial_effect(model: Any, learned: dict[str, Any], appetite: Any, econ: A
             "with_learned": {k: var.get(k) for k in KEYS} | {"cri_capacity": cap1.final},
             "delta": {"cri_capacity": cap1.final - cap0.final,
                       **{k: (var.get(k) or 0.0) - (base.get(k) or 0.0) for k in KEYS}},
-            "recovery_duration": {"learned_log": learned.get("recovery_duration_log"),
-                                  "applied": False, "reason": "maps to the execution delay; needs rebuilt surfaces"},
+            "recovery_duration": dur,
             "status": "research only: no lending parameter changed"}

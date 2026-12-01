@@ -32,14 +32,16 @@ jobs:
         - fin-US
         - fin-NGX
         - attr829-NGX
-        # Retired from the matrix to stay within 256 jobs with 24 shards (code kept, re-addable): hist-*, sim-*,
+        - mmv-US
+        - mmv-NGX
+        # Retired from the matrix to stay within 256 jobs with 22 shards (code kept, re-addable): hist-*, sim-*,
         # frontier-*, frontier2-*, fstress-*, workout-*, bench-* (the fair benchmarks run inside fin-*),
         # procdiag-*, sens-*, repay-*, rc2v3-*, rc2orig-*, rc2matrix-* (rc2adm builds on the rc2matrix task
         # list), lvattr-*, diag-*, wstress-*, rc2v31-* (the v0.3.1 GTCO case is re-run by attr829-NGX)
         # Partitioned execution: a part runs as `shards` jobs (request field, default 1);
         # matrix entries beyond the requested count exit immediately. v0.5.0 decisions verify the
         # uncapped capacity and resolve unconfirmed amounts, so shards are kept near two hours.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
     steps:
     - uses: actions/checkout@v4
       with:

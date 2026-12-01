@@ -1181,6 +1181,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                                                           "contract_cases": SRC1_CONTRACT_CASES[market]}
     if mode == "procdiag":
         return procdiag_tasks(market, bars_by_symbol), {"mode": "procdiag", "symbols": PROC_SYMBOLS[market]}
+    if mode == "mmv":
+        return mmv_tasks(market, bars_by_symbol), {"mode": "mmv", "horizons": MMV_HORIZONS, "spacing": MMV_SPACING}
     if mode == "rc2matrix":
         return rc2matrix_tasks(market, bars_by_symbol), {"mode": "rc2matrix", "sizes": MATRIX_SIZES[market],
                                                          "contracts": MATRIX_CONTRACTS}
@@ -1417,7 +1419,7 @@ def main() -> None:
                                                                           "bench", "lvattr", "diag", "wstress",
                                                                           "rc2orig", "rc2matrix", "rc2v3",
                                                                           "rc2v31", "rc2adm", "procdiag", "src1q",
-                                                                          "src1c", "fin")
+                                                                          "src1c", "fin", "mmv")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -1434,7 +1436,7 @@ def main() -> None:
     bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
     if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3", "rc2adm",
-                                                          "procdiag")):   # own variants
+                                                          "procdiag", "mmv")):   # own variants
         # Confirmation of the frozen RC: matched exposure at the RC's utilisation (0.925),
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]
@@ -1462,12 +1464,14 @@ def main() -> None:
     if a.part.startswith("diag"):
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
-    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c", "fin")):
+    if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c", "fin",
+                          "mmv")):
         import base64
         import gzip
         fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix,
               "rc2v3": run_rc2v3, "rc2v31": run_rc2v31, "rc2adm": run_rc2adm,
-              "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1, "fin": run_fin}[a.part.split("-")[0]]
+              "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1, "fin": run_fin,
+              "mmv": run_mmv}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
             att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)
@@ -2010,3 +2014,111 @@ def _reverse(m: Any, b: float, econ: Any, pol: Any, ap: Any) -> dict[str, Any]:
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------------------------------------------------------- market-model validity (F09)
+
+MMV_HORIZONS = (1, 5, 20)
+MMV_SPACING = 42           # sessions between decision dates of one instrument (no overlap at 20 sessions)
+MMV_BASKETS = {"NGX": {"banks": ("GTCO", "ZENITHBANK", "ACCESSCORP", "UBA")},
+               "US": {"tech": ("AAPL", "MSFT", "QQQ"), "mixed": ("SPY", "TLT", "XOM")}}
+
+
+def mmv_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """F09: rolling-origin validation of the scenario model against what happened next.
+
+    For every instrument with enough history and every decision date ``MMV_SPACING``
+    sessions apart (the 20-session horizons of one instrument never overlap), the engine's
+    scenario model is built on the data up to that date only and its simulated distribution
+    is compared with the realised path that followed: multi-session returns, the worst
+    drawdown, volume and no-trade sessions; baskets add the joint (portfolio) return and
+    joint distress. No parameter is tuned on the outcome."""
+    syms = sorted(s for s, b in bars_by_symbol.items() if b and len(b) >= 400)
+    all_market = {s: to_bar_dicts(market, s, bars_by_symbol[s], None, 1.0) for s in syms}
+    groups: list[tuple[str, tuple[str, ...]]] = [(s, (s,)) for s in syms]
+    groups += [(f"basket:{k}", v) for k, v in MMV_BASKETS[market].items() if all(s in syms for s in v)]
+    out = []
+    for name, members in groups:
+        ref = bars_by_symbol[members[0]]
+        dates = [b.timestamp.date() if hasattr(b.timestamp, "date") else b.timestamp for b in ref]
+        for k in range(300, len(dates) - 25, MMV_SPACING):
+            d = dates[k]
+            refs = {s: [b for b in bars_by_symbol[s] if (b.timestamp.date() if hasattr(b.timestamp, "date")
+                                                          else b.timestamp) <= d] for s in members}
+            if not all(len(v) >= 300 for v in refs.values()):
+                continue
+            prices = {s: float(refs[s][-1].adjusted_close or refs[s][-1].close) for s in members}
+            hs = [Holding(s, AssetType.ETF if s in US_ETF else AssetType.LISTED_EQUITY, 1e7 / len(members) / prices[s],
+                          CCY[market], EXCH[market]) for s in members]
+            full = {data_key(h): _full_rc2_bars(market, bars_by_symbol, h.asset_id) for h in hs}
+            out.append({"kind": "mmv", "holdings": hs, "prices": prices, "origination": d, "rate": RATE[market],
+                        "ccy": CCY[market], "market": market,
+                        "bars_rc2": _rc2_bars(market, bars_by_symbol, hs, prices, None, d),
+                        "future": {kk: [b for b in v if b["bar_date"] > d][:25] for kk, v in full.items()},
+                        # The realised returns use one series: the full series' close at the decision date.
+                        "anchor": {kk: [b for b in v if b["bar_date"] <= d][-1]["close"] for kk, v in full.items()},
+                        "priors": priors_at(market, all_market, d), "group": f"mmv|{name}|{d}",
+                        "labels": {"market": market, "name": name, "date": d.isoformat(), "members": list(members)}})
+    return out
+
+
+def run_mmv(t: dict[str, Any]) -> dict[str, Any]:
+    import numpy as np
+
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    base = {"group": t["group"], "labels": t["labels"], "engine": V3.ENGINE}
+    pos = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    try:
+        m = V3.build(pos, ContractTerms(annual_rate=t["rate"], tenor_days=30), LenderPolicy(), paths=2000,
+                     build_surfaces=False, mode="admissible")
+    except UnsupportedData as exc:
+        return {**base, "unsupported": str(exc)[:200]}
+    except ValueError as exc:
+        return {**base, "error": str(exc)[:200]}
+    keys = [i.key for i in m.ins]
+    fut = {k: t["future"].get(k, []) for k in keys}
+    hmax = max(MMV_HORIZONS)
+    if not all(len(v) >= hmax for v in fut.values()):
+        return {**base, "skipped": "fewer than 20 realised sessions after the decision date"}
+    lv = m.sc.level                                               # (M, H+1, n), relative to the decision price
+    adj0 = {k: float(t["anchor"][k]) for k in keys}
+
+    def pit(sim: np.ndarray, x: float) -> float:
+        return float((sim < x).mean() + 0.5 * (sim == x).mean())
+    res: dict[str, Any] = {"instruments": {}}
+    w = np.array([h.quantity * t["prices"][h.asset_id] for h in t["holdings"]], dtype=float)
+    w = w / w.sum()
+    real_port: dict[int, float] = {}
+    sim_port: dict[int, np.ndarray] = {}
+    for i, k in enumerate(keys):
+        f = fut[k]
+        r: dict[str, Any] = {}
+        for h in MMV_HORIZONS:
+            x = float(np.log(f[h - 1]["close"] / adj0[k]))
+            s_ = np.log(np.maximum(lv[:, h, i], 1e-12))
+            r[f"pit_{h}"] = pit(s_, x)
+            r[f"realised_{h}"] = x
+            real_port[h] = real_port.get(h, 0.0) + w[i] * (np.exp(x) - 1)
+            sim_port[h] = sim_port.get(h, 0.0) + w[i] * (lv[:, h, i] - 1)
+        path_real = np.log(np.array([b["close"] for b in f[:hmax]]) / adj0[k])
+        path_sim = np.log(np.maximum(lv[:, 1:hmax + 1, i], 1e-12))
+        r["pit_drawdown_20"] = pit(path_sim.min(axis=1), float(path_real.min()))
+        vol_real = float(np.median([b["volume"] for b in f[:hmax] if b.get("volume_reported")] or [np.nan]))
+        if np.isfinite(vol_real):
+            r["pit_volume_median_20"] = pit(np.median(m.sc.volume[:, 1:hmax + 1, i], axis=1), vol_real)
+        r["no_trade_share_real"] = float(np.mean([not b.get("volume_reported") or float(b["volume"]) <= 0
+                                                 for b in f[:hmax]]))
+        r["no_trade_share_sim"] = float(m.sc.susp[:, 1:hmax + 1, i].mean())
+        res["instruments"][k] = r
+    if len(keys) > 1:
+        res["portfolio"] = {f"pit_{h}": pit(sim_port[h], real_port[h]) for h in MMV_HORIZONS}
+        q05 = {i: np.quantile(lv[:, hmax, i], 0.05) for i in range(len(keys))}
+        real_hits = sum(1 for i, k in enumerate(keys) if np.exp(res["instruments"][k]["realised_20"]) <= q05[i])
+        sim_hits = np.stack([lv[:, hmax, i] <= q05[i] for i in range(len(keys))], axis=1).sum(axis=1)
+        res["joint_distress"] = {"realised_members_below_own_5pct": real_hits,
+                                 "p_sim_at_least_that_many": float((sim_hits >= real_hits).mean()),
+                                 "p_sim_two_or_more": float((sim_hits >= 2).mean())}
+    return {**base, **res, "paths": int(m.paths), "data_until": t["origination"].isoformat()}

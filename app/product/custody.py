@@ -95,6 +95,11 @@ def sync_after_change(conn: Any, tenant: str, account: str, loan_id: str | None,
                          "AND custody_account=%s AND symbol=%s", (d, _now(), tenant, account, s_))
         elif d > 0:
             register(conn, tenant, account, [{"symbol": s_, "quantity": n[s_]}])
+    if not loan_id:
+        for s_ in set(o) | set(n):
+            if available(conn, tenant, account, s_) < -EPS:
+                raise ValueError(f"{s_}: the change would leave fewer shares in custody account {account} than are "
+                                 "pledged to loans")
     if loan_id:
         st = conn.fetchone("SELECT status FROM product_collateral_liens WHERE tenant_id=%s AND loan_id=%s AND status IN "
                            "('reserved','pledged') LIMIT 1", (tenant, loan_id))

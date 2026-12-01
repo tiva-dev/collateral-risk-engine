@@ -594,7 +594,6 @@ def test_external_events_are_idempotent_ordered_and_reconciled_f53(env) -> None:
     if "integ2" not in env["keys"]:
         _new_key(env, "integ2", ["integration"])
     with as_(env, "op"):
-        S.set_clock("NGX", date(2026, 3, 9))
         S.create_portfolio("pf-ext", "borrower-ext", "NGX", [{"symbol": "S1", "quantity": 50_000.0}])
         S.propose_loan("loan-ext", "pf-ext", "margin", None)
     _run_jobs(env)
@@ -667,3 +666,50 @@ def test_jobs_run_by_priority_and_fairly_across_tenants_f50(env) -> None:
     finally:
         with db.transaction("*") as conn:
             conn.execute("DELETE FROM product_jobs WHERE job_id LIKE 'j-%'")
+
+
+def test_product_execution_equals_the_lifecycle_executor_path_by_path_f23(env) -> None:
+    """F23: on the same path (the session's actual close and volume), the product's
+    simulated execution fills exactly what the engine's executor fills, session by session:
+    participation cap, bid, stressed cost and impact are one semantics."""
+    import numpy as np
+
+    from app.rc2.v3.recovery import execute
+    from app.rc2.v3.scenarios import Scenarios
+    prm = {"participation": 0.1, "spread": 0.004, "extra_cost": 0.006, "impact_k": 0.3, "sigma": 0.02,
+           "settlement_sessions": 2}
+    with as_(env, "op"):
+        S.create_portfolio("pf-eq", "borrower-eq", "NGX", [{"symbol": "S1", "quantity": 400_000.0}])
+        S.propose_loan("loan-eq", "pf-eq", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        rec = S.loan_view("loan-eq")["recommended_amount"]
+        S.book_loan("loan-eq", rec, "simulated drawdown for the equivalence test")
+        start = S.clock("NGX")
+        cal = [d for d in S.calendar("NGX") if d > start][:6]
+        loan = S._loan("loan-eq", lock=True)
+        loan["body"]["order"] = {"rec_id": "rec_eq", "remaining": {"S1": 40_000.0}, "params": {"S1": prm},
+                                 "placed_on": start.isoformat(), "first_executable_on": cal[0].isoformat(),
+                                 "kind": "restore", "sessions_without_fill": 0}
+        S._save(loan)
+        fills, bars = [], []
+        for d in cal:
+            loan = S._loan("loan-eq", lock=True)
+            out = S._execute_session(loan, d, {})
+            S._save(loan)
+            fills.append((out["fills"].get("S1") or {}).get("quantity", 0.0))
+            bars.append(S.compute.bar("NGX", "S1", d, {}))
+    close0 = bars[0]["close"]
+    h = len(cal)
+    level = np.array([[[1.0]] + [[b["close"] / close0] for b in bars]]).reshape(1, h + 1, 1)
+    vol = np.array([[[0.0]] + [[b["volume"] or 0.0] for b in bars]]).reshape(1, h + 1, 1)
+    z = np.zeros((1, h + 1, 1), dtype=bool)
+    sc = Scenarios(level=level, sigma=np.full((1, h + 1, 1), prm["sigma"]), volume=vol, susp=z, lock=z,
+                   x=np.zeros((1, h + 1, 1)), horizon=h, joint=False)
+    from types import SimpleNamespace
+    ins = [SimpleNamespace(price=close0 * (1 - 0.5 * prm["spread"]), extra_cost=prm["extra_cost"],
+                           participation=prm["participation"])]
+    cum = [float(execute(sc, ins, np.array([40_000.0]), np.array([1]), prm["impact_k"], None, k).sold[0, 0])
+           for k in range(1, h + 1)]
+    engine_fills = [cum[0]] + [cum[i] - cum[i - 1] for i in range(1, h)]
+    assert np.allclose(fills, engine_fills, rtol=1e-9, atol=1e-6), (fills, engine_fills)

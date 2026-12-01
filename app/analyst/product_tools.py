@@ -208,6 +208,38 @@ class ProductToolset:
         return {"job_id": job_id, "kind": j.get("kind"), "status": j.get("status"), "loan_id": j.get("loan_id"),
                 "error": j.get("error"), "result_available": j.get("result") is not None}
 
+    def capital_allocation(self, market: str, total_capital: float) -> dict[str, Any]:
+        """Allocation of a capital budget across the tenant's evaluated (not yet booked)
+        loans with the non-concave MILP (F31, F33): each opportunity offers only amounts
+        whose profiles CRI computed and whose constraints hold; the objective is the
+        modelled net income at that amount (the institution's economics). Advisory."""
+        from app.optimizer.allocation import Opportunity, allocate
+        from app.product import service
+        opps = []
+        for ln in service.list_loans("evaluated"):
+            if ln.get("market") != market.upper():
+                continue
+            a = (service.loan_view(ln["loan_id"]).get("assessment") or {})
+            pts: dict[float, float] = {}
+            for lab in ("profile_at_approved", "profile_at_requested", "profile_at_cri_capacity",
+                        "profile_at_institutional_maximum"):
+                pr = a.get(lab) or {}
+                if pr and not pr.get("hypothetical") and pr.get("amount") and pr.get("net_income") is not None:
+                    pts[float(pr["amount"])] = float(pr["net_income"])
+            if not pts:
+                continue
+            mx = max(pts)
+            opps.append(Opportunity(ln["loan_id"], market.upper(), mx, (lambda b, p_=pts: p_.get(b, -1e18)),
+                                    borrower=service._borrower_of(service._loan(ln["loan_id"])), amounts=tuple(pts)))
+        if not opps:
+            return {"market": market.upper(), "note": "no evaluated loans with verified profiles"}
+        r = allocate(opps, float(total_capital))
+        return {"market": market.upper(), "total_capital": float(total_capital), "status": r.get("status"),
+                "allocations": {k: _num(v) for k, v in (r.get("allocations") or {}).items()},
+                "modelled_net_income": _num(r.get("profit")), "unused_capital": _num(r.get("unused_capital")),
+                "method": r.get("method"),
+                "label": "advisory optimisation over CRI-verified amounts; the institution decides"}
+
     def scope_and_outcomes(self) -> dict[str, Any]:
         from app.product import scope
         return scope.describe()
@@ -271,6 +303,12 @@ class ProductToolset:
             Tool("analysis_status", "Status of an asynchronous analysis job (queued, running, succeeded, failed).",
                  {"type": "object", "properties": {"job_id": {"type": "string", "maxLength": 64}},
                   "required": ["job_id"], "additionalProperties": False}, self._safe(self.analysis_status)),
+            Tool("capital_allocation", "Advisory allocation of a capital budget across evaluated loans of a market "
+                 "(non-concave optimiser over CRI-verified amounts; objective: modelled net income).",
+                 {"type": "object", "properties": {"market": {"type": "string", "enum": ["NGX", "US"]},
+                                                   "total_capital": {"type": "number", "minimum": 0}},
+                  "required": ["market", "total_capital"], "additionalProperties": False},
+                 self._safe(self.capital_allocation)),
             Tool("scope_and_outcomes", "The legal, contractual and institutional scope and the assessment "
                  "outcome classes (no instrument whitelist).",
                  {"type": "object", "properties": {}, "additionalProperties": False}, self._safe(self.scope_and_outcomes)),

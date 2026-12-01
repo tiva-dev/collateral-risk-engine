@@ -105,6 +105,12 @@ class Appetite:
                 out[k]["within_2se_of_limit"] = (se is not None and v is not None and abs(v - lim) <= 2 * se)
                 if k == "expected_loss_lifetime":
                     out[k]["paths_with_loss"] = s.get("paths_with_loss")
+                if k == "loss_es":
+                    # F08: a tail mean from few observations is not a validated tail estimate.
+                    a_ = float(s.get("loss_es_alpha") or 0.99)
+                    n_tail = math.ceil((1 - a_) * float(s.get("paths") or 0))
+                    out[k]["tail_observations"] = n_tail
+                    out[k]["tail_reliable"] = n_tail >= TAIL_MIN_OBSERVATIONS
         return out
 
 
@@ -245,6 +251,9 @@ def _estimate_shared(key: str, bars: list[dict[str, Any]], as_of: Any, prior: An
 
 
 FALLBACK_BUDGET_STATES = 4000
+# F08: a tail constraint (expected shortfall) is only decided on at least this many tail
+# observations; fewer make the assessment numerically uncertain (more paths are needed).
+TAIL_MIN_OBSERVATIONS = 50
 
 
 def direct_fallback(m: Model, sc: Scenarios | None = None, budget: int | None = None) -> DirectFallback:
@@ -1017,6 +1026,12 @@ def assessment_outcome(out: dict[str, Any]) -> dict[str, Any]:
     why an exposure is or is not supported."""
     status = str(out.get("decision_status", ""))
     unresolved = int(((out.get("at_final") or {}).get("direct_fallback") or {}).get("unresolved", 0) or 0)
+    cons = (out.get("constraint_satisfaction") or {}).get("constraints") or {}
+    thin_tail = any(v.get("tail_reliable") is False for v in cons.values() if isinstance(v, dict))
+    if thin_tail:
+        return {"code": "NUMERICAL_UNCERTAINTY", "meaning": ASSESSMENT_OUTCOMES["NUMERICAL_UNCERTAINTY"],
+                "reason": f"the tail constraint rests on fewer than {TAIL_MIN_OBSERVATIONS} tail observations: "
+                          "more paths are required"}
     if status in ("UNCONFIRMED", "UNVERIFIED") or unresolved > 0:
         code = "NUMERICAL_UNCERTAINTY"
         why = (f"decision status {status}" if status in ("UNCONFIRMED", "UNVERIFIED")

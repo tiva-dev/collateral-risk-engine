@@ -531,7 +531,9 @@ def update_portfolio(portfolio_id: str, holdings: list[dict[str, Any]], cash: fl
         norm.append({"symbol": s, "quantity": float(q)})
     if len({h["symbol"] for h in norm}) != len(norm) or not norm or len(norm) > 12:
         raise ProductError("a portfolio holds 1 to 12 distinct securities")
-    _set_holdings(portfolio_id, norm, float(cash))
+    # The simulated custodian's position follows the borrower's registered account (no loan
+    # holds these shares); shares pledged to another loan cannot be removed (checked).
+    _set_holdings(portfolio_id, norm, float(cash), sold=True)
     append_audit("product_portfolio_updated", {"portfolio_id": portfolio_id, "instruments": [h["symbol"] for h in norm],
                                                "by": p.actor})
     return get_portfolio(portfolio_id, with_eligibility=True)
