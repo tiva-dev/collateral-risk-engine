@@ -791,6 +791,11 @@ def create_job(kind: str, loan_id: str | None, req: dict[str, Any]) -> dict[str,
     jid = _id("job")
     if loan_id and "state_fingerprint" not in req:
         req = {**req, "state_fingerprint": state_fingerprint(loan_id)}
+    sup = _feed_supplement(req)
+    if sup:
+        # F11: the ingested sessions are part of the request (and of its hash), so the
+        # result is bound to the exact market-data revisions it used.
+        req = {**req, "feed_supplement": sup}
     text = _dump(req)
     current_connection().execute(
         "INSERT INTO product_jobs (tenant_id, job_id, kind, loan_id, status, request, request_sha256, engine, "
@@ -799,6 +804,29 @@ def create_job(kind: str, loan_id: str | None, req: dict[str, Any]) -> dict[str,
          _now()))
     append_audit("product_job_queued", {"job_id": jid, "kind": kind, "loan_id": loan_id})
     return {"job_id": jid, "kind": kind, "status": "queued", "loan_id": loan_id}
+
+
+def _feed_supplement(req: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Latest revision of every ingested session up to the request date, for the request's
+    instruments (F11)."""
+    syms = sorted({str(h["symbol"]).upper() for h in (req.get("holdings") or req.get("holdings_after") or [])})
+    if not syms or not req.get("market") or not req.get("as_of"):
+        return {}
+    conn = current_connection()
+    try:
+        out: dict[str, list[dict[str, Any]]] = {}
+        for sym in syms:
+            rows = conn.fetchall("SELECT bar_date, revision, open, high, low, close, volume, volume_status, trading_status "
+                                 "FROM product_market_bars WHERE market=%s AND symbol=%s AND bar_date <= %s "
+                                 "ORDER BY bar_date, revision", (req["market"], sym, req["as_of"]))
+            latest: dict[str, dict[str, Any]] = {}
+            for r in rows:
+                latest[r["bar_date"]] = dict(r)
+            if latest:
+                out[sym] = [latest[d] for d in sorted(latest)][-400:]
+        return out
+    except Exception:  # noqa: BLE001 - no feed table (older schema): the examined dataset applies
+        return {}
 
 
 def get_job(job_id: str) -> dict[str, Any]:
@@ -1020,13 +1048,13 @@ def _compute(job: dict[str, Any]) -> dict[str, Any]:
                     "assessment_outcome": {"code": "LEGAL_OR_INSTITUTIONAL_RESTRICTION",
                                            "meaning": "outside the legal, contractual or institution-configured scope",
                                            "reason": "; ".join(req["out_of_scope"])}}
-        return compute.evaluate(req)
+        return compute.with_supplement(req, compute.evaluate)
     if job["kind"] == "recovery_plan":
-        return compute.recovery_plan(req)
+        return compute.with_supplement(req, compute.recovery_plan)
     if job["kind"] == "conditional_risk":
-        return compute.monitor(req)
+        return compute.with_supplement(req, compute.monitor)
     if job["kind"] == "transaction":
-        return compute.assess_transaction(req)
+        return compute.with_supplement(req, compute.assess_transaction)
     raise ProductError(f"unknown job kind {job['kind']}")
 
 
@@ -1794,6 +1822,9 @@ def _execute_session(loan: dict[str, Any], on: date, ov: dict[str, list[tuple[da
         if b is None:
             out.setdefault("no_fill", {})[sym] = "no market data for the session (missing or suspected suspension)"
             continue
+        if b.get("trading_status") in ("suspended", "halted"):
+            out.setdefault("no_fill", {})[sym] = f"verified {b['trading_status']} session (market-data feed)"
+            continue
         if b["volume"] is None:
             out.setdefault("no_fill", {})[sym] = "volume not reported: no execution evidence"
             continue
@@ -1945,7 +1976,7 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
            "current_capacity_as_of": cap.get("as_of") if fresh else None,
            "overlay": _ov_json(ov, [h["symbol"] for h in held])}
     try:
-        res = compute.monitor(req)
+        res = compute.with_supplement({**req, "feed_supplement": _feed_supplement(req)}, compute.monitor)
     except Exception as exc:  # noqa: BLE001 - recorded; a failed pass is a data review, never a sale
         res = {"status": "ERROR", "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
     secs = time.perf_counter() - t0
@@ -2250,7 +2281,7 @@ def hypothetical_stress(loan_id: str, price_change: float, volume_multiplier: fl
            "as_of": as_of.isoformat(), "debt": debt(loan), "remaining_days": max(1, remaining),
            "open_call": bool(loan["call_open"]), "call_age_sessions": 0, "pending_proceeds": _pending(loan_id),
            "overlay": _ov_json(ov, [h["symbol"] for h in held])}
-    res = compute.monitor(req)
+    res = compute.with_supplement({**req, "feed_supplement": _feed_supplement(req)}, compute.monitor)
     return {"loan_id": loan_id, "label": "HYPOTHETICAL stress (not a recorded assessment)", "as_of": as_of.isoformat(),
             "price_change": float(price_change), "stage": res.get("stage"), "stage_label": res.get("stage_label"),
             "recommended_action": res.get("recommended_action"), "current_ltv": res.get("current_ltv"),
@@ -2467,3 +2498,31 @@ def _apply_external(p: Principal, source: str, typ: str, loan_id: Any, data: dic
     return "discrepancy", {"reason": "settlement failed: the proceeds are no longer pending and the shares are back in "
                                      "the pledged account; recovery is re-planned at the next monitoring pass",
                            "entry_id": ent, "instrument": row["instrument"], "quantity": float(row["quantity"] or 0)}
+
+
+
+# ------------------------------------------------------------------ market data (F11)
+
+def ingest_market_bars(bars: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    """Operations ingestion of provider bars into the successor's market-data store (admin
+    credentials; provider adapters call this). Duplicates, corrections, backfills and late
+    publication are distinguished; inconsistent bars are rejected with their reason."""
+    from app.product import marketfeed
+    p = require_principal()
+    if p.role != "admin":
+        raise Forbidden("market-data ingestion needs operations (admin) credentials")
+    try:
+        out = marketfeed.ingest(current_connection(), bars, source, p.actor)
+    except ValueError as exc:
+        raise ProductError(str(exc)) from exc
+    append_audit("market_data_ingested", {"source": source, **{k: v for k, v in out.items() if k != "rejected"},
+                                          "rejected": len(out["rejected"])})
+    return out
+
+
+def market_data_status(market: str) -> dict[str, Any]:
+    from app.product import marketfeed
+    p = require_principal()
+    _market(market)
+    as_of = clock(market, p)
+    return marketfeed.status(current_connection(), market, calendar(market), as_of)

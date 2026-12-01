@@ -5,6 +5,7 @@ from its stored request."""
 from __future__ import annotations
 
 import time
+from contextvars import ContextVar
 from datetime import date
 from typing import Any
 
@@ -35,8 +36,31 @@ def parse_overlay(js: dict[str, Any] | None) -> dict[str, list[tuple[date, float
     return {k: [(date.fromisoformat(d), float(m)) for d, m in v] for k, v in (js or {}).items()}
 
 
+def _feed(market: str, symbol: str, on: date, exact: bool) -> dict[str, Any] | None:
+    """The latest ingested revision (F11) when a database transaction is active."""
+    from app.platform.db import current_connection, has_transaction
+    if not has_transaction():
+        return None
+    from app.product import marketfeed
+    try:
+        return marketfeed.latest(current_connection(), market, symbol, on, exact=exact)
+    except Exception:  # noqa: BLE001 - no feed table (older schema): the examined dataset applies
+        return None
+
+
 def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, float]]] | None
         ) -> dict[str, Any] | None:
+    fb = _feed(market, symbol, on, exact=True)
+    if fb is not None:
+        mult = 1.0
+        for d_, m_ in sorted((overlay or {}).get(symbol.upper(), [])):
+            if d_ <= on:
+                mult *= float(m_)
+        susp = fb["trading_status"] in ("suspended", "halted")
+        return {"date": on.isoformat(), "close": float(fb["close"]) * mult, "adjusted_close": None,
+                "volume": (None if susp or fb["volume_status"] == "not_reported" else
+                           0.0 if fb["volume_status"] == "no_trade" else float(fb["volume"])),
+                "trading_status": fb["trading_status"], "source": f"{fb['source']} rev {fb['revision']}"}
     rows = labdata.dataset(market)["bars"].get(symbol.upper()) or []
     rows = labdata.apply_overlay(rows, (overlay or {}).get(symbol.upper()))
     r = next((x for x in rows if x["date"] == on), None)
@@ -87,6 +111,14 @@ def values(market: str, holdings: list[dict[str, Any]], on: date,
                 b = r
             else:
                 break
+        fb = _feed(market, str(h["symbol"]).upper(), on, exact=False)
+        if fb is not None and (b is None or date.fromisoformat(fb["bar_date"]) >= b["date"]):
+            mult = 1.0
+            for d_, m_ in sorted((overlay or {}).get(str(h["symbol"]).upper(), [])):
+                if d_ <= on:
+                    mult *= float(m_)
+            out[str(h["symbol"]).upper()] = float(h["quantity"]) * float(fb["close"]) * mult
+            continue
         if b is not None:
             out[str(h["symbol"]).upper()] = float(h["quantity"]) * float(b.get("close") or b["adj_close"])
     return out
@@ -108,6 +140,19 @@ def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
                              pos.currency).as_dict() for h in pos.holdings]
 
 
+# The ingested market-data sessions of the request being computed (F11), set by
+# ``with_supplement`` around a job's computation.
+_SUPPLEMENT: ContextVar[dict[str, Any] | None] = ContextVar("cri_feed_supplement", default=None)
+
+
+def with_supplement(req: dict[str, Any], fn: Any) -> Any:
+    tok = _SUPPLEMENT.set(req.get("feed_supplement") or None)
+    try:
+        return fn(req)
+    finally:
+        _SUPPLEMENT.reset(tok)
+
+
 def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, Any]], cash: float, as_of: date,
                  mode: str) -> dict[str, Any]:
     sim = policy.get("simulation") or {}
@@ -117,7 +162,8 @@ def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, A
             "borrower": dict(policy.get("borrower") or {}), "economics": dict(policy.get("economics") or {}),
             "appetite": dict(policy.get("appetite") or {}), "n_paths": int(sim.get("paths", 1000)),
             "seed": int(sim.get("seed", 20261129)), "cash": cash, "mode": mode,
-            "allow_partial_collateral": bool(policy.get("allow_partial_collateral", False))}
+            "allow_partial_collateral": bool(policy.get("allow_partial_collateral", False)),
+            "feed_supplement": _SUPPLEMENT.get()}
 
 
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:

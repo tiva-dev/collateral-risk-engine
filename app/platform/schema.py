@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from app.learning import store as _intel
 from app.platform import console_auth as _console
 from app.platform.db import Database
+from app.product import marketfeed as _feed
 from app.product import store as _product
 
 _TYPES = {
@@ -391,6 +392,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
           "adapters); function, account and integration permissions on keys"),
      {"postgres": _product.M14_POSTGRES + _product.external_rls() + _grants() + _intel.revoke(),
       "sqlite": _product.M14_SQLITE}),
+    (15, "successor operational market-data store: provenance, observation/publication/ingestion times, revisions",
+     {"postgres": _feed.M15 + _grants() + _intel.revoke(), "sqlite": _feed.M15}),
 ]
 
 

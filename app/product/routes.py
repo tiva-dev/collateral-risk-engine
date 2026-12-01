@@ -99,6 +99,11 @@ class OverlayIn(BaseModel):
     reason: str = Field(min_length=10, max_length=1000)
 
 
+class BarsIn(BaseModel):
+    source: str = Field(min_length=1, max_length=64)
+    bars: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
+
+
 class RoleIn(BaseModel):
     product_role: str = "approver"
 
@@ -250,6 +255,10 @@ def build_product_router(platform: Any) -> APIRouter:
     def execute_transaction(loan_id: str, tx_id: str, req: Reason) -> dict[str, Any]:
         return _call(S.execute_transaction, loan_id, tx_id, req.reason)
 
+    @r.get("/market-data/status")
+    def market_data_status(market: str) -> dict[str, Any]:
+        return _call(S.market_data_status, market.upper())
+
     @r.post("/integrations/{source}/events")
     def external_event(source: str, ev: dict[str, Any]) -> dict[str, Any]:
         """Authenticated, idempotent external notification from a custodian/broker adapter
@@ -391,6 +400,11 @@ def build_product_admin_router() -> APIRouter:
     @r.post("/tenants/{tenant_id}/keys/{key_id}/roles", status_code=201)
     def grant(tenant_id: str, key_id: str, req: RoleIn) -> dict[str, Any]:
         return _call(S.grant_role, tenant_id, key_id, req.product_role, require_principal().actor)
+
+    @r.post("/market-data/bars", status_code=201)
+    def ingest_bars(req: BarsIn) -> dict[str, Any]:
+        """Provider-independent ingestion of market bars (F11)."""
+        return _call(S.ingest_market_bars, req.bars, req.source)
 
     return r
 

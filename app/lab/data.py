@@ -133,14 +133,51 @@ def apply_overlay(rows: list[dict[str, Any]], overlay: list[tuple[date, float]] 
     return out
 
 
+def merge_supplement(bars_all: dict[str, list[dict[str, Any]]], supplement: dict[str, list[dict[str, Any]]] | None
+                     ) -> dict[str, list[dict[str, Any]]]:
+    """Merge the successor's ingested sessions (F11; ``app.product.marketfeed`` rows, latest
+    revision) into the examined dataset rows: a session present in both takes the ingested
+    revision; a verified suspension or halt is left out (a missing session is a suspected
+    suspension, never a trade); volume not reported carries no execution evidence. The
+    adjusted series continues the dataset's last adjustment factor (no corporate action is
+    known inside the supplement period: stated)."""
+    if not supplement:
+        return bars_all
+    out = dict(bars_all)
+    for sym, rows in supplement.items():
+        base = list(out.get(sym, []))
+        if not base:
+            continue
+        tmpl = base[-1]
+        f = float(tmpl.get("adj_close") or tmpl["close"]) / float(tmpl["close"] or tmpl["adj_close"])
+        by = {r["date"]: r for r in base}
+        for fr in rows:
+            d = date.fromisoformat(str(fr["bar_date"]))
+            if fr["trading_status"] in ("suspended", "halted"):
+                by.pop(d, None)
+                continue
+            vs = fr["volume_status"]
+            close = float(fr["close"])
+            by[d] = {**tmpl, "date": d, "open": float(fr.get("open") or close), "high": float(fr.get("high") or close),
+                     "low": float(fr.get("low") or close), "close": close, "adj_close": close * f,
+                     "volume": float(fr.get("volume") or 0.0) if vs == "reported" else 0.0,
+                     "volume_reported": vs in ("reported", "no_trade"),
+                     "trade_status": "no_trade" if vs == "no_trade" else "traded",
+                     "range_reported": fr.get("high") is not None and fr.get("low") is not None,
+                     "quality": 1.0, "value_traded": None, "feed_revision": fr.get("revision")}
+        out[sym] = [by[d] for d in sorted(by)]
+    return out
+
+
 def build_position(market: str, legs: list[dict[str, Any]], decision_date: date | None,
                    volume_assumption: str = "observed_only", volume_multiplier: float = 1.0,
-                   value_scale: float = 1.0, price_overlay: dict[str, Any] | None = None) -> Position:
+                   value_scale: float = 1.0, price_overlay: dict[str, Any] | None = None,
+                   supplement: dict[str, list[dict[str, Any]]] | None = None) -> Position:
     """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}]. decision_date None:
     the latest session common to every leg. ``price_overlay``: sandbox price multipliers by
-    symbol (see ``apply_overlay``)."""
+    symbol (see ``apply_overlay``). ``supplement``: ingested sessions (``merge_supplement``)."""
     ds = dataset(market)
-    bars_all = ds["bars"]
+    bars_all = merge_supplement(ds["bars"], supplement)
     if price_overlay:
         bars_all = {s: apply_overlay(rows, price_overlay.get(s)) for s, rows in bars_all.items()}
     if not legs:

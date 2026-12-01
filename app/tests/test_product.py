@@ -713,3 +713,55 @@ def test_product_execution_equals_the_lifecycle_executor_path_by_path_f23(env) -
            for k in range(1, h + 1)]
     engine_fills = [cum[0]] + [cum[i] - cum[i - 1] for i in range(1, h)]
     assert np.allclose(fills, engine_fills, rtol=1e-9, atol=1e-6), (fills, engine_fills)
+
+
+def test_market_data_feed_revisions_and_statuses_f11(env) -> None:
+    """F11: provider-independent ingestion with provenance and timestamps; duplicates,
+    corrections, backfills, late publication and inconsistent bars are distinguished; the
+    product uses the latest revision, and a verified suspension gives no execution evidence."""
+    from datetime import timedelta
+
+    from app.product import compute as C
+    with as_(env, "op"):
+        last = S.calendar("NGX")[-1]
+    d1, d2, d0 = last + timedelta(days=7), last + timedelta(days=8), last + timedelta(days=6)
+
+    def bar(d: date, close: float, **kw: object) -> dict:
+        return {"market": "NGX", "symbol": "S2", "bar_date": d.isoformat(), "close": close, "high": close * 1.01,
+                "low": close * 0.99, "volume": 1000.0, "volume_status": "reported", "trading_status": "normal",
+                "observed_at": f"{d.isoformat()}T14:30:00+01:00", "published_at": f"{d.isoformat()}T18:00:00+01:00",
+                **kw}
+    admin = Principal(tenant_id="sbx", role="admin", key_id="ops", tenant_kind="sandbox")
+    token = set_principal(admin)
+    try:
+        with env["db"].transaction("*"):
+            assert S.ingest_market_bars([bar(d1, 12.0)], "prov-a")["inserted"] == 1
+            assert S.ingest_market_bars([bar(d1, 12.0)], "prov-a")["duplicates"] == 1
+            assert S.ingest_market_bars([bar(d1, 12.5)], "prov-b")["corrections"] == 1
+            r = S.ingest_market_bars([bar(d0, 11.0, published_at=f"{(d0 + timedelta(days=9)).isoformat()}T09:00:00Z"),
+                                      bar(d2, 12.0, trading_status="suspended", volume=None,
+                                          volume_status="not_reported"),
+                                      bar(d2, 12.0, trading_status="suspended")], "prov-a")
+            assert r["backfills"] == 1 and r["late_publications"] == 1 and len(r["rejected"]) == 1
+    finally:
+        reset_principal(token)
+    with as_(env, "op"):
+        with pytest.raises(S.Forbidden):
+            S.ingest_market_bars([bar(d1, 1.0)], "x")
+        b1 = C.bar("NGX", "S2", d1, {})
+        assert b1["close"] == 12.5 and "rev 2" in b1["source"]
+        b2 = C.bar("NGX", "S2", d2, {})
+        assert b2["trading_status"] == "suspended" and b2["volume"] is None
+        st = S.market_data_status("NGX")
+        assert st["symbols"]["S2"]["last_session"] == d2.isoformat() and st["symbols"]["S2"]["max_revision"] == 2
+        # Estimation inputs: every request carries the ingested sessions it used (bound by
+        # its hash), and the lab merges them over the examined dataset.
+        sup = S._feed_supplement({"market": "NGX", "as_of": d2.isoformat(),
+                                  "holdings": [{"symbol": "S2", "quantity": 1.0}]})
+        assert [r["bar_date"] for r in sup["S2"]] == [d0.isoformat(), d1.isoformat(), d2.isoformat()]
+        merged = labdata.merge_supplement(labdata.dataset("NGX")["bars"], sup)["S2"]
+        by = {r["date"]: r for r in merged}
+        assert by[d1]["close"] == 12.5 and d2 not in by                     # correction used; suspension left out
+        assert by[d0]["trade_status"] == "traded" and by[d1]["volume_reported"]
+    with env["db"].transaction("*") as conn:
+        conn.execute("DELETE FROM product_market_bars WHERE symbol='S2'")
