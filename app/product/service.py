@@ -144,7 +144,8 @@ def set_clock(market: str, as_of: date) -> dict[str, Any]:
         as_of = prior[-1]
     cur = clock(market, p)
     active = current_connection().fetchone(
-        "SELECT COUNT(*) AS n FROM product_loans WHERE tenant_id=%s AND market=%s AND state IN ('active','in_recovery')",
+        "SELECT COUNT(*) AS n FROM product_loans WHERE tenant_id=%s AND market=%s AND state IN "
+        "('active','in_recovery','settling')",
         (p.tenant_id, market))
     if active and int(active["n"]) and as_of < cur:
         raise Conflict("the clock cannot move backwards while loans are active")
@@ -270,6 +271,14 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
         SCH.appetite(body.get("appetite"))
     except (LabDataError, SCH.InputError, ValueError, TypeError) as exc:
         raise ProductError(str(exc)) from exc
+    ap_in = dict(body.get("appetite") or {})
+    if "expected_loss_lifetime" not in ap_in or "p_first_call_5_sessions" not in ap_in:
+        # The research references (10 bp lifetime expected loss, 5% five-session first-call
+        # probability) are not universal appetites: an institution states its own, explicitly
+        # (null switches a constraint off).
+        raise ProductError("appetite.expected_loss_lifetime and appetite.p_first_call_5_sessions must be stated "
+                           "explicitly by the institution (use null to switch a constraint off); research "
+                           "references are not applied by default")
     if mon.monitoring != "cri":
         raise ProductError("the product supports the approved CRI monitoring policy only (monitoring.monitoring=cri); "
                            "comparators are research references")
@@ -805,6 +814,18 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
         emit("loan.conditional_risk_ready", loan["loan_id"],
              {k: loan["body"]["conditional_risk"][k] for k in ("as_of", "job_id", "expected_loss_from_now", "error")},
              "info", req["as_of"])
+    elif job["kind"] == "transaction":
+        tx = (loan["body"].get("transactions") or {}).get(req.get("tx_id"))
+        if tx is None:
+            return status
+        tx["status"] = ("failed" if error else "authorized" if (result or {}).get("authorized") else "declined")
+        tx["assessment"] = result if not error else {"error": error[:300]}
+        tx["assessed_at"] = _now()
+        _save(loan)
+        emit("loan.transaction_assessed", loan["loan_id"], {"tx_id": req.get("tx_id"), "kind": tx["kind"],
+                                                           "status": tx["status"],
+                                                           "reason": (result or {}).get("reason")},
+             "info" if tx["status"] == "authorized" else "warning", req["as_of"])
     elif job["kind"] == "recovery_plan":
         rid = req.get("rec_id")
         r = conn.fetchone("SELECT * FROM product_recommendations WHERE tenant_id=%s AND rec_id=%s", (p.tenant_id, rid))
@@ -884,6 +905,8 @@ def _compute(job: dict[str, Any]) -> dict[str, Any]:
         return compute.recovery_plan(req)
     if job["kind"] == "conditional_risk":
         return compute.monitor(req)
+    if job["kind"] == "transaction":
+        return compute.assess_transaction(req)
     raise ProductError(f"unknown job kind {job['kind']}")
 
 
@@ -914,6 +937,16 @@ def book_loan(loan_id: str, amount: float, reason: str) -> dict[str, Any]:
     if isinstance(amount, bool) or not 0 < float(amount) <= float(loan["recommended_amount"] or 0) + 1e-6:
         raise ProductError(f"amount must be positive and at most the recommendation "
                            f"{float(loan['recommended_amount'] or 0):,.2f}")
+    if abs(float(amount) - float(loan["recommended_amount"] or 0)) > 0.005:
+        # F17: a smaller exposure is not presumed safe (feasibility need not be monotone): the
+        # exact amount must have been assessed and authorised on the current state.
+        tx = next((t for t in (loan["body"].get("transactions") or {}).values()
+                   if t["kind"] == "initial_drawdown" and t["status"] == "authorized"
+                   and abs(float(t["params"]["amount"]) - float(amount)) <= 0.005
+                   and t.get("state_fingerprint") == state_fingerprint(loan_id)), None)
+        if tx is None:
+            raise Conflict("this exact amount has not been verified: assess it first with an initial_drawdown "
+                           "transaction (POST /product/loans/{loan_id}/transactions)")
     if len(reason.strip()) < 10:
         raise ProductError("a reason of at least 10 characters is required")
     as_of = clock(loan["market"], p)
@@ -1052,7 +1085,7 @@ def loan_view(loan_id: str) -> dict[str, Any]:
             "last_monitored_on": loan["last_monitored_on"], "debt": debt(loan) if b.get("balance") else None,
             "balance": b.get("balance"), "assessment": b.get("assessment"), "order": b.get("order"),
             "current_capacity": b.get("current_capacity"), "conditional_risk": b.get("conditional_risk"),
-            "latest_monitoring": b.get("latest_monitoring"),
+            "latest_monitoring": b.get("latest_monitoring"), "transactions": list((b.get("transactions") or {}).values()),
             "evaluation_job_id": loan["evaluation_job_id"], "monitoring_history": mon, "recommendations": recs,
             "simulated": bool(loan["sandbox"]), "advisory_only": True}
 
@@ -1094,6 +1127,24 @@ def borrower_payment(loan_id: str, amount: float, reason: str) -> dict[str, Any]
 
 
 def _close(loan: dict[str, Any], on: date, reason: str) -> None:
+    """Close a loan. With sale proceeds still unsettled (F24) the loan is not closed: open
+    orders are cancelled and it moves to ``settling``; monitoring settles the trades, applies
+    proceeds (any surplus to the borrower) and closes it after reconciliation."""
+    pending = _pending(loan["loan_id"])
+    if pending > 1e-9:
+        if loan["body"].pop("order", None) is not None:
+            _ledger(loan["loan_id"], "order_cancelled", 0.0, on, ref=f"open order cancelled at closure ({reason})")
+        loan["body"]["closing"] = {"reason": reason, "requested_on": on.isoformat(), "unsettled_proceeds": pending}
+        for r in current_connection().fetchall(
+                "SELECT rec_id FROM product_recommendations WHERE tenant_id=%s AND loan_id=%s AND status='open'",
+                (require_principal().tenant_id, loan["loan_id"])):
+            _set_rec(r["rec_id"], "superseded")
+        _save(loan, state="settling", call_open=0)
+        append_audit("product_loan_settling", {"loan_id": loan["loan_id"], "reason": reason,
+                                               "unsettled_proceeds": pending})
+        emit("loan.settling", loan["loan_id"], {"reason": reason, "unsettled_proceeds": pending}, "info",
+             on.isoformat())
+        return
     loss = debt(loan)
     if loss > 1e-6:
         _ledger(loan["loan_id"], "write_off", loss, on, ref=reason)
@@ -1113,6 +1164,159 @@ def _close(loan: dict[str, Any], on: date, reason: str) -> None:
     append_audit("product_loan_closed", {"loan_id": loan["loan_id"], "reason": reason, "write_off": loss})
     emit("loan.closed", loan["loan_id"], {"reason": reason, "write_off": loss}, "warning" if loss > 1e-6 else "info",
          on.isoformat())
+
+
+# ------------------------------------------------------------------ transaction control (F27)
+
+TRANSACTION_KINDS = ("initial_drawdown", "drawdown", "repayment", "collateral_addition", "collateral_withdrawal",
+                     "substitution", "release")
+
+
+def _norm_holdings(market: str, hs: Any) -> list[dict[str, Any]]:
+    syms = _symbols(market)
+    out = []
+    for h in hs or []:
+        s_ = str(h.get("symbol", "")).upper()
+        q = h.get("quantity")
+        if s_ not in syms or isinstance(q, bool) or not isinstance(q, (int, float)) or not (q > 0 and math.isfinite(q)):
+            raise ProductError(f"invalid holding {h}")
+        out.append({"symbol": s_, "quantity": float(q)})
+    return out
+
+
+def _apply_holdings(cur: list[dict[str, Any]], add: list[dict[str, Any]], remove: list[dict[str, Any]]
+                    ) -> list[dict[str, Any]]:
+    q = {h["symbol"]: float(h["quantity"]) for h in cur}
+    for h in add:
+        q[h["symbol"]] = q.get(h["symbol"], 0.0) + h["quantity"]
+    for h in remove:
+        if q.get(h["symbol"], 0.0) + 1e-9 < h["quantity"]:
+            raise ProductError(f"cannot remove {h['quantity']:,.4f} {h['symbol']}: only {q.get(h['symbol'], 0.0):,.4f} "
+                               "pledged")
+        q[h["symbol"]] = q[h["symbol"]] - h["quantity"]
+    return [{"symbol": k, "quantity": v} for k, v in sorted(q.items()) if v > 1e-9]
+
+
+def propose_transaction(loan_id: str, kind: str, params: dict[str, Any], reason: str) -> dict[str, Any]:
+    """Queue the successor's assessment of a proposed transaction on a loan's financial
+    state: the resulting obligation and collateral are assessed before authorisation."""
+    p = require("operator")
+    if kind not in TRANSACTION_KINDS:
+        raise ProductError(f"kind must be one of {list(TRANSACTION_KINDS)}")
+    if len(reason.strip()) < 10:
+        raise ProductError("a reason of at least 10 characters is required")
+    loan = _loan(loan_id, lock=True)
+    want = "evaluated" if kind == "initial_drawdown" else "active"
+    if loan["state"] != want:
+        raise Conflict(f"a {kind} needs a loan in state {want} (state {loan['state']})")
+    as_of = clock(loan["market"], p)
+    pf = get_portfolio(loan["portfolio_id"])
+    c = loan["body"]["policy"]["contract"]
+    from app.rc2.accounting import drawdown
+    holdings = [{"symbol": h["symbol"], "quantity": float(h["quantity"])} for h in pf["holdings"]]
+    cash = float(pf["cash"])
+    remaining = None
+    if loan["state"] == "active":
+        _accrue(loan, as_of)
+        cur_debt = debt(loan) - _pending(loan_id)
+        remaining = int(c["tenor_days"]) - (as_of - date.fromisoformat(loan["opened_on"])).days
+        if remaining <= 0:
+            raise Conflict("the loan is at or past maturity")
+    else:
+        cur_debt = 0.0
+    amount = params.get("amount")
+    if kind in ("initial_drawdown", "drawdown", "repayment") and (
+            isinstance(amount, bool) or not isinstance(amount, (int, float)) or not amount > 0):
+        raise ProductError("params.amount must be a positive number")
+    if kind == "initial_drawdown":
+        if float(amount) > float(loan["recommended_amount"] or 0) + 1e-6:
+            raise ProductError("an initial drawdown cannot exceed the approved amount")
+        ob_after = float(drawdown(c, amount).obligation)
+    elif kind == "drawdown":
+        ob_after = cur_debt + float(drawdown({**c, "tenor_days": remaining}, amount).obligation)
+    elif kind == "repayment":
+        ob_after = max(0.0, cur_debt - float(amount))
+    else:
+        ob_after = cur_debt
+    add = _norm_holdings(loan["market"], params.get("add"))
+    rem = _norm_holdings(loan["market"], params.get("remove"))
+    if kind == "collateral_addition" and (not add or rem):
+        raise ProductError("a collateral addition lists params.add only")
+    if kind == "collateral_withdrawal" and (not rem or add):
+        raise ProductError("a collateral withdrawal lists params.remove only")
+    if kind == "substitution" and not (add and rem):
+        raise ProductError("a substitution lists both params.add and params.remove")
+    if kind == "release":
+        rem = holdings
+    holdings_after = _apply_holdings(holdings, add, rem)
+    tx_id = _id("tx")
+    req = {"tx_id": tx_id, "kind": kind, "market": loan["market"], "policy": loan["body"]["policy"],
+           "as_of": as_of.isoformat(), "obligation_after": ob_after, "obligation_before": cur_debt,
+           "holdings_after": holdings_after, "cash_after": cash, "remaining_days": remaining,
+           "overlay": _ov_json(overlays(loan["market"]), [h["symbol"] for h in holdings_after])}
+    fp = state_fingerprint(loan_id)
+    txs = loan["body"].setdefault("transactions", {})
+    txs[tx_id] = {"tx_id": tx_id, "kind": kind, "params": params, "reason": reason, "status": "assessing",
+                  "obligation_after": ob_after, "holdings_after": holdings_after, "as_of": as_of.isoformat(),
+                  "state_fingerprint": fp, "requested_by": p.actor, "requested_at": _now()}
+    job = create_job("transaction", loan_id, {**req, "state_fingerprint": fp})
+    txs[tx_id]["job_id"] = job["job_id"]
+    _save(loan)
+    append_audit("product_transaction_proposed", {"loan_id": loan_id, "tx_id": tx_id, "kind": kind,
+                                                  "obligation_after": ob_after})
+    return {"tx_id": tx_id, "status": "assessing", "job": job, "obligation_after": ob_after,
+            "holdings_after": holdings_after}
+
+
+def execute_transaction(loan_id: str, tx_id: str, reason: str) -> dict[str, Any]:
+    """Apply an authorised transaction (simulated, sandbox). The loan's financial state must
+    be the version the assessment was computed on (F43)."""
+    p = require_sandbox()
+    require("operator")
+    if len(reason.strip()) < 10:
+        raise ProductError("a reason of at least 10 characters is required")
+    loan = _loan(loan_id, lock=True)
+    tx = (loan["body"].get("transactions") or {}).get(tx_id)
+    if tx is None:
+        raise NotFound("transaction not found")
+    if tx["status"] != "authorized":
+        raise Conflict(f"the transaction is {tx['status']}, not authorized")
+    if tx["state_fingerprint"] != state_fingerprint(loan_id):
+        tx["status"] = "stale"
+        _save(loan)
+        raise Conflict("the loan's financial state changed since the assessment: assess the transaction again")
+    as_of = clock(loan["market"], p)
+    if tx["as_of"] != as_of.isoformat():
+        raise Conflict("the assessment is for another date: assess the transaction again")
+    kind = tx["kind"]
+    tx["status"] = "executed"
+    tx["executed_at"] = _now()
+    _save(loan)
+    if kind == "initial_drawdown":
+        return book_loan(loan_id, float(tx["params"]["amount"]), reason)
+    if kind == "repayment":
+        return borrower_payment(loan_id, float(tx["params"]["amount"]), reason)
+    if kind == "drawdown":
+        from app.rc2.accounting import drawdown
+        c = loan["body"]["policy"]["contract"]
+        remaining = int(c["tenor_days"]) - (as_of - date.fromisoformat(loan["opened_on"])).days
+        _accrue(loan, as_of)
+        dd = drawdown({**c, "tenor_days": remaining}, float(tx["params"]["amount"]))
+        loan["body"]["balance"]["principal"] = float(loan["body"]["balance"]["principal"]) + float(dd.obligation)
+        _ledger(loan_id, "disbursement", float(dd.cash_disbursed), as_of,
+                ref=f"simulated additional drawdown (obligation {float(dd.obligation):,.2f}): {reason}")
+        _save(loan, principal=float(loan["principal"] or 0) + float(dd.obligation))
+    else:
+        pf = get_portfolio(loan["portfolio_id"])
+        _set_holdings(loan["portfolio_id"], tx["holdings_after"], float(pf["cash"]))
+        _ledger(loan_id, "collateral_" + ("release" if kind == "release" else "change"), 0.0, as_of,
+                ref=f"{kind}: " + ", ".join(f"{h['symbol']} {h['quantity']:,.4f}" for h in tx["holdings_after"]))
+        if kind == "release":
+            _close(_loan(loan_id, lock=True), as_of, "released")
+    append_audit("product_transaction_executed_simulated", {"loan_id": loan_id, "tx_id": tx_id, "kind": kind})
+    emit("loan.transaction_executed", loan_id, {"tx_id": tx_id, "kind": kind, "simulated": True}, "info",
+         as_of.isoformat())
+    return loan_view(loan_id)
 
 
 # ------------------------------------------------------------------ recommendations
@@ -1335,6 +1539,19 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
     import time
     p = require_principal()
     loan = _loan(loan_id, lock=True)
+    if loan["state"] == "settling":
+        # Post-closure reconciliation (F24): settle what is due, then close once nothing is
+        # outstanding. The debt is already repaid, so settled proceeds go to the borrower.
+        as_of = clock(loan["market"], p)
+        _accrue(loan, as_of)
+        ex = _execute_session(loan, as_of, overlays(loan["market"]))
+        if _pending(loan_id) <= 1e-9:
+            _close(loan, as_of, (loan["body"].get("closing") or {}).get("reason", "repaid"))
+            return {"loan_id": loan_id, "as_of": as_of.isoformat(), "status": "CLOSED", "closed": True,
+                    "execution": ex}
+        _save(loan, last_monitored_on=as_of.isoformat())
+        return {"loan_id": loan_id, "as_of": as_of.isoformat(), "status": "SETTLING", "execution": ex,
+                "pending_proceeds": _pending(loan_id)}
     if loan["state"] not in ("active", "in_recovery"):
         return {"loan_id": loan_id, "skipped": f"state {loan['state']}"}
     as_of = clock(loan["market"], p)
@@ -1515,7 +1732,8 @@ def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
     t0 = time.perf_counter()
     loans = current_connection().fetchall(
         "SELECT loan_id, market, last_monitored_on FROM product_loans WHERE tenant_id=%s AND state IN "
-        "('active','in_recovery') ORDER BY COALESCE(last_monitored_on, '') , loan_id", (p.tenant_id,))
+        "('active','in_recovery','settling') ORDER BY CASE WHEN state='in_recovery' THEN 0 WHEN state='settling' "
+        "THEN 1 ELSE 2 END, COALESCE(last_monitored_on, ''), loan_id", (p.tenant_id,))
     done, skipped, remaining = [], [], []
     for r in loans:
         if time.perf_counter() - t0 > budget_seconds:

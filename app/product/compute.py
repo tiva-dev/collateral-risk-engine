@@ -257,3 +257,87 @@ def recovery_plan(req: dict[str, Any]) -> dict[str, Any]:
     out["seconds"] = time.perf_counter() - t0
     out["as_of"] = req["as_of"]
     return lab._sanitize(out)
+
+
+RISK_INCREASING = ("drawdown", "initial_drawdown", "collateral_withdrawal", "substitution", "release")
+
+
+def assess_transaction(req: dict[str, Any]) -> dict[str, Any]:
+    """Successor transaction-control assessment (F27, F17): the financial state that would
+    result from a proposed transaction, assessed by the same engine as origination before it
+    is authorised.
+
+    The resulting obligation (including fees, from the single accounting model) on the
+    resulting collateral is evaluated over the remaining term: the institution's appetite
+    must hold in-sample AND on independent path sets at that exact obligation (feasibility is
+    not assumed monotone: a smaller amount is verified, not presumed safe), and the CRI
+    monitoring decision at the resulting state must be stage 0 (performing). Risk-reducing
+    transactions (repayment, collateral addition) are not refused; their resulting state is
+    reported. A full release requires a zero obligation."""
+    from dataclasses import replace
+
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import schema as SCH
+    t0 = time.perf_counter()
+    pol = req["policy"]
+    kind = req["kind"]
+    ob = float(req["obligation_after"])
+    base = {"kind": kind, "obligation_after": ob, "holdings_after": req["holdings_after"],
+            "cash_after": float(req.get("cash_after", 0.0)), "as_of": req["as_of"], "engine": V3.ENGINE}
+    if kind == "release":
+        ok = ob <= 1e-6
+        return {**base, "authorized": ok, "risk_increasing": True, "seconds": time.perf_counter() - t0,
+                "reason": "release with no outstanding obligation" if ok else
+                          "collateral cannot be released while an obligation is outstanding"}
+    held = [h for h in req["holdings_after"] if float(h["quantity"]) > 0]
+    if ob <= 1e-6:
+        return {**base, "authorized": True, "risk_increasing": kind in RISK_INCREASING,
+                "reason": "no obligation remains after the transaction", "seconds": time.perf_counter() - t0}
+    if not held and float(req.get("cash_after", 0.0)) < ob:
+        return {**base, "authorized": False, "risk_increasing": kind in RISK_INCREASING,
+                "reason": "no collateral would secure the remaining obligation", "seconds": time.perf_counter() - t0}
+    overlay = parse_overlay(req.get("overlay"))
+    lr = _lab_request(pol, req["market"], held, float(req.get("cash_after", 0.0)), date.fromisoformat(req["as_of"]),
+                      "hypothetical_stress" if overlay else "admissible")
+    (_mk, pos, c, lp, n_paths, seed, mode, borrower, policy, econ, liq, cash, partial) = lab._v3_inputs(lr,
+                                                                                                    overlay or None)
+    if req.get("remaining_days"):
+        c = replace(c, tenor_days=max(1, int(req["remaining_days"])))
+    appetite = SCH.appetite(pol.get("appetite"))
+    sim = pol.get("simulation") or {}
+    try:
+        m = lab._v3_model(pos, c, lp, n_paths, seed, cash, liq, mode, partial, policy,
+                          surface_paths=int(sim.get("surface_paths", 1000)))
+    except UnsupportedData as exc:
+        return {**base, "authorized": False, "risk_increasing": kind in RISK_INCREASING,
+                "assessment_outcome": {"code": "INSUFFICIENT_EVIDENCE", "reason": str(exc)[:300]},
+                "reason": "the resulting collateral fails the data contract", "seconds": time.perf_counter() - t0}
+    s = V3.evaluate(m, ob, borrower, policy, econ, baseline=appetite.p_avoidable_intervention is not None)
+    chk = appetite.check(s)
+    iv = V3.verify_independent(m, ob, appetite, borrower, policy, econ, seeds=(61, 62))
+    mon = V3.monitor(m, ob, policy, borrower, econ, conditional=False)
+    in_sample = all(x["ok"] for x in chk.values())
+    independent = bool(iv.get("all_satisfied_pooled"))
+    stage = int(mon.get("stage", 9))
+    risk_up = kind in RISK_INCREASING
+    authorized = (in_sample and independent and stage == 0) if risk_up else True
+    why = []
+    if not in_sample:
+        why.append("the appetite is not met at the resulting obligation: " + ", ".join(
+            f"{k} {v['value']} > {v['limit']}" for k, v in chk.items() if not v["ok"]))
+    if in_sample and not independent:
+        why.append("independent path sets do not confirm the resulting obligation")
+    if stage != 0:
+        why.append(f"the resulting state would be at monitoring stage {stage} ({mon.get('stage_label')})")
+    return {**base, "authorized": authorized, "risk_increasing": risk_up,
+            "reason": ("all checks passed at the exact resulting obligation" if authorized and risk_up else
+                       "risk-reducing transaction: processed; resulting state reported" if not risk_up else
+                       "; ".join(why)),
+            "constraints": chk, "independent_verification": {k: v for k, v in iv.items() if k != "runs"},
+            "monitoring_stage": stage, "monitoring_stage_label": mon.get("stage_label"),
+            "profile": {k: s.get(k) for k in PROFILE_FIELDS if k in s},
+            "conditional_basis": ("resulting obligation and collateral over the remaining term; accrued history is "
+                                  "carried in the obligation (the conditional lifecycle restarts contract "
+                                  "accrual at the resulting state)"),
+            "seconds": time.perf_counter() - t0}

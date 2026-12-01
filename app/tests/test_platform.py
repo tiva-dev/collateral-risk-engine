@@ -538,7 +538,7 @@ class ApiTests(_DbCase):
                      "/loan/monitor", "/monitoring/tick", "/monitoring/accounts"):
             r = c.post(path, json={}, headers=self.h(self.alpha, "x" + path))
             self.assertEqual(r.status_code, 410, path)
-            self.assertIn("/product", r.json()["detail"] if "detail" in r.json() else r.text)
+            self.assertIn("/product", r.json().get("detail", r.text))
         g = c.get("/monitoring/accounts", headers=self.h(self.alpha))
         self.assertEqual(g.status_code, 200)
         self.assertTrue(g.headers.get("X-CRI-Authority", "").startswith("historical-reference"))

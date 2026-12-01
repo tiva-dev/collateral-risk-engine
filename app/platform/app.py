@@ -1014,7 +1014,7 @@ def build_internal_router(p: Platform) -> APIRouter:
             # tenant's current date (sandbox clock) or has never been monitored.
             n = conn.fetchone(
                 "SELECT (SELECT COUNT(*) FROM product_loans l LEFT JOIN product_clock c ON c.tenant_id=l.tenant_id "
-                "AND c.market=l.market WHERE l.state IN ('active','in_recovery') AND (l.last_monitored_on IS NULL "
+                "AND c.market=l.market WHERE l.state IN ('active','in_recovery','settling') AND (l.last_monitored_on IS NULL "
                 "OR (c.as_of IS NOT NULL AND l.last_monitored_on < c.as_of))) + "
                 "(SELECT COUNT(*) FROM product_jobs WHERE status='queued' OR (status='running' AND lease_until < %s)) "
                 "AS n", (datetime.now(UTC).isoformat(),))

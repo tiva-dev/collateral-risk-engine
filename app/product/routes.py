@@ -69,6 +69,13 @@ class PaymentIn(BaseModel):
     reason: str = Field(min_length=10, max_length=1000)
 
 
+class TransactionIn(BaseModel):
+    kind: str = Field(pattern=r"^(initial_drawdown|drawdown|repayment|collateral_addition|collateral_withdrawal|"
+                              r"substitution|release)$")
+    params: dict[str, Any] = Field(default_factory=dict)
+    reason: str = Field(min_length=10, max_length=500)
+
+
 class DecisionIn(BaseModel):
     approve: bool
     reason: str = Field(min_length=10, max_length=1000)
@@ -214,6 +221,18 @@ def build_product_router(platform: Any) -> APIRouter:
         out = _call(S.monitor_loan, loan_id, True)
         _start_new_jobs()
         return out
+
+    @r.post("/loans/{loan_id}/transactions", status_code=202)
+    def propose_transaction(loan_id: str, req: TransactionIn) -> dict[str, Any]:
+        """Successor transaction control (F27): the resulting financial state is assessed by
+        the same engine as origination before the transaction can be executed."""
+        out = _call(S.propose_transaction, loan_id, req.kind, req.params, req.reason)
+        out["job"] = _start(out.get("job"))
+        return out
+
+    @r.post("/loans/{loan_id}/transactions/{tx_id}/execute")
+    def execute_transaction(loan_id: str, tx_id: str, req: Reason) -> dict[str, Any]:
+        return _call(S.execute_transaction, loan_id, tx_id, req.reason)
 
     @r.post("/loans/{loan_id}/borrower-payment")
     def payment(loan_id: str, req: PaymentIn) -> dict[str, Any]:

@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS product_loans (
   policy_version INTEGER NOT NULL,
   market TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('proposed','evaluating','evaluated','declined','active','in_recovery',
-                                          'closed')),
+                                          'settling','closed')),
   requested_amount DOUBLE PRECISION,
   recommended_amount DOUBLE PRECISION,
   decision_status TEXT,
@@ -63,7 +63,7 @@ CREATE INDEX IF NOT EXISTS product_loans_state ON product_loans(tenant_id, state
 CREATE TABLE IF NOT EXISTS product_jobs (
   tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
   job_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk')),
+  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction')),
   loan_id TEXT,
   status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed','superseded')),
   request TEXT NOT NULL,
@@ -182,6 +182,10 @@ ALTER TABLE api_keys ADD COLUMN person_id TEXT;
 
 M13_POSTGRES = """
 ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS person_id TEXT;
+ALTER TABLE product_loans DROP CONSTRAINT IF EXISTS product_loans_state_check;
+ALTER TABLE product_loans ADD CONSTRAINT product_loans_state_check CHECK (state IN ('proposed','evaluating','evaluated','declined','active','in_recovery','settling','closed'));
+ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction'));
 ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_status_check;
 ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_status_check CHECK (status IN ('queued','running','succeeded','failed','superseded'));
 """

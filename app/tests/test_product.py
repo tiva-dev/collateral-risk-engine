@@ -385,3 +385,66 @@ def test_superseded_worker_and_stale_state_cannot_publish_f43_f44(env) -> None:
         loan = S._loan("loan-fence")
         assert loan["evaluation_job_id"] != jid and loan["state"] == "evaluating"   # re-queued on current state
     del db
+
+
+def test_repayment_with_unsettled_proceeds_reconciles_before_closing_f24(env) -> None:
+    """F24: debt 100, a sale of 30 pending settlement, the borrower repays in full. The loan
+    is not closed: it waits in ``settling``; the proceeds settle later and go to the borrower,
+    and only then is the loan closed."""
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 3, 2))
+        S.create_portfolio("pf-f24", "borrower-f24", "NGX", [{"symbol": "S1", "quantity": 200_000.0}])
+        S.propose_loan("loan-f24", "pf-f24", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        a = S.loan_view("loan-f24")["assessment"]
+        assert a["decision_status"].startswith("CONFIRMED"), a
+        S.book_loan("loan-f24", a["recommended_amount"], "simulated drawdown for the settlement test")
+        as_of = S.clock("NGX")
+        S._ledger("loan-f24", "sale", 30.0, as_of, instrument="S1", quantity=1.0, price=30.0,
+                  settles_on=S.session_after("NGX", as_of, 2), ref="test: sale pending settlement")
+        d = S.debt(S._loan("loan-f24"))
+        S.borrower_payment("loan-f24", d, "borrower repays the whole obligation")
+        v = S.loan_view("loan-f24")
+        assert v["state"] == "settling"
+        for _ in range(4):
+            S.advance_clock("NGX", 1)
+            S.monitor_loan("loan-f24")
+            if S.loan_view("loan-f24")["state"] == "closed":
+                break
+        assert S.loan_view("loan-f24")["state"] == "closed"
+        led = S.ledger("loan-f24")
+        assert any(e["kind"] == "collateral_release" and abs(e["amount"] - 30.0) < 1e-6 for e in led), led
+
+
+def test_transaction_control_on_the_successor_f17_f27(env) -> None:
+    """F17: an amount below the approved one is not presumed safe; it is booked only after
+    the exact amount has been assessed. F27: transactions are assessed by the successor on
+    the resulting financial state before they can be executed."""
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 3, 9))
+        S.create_portfolio("pf-tx", "borrower-tx", "NGX", [{"symbol": "S0", "quantity": 300_000.0}])
+        S.propose_loan("loan-tx", "pf-tx", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        rec = S.loan_view("loan-tx")["recommended_amount"]
+        assert rec > 0
+        with pytest.raises(S.Conflict, match="exact amount"):
+            S.book_loan("loan-tx", round(0.5 * rec, 2), "an unverified smaller amount")
+        tx = S.propose_transaction("loan-tx", "initial_drawdown", {"amount": round(0.5 * rec, 2)},
+                                   "verify the smaller drawdown first")
+    _run_jobs(env)
+    with as_(env, "op"):
+        t = next(x for x in S.loan_view("loan-tx")["transactions"] if x["tx_id"] == tx["tx_id"])
+        assert t["status"] in ("authorized", "declined") and "reason" in t["assessment"], t
+        if t["status"] == "authorized":
+            S.execute_transaction("loan-tx", tx["tx_id"], "execute the verified drawdown")
+            assert S.loan_view("loan-tx")["state"] == "active"
+            rel = S.propose_transaction("loan-tx", "release", {}, "release requested while debt is outstanding")
+    if t["status"] == "authorized":
+        _run_jobs(env)
+        with as_(env, "op"):
+            r = next(x for x in S.loan_view("loan-tx")["transactions"] if x["tx_id"] == rel["tx_id"])
+            assert r["status"] == "declined" and not r["assessment"]["authorized"]
+            with pytest.raises(S.Conflict):
+                S.execute_transaction("loan-tx", rel["tx_id"], "cannot execute a declined release")
