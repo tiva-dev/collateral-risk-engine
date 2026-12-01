@@ -123,7 +123,8 @@ def ingest(conn: Any, bars: list[dict[str, Any]], source: str, actor: str) -> di
         raise ValueError("source must be a short identifier")
     if not isinstance(bars, list) or not 1 <= len(bars) <= 5000:
         raise ValueError("between 1 and 5000 bars per request")
-    out = {"inserted": 0, "duplicates": 0, "corrections": 0, "backfills": 0, "late_publications": 0, "rejected": []}
+    out: dict[str, Any] = {"inserted": 0, "duplicates": 0, "corrections": 0, "backfills": 0, "late_publications": 0,
+                           "rejected": []}
     for i, raw in enumerate(bars):
         try:
             b = validate(raw if isinstance(raw, dict) else {})

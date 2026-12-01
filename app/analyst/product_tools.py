@@ -229,7 +229,9 @@ class ProductToolset:
             if not pts:
                 continue
             mx = max(pts)
-            opps.append(Opportunity(ln["loan_id"], market.upper(), mx, (lambda b, p_=pts: p_.get(b, -1e18)),
+            def objective(b: float, p_: dict[float, float] = pts) -> float:
+                return p_.get(b, -1e18)
+            opps.append(Opportunity(ln["loan_id"], market.upper(), mx, objective,
                                     borrower=service._borrower_of(service._loan(ln["loan_id"])), amounts=tuple(pts)))
         if not opps:
             return {"market": market.upper(), "note": "no evaluated loans with verified profiles"}
