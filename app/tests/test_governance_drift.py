@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 
 import app.lab.data as labdata
-from app.learning.drift import assumption_drift
+from app.product.drift import assumption_drift
 from app.tests.test_intelligence import write_dataset
 
 

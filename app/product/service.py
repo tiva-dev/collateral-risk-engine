@@ -1960,7 +1960,7 @@ def book_risk(market: str, proposed_loan_id: str | None = None, paths: int = 100
 def governance_drift(market: str) -> dict[str, Any]:
     """Assumption drift for the instruments of the tenant's open loans (F55), recorded in the
     governance stream."""
-    from app.learning.drift import assumption_drift
+    from app.product.drift import assumption_drift
     p = require_principal()
     _market(market)
     as_of = clock(market, p)
