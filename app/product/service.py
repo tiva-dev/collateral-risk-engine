@@ -433,6 +433,8 @@ def create_portfolio(portfolio_id: str, borrower_ref: str, market: str, holdings
     conn.execute("INSERT INTO product_portfolios (tenant_id, portfolio_id, borrower_ref, market, holdings, cash, "
                  "status, created_by, created_at) VALUES (%s,%s,%s,%s,%s,%s,'active',%s,%s)",
                  (p.tenant_id, portfolio_id, borrower_ref, market, _dump(norm), float(cash), p.actor, _now()))
+    from app.product import custody
+    custody.register(conn, p.tenant_id, custody.account_for({"borrower_ref": borrower_ref}), norm)
     append_audit("product_portfolio_registered", {"portfolio_id": portfolio_id, "market": market,
                                                   "instruments": [h["symbol"] for h in norm]})
     return get_portfolio(portfolio_id, with_eligibility=True)
@@ -494,11 +496,25 @@ def list_portfolios() -> list[dict[str, Any]]:
     return rows
 
 
-def _set_holdings(portfolio_id: str, holdings: list[dict[str, Any]], cash: float) -> None:
+def _set_holdings(portfolio_id: str, holdings: list[dict[str, Any]], cash: float, sold: bool = False) -> None:
+    """Replace a portfolio's holdings; the custody position and the open loan's liens
+    follow (F28). ``sold``: the reduction left the account through a sale."""
+    from app.product import custody
     p = require_principal()
-    current_connection().execute(
+    conn = current_connection()
+    row = conn.fetchone("SELECT borrower_ref, holdings FROM product_portfolios WHERE tenant_id=%s AND portfolio_id=%s",
+                        (p.tenant_id, portfolio_id))
+    conn.execute(
         "UPDATE product_portfolios SET holdings=%s, cash=%s, version=version+1 WHERE tenant_id=%s AND portfolio_id=%s",
         (_dump(holdings), cash, p.tenant_id, portfolio_id))
+    if row is not None:
+        ln = conn.fetchone("SELECT loan_id FROM product_loans WHERE tenant_id=%s AND portfolio_id=%s AND state IN "
+                           "('evaluating','evaluated','active','in_recovery','settling')", (p.tenant_id, portfolio_id))
+        try:
+            custody.sync_after_change(conn, p.tenant_id, custody.account_for(row), ln["loan_id"] if ln else None,
+                                      _load(row["holdings"]), holdings, sold)
+        except ValueError as exc:
+            raise Conflict(str(exc)) from exc
 
 
 # ------------------------------------------------------------------ events and webhooks
@@ -608,6 +624,14 @@ def propose_loan(loan_id: str, portfolio_id: str, policy_id: str, requested_amou
         raise Conflict(f"portfolio collateral is already committed to loan {busy['loan_id']}")
     if requested_amount is not None and (isinstance(requested_amount, bool) or not 0 < float(requested_amount) < 1e13):
         raise ProductError("requested_amount must be positive")
+    from app.product import custody
+    try:
+        # Atomic reservation against the custody account's unencumbered quantity (F28). A
+        # portfolio registered before custody records existed opens its simulated position here.
+        custody.register(conn, p.tenant_id, custody.account_for(pf), pf["holdings"])
+        custody.reserve(conn, p.tenant_id, custody.account_for(pf), pf["holdings"], loan_id)
+    except ValueError as exc:
+        raise Conflict(f"collateral is not available: {exc}") from exc
     now = _now()
     body = {"policy": pol["body"], "requested_amount": requested_amount, "evaluations": []}
     conn.execute("INSERT INTO product_loans (tenant_id, loan_id, portfolio_id, policy_id, policy_version, market, "
@@ -626,6 +650,14 @@ def reevaluate(loan_id: str) -> dict[str, Any]:
     loan = _loan(loan_id, lock=True)
     if loan["state"] not in ("evaluated", "declined"):
         raise Conflict(f"a loan in state {loan['state']} cannot be re-evaluated for origination")
+    if loan["state"] == "declined":
+        from app.product import custody
+        pf = get_portfolio(loan["portfolio_id"])
+        try:
+            custody.reserve(current_connection(), require_principal().tenant_id, custody.account_for(pf),
+                            pf["holdings"], loan_id)
+        except ValueError as exc:
+            raise Conflict(f"collateral is not available: {exc}") from exc
     return {**loan_view(loan_id), "job": _queue_evaluation(loan, purpose="origination")}
 
 
@@ -774,10 +806,22 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
             return status                            # superseded by a newer evaluation
         if error:
             _save(loan, state="declined", decision_status="FAILED")
+            from app.product import custody
+            custody.set_status(conn, p.tenant_id, loan["loan_id"], "released")
             emit("loan.evaluation_failed", loan["loan_id"], {"job_id": job["job_id"], "error": error[:300]}, "error",
                  req["as_of"])
             return status
         assert result is not None
+        from app.platform import controls as ctl
+        if not ctl.get_controls().get("rc2_evaluations_enabled", True):
+            # F47: the control also governs work that was already running.
+            _save(loan, state="declined", decision_status="BLOCKED_BY_CONTROL")
+            from app.product import custody
+            custody.set_status(conn, p.tenant_id, loan["loan_id"], "released")
+            emit("loan.evaluation_blocked", loan["loan_id"], {"job_id": job["job_id"],
+                                                             "control": "rc2_evaluations_enabled"}, "warning",
+                 req["as_of"])
+            return status
         rec = float(result.get("recommended_amount") or 0.0)
         ok = result.get("outcome") == "EVALUATED" and str(result.get("decision_status", "")).startswith("CONFIRMED") \
             and rec > 0
@@ -787,6 +831,9 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
         loan["body"]["assessment"] = {k: v for k, v in result.items() if k != "full"}
         _save(loan, state="evaluated" if ok else "declined", recommended_amount=rec,
               decision_status=result.get("decision_status"))
+        if not ok:
+            from app.product import custody
+            custody.set_status(conn, p.tenant_id, loan["loan_id"], "released")
         emit("loan.evaluated", loan["loan_id"], {"job_id": job["job_id"], "decision_status": result.get("decision_status"),
                                                 "recommended_amount": rec, "state": loan["state"],
                                                 "binding_constraint": result.get("binding_constraint"),
@@ -935,6 +982,9 @@ def book_loan(loan_id: str, amount: float, reason: str) -> dict[str, Any]:
     recommendation. No money moves."""
     p = require_sandbox()
     require("operator")
+    from app.platform import controls as ctl
+    if not ctl.get_controls().get("rc2_evaluations_enabled", True):
+        raise Conflict("new lending is disabled by the rc2_evaluations_enabled control")
     loan = _loan(loan_id, lock=True)
     if loan["state"] != "evaluated":
         raise Conflict(f"only an evaluated loan can be booked (state {loan['state']})")
@@ -985,6 +1035,8 @@ def book_loan(loan_id: str, amount: float, reason: str) -> dict[str, Any]:
         _ledger(loan_id, "borrower_payment", float(dd.prepaid_interest), as_of,
                 ref="interest for the term prepaid (deducted from the cash advanced)")
     _save(loan, state="active", principal=amt, opened_on=as_of.isoformat(), stage=0, last_monitored_on=None)
+    from app.product import custody
+    custody.set_status(current_connection(), p.tenant_id, loan_id, "pledged")
     append_audit("product_loan_booked_simulated", {"loan_id": loan_id, "amount": amt, "as_of": as_of.isoformat(),
                                                    "reason": reason})
     emit("loan.booked", loan_id, {"amount": amt, "simulated": True, "maturity_on": loan["body"]["maturity_on"]},
@@ -1069,6 +1121,11 @@ def _pay(loan: dict[str, Any], amount: float) -> float:
     return x
 
 
+def _liens(loan_id: str) -> list[dict[str, Any]]:
+    from app.product import custody
+    return custody.liens(current_connection(), require_principal().tenant_id, loan_id)
+
+
 def loan_view(loan_id: str) -> dict[str, Any]:
     p = require_principal()
     loan = _loan(loan_id)
@@ -1092,6 +1149,7 @@ def loan_view(loan_id: str) -> dict[str, Any]:
             "balance": b.get("balance"), "assessment": b.get("assessment"), "order": b.get("order"),
             "current_capacity": b.get("current_capacity"), "conditional_risk": b.get("conditional_risk"),
             "latest_monitoring": b.get("latest_monitoring"), "transactions": list((b.get("transactions") or {}).values()),
+            "liens": _liens(loan_id),
             "evaluation_job_id": loan["evaluation_job_id"], "monitoring_history": mon, "recommendations": recs,
             "simulated": bool(loan["sandbox"]), "advisory_only": True}
 
@@ -1167,6 +1225,8 @@ def _close(loan: dict[str, Any], on: date, reason: str) -> None:
         _set_rec(r["rec_id"], "superseded")
     loan["body"].pop("order", None)
     _save(loan, state="closed", closed_on=on.isoformat(), close_reason=reason, call_open=0)
+    from app.product import custody
+    custody.set_status(current_connection(), require_principal().tenant_id, loan["loan_id"], "released")
     append_audit("product_loan_closed", {"loan_id": loan["loan_id"], "reason": reason, "write_off": loss})
     emit("loan.closed", loan["loan_id"], {"reason": reason, "write_off": loss}, "warning" if loss > 1e-6 else "info",
          on.isoformat())
@@ -1209,6 +1269,9 @@ def propose_transaction(loan_id: str, kind: str, params: dict[str, Any], reason:
     p = require("operator")
     if kind not in TRANSACTION_KINDS:
         raise ProductError(f"kind must be one of {list(TRANSACTION_KINDS)}")
+    from app.platform import controls as ctl
+    if kind in ("initial_drawdown", "drawdown") and not ctl.get_controls().get("rc2_evaluations_enabled", True):
+        raise Conflict("new lending is disabled by the rc2_evaluations_enabled control")
     if len(reason.strip()) < 10:
         raise ProductError("a reason of at least 10 characters is required")
     loan = _loan(loan_id, lock=True)
@@ -1520,7 +1583,7 @@ def _execute_session(loan: dict[str, Any], on: date, ov: dict[str, list[tuple[da
         out["fills"][sym] = {"quantity": fill, "bid": bid, "close": b["close"], "net": net,
                              "settles_on": settle.isoformat()}
         any_fill = True
-    _set_holdings(loan["portfolio_id"], list(hold.values()), float(pf["cash"]))
+    _set_holdings(loan["portfolio_id"], list(hold.values()), float(pf["cash"]), sold=True)
     order["sessions_without_fill"] = 0 if any_fill else order["sessions_without_fill"] + 1
     if order["sessions_without_fill"] >= STALL_SESSIONS:
         out["stalled"] = True

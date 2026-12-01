@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS product_ledger (
   entry_id TEXT NOT NULL,
   loan_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('disbursement','interest','borrower_payment','sale','settlement',
-                                      'write_off','collateral_release')),
+                                      'write_off','collateral_release','collateral_change','order_cancelled')),
   amount DOUBLE PRECISION NOT NULL,
   instrument TEXT,
   quantity DOUBLE PRECISION,
@@ -176,12 +176,44 @@ CREATE TABLE IF NOT EXISTS product_clock (
 
 # Migration 10: asynchronous forward-looking conditional risk jobs (postgres; a fresh sqlite
 # database is created from M9, which already allows the kind).
+CUSTODY_TABLES = ("product_custody_positions", "product_collateral_liens")
+_M13_CUSTODY = """
+CREATE TABLE IF NOT EXISTS product_custody_positions (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  custody_account TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  quantity DOUBLE PRECISION NOT NULL,
+  adapter TEXT NOT NULL,
+  verified_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, custody_account, symbol)
+);
+CREATE TABLE IF NOT EXISTS product_collateral_liens (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  lien_id TEXT NOT NULL,
+  custody_account TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  quantity DOUBLE PRECISION NOT NULL,
+  loan_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('reserved','pledged','released')),
+  adapter TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  released_at {TS},
+  PRIMARY KEY (tenant_id, lien_id)
+);
+CREATE INDEX IF NOT EXISTS product_liens_account ON product_collateral_liens(tenant_id, custody_account, symbol, status);
+"""
+
 M13_SQLITE = """
 ALTER TABLE api_keys ADD COLUMN person_id TEXT;
+""" + _M13_CUSTODY
+
+M13_POSTGRES_HEAD = """
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS person_id TEXT;
+ALTER TABLE product_ledger DROP CONSTRAINT IF EXISTS product_ledger_kind_check;
+ALTER TABLE product_ledger ADD CONSTRAINT product_ledger_kind_check CHECK (kind IN ('disbursement','interest','borrower_payment','sale','settlement','write_off','collateral_release','collateral_change','order_cancelled'));
 """
 
 M13_POSTGRES = """
-ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS person_id TEXT;
 ALTER TABLE product_loans DROP CONSTRAINT IF EXISTS product_loans_state_check;
 ALTER TABLE product_loans ADD CONSTRAINT product_loans_state_check CHECK (state IN ('proposed','evaluating','evaluated','declined','active','in_recovery','settling','closed'));
 ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
@@ -199,6 +231,21 @@ ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN (
 def rls() -> str:
     out = []
     for table in PRODUCT_TABLES:
+        out.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        out.append(f"DROP POLICY IF EXISTS tenant_isolation ON {table};")
+        out.append(
+            f"CREATE POLICY tenant_isolation ON {table} USING ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true)) WITH CHECK ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true));"
+        )
+    return "\n".join(out)
+
+
+def custody_rls() -> str:
+    out = []
+    for table in CUSTODY_TABLES:
         out.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
         out.append(f"DROP POLICY IF EXISTS tenant_isolation ON {table};")
         out.append(

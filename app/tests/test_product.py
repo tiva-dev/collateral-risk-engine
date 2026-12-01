@@ -457,3 +457,16 @@ def test_book_risk_is_computed_on_the_successor_f30(env) -> None:
             assert r["expected_loss"] >= r["expected_loss_standalone"] - 1e-6
             assert r["concentration"]["by_economic_borrower"]
             assert "shared_liquidity_expected_loss" in r
+
+
+def test_double_pledging_is_refused_atomically_f28(env) -> None:
+    """F28: two portfolios of one borrower (one custody account) cannot pledge the same
+    shares to two loans; the simulated custodian is labelled as such."""
+    with as_(env, "op"):
+        S.create_portfolio("pf-dp1", "borrower-dp", "NGX", [{"symbol": "S2", "quantity": 1000.0}])
+        S.create_portfolio("pf-dp2", "borrower-dp", "NGX", [{"symbol": "S2", "quantity": 1000.0}])
+        S.propose_loan("loan-dp1", "pf-dp1", "margin", None)
+        with pytest.raises(S.Conflict, match="unencumbered"):
+            S.propose_loan("loan-dp2", "pf-dp2", "margin", None)
+        liens = S.loan_view("loan-dp1")["liens"]
+        assert liens and liens[0]["status"] == "reserved" and "simulated" in liens[0]["adapter"]

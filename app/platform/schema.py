@@ -385,7 +385,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
      {"postgres": _console.M12 + _grants() + _intel.revoke(), "sqlite": _console.M12}),
     (13, ("v0.5.0 successor: results superseded by a state change or a newer claim are recorded as superseded; "
           "keys bound to individual persons for four-eyes"),
-     {"postgres": _product.M13_POSTGRES, "sqlite": _product.M13_SQLITE}),
+     {"postgres": (_product.M13_POSTGRES_HEAD + _product.M13_POSTGRES + _product._M13_CUSTODY
+                   + _product.custody_rls() + _grants()), "sqlite": _product.M13_SQLITE}),
 ]
 
 
