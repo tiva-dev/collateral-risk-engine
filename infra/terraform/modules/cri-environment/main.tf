@@ -1018,7 +1018,7 @@ locals {
   schedules = var.schedules_enabled ? {
     # NGX trades 10:00–14:30 WAT; US 15:30–22:00 WAT (14:30–21:00 in US winter time).
     "cri-ingest-market-data" = { schedule = "*/15 9-22 * * 1-5", path = "/internal/market-data/ingest", deadline = "600s" }
-    "cri-monitoring-tick"    = { schedule = "*/5 * * * *", path = "/internal/monitoring/tick-all", deadline = "300s" }
+    "cri-monitoring-tick"    = { schedule = var.monitoring_tick_schedule, path = "/internal/monitoring/tick-all", deadline = "300s" }
     "cri-webhook-sweep"      = { schedule = "* * * * *", path = "/internal/webhooks/dispatch", deadline = "120s" }
     "cri-shadow-models"      = { schedule = "7,37 * * * *", path = "/internal/shadow/run-all", deadline = "900s" }
   } : {}

@@ -646,3 +646,20 @@ def test_net_economic_cash_flow_counts_cash_actually_advanced_f16_f32() -> None:
                 np.array([1e-6]), {"pay": np.ones((1, 130)), "call": np.ones((1, 64)), "mat": np.zeros(1)})
     s2 = r2.summary()
     assert s2["return_on_capital_annualised"] == pytest.approx(s2["return_on_assets_annualised"] / 0.1, rel=1e-6)
+
+
+def test_valuation_uses_the_actual_close_and_returns_the_adjusted_series_f10() -> None:
+    # A 2-for-1 split after the decision date: the provider's adjusted closes before it are
+    # halved. At the decision date the bar level must be the ACTUAL traded close (compatible
+    # with the actual share quantity) and returns must stay those of the adjusted series.
+    from app.rc2.bars import engine_bars
+    rows = []
+    for i, (c, adj) in enumerate([(100.0, 50.0), (102.0, 51.0), (104.0, 52.0), (53.0, 53.0), (54.0, 54.0)]):
+        rows.append({"date": date(2026, 7, 1 + i), "open": c, "high": c, "low": c, "close": c, "adj_close": adj,
+                     "volume": 1000.0, "volume_reported": True})
+    b = engine_bars("US", rows[:3], None, 1e6)                       # decision date 3 Jul (before the split)
+    assert b[-1]["close"] == pytest.approx(104.0) and b[-1]["close_actual"] == 104.0
+    assert b[1]["close"] / b[0]["close"] == pytest.approx(51.0 / 50.0)
+    full = engine_bars("US", rows, None, 1e6, anchor=date(2026, 7, 3))
+    assert full[2]["close"] == pytest.approx(104.0)
+    assert full[3]["close"] / full[2]["close"] == pytest.approx(53.0 / 52.0)   # the split is not a 49% loss

@@ -94,7 +94,7 @@ def instruments(market: str) -> list[dict[str, Any]]:
         vol = [r for r in rows if r["volume"] > 0 and not (market == "NGX" and r["date"] < NGX_VOLUME_FROM)]
         out.append({"symbol": s, "first": rows[0]["date"].isoformat(), "last": rows[-1]["date"].isoformat(),
                     "sessions": len(rows), "volume_reported_sessions": len(vol),
-                    "last_close": rows[-1]["adj_close"], "asset_type": "etf" if s in US_ETF else "listed_equity"})
+                    "last_close": rows[-1]["close"] or rows[-1]["adj_close"], "asset_type": "etf" if s in US_ETF else "listed_equity"})
     return out
 
 
@@ -161,7 +161,9 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
         if not prior:
             raise LabDataError(f"no common session on or before {decision_date}")
         d = prior[-1]
-    prices = {s: next(float(r["adj_close"] or r["close"]) for r in reversed(bars_all[s]) if r["date"] <= d)
+    # F10: valuation at the ACTUAL traded close of the decision date (quantities are actual
+    # share counts); adjusted closes serve only the return series (app.rc2.bars).
+    prices = {s: next(float(r["close"] or r["adj_close"]) for r in reversed(bars_all[s]) if r["date"] <= d)
               for s in syms}
     qty = {}
     for s, x in zip(syms, legs, strict=True):

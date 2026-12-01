@@ -444,10 +444,11 @@ def _rc2_bars(market: str, bars_by_symbol: dict[str, list[Any]], holdings: list[
     out = {}
     for h in holdings:
         val = round(h.quantity * prices[h.asset_id], 2)
-        key = (market, h.asset_id, assume, val)
+        key = (market, h.asset_id, assume, val, d)
         if key not in _RC2_BARS:
             _RC2_BARS.clear() if len(_RC2_BARS) > 64 else None
-            _RC2_BARS[key] = engine_bars(market, rows_from_historical(market, bars_by_symbol[h.asset_id]), assume, val)
+            _RC2_BARS[key] = engine_bars(market, rows_from_historical(market, bars_by_symbol[h.asset_id]), assume, val,
+                                         anchor=d)
         out[data_key(h)] = [b for b in _RC2_BARS[key] if b["bar_date"] <= d]
     return out
 
@@ -587,7 +588,7 @@ def rc2v3_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[
         refs = {s: [b for b in bars_by_symbol[s] if b.timestamp.date() <= d] for s in weights}
         if not all(refs.values()):
             return
-        prices = {s: float(refs[s][-1].adjusted_close or refs[s][-1].close) for s in weights}
+        prices = {s: float(refs[s][-1].close or refs[s][-1].adjusted_close) for s in weights}   # F10: traded close
         cash = size * 0.3 if pname.endswith("_plus_cash") else 0.0
         sec = size - cash
         hs = [Holding(s, AssetType.ETF if s in US_ETF else AssetType.LISTED_EQUITY, sec * w / prices[s], CCY[market],
@@ -669,9 +670,10 @@ V31_PATHS = int(os.environ.get("CRI_V31_PATHS", "2000"))
 V31_SURFACE_PATHS = int(os.environ.get("CRI_V31_SURFACE_PATHS", "1000"))
 
 
-def _full_rc2_bars(market: str, bars_by_symbol: dict[str, list[Any]], sym: str) -> list[dict[str, Any]]:
+def _full_rc2_bars(market: str, bars_by_symbol: dict[str, list[Any]], sym: str, anchor: date | None = None
+                   ) -> list[dict[str, Any]]:
     from app.rc2.bars import engine_bars, rows_from_historical
-    return engine_bars(market, rows_from_historical(market, bars_by_symbol[sym]), None, 1.0)
+    return engine_bars(market, rows_from_historical(market, bars_by_symbol[sym]), None, 1.0, anchor=anchor)
 
 
 def rc2v31_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -690,12 +692,12 @@ def rc2v31_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
         refs = {s: [b for b in bars_by_symbol[s] if b.timestamp.date() <= d] for s in weights}
         if not all(refs.values()):
             return
-        prices = {s: float(refs[s][-1].adjusted_close or refs[s][-1].close) for s in weights}
+        prices = {s: float(refs[s][-1].close or refs[s][-1].adjusted_close) for s in weights}   # F10: traded close
         cash = size * 0.3 if pname.endswith("_plus_cash") else 0.0
         sec = size - cash
         hs = [Holding(s, AssetType.ETF if s in US_ETF else AssetType.LISTED_EQUITY, sec * w / prices[s], CCY[market],
                       EXCH[market]) for s, w in weights.items()]
-        full = {data_key(h): [b for b in _full_rc2_bars(market, bars_by_symbol, h.asset_id)] for h in hs}
+        full = {data_key(h): [b for b in _full_rc2_bars(market, bars_by_symbol, h.asset_id, anchor=d)] for h in hs}
         out.append({"kind": "rc2v31", "holdings": hs, "prices": prices, "origination": d, "rate": RATE[market],
                     "ccy": CCY[market], "cash": cash, "liquidity": liquidity, "mode": mode, "market": market,
                     "bars_rc2": _rc2_bars(market, bars_by_symbol, hs, prices, None, d),

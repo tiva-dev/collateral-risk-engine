@@ -249,7 +249,8 @@ def _symbols(market: str) -> set[str]:
 # ------------------------------------------------------------------ policies
 
 _POLICY_KEYS = {"label", "market", "lender_policy", "contract", "monitoring", "borrower", "economics", "appetite",
-                "simulation", "recovery", "allow_partial_collateral", "institutional_restrictions"}
+                "simulation", "recovery", "allow_partial_collateral", "institutional_restrictions",
+                "monitoring_cadence"}
 
 
 def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
@@ -301,6 +302,11 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
             sim[k] = int(v)
     if "comparators" in sim and not isinstance(sim["comparators"], bool):
         raise ProductError("simulation.comparators must be true or false")
+    cad = body.get("monitoring_cadence")
+    if cad is not None and (not isinstance(cad, dict) or set(cad) - {"interval_minutes"}
+                            or isinstance(cad.get("interval_minutes"), bool)
+                            or cad.get("interval_minutes") not in (1, 5, 15)):
+        raise ProductError("monitoring_cadence.interval_minutes must be 1, 5 or 15")
     rec = dict(body.get("recovery") or {})
     bad = sorted(set(rec) - {"approvals_required", "borrower_cures_calls", "borrower_at_maturity"})
     if bad:
@@ -1555,8 +1561,15 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
     if loan["state"] not in ("active", "in_recovery"):
         return {"loan_id": loan_id, "skipped": f"state {loan['state']}"}
     as_of = clock(loan["market"], p)
-    if loan["last_monitored_on"] == as_of.isoformat() and not force:
-        return {"loan_id": loan_id, "skipped": "already monitored at this date", "as_of": as_of.isoformat()}
+    fp_now = state_fingerprint(loan_id)
+    last_fp = (loan["body"].get("latest_monitoring") or {}).get("state_fingerprint")
+    if loan["last_monitored_on"] == as_of.isoformat() and not force and last_fp == fp_now:
+        # Event-driven reassessment (F20): within a date the pass is repeated only when the
+        # loan's financial state changed. The market data is a DAILY close: recalculating it
+        # every minute would re-evaluate the same close, which is never presented as intraday.
+        return {"loan_id": loan_id, "skipped": "no new market data (daily close unchanged) and no change in the "
+                                               "loan's financial state since the last pass", "as_of": as_of.isoformat(),
+                "data_frequency": "daily close"}
     t0 = time.perf_counter()
     pol = loan["body"]["policy"]
     c = pol["contract"]
@@ -1631,6 +1644,15 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
                                       "refresh_job_queued": refresh_job,
                                       "stage1_basis": res.get("warning_basis")},
                "conditional_risk": _conditional_risk_view(loan, as_of)}
+    cad = (pol.get("monitoring_cadence") or {})
+    summary["state_fingerprint"] = fp_now
+    summary["freshness"] = {
+        "data_as_of": as_of.isoformat(), "data_frequency": "daily close (examined dataset / sandbox clock)",
+        "calculated_at": _now(), "calculation_interval_minutes": int(cad.get("interval_minutes", 5)),
+        "trigger": "state change" if last_fp not in (None, fp_now) else ("forced" if force else "schedule"),
+        "reading": ("calculation frequency and data freshness are distinct: with daily data a shorter interval "
+                    "re-evaluates the same close; it reacts within the interval to state changes (payments, "
+                    "collateral transactions, executions) and to new data when a live feed is connected")}
     loan["body"]["latest_monitoring"] = summary
     if not _open_job(loan_id, "conditional_risk") and (summary["conditional_risk"] or {}).get("fresh") is not True:
         create_job("conditional_risk", loan_id, {**req, "conditional": True, "trigger_run_id": run_id})

@@ -134,3 +134,9 @@ variable "console_allowed_emails" {
   type        = list(string)
   default     = []
 }
+
+variable "monitoring_tick_schedule" {
+  description = "Cron schedule of the monitoring tick. Loan policies choose a 1, 5 or 15-minute calculation interval; the tick must be at least as frequent as the shortest interval in use (\"* * * * *\" for 1 minute). Default: every 5 minutes."
+  type        = string
+  default     = "*/5 * * * *"
+}

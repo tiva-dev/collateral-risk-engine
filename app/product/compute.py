@@ -43,7 +43,9 @@ def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, 
     if r is None:
         return None
     vol_ok = not (market == "NGX" and on < labdata.NGX_VOLUME_FROM)
-    return {"date": on.isoformat(), "close": float(r.get("adj_close") or r["close"]),
+    # F10: the actual traded close (adjusted closes are a return series, not prices).
+    return {"date": on.isoformat(), "close": float(r.get("close") or r["adj_close"]),
+            "adjusted_close": (float(r["adj_close"]) if r.get("adj_close") else None),
             "volume": (float(r["volume"]) if (vol_ok and r.get("volume") is not None) else None)}
 
 
@@ -65,7 +67,7 @@ def values(market: str, holdings: list[dict[str, Any]], on: date,
             else:
                 break
         if b is not None:
-            out[str(h["symbol"]).upper()] = float(h["quantity"]) * float(b.get("adj_close") or b["close"])
+            out[str(h["symbol"]).upper()] = float(h["quantity"]) * float(b.get("close") or b["adj_close"])
     return out
 
 
