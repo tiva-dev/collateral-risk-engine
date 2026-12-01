@@ -53,10 +53,15 @@ from app.rc2.v3.market import (
     pool_models,
     scenario_volume,
 )
-from app.rc2.v3.recovery import RecoverySurface, build_surfaces
+from app.rc2.v3.recovery import (
+    DirectFallback,
+    RecoverySurface,
+    build_surfaces,
+    support_grids,
+)
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.4.0"
+ENGINE = "rc2-v0.5.0"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -133,6 +138,9 @@ class Model:
     # reported LTV and of the institutional maximum. ``value`` is the executable (bid) value
     # used inside the risk calculation.
     market_value: float = 0.0
+    # Direct resolution of out-of-domain lifecycle states, one per scenario set (keyed by the
+    # identity of the scenarios it caches results for).
+    fallback_state: dict[int, tuple[Any, DirectFallback]] = field(default_factory=dict)
 
     @property
     def mv(self) -> float:
@@ -161,7 +169,8 @@ class Model:
             got = _SURFACE_CACHE.get(key)
             if got is None:
                 got = build_surfaces(self.ins, self.qty, missing, self.settle, a["gdist"], a["alpha"], self.impact_k,
-                                     inner_seed, a["lam"], m_in=a["m_in"], process=a["process"])
+                                     inner_seed, a["lam"], m_in=a["m_in"], process=a["process"],
+                                     grids=a.get("grids"))
                 _SURFACE_CACHE.put(key, got)
                 self.timings["surface_build_" + "_".join(map(str, missing))] = time.perf_counter() - t0
             else:
@@ -189,7 +198,7 @@ class _LRU:
 
 
 _SURFACE_CACHE = _LRU()
-SURFACE_VERSION = "surfaces-3 (shared-path delays, two-sided carry, extended grid)"
+SURFACE_VERSION = "surfaces-4 (grids cover the scenario support; direct resolution outside)"
 
 
 def _surface_key(m: Model, delays: list[int], inner_seed: int) -> str:
@@ -206,7 +215,27 @@ def _surface_key(m: Model, delays: list[int], inner_seed: int) -> str:
     h.update(repr((m.qty.tolist(), m.settle, a["alpha"], a["m_in"], a["lam"], sorted(a["process"].items()),
                    tuple(delays), inner_seed, m.impact_k)).encode())
     h.update(np.asarray(a["gdist"], dtype=float).tobytes())
+    h.update(repr(sorted((a.get("grids") or {}).items())).encode())
     return h.hexdigest()[:24]
+
+
+FALLBACK_BUDGET_STATES = 4000
+
+
+def direct_fallback(m: Model, sc: Scenarios | None = None, budget: int | None = None) -> DirectFallback:
+    """The direct estimator for lifecycle states outside the surface domain, for the scenario
+    set ``sc`` (default: the model's own). Its cache is tied to that scenario set."""
+    sc = m.sc if sc is None else sc
+    hit = m.fallback_state.get(id(sc))
+    if hit is not None and hit[0] is sc:
+        fb = hit[1]
+    else:
+        a = m.surface_args
+        fb = DirectFallback(m.ins, m.qty, m.settle, a["gdist"], a["alpha"], int(a["m_in"]), 120, m.impact_k,
+                            a["lam"], dict(a["process"]), m.seed + 31)
+        m.fallback_state[id(sc)] = (sc, fb)
+    fb.budget_states = int(budget or FALLBACK_BUDGET_STATES)
+    return fb
 
 
 MIN_TRADED_RETURN_SESSIONS = 250
@@ -360,6 +389,8 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
               {k: v.as_dict() for k, v in audits.items()}, evidence, seed, paths)
     m.surface_args = {"gdist": gdist, "alpha": cfg.margin_call_confidence, "lam": cfg.ewma_lambda,
                       "m_in": surface_paths, "process": proc, "inner_seed_offset": inner_seed_offset}
+    # Surface grids cover the support of the model's own scenarios (no clamping inside it).
+    m.surface_args["grids"] = support_grids(sc, ins, m.sigma0, m.sd_x)
     m.market_value = float(sum(h.quantity * p.prices[h.asset_id] for h in p.holdings) + cash)
     m.eligibility = [e.as_dict() for e in elig]
     m.excluded = [e.as_dict() for e in elig if not e.eligible] if mode == "admissible" else []
@@ -385,7 +416,7 @@ def evaluate(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Poli
 def run(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
         trace_paths: list[int] | None = None) -> lc.LifecycleResult:
     return lc.run(m.sc, m.ins, m.qty, m.cash, obligation, m.contract, borrower, policy, econ, m.settle, m.impact_k,
-                  m.surfaces_for(policy), m.sigma0, m.draws, trace_paths=trace_paths)
+                  m.surfaces_for(policy), m.sigma0, m.draws, trace_paths=trace_paths, fallback=direct_fallback(m))
 
 
 def _evaluate(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
@@ -483,7 +514,7 @@ def resample(m: Model, seed: int, paths: int | None = None) -> Model:
     n = paths or m.paths
     sc = simulate(m.ins, n, m.sc.horizon, np.random.default_rng(seed), lam=m.surface_args["lam"],
                   **m.surface_args["process"])
-    m2 = replace(m, sc=sc, draws=lc.draws_for(n, seed + 17), seed=seed, paths=n, cache={})
+    m2 = replace(m, sc=sc, draws=lc.draws_for(n, seed + 17), seed=seed, paths=n, cache={}, fallback_state={})
     return m2
 
 
@@ -583,7 +614,8 @@ def replay(m: Model, future: dict[str, list[dict[str, Any]]], market: str, start
     sc = Scenarios(rep(sc1.level), rep(sc1.sigma), rep(sc1.volume), rep(sc1.susp), rep(sc1.lock), rep(sc1.x),
                    sc1.horizon, True, rep(sc1.lock_dn) if sc1.lock_dn is not None else None, sc1.meta)
     r = lc.run(sc, m.ins, m.qty, m.cash, obligation, m.contract, borrower, policy, econ, m.settle, m.impact_k,
-               m.surfaces_for(policy), m.sigma0, lc.draws_for(k, seed), censor_at_horizon=True)
+               m.surfaces_for(policy), m.sigma0, lc.draws_for(k, seed), censor_at_horizon=True,
+               fallback=direct_fallback(m, sc))
     s = r.summary()
     cens = r.details["censored"]
     return {"sessions_observed": sc1.horizon, "history_end": sc1.meta["end"],
@@ -702,7 +734,8 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
     el_now: float | None = None
     if conditional:
         r = lc.run(m.sc, m.ins, m.qty, m.cash, ob, m.contract, bor, pol, eco, m.settle, m.impact_k,
-                   surfs, m.sigma0, m.draws, open_call_age=(call_age_sessions if open_call else None))
+                   surfs, m.sigma0, m.draws, open_call_age=(call_age_sessions if open_call else None),
+                   fallback=direct_fallback(m))
         inc = r.incidence()
         cond = {k: inc[k] for k in ("escalation", "formal_call", "recovery_order", "first_sale", "full_recovery",
                                      "loss", "complete_liquidation", "settled_repayment")}
@@ -766,11 +799,13 @@ def recovery_plan(m: Model, debt: float, policy: lc.Policy | None = None, kind: 
         nopay = lc.Borrower(p_miss_payment=0.0, p_cure_full=0.0, p_cure_partial=0.0, p_repay_maturity=0.0,
                             p_refinance_maturity=0.0, p_paydown_refinance=0.0)
         r = lc.run(sc, m.ins, m.qty, m.cash, ob, replace(m.contract, tenor_days=1), nopay, pol, eco0, m.settle,
-                   m.impact_k, m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0])
+                   m.impact_k, m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0],
+                   fallback=direct_fallback(m, sc))
     else:
         never = lc.Borrower(p_miss_payment=0.0, p_cure_full=0.0, p_cure_partial=0.0)
         r = lc.run(sc, m.ins, m.qty, m.cash, ob, m.contract, never, pol, eco0, m.settle, m.impact_k,
-                   m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0], open_call_age=g)
+                   m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0], open_call_age=g,
+                   fallback=direct_fallback(m, sc))
     tr = r.details["trace"][0]
     start = next((x for x in tr if x["status"] in (4, 5)), None)
     keys = [i.key for i in m.ins]
@@ -862,6 +897,70 @@ def precision_escalation(m: Model, appetite: Appetite, borrower: lc.Borrower, po
             "final_ltv": ap["approved_amount"] / max(m.mv, 1e-12), "cri_amount": r.final,
             "verified_in_sample": r.verified["all_satisfied"], "independent_verification": v,
             "confirmed": bool(v.get("all_satisfied_pooled", True)), "model": big}
+
+
+def resolve_verified_amount(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy,
+                            econ: lc.Economics, start: float, rounding: float = 1000.0,
+                            tol_share: float = 0.0025) -> dict[str, Any]:
+    """The largest amount at or below ``start`` that both the in-sample estimate and fresh
+    independent path sets confirm (directive section 5: the exact exposure is verified;
+    statistical uncertainty is resolved by verification, not by a haircut).
+
+    The in-sample search selects the amount, so near a binding constraint its estimate is
+    optimistically biased; when independent paths reject it even after precision
+    escalation, the verified amount is found by bisection between zero (feasible by
+    definition) and the rejected amount, each candidate checked on path sets not used to
+    reject it, and the result is confirmed once more on further fresh sets."""
+    tol = max(rounding, tol_share * m.mv)
+
+    def ok(b: float, seeds: tuple[int, ...]) -> bool:
+        if b <= 0:
+            return True
+        chk = appetite.check(evaluate(m, b, borrower, policy, econ, baseline=appetite.p_avoidable_intervention is not None))
+        if not all(x["ok"] for x in chk.values()):
+            return False
+        return bool(verify_independent(m, b, appetite, borrower, policy, econ, seeds=seeds).get("all_satisfied_pooled"))
+    lo, hi, steps = 0.0, float(start), 0
+    while hi - lo > tol:
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if ok(mid, (31, 32)) else (lo, mid)
+        steps += 1
+    amount = math.floor(lo / rounding) * rounding if rounding > 0 else lo
+    final = verify_independent(m, amount, appetite, borrower, policy, econ, seeds=(41, 42, 43)) if amount > 0 else {}
+    confirmed = amount <= 0 or bool(final.get("all_satisfied_pooled"))
+    return {"start": start, "amount": amount if confirmed else 0.0, "candidate": amount, "steps": steps,
+            "tolerance": tol, "confirmed": confirmed, "confirmation": final,
+            "reading": "largest amount confirmed by fresh independent path sets after the first estimate and the "
+                       "escalated estimate were not confirmed; binding constraint: statistical verification"}
+
+
+ASSESSMENT_OUTCOMES = {
+    "CAPACITY_SUPPORTED": "a positive exposure is supported and independently verified",
+    "NO_SUPPORTABLE_CAPACITY": "no positive exposure satisfies the institution's appetite (verified)",
+    "INSUFFICIENT_EVIDENCE": "the data contract is not met (history, prices or volumes insufficient to assess)",
+    "NUMERICAL_UNCERTAINTY": ("the computation could not resolve the exposure at the available precision; remediated "
+                              "by more computation, never by an eligibility restriction"),
+    "LEGAL_OR_INSTITUTIONAL_RESTRICTION": "outside the legal, contractual or institution-configured scope",
+}
+
+
+def assessment_outcome(out: dict[str, Any]) -> dict[str, Any]:
+    """One of ASSESSMENT_OUTCOMES for a decision (directive section 4.1), with the reason.
+    Every instrument and portfolio is assessed by the same framework; the outcome states
+    why an exposure is or is not supported."""
+    status = str(out.get("decision_status", ""))
+    unresolved = int(((out.get("at_final") or {}).get("direct_fallback") or {}).get("unresolved", 0) or 0)
+    if status in ("UNCONFIRMED", "UNVERIFIED") or unresolved > 0:
+        code = "NUMERICAL_UNCERTAINTY"
+        why = (f"decision status {status}" if status in ("UNCONFIRMED", "UNVERIFIED")
+               else f"{unresolved} lifecycle states beyond the surface grid were not resolved within the budget")
+    elif float(out.get("approved_amount") or 0.0) > 0:
+        code, why = "CAPACITY_SUPPORTED", f"binding: {out.get('binding')}"
+    elif float(out.get("cri_amount") or 0.0) <= 0:
+        code, why = "NO_SUPPORTABLE_CAPACITY", f"binding: {out.get('binding')}"
+    else:
+        code, why = "CAPACITY_SUPPORTED", "approved amount is zero by the institutional maximum"
+    return {"code": code, "meaning": ASSESSMENT_OUTCOMES[code], "reason": why}
 
 
 def experience_frontier(m: Model, appetite: Appetite, borrower: lc.Borrower, econ: lc.Economics,
@@ -1004,7 +1103,7 @@ def _slim(s: dict[str, Any]) -> dict[str, Any]:
                                   "reconciliation_max_error")}
 
 
-def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.Policy | None = None
+def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.Policy | None = None
                         ) -> dict[str, Any]:
     """Acceptance measurement for the recoverable value used in decisions (SRC-1 F2.1-F2.3).
 
@@ -1017,11 +1116,16 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
 
     * ``direct_a``, ``direct_b``: direct nested recovery on two independent inner seeds;
     * ``surface``: the tabulated value (what the lifecycle simulation uses);
-    * ``decision``: the estimator the lifecycle actually uses (the surface, clamped at the
-      grid edge outside its domain). The advisory monitor computes directly at the exact
-      state, so its error is the direct-vs-direct noise.
+    * ``decision``: the estimator the lifecycle actually uses: the surface inside its grid;
+      beyond it, the direct fallback (at the surface's own precision) wherever the
+      surface's monotone bracket does not decide the comparison. The advisory monitor
+      computes directly at the exact state, so its error is the direct-vs-direct noise.
 
-    A third of the states are drawn from out-of-domain scenario states when any exist.
+    A third of the states are drawn from states beyond the tabulated grid when any exist,
+    on the model's own paths or on an independent path set (the grids cover the model's own
+    scenario support, so such states arise on other path sets). The bracket itself is
+    checked: ``bracket_violations_beyond_2x_noise`` counts states whose direct value lies
+    outside it by more than twice the direct noise.
 
     Errors are against ``direct_a``. Near-threshold classification: for debts at
     direct_a x (1 + b), b in [-5%, +5%], the share classified differently from direct_a, for
@@ -1037,30 +1141,37 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
     n = len(m.ins)
     tmax = min(m.contract.tenor_sessions, m.sc.horizon - 1)
     w0 = m.qty * price / max(float(m.qty @ price), 1e-12)
-    s_all = (m.sc.sigma[:, 1:tmax] / np.maximum(m.sigma0, 1e-12) * w0).sum(axis=2)
-    x_all = ((m.sc.x[:, 1:tmax] - mu) * w0).sum(axis=2)
-    stressed = np.argwhere((s_all >= np.quantile(s_all, 0.9)) | (x_all <= np.quantile(x_all, 0.1)))
-    # States outside the surface grid (volatility, volume state or outstanding carry beyond the
-    # tabulated range): the lifecycle clamps them to the grid edge, so they are sampled on
-    # purpose and the clamped value is what is measured.
     sf0 = surfs[d["next_observation"]]
-    dx_all = (((m.sc.x[:, 1:tmax] - mu) / np.maximum(sdx, 1e-9)) * w0).sum(axis=2)
-    car_all = ((m.sc.carry[:, 1:tmax] * w0).sum(axis=2) if m.sc.carry is not None else np.zeros_like(s_all))
-    ood_mask = ((s_all < sf0.grid_s[0]) | (s_all > sf0.grid_s[-1]) | (dx_all < sf0.grid_dx[0])
-                | (dx_all > sf0.grid_dx[-1]))
-    if sf0.grid_c is not None:
-        ood_mask |= (car_all < sf0.grid_c[0]) | (car_all > sf0.grid_c[-1])
-    ood_states = np.argwhere(ood_mask)
+
+    def summaries(sc: Scenarios) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        s_all = (sc.sigma[:, 1:tmax] / np.maximum(m.sigma0, 1e-12) * w0).sum(axis=2)
+        x_all = ((sc.x[:, 1:tmax] - mu) * w0).sum(axis=2)
+        dx_all = (((sc.x[:, 1:tmax] - mu) / np.maximum(sdx, 1e-9)) * w0).sum(axis=2)
+        car_all = ((sc.carry[:, 1:tmax] * w0).sum(axis=2) if sc.carry is not None else np.zeros_like(s_all))
+        beyond = ((s_all < sf0.grid_s[0]) | (s_all > sf0.grid_s[-1]) | (dx_all < sf0.grid_dx[0])
+                  | (dx_all > sf0.grid_dx[-1]))
+        if sf0.grid_c is not None:
+            beyond |= (car_all < sf0.grid_c[0]) | (car_all > sf0.grid_c[-1])
+        return s_all, x_all, beyond, car_all
+    s_all, x_all, beyond_own, _ = summaries(m.sc)
+    stressed = np.argwhere((s_all >= np.quantile(s_all, 0.9)) | (x_all <= np.quantile(x_all, 0.1)))
+    # States beyond the tabulated grid. The grids cover the model's own scenario support, so
+    # such states arise on other path sets (independent verification, monitoring): they are
+    # sampled from an independent scenario set, where the lifecycle resolves them directly.
+    alt = resample(m, m.seed + 977_003)
+    _, _, beyond_alt, _ = summaries(alt.sc)
+    ood_sources = [(m.sc, st) for st in np.argwhere(beyond_own)] + [(alt.sc, st) for st in np.argwhere(beyond_alt)]
     a_ = m.surface_args
     labels = {"call": d["next_observation"], "urgent": d["urgent"]}
     dl = sorted(set(labels.values()))
     rows: dict[str, list[dict[str, Any]]] = {lab: [] for lab in labels}
     t0 = time.perf_counter()
     for j in range(k):
-        kind = ("random", "stressed", "out_of_domain")[j % 3]
-        if kind == "out_of_domain" and ood_states.size:
-            i, t = (int(v) for v in ood_states[int(rng.integers(len(ood_states)))])
-            t += 1
+        kind = ("random", "stressed", "beyond_grid")[j % 3]
+        src = m.sc
+        if kind == "beyond_grid" and ood_sources:
+            src, (i, t) = ood_sources[int(rng.integers(len(ood_sources)))]
+            i, t = int(i), int(t) + 1
         elif kind != "random" and stressed.size:
             i, t = (int(v) for v in stressed[int(rng.integers(len(stressed)))])
             t += 1
@@ -1070,16 +1181,17 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
             i, t = int(rng.integers(m.sc.level.shape[0])), int(rng.integers(1, tmax))
         u = rng.uniform(0.25, 1.0, size=n)
         qres = m.qty * u
-        lvl = m.sc.level[i, t]
-        vm = m.sc.sigma[i, t] / np.maximum(m.sigma0, 1e-12)
-        x0 = m.sc.x[i, t]
-        su = m.sc.susp[i, t]
-        car = m.sc.carry[i, t] if m.sc.carry is not None else np.zeros(n)
+        lvl = src.level[i, t]
+        vm = src.sigma[i, t] / np.maximum(m.sigma0, 1e-12)
+        x0 = src.x[i, t]
+        su = src.susp[i, t]
+        car = src.carry[i, t] if src.carry is not None else np.zeros(n)
         ins_t = [replace(ins, price=ins.price * float(lv)) for ins, lv in zip(m.ins, lvl, strict=True)]
 
-        def direct(seed: int, ins_t: list[Any] = ins_t, qres: np.ndarray = qres, vm: np.ndarray = vm,
-                   x0: np.ndarray = x0, su: np.ndarray = su, car: np.ndarray = car, t: int = t) -> dict[int, float]:
-            return recoverable_direct_multi(ins_t, qres, vm, x0, su, dl, m.settle, a_["gdist"], a_["alpha"], m_direct,
+        def direct(seed: int, paths: int = m_direct, ins_t: list[Any] = ins_t, qres: np.ndarray = qres,
+                   vm: np.ndarray = vm, x0: np.ndarray = x0, su: np.ndarray = su, car: np.ndarray = car,
+                   t: int = t) -> dict[int, float]:
+            return recoverable_direct_multi(ins_t, qres, vm, x0, su, dl, m.settle, a_["gdist"], a_["alpha"], paths,
                                             surfs[dl[0]].meta["horizon"], m.impact_k, np.random.default_rng(seed),
                                             a_["lam"], a_["process"], carry0=car, growth_from=t)
         da, db = direct(int(rng.integers(2**62))), direct(int(rng.integers(2**62)))
@@ -1092,22 +1204,46 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
         qs_, qmin_ = float(u.max()), float(u.min())
         dom = bool(surfs[dl[0]].in_domain(np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([qmin_]),
                                           np.array([sus_]), np.array([car_]))[0])
+        up = (s_ < sf0.grid_s[0] - 1e-9) or (dx_ > sf0.grid_dx[-1] + 1e-9) or (
+            sf0.grid_c is not None and car_ > sf0.grid_c[-1] + 1e-9)
+        dn = (s_ > sf0.grid_s[-1] + 1e-9) or (dx_ < sf0.grid_dx[0] - 1e-9) or (
+            sf0.grid_c is not None and car_ < sf0.grid_c[0] - 1e-9)
+        beyond = up or dn
+        # The lifecycle's own fallback: a direct estimate at the surface's precision.
+        dc = direct(int(rng.integers(2**62)), int(a_["m_in"])) if beyond else None
+        partial = 1e-9 < sus_ < 1 - 1e-9
         for lab, dd in labels.items():
             sur = float(surfs[dd](np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([sus_]),
                                   np.array([car_]))[0])
-            # ``decision`` is the estimator the lifecycle actually uses for origination decisions:
-            # the surface, clamped at the grid edge outside its domain (no direct fallback there).
+            lo = float(surfs[dd](np.array([s_]), np.array([dx_]), np.array([qs_]),
+                                 np.array([1.0 if partial else sus_]), np.array([car_]))[0])
+            hi = float(surfs[dd](np.array([s_]), np.array([dx_]), np.array([qs_]),
+                                 np.array([0.0 if partial else sus_]), np.array([car_]))[0])
+            # ``decision`` is the estimator the lifecycle actually uses: the surface inside the
+            # grid (heterogeneous residuals and partial suspensions interpolated); beyond it,
+            # the direct fallback wherever the surface's monotone bracket does not decide.
             # The advisory monitor computes directly at the exact state (``direct_b`` is its
             # independent-seed equivalent).
-            rows[lab].append({"direct_a": da[dd], "direct_b": db[dd], "surface": sur, "decision": sur,
+            rows[lab].append({"direct_a": da[dd], "direct_b": db[dd], "surface": sur,
+                              "decision": (dc[dd] if dc is not None else sur), "beyond_grid": beyond,
+                              "bracket": [(-math.inf if dn else lo), (math.inf if up else hi)],
+                              "clamped": sur,
                               "in_domain": dom, "sample": kind, "stressed": kind != "random", "s": s_, "dx": dx_,
                               "susp_frac": sus_, "carry": car_, "qshare_max": qs_, "qshare_min": qmin_,
                               "session": t})
     out: dict[str, Any] = {}
     band = np.linspace(-0.05, 0.05, 21)
 
+    def above(r: dict[str, Any], key: str, debt: float) -> bool:
+        if key == "decision" and r.get("beyond_grid"):
+            lo, hi = r["bracket"]
+            # Outside the bracket the comparison is decided by the surface's shape (the
+            # clamped value lies on the same side); inside it the direct fallback decides.
+            return bool(debt > r["decision"]) if lo - 1e-12 <= debt <= hi + 1e-12 else bool(debt > r["clamped"])
+        return bool(debt > r[key])
+
     def mis(rs: list[dict[str, Any]], key: str) -> float:
-        return float(np.mean([[(r["direct_a"] * (1 + b) > r[key]) != (r["direct_a"] * (1 + b) > r["direct_a"])
+        return float(np.mean([[above(r, key, r["direct_a"] * (1 + b)) != (r["direct_a"] * (1 + b) > r["direct_a"])
                                for b in band] for r in rs]))
     for lab, rs in rows.items():
         def err(key: str, rs: list[dict[str, Any]] = rs) -> dict[str, float]:
@@ -1118,10 +1254,22 @@ def recovery_validation(m: Model, k: int = 24, m_direct: int = 4000, policy: lc.
         dec_e, sur_e, noise = err("decision"), err("surface"), err("direct_b")
         mis_dec, mis_noise = mis(rs, "decision"), mis(rs, "direct_b")
         ood_rows = [r for r in rs if not r["in_domain"]]
+        bey = [r for r in rs if r["beyond_grid"]]
+        approx = [r for r in rs if not r["in_domain"] and not r["beyond_grid"]]
+        nz = float(np.mean([abs(r["direct_b"] - r["direct_a"]) for r in rs])) if rs else 0.0
+        bracket_viol = [r for r in bey if not (r["bracket"][0] - 2 * nz <= r["direct_a"] <= r["bracket"][1] + 2 * nz)]
         out[lab] = {"delay_sessions": labels[lab], "states": len(rs),
-                    "estimator": "lifecycle surface (clamped outside its domain): the value origination decisions use",
+                    "estimator": ("the lifecycle estimator: the surface inside its grid (heterogeneous residual legs "
+                                  "and partial suspensions interpolated); beyond the grid, the direct fallback where "
+                                  "the surface's monotone bracket does not decide"),
                     "out_of_domain_states": len(ood_rows),
                     "out_of_domain_error": err("decision", ood_rows) if ood_rows else None,
+                    "beyond_grid_states": len(bey),
+                    "beyond_grid_error": err("decision", bey) if bey else None,
+                    "beyond_grid_clamped_error": err("clamped", bey) if bey else None,
+                    "bracket_violations_beyond_2x_noise": len(bracket_viol),
+                    "approximated_states": len(approx),
+                    "approximated_error": err("decision", approx) if approx else None,
                     "in_domain_error": (err("decision", [r for r in rs if r["in_domain"]])
                                         if len(ood_rows) < len(rs) else None),
                     "monitor_estimator_error": noise,
@@ -1151,8 +1299,17 @@ def comparator_policies() -> dict[str, lc.Policy]:
     return out
 
 
+def granularity(market_value: float) -> float:
+    """Monetary granularity of decided amounts, scaled to the position (F07: no universal
+    rounding): a power of ten no larger than 0.01% of the collateral market value, at least
+    one currency unit. NGN 5m -> 100; USD 250k -> 10; NGN 2bn -> 100,000."""
+    if market_value <= 0:
+        return 1.0
+    return float(max(1.0, 10.0 ** math.floor(math.log10(market_value * 1e-4))))
+
+
 def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
-             lp: LenderPolicy, rounding: float = 1000.0, with_frontier: bool = True,
+             lp: LenderPolicy, rounding: float | None = None, with_frontier: bool = True,
              with_compare: bool = True, requested_amount: float | None = None,
              with_comparators: bool = True, verify: bool = True, escalate: bool = True) -> dict[str, Any]:
     """Lending decision under the institution-selected policy (default: the approved CRI
@@ -1162,6 +1319,7 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
     confirm it, the whole decision is re-made on a larger path set and every final figure
     comes from that set. Comparators are reported beside it, labelled; the decision never
     switches policy because a comparator lends more."""
+    rounding = granularity(m.mv) if rounding is None else float(rounding)
     r = search(m, appetite, borrower, policy, econ, rounding)
     ap = approve(m, r.final, appetite, borrower, policy, econ, rounding)
     dm, dr = m, r                                    # the model and search behind the final figures
@@ -1172,6 +1330,11 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
         if escalate and not iv.get("all_satisfied_pooled", True):
             pe = precision_escalation(m, appetite, borrower, policy, econ, lp, rounding)
             dm, dr, ap = pe["model"], pe["search"], pe["approval"]
+    vr: dict[str, Any] | None = None
+    if pe is not None and not pe["confirmed"] and ap["approved_amount"] > 0:
+        vr = resolve_verified_amount(dm, appetite, borrower, policy, econ, ap["approved_amount"], rounding)
+        ap = {**ap, "approved_amount": vr["amount"], "binding_rule": "statistical verification",
+              "verification_resolution": {k: v for k, v in vr.items() if k != "confirmation"}}
     final = ap["approved_amount"]
     at = evaluate(dm, final, borrower, policy, econ, baseline=True) if final > 0 else {}
     mv = dm.mv
@@ -1256,6 +1419,9 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
                           "confirm the first estimate; all final figures come from that set")
     if not verify:
         out["decision_status"] = "UNVERIFIED"
+    elif pe is not None and vr is not None:
+        out["decision_status"] = "CONFIRMED_AT_VERIFIED_AMOUNT" if vr["confirmed"] else "UNCONFIRMED"
+        out["verification_resolution"] = vr
     elif pe is not None:
         out["decision_status"] = "CONFIRMED_AFTER_ESCALATION" if pe["confirmed"] else "UNCONFIRMED"
     elif iv is not None and not iv.get("all_satisfied_pooled", True):
@@ -1266,6 +1432,17 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
         out["status"] += ("; UNCONFIRMED: independent paths do not confirm this amount, so it is not a lending "
                           "recommendation" if out["decision_status"] == "UNCONFIRMED" else
                           "; UNVERIFIED: independent verification was not run")
+    # F06: the independent CRI capacity is verified on its own, not only the (lower) approved
+    # amount: the institutional maximum must not mask uncertainty about uncapped capacity.
+    if verify and dr.final > final + 1e-9:
+        cv = verify_independent(dm, dr.final, appetite, borrower, policy, econ, seeds=(51, 52))
+        out["cri_capacity_verification"] = {
+            "amount": dr.final, "confirmed": bool(cv.get("all_satisfied_pooled")), "pooled": cv.get("pooled"),
+            "reading": "independent outer paths at the uncapped CRI capacity; the approved amount is verified "
+                       "separately above"}
+    out["granularity"] = {"rounding": rounding, "rule": "power of ten <= 0.01% of collateral market value",
+                          "search_tolerance": dr.tolerance}
+    out["assessment_outcome"] = assessment_outcome(out)
     if dr.final < 0.05 * mv:
         out["low_ltv_explanation"] = explain_low(dm, appetite, borrower, policy, econ, dr)
     if with_frontier:
@@ -1276,7 +1453,7 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
 
 
 def _binding(appetite: Appetite, ap: dict[str, Any], r: SearchResult, at: dict[str, Any]) -> str:
-    if ap["binding_rule"].startswith("institutional maximum"):
+    if ap["binding_rule"].startswith("institutional maximum") or ap["binding_rule"] == "statistical verification":
         return ap["binding_rule"]
     if r.final <= 0:
         return "risk appetite (no positive amount satisfies it)"

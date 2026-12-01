@@ -32,8 +32,7 @@ def api():
 
     from app.product import scope as SC
     saved = dict(SC.SCOPE)
-    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, qualified_baskets=None,
-                                   max_collateral_value=1e13)
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"])
     os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
     labdata._CACHE.clear()
     db = Database(f"sqlite:///{Path(tmp.name) / 'cri.sqlite3'}")
@@ -43,8 +42,8 @@ def api():
         create_tenant(conn, "sbx", "Sandbox", "sandbox")
         create_tenant(conn, "cli", "Client", "client")
         _, admin = issue_key(conn, "tiva", "admin", "op", PEPPER, "test")
-        _, op = issue_key(conn, "sbx", "client", "op", PEPPER, "test")
-        apk, ap = issue_key(conn, "sbx", "client", "ap", PEPPER, "test")
+        _, op = issue_key(conn, "sbx", "client", "op", PEPPER, "test", person="test-person-op")
+        apk, ap = issue_key(conn, "sbx", "client", "ap", PEPPER, "test", person="test-person-ap")
         _, ro = issue_key(conn, "sbx", "readonly", "ro", PEPPER, "test")
         _, cop = issue_key(conn, "cli", "client", "cop", PEPPER, "test")
     s = PlatformSettings(environment="test", role="api", database_url=db.url, api_key_pepper=PEPPER,
@@ -74,7 +73,7 @@ def h(key: str, idem: str | None = None) -> dict:
 def test_product_api_roles_isolation_and_sandbox_only(api) -> None:
     c = api["c"]
     assert c.get("/product/scope").status_code == 401
-    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.4.0"
+    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.5.0"
     assert c.get("/product/whoami", headers=h(api["op"])).json()["product_roles"] == ["operator", "viewer"]
     # Policy: create (operator), approve needs the approver role, author cannot approve.
     r = c.post("/product/policies", json={"policy_id": "p1", "body": POLICY}, headers=h(api["op"], "p1"))
@@ -173,7 +172,7 @@ def test_analyst_on_the_successor_engine_is_grounded_read_only_isolated_and_audi
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] in ("answered", "needs_review") and out["read_only"] is True
-    assert out["provenance"]["engine"] == "rc2-v0.4.0" and "RC1" in out["provenance"]["rc1"]
+    assert out["provenance"]["engine"] == "rc2-v0.5.0" and "RC1" in out["provenance"]["rc1"]
     assert [t["tool"] for t in out["tool_calls"]] == ["list_loans", "loan_origination"]
     # Every tool is read-only; no tool can approve, book, call or sell.
     from app.analyst.product_tools import ProductToolset

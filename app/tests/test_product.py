@@ -46,8 +46,7 @@ def env() -> Iterator[dict]:
     saved = dict(SC.SCOPE)
     # Synthetic instruments (S0, S1, ...) are not on the qualified list: lift the allow-list and
     # the size ceiling for these workflow tests only (scope rules have their own test).
-    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, qualified_baskets=None,
-                                   max_collateral_value=1e13)
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"])
     old = os.environ.get("CRI_LAB_DATASET_DIR")
     os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
     labdata._CACHE.clear()
@@ -58,9 +57,14 @@ def env() -> Iterator[dict]:
         create_tenant(conn, "sbx", "Sandbox Bank", "sandbox")
         create_tenant(conn, "cli", "Client Bank", "client")
         for name, tenant in (("op", "sbx"), ("ap1", "sbx"), ("ap2", "sbx"), ("cop", "cli")):
-            kid, _ = issue_key(conn, tenant, "client", name, PEPPER, "test")
+            kid, _ = issue_key(conn, tenant, "client", name, PEPPER, "test", person=f"test-person-{name}")
             keys[name] = Principal(tenant_id=tenant, role="client", key_id=kid,
-                                   tenant_kind="sandbox" if tenant == "sbx" else "client")
+                                   tenant_kind="sandbox" if tenant == "sbx" else "client",
+                                   person=f"test-person-{name}")
+        # A second key of the same person as ap1 (F45: must not satisfy four-eyes).
+        kid, _ = issue_key(conn, "sbx", "client", "ap1-second", PEPPER, "test", person="test-person-ap1")
+        keys["ap1b"] = Principal(tenant_id="sbx", role="client", key_id=kid, tenant_kind="sandbox",
+                                 person="test-person-ap1")
         rid, _ = issue_key(conn, "sbx", "readonly", "ro", PEPPER, "test")
         keys["ro"] = Principal(tenant_id="sbx", role="readonly", key_id=rid, tenant_kind="sandbox")
         conn.execute("INSERT INTO webhook_endpoints (endpoint_id, tenant_id, url, signing_secret, event_types, active, "
@@ -100,7 +104,9 @@ def test_policy_validation_rejects_out_of_domain_inputs(env) -> None:
         bad = [{**POLICY, "monitoring": {"monitoring": "cri", "restore_to": 0.5}},
                {**POLICY, "monitoring": {"monitoring": "cri", "legacy_v031_scheduler": True}},
                {**POLICY, "monitoring": {"monitoring": "conventional"}},
-               {**POLICY, "contract": {**POLICY["contract"], "tenor_days": 120}},
+               {**POLICY, "contract": {**POLICY["contract"], "tenor_days": 4000}},
+               {**POLICY, "contract": {**POLICY["contract"], "tenor_days": "91"}},
+               {**POLICY, "contract": {**POLICY["contract"], "fee_financed": "false"}},
                {**POLICY, "simulation": {"paths": 400.5}},
                {**POLICY, "recovery": {"approvals_required": 1}},
                {**POLICY, "unknown": 1}]
@@ -137,6 +143,7 @@ def test_end_to_end_sandbox_workflow(env) -> None:
         try:
             S.grant_role("sbx", env["keys"]["ap1"].key_id, "approver", "admin:test")
             S.grant_role("sbx", env["keys"]["ap2"].key_id, "approver", "admin:test")
+            S.grant_role("sbx", env["keys"]["ap1b"].key_id, "approver", "admin:test")
         finally:
             reset_principal(token)
     with as_(env, "ap1"):
@@ -198,6 +205,8 @@ def test_end_to_end_sandbox_workflow(env) -> None:
         assert r1["status"] == "open" and r1["approvals"] == 1
         with pytest.raises(S.Conflict):
             S.decide(rid, True, "the same approver cannot approve twice")
+    with as_(env, "ap1b"), pytest.raises(S.Conflict, match="person"):
+        S.decide(rid, True, "same person with a second key (F45)")
     with as_(env, "ap2"):
         assert S.decide(rid, True, "second approval: four-eyes satisfied")["status"] == "approved"
     with as_(env, "op"):
@@ -298,27 +307,33 @@ def test_full_recovery_plan_keeps_selective_sizing(env) -> None:
         assert plan["execution_parameters"]["S0"]["spread"] >= 0
 
 
-def test_supported_scope_excludes_unqualified_segments() -> None:
+def test_scope_has_no_whitelist_and_names_each_restriction() -> None:
+    """Directive section 4.1: no instrument whitelist, permitted combinations or size ceiling;
+    DANGCEM, MSFT, QQQ and TSLA are assessed by the same framework. Only legal, contractual
+    and institution-configured restrictions remain, each named by kind."""
     from app.product import scope as SC
-
-    def _chk(*a: object) -> list[str]:  # the qualified table, whatever the workflow fixtures substituted
-        return SC.check(*a, table=SC.QUALIFIED)  # type: ignore[arg-type]
-    ok = _chk("NGX", [{"symbol": "GTCO"}], {"GTCO": 9e7}, {"tenor_days": 182, "interest_treatment": "serviced"})
-    assert ok == []
-    assert any("DANGCEM" in r for r in _chk("NGX", [{"symbol": "DANGCEM"}], {"DANGCEM": 1e6}, None))
-    assert any("exceeds" in r for r in _chk("NGX", [{"symbol": "UBA"}], {"UBA": 2e9}, None))
-    assert any("qualified" in r for r in _chk("NGX", [{"symbol": "SEPLAT"}], {"SEPLAT": 1e6}, None))
-    assert any("tenor" in r for r in _chk("US", [{"symbol": "AAPL"}], {"AAPL": 1e6}, {"tenor_days": 120}))
-    assert any("cross-currency" in r for r in _chk("US", [{"symbol": "AAPL"}], {"AAPL": 1e6},
-                                                       {"tenor_days": 91, "currency": "NGN"}))
-    # v0.4.0 runtime scope = qualified scope: failed instruments and untested combinations.
-    assert any("MSFT" in r for r in _chk("US", [{"symbol": "MSFT"}], {"MSFT": 1e6}, None))
-    assert any("QQQ" in r for r in _chk("US", [{"symbol": "QQQ"}], {"QQQ": 1e6}, None))
-    assert any("combination" in r for r in _chk("US", [{"symbol": "AAPL"}, {"symbol": "JPM"}],
-                                                  {"AAPL": 1e6, "JPM": 1e6}, None))
-    assert _chk("NGX", [{"symbol": "GTCO"}, {"symbol": "UBA"}], {"GTCO": 1e6, "UBA": 1e6}, None) == []
-    assert any("combination" in r for r in _chk("NGX", [{"symbol": "GTCO"}, {"symbol": "MTNN"}],
-                                                  {"GTCO": 1e6, "MTNN": 1e6}, None))
+    for mk, syms in (("NGX", ["DANGCEM", "GTCO", "SEPLAT"]), ("US", ["MSFT", "QQQ", "TSLA", "AAPL"])):
+        for s_ in syms:
+            assert SC.check(mk, [{"symbol": s_}], {s_: 5e9}, {"tenor_days": 182}) == []
+    assert SC.check("US", [{"symbol": "AAPL"}, {"symbol": "JPM"}, {"symbol": "MSFT"}],
+                    {"AAPL": 1e6, "JPM": 1e6, "MSFT": 1e6}, None) == []
+    assert SC.check("NGX", [{"symbol": "GTCO"}, {"symbol": "MTNN"}, {"symbol": "DANGCEM"}],
+                    {"GTCO": 1e6, "MTNN": 1e6, "DANGCEM": 1e9}, None) == []
+    assert any(r.startswith("legal/validation restriction") and "cross-currency" in r
+               for r in SC.check("US", [{"symbol": "AAPL"}], {"AAPL": 1e6}, {"tenor_days": 91, "currency": "NGN"}))
+    assert any(r.startswith("legal/data restriction") for r in SC.check("LSE", [], None, None))
+    assert any(r.startswith("contract structure") for r in SC.check("US", [], None, {"amortisation": "linear"}))
+    # Institution-configured restrictions are the institution's, reported as such.
+    restr = SC.institutional_restrictions({"institutional_restrictions": SC.validate_restrictions(
+        {"excluded_instruments": {"seplat": "board decision 2026-11"}, "max_collateral_value": 1e9})})
+    got = SC.check("NGX", [{"symbol": "SEPLAT"}], {"SEPLAT": 2e9}, None, restrictions=restr)
+    assert len(got) == 2 and all(r.startswith("institutional restriction") for r in got)
+    with pytest.raises(ValueError):
+        SC.validate_restrictions({"excluded_instruments": {"X": ""}})
+    d = SC.describe()
+    assert d["instrument_whitelist"] is None and d["size_ceiling"] is None
+    assert set(d["assessment_outcomes"]) == {"CAPACITY_SUPPORTED", "NO_SUPPORTABLE_CAPACITY", "INSUFFICIENT_EVIDENCE",
+                                             "NUMERICAL_UNCERTAINTY", "LEGAL_OR_INSTITUTIONAL_RESTRICTION"}
 
 
 def test_stale_leg_cannot_pass_eligibility_through_an_earlier_common_date(env) -> None:
@@ -340,3 +355,33 @@ def test_stale_leg_cannot_pass_eligibility_through_an_earlier_common_date(env) -
         assert not e.eligible
     finally:
         ds["bars"]["S1"] = saved
+
+
+def test_superseded_worker_and_stale_state_cannot_publish_f43_f44(env) -> None:
+    """F44: a worker whose lease expired and was superseded by a newer claim publishes
+    nothing. F43: a result computed against an earlier financial state is not applied; the
+    evaluation is queued again on the current state."""
+    db = env["db"]
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 2, 2))
+        S.create_portfolio("pf-fence", "borrower-fence", "NGX", [{"symbol": "S2", "quantity": 100_000.0}])
+        out = S.propose_loan("loan-fence", "pf-fence", "margin", None)
+        jid = out["job"]["job_id"]
+        job = S.get_job(jid)
+        assert job["request"]["state_fingerprint"] == S.state_fingerprint("loan-fence")
+    from app.platform.db import current_connection
+    with as_(env, "op"):
+        conn = current_connection()
+        # Worker A claimed (attempt 1); its lease expired and worker B claimed (attempt 2).
+        conn.execute("UPDATE product_jobs SET status='running', attempts=2 WHERE tenant_id='sbx' AND job_id=%s", (jid,))
+        fake = {"outcome": "EVALUATED", "decision_status": "CONFIRMED", "recommended_amount": 1.0}
+        assert S.complete_job(job, fake, None, fence=1) == "superseded_worker"
+        assert S.get_job(jid)["status"] == "running"                       # nothing published by A
+        assert S._loan("loan-fence")["state"] == "evaluating"
+        # Worker B holds the claim, but the pledged portfolio changed after the request was queued.
+        S._set_holdings("pf-fence", [{"symbol": "S2", "quantity": 90_000.0}], 0.0)   # e.g. a simulated execution
+        assert S.complete_job(job, fake, None, fence=2) == "superseded_state"
+        assert S.get_job(jid)["status"] == "superseded"
+        loan = S._loan("loan-fence")
+        assert loan["evaluation_job_id"] != jid and loan["state"] == "evaluating"   # re-queued on current state
+    del db

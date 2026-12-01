@@ -29,12 +29,17 @@ def create_tenant(conn, tenant_id: str, name: str, kind: str) -> None:
     )
 
 
-def issue_key(conn, tenant_id: str, role: str, label: str, pepper: str, environment: str) -> tuple[str, str]:
+def issue_key(conn, tenant_id: str, role: str, label: str, pepper: str, environment: str,
+              person: str | None = None) -> tuple[str, str]:
+    """``person``: the individual the key is issued to (an identifier the institution
+    verified, e.g. an employee id). Keys without a person cannot give four-eyes approvals."""
     raw = generate_key(environment)
     key_id = "key_" + uuid.uuid4().hex[:16]
     conn.execute(
-        "INSERT INTO api_keys (key_id, tenant_id, key_hash, role, label, created_at) VALUES (%s,%s,%s,%s,%s,%s)",
-        (key_id, tenant_id, hash_key(raw, pepper), role, label, datetime.now(UTC).isoformat()),
+        "INSERT INTO api_keys (key_id, tenant_id, key_hash, role, label, created_at, person_id) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (key_id, tenant_id, hash_key(raw, pepper), role, label, datetime.now(UTC).isoformat(),
+         (person.strip() if person else None)),
     )
     return key_id, raw
 
@@ -45,7 +50,7 @@ def authenticate(db: Database, raw_key: str, pepper: str) -> Principal | None:
     digest = hash_key(raw_key, pepper)
     with db.transaction("*") as conn:
         row = conn.fetchone(
-            "SELECT k.key_id, k.tenant_id, k.role, k.last_used_at, t.kind, t.status FROM api_keys k "
+            "SELECT k.key_id, k.tenant_id, k.role, k.last_used_at, k.person_id, t.kind, t.status FROM api_keys k "
             "JOIN tenants t ON t.tenant_id = k.tenant_id WHERE k.key_hash=%s AND k.revoked_at IS NULL",
             (digest,),
         )
@@ -57,4 +62,4 @@ def authenticate(db: Database, raw_key: str, pepper: str) -> Principal | None:
         if last_dt is None or now - last_dt > timedelta(minutes=15):
             conn.execute("UPDATE api_keys SET last_used_at=%s WHERE key_id=%s", (now.isoformat(), row["key_id"]))
         return Principal(tenant_id=row["tenant_id"], role=row["role"], key_id=row["key_id"],
-                         tenant_kind=row["kind"])
+                         tenant_kind=row["kind"], person=row.get("person_id"))

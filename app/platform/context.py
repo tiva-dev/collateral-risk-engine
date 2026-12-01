@@ -12,6 +12,10 @@ class Principal:
     role: str  # client | readonly | admin | system
     key_id: str
     tenant_kind: str = "client"
+    # The individual person the credential belongs to (F45): a key bound to a verified
+    # person, or a Control Centre sign-in. Four-eyes approvals compare persons, not keys:
+    # two keys of one individual never satisfy it.
+    person: str | None = None
 
     @property
     def actor(self) -> str:

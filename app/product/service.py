@@ -25,8 +25,8 @@ from app.platform.db import current_connection
 from app.product import compute, scope
 
 PRODUCT_VERSION = "src-1"
-ENGINE_VERSION = "rc2-v0.4.0"
-POLICY_SCHEMA = "rc2-v0.4.0-product-1"
+ENGINE_VERSION = "rc2-v0.5.0"
+POLICY_SCHEMA = "rc2-v0.4.0-product-1"   # backward-compatible: v0.5.0 adds optional fields only
 JOB_LEASE = timedelta(minutes=45)
 MAX_JOB_ATTEMPTS = 3
 CAPACITY_REFRESH_MAX_SESSIONS = 5      # Stage 1 compares with a capacity at most this old
@@ -248,7 +248,7 @@ def _symbols(market: str) -> set[str]:
 # ------------------------------------------------------------------ policies
 
 _POLICY_KEYS = {"label", "market", "lender_policy", "contract", "monitoring", "borrower", "economics", "appetite",
-                "simulation", "recovery", "allow_partial_collateral"}
+                "simulation", "recovery", "allow_partial_collateral", "institutional_restrictions"}
 
 
 def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
@@ -273,6 +273,10 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
     if mon.monitoring != "cri":
         raise ProductError("the product supports the approved CRI monitoring policy only (monitoring.monitoring=cri); "
                            "comparators are research references")
+    try:
+        restr = scope.validate_restrictions(body.get("institutional_restrictions"))
+    except ValueError as exc:
+        raise ProductError(str(exc)) from exc
     reasons = scope.check(market, [], None, c.to_dict())
     if reasons:
         raise ProductError("out of the supported scope: " + "; ".join(reasons))
@@ -305,6 +309,8 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
     rec.setdefault("borrower_at_maturity", "repay")
     out = {**{k: v for k, v in body.items() if k in _POLICY_KEYS}, "market": market, "simulation": sim,
            "recovery": rec, "schema": POLICY_SCHEMA, "contract": c.to_dict()}
+    if restr:
+        out["institutional_restrictions"] = restr
     return out
 
 
@@ -340,6 +346,12 @@ def approve_policy(policy_id: str, version: int, reason: str) -> dict[str, Any]:
         raise Conflict(f"policy version is {row['status']}")
     if row["created_by"] == p.actor:
         raise Conflict("four-eyes: the author of a policy version cannot approve it")
+    if not p.person:
+        raise Forbidden("four-eyes approval needs a credential bound to an individual person")
+    author = conn.fetchone("SELECT person_id FROM api_keys WHERE key_id=%s",
+                           (str(row["created_by"]).split(":", 1)[-1],))
+    if author and author.get("person_id") and author["person_id"] == p.person:
+        raise Conflict("four-eyes: the same person authored this policy version (another credential)")
     now = _now()
     conn.execute("UPDATE lending_policies SET status='retired' WHERE tenant_id=%s AND policy_id=%s AND "
                  "status='approved'", (p.tenant_id, policy_id))
@@ -618,7 +630,8 @@ def _queue_evaluation(loan: dict[str, Any], purpose: str) -> dict[str, Any]:
     as_of = clock(loan["market"], p)
     ov = overlays(loan["market"])
     vals = pf["valuation"]["by_instrument"]
-    reasons = scope.check(loan["market"], pf["holdings"], vals, loan["body"]["policy"]["contract"])
+    reasons = scope.check(loan["market"], pf["holdings"], vals, loan["body"]["policy"]["contract"],
+                          restrictions=scope.institutional_restrictions(loan["body"]["policy"]))
     req = {"purpose": purpose, "loan_id": loan["loan_id"], "market": loan["market"], "holdings": pf["holdings"],
            "cash": float(pf["cash"]), "as_of": as_of.isoformat(), "policy": loan["body"]["policy"],
            "policy_id": loan["policy_id"], "policy_version": loan["policy_version"],
@@ -650,9 +663,33 @@ def _conditional_risk_view(loan: dict[str, Any], as_of: date) -> dict[str, Any] 
                                                      else f" (STALE: {age} sessions old; refresh queued)")}
 
 
+def state_fingerprint(loan_id: str) -> str:
+    """Version of the loan's financial state that a result depends on (F43): the pledged
+    holdings and cash, the loan's principal and pinned policy version, and every
+    ledger movement other than interest accrual. A result computed against another version
+    is never published as current."""
+    p = require_principal()
+    conn = current_connection()
+    ln = conn.fetchone("SELECT loan_id, portfolio_id, state, principal, policy_id, policy_version FROM product_loans "
+                       "WHERE tenant_id=%s AND loan_id=%s", (p.tenant_id, loan_id))
+    if ln is None:
+        return "missing"
+    pf = conn.fetchone("SELECT holdings, cash FROM product_portfolios WHERE tenant_id=%s AND portfolio_id=%s",
+                       (p.tenant_id, ln["portfolio_id"]))
+    led = conn.fetchall("SELECT entry_id, kind, amount, settled FROM product_ledger WHERE tenant_id=%s AND loan_id=%s "
+                        "AND kind <> 'interest' ORDER BY entry_id", (p.tenant_id, loan_id))
+    blob = _dump({"loan": {k: ln[k] for k in ("principal", "policy_id", "policy_version")},
+                  "holdings": _load(pf["holdings"]) if pf else None, "cash": (float(pf["cash"]) if pf else None),
+                  "ledger": [[r["entry_id"], r["kind"], round(float(r["amount"]), 6), int(r["settled"] or 0)]
+                             for r in led]})
+    return hashlib.sha256(blob.encode()).hexdigest()[:24]
+
+
 def create_job(kind: str, loan_id: str | None, req: dict[str, Any]) -> dict[str, Any]:
     p = require_principal()
     jid = _id("job")
+    if loan_id and "state_fingerprint" not in req:
+        req = {**req, "state_fingerprint": state_fingerprint(loan_id)}
     text = _dump(req)
     current_connection().execute(
         "INSERT INTO product_jobs (tenant_id, job_id, kind, loan_id, status, request, request_sha256, engine, "
@@ -674,10 +711,27 @@ def get_job(job_id: str) -> dict[str, Any]:
     return r
 
 
-def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str | None) -> None:
-    """Apply a finished job's result to the loan (inside the tenant transaction)."""
+def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str | None,
+                 fence: int | None = None) -> str:
+    """Apply a finished job's result to the loan (inside the tenant transaction).
+
+    ``fence``: the claim generation of the worker publishing (F44). Publication is
+    conditional: only the worker holding the current claim of a still-running job may
+    publish; a worker whose lease expired and was superseded publishes nothing. The result
+    is applied to the loan only if the loan's financial state is the version the request
+    was computed against (F43); otherwise it is recorded as superseded and the evaluation
+    is queued again on the current state."""
     p = require_principal()
     conn = current_connection()
+    if fence is not None:
+        conn.advisory_lock(f"job:{p.tenant_id}:{job['job_id']}")
+        cur = conn.fetchone("SELECT status, attempts FROM product_jobs WHERE tenant_id=%s AND job_id=%s",
+                            (p.tenant_id, job["job_id"]))
+        if cur is None or cur["status"] != "running" or int(cur["attempts"]) != int(fence):
+            append_audit("product_job_publication_refused", {"job_id": job["job_id"], "fence": fence,
+                                                             "current_attempt": (cur or {}).get("attempts"),
+                                                             "status": (cur or {}).get("status")})
+            return "superseded_worker"
     status = "failed" if error else "succeeded"
     conn.execute("UPDATE product_jobs SET status=%s, result=%s, error=%s, finished_at=%s, lease_until=NULL WHERE "
                  "tenant_id=%s AND job_id=%s", (status, _dump(result) if result is not None else None, error, _now(),
@@ -686,16 +740,28 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
                                           "error": (error or "")[:300] or None})
     req = job["request"]
     if not job.get("loan_id"):
-        return
+        return status
     loan = _loan(job["loan_id"], lock=True)
+    want = req.get("state_fingerprint")
+    if want and not error and want != state_fingerprint(job["loan_id"]):
+        conn.execute("UPDATE product_jobs SET status='superseded' WHERE tenant_id=%s AND job_id=%s",
+                     (p.tenant_id, job["job_id"]))
+        emit("loan.result_superseded", loan["loan_id"], {"job_id": job["job_id"], "kind": job["kind"],
+                                                        "reason": "the loan's financial state changed after the "
+                                                                  "request was queued; not published as current"},
+             "warning", req.get("as_of"))
+        if job["kind"] == "evaluation" and loan.get("evaluation_job_id") == job["job_id"] \
+                and loan["state"] == "evaluating":
+            _queue_evaluation(loan, req.get("purpose") or "origination")
+        return "superseded_state"
     if job["kind"] == "evaluation" and req.get("purpose") == "origination":
         if loan["evaluation_job_id"] != job["job_id"]:
-            return                                   # superseded by a newer evaluation
+            return status                            # superseded by a newer evaluation
         if error:
             _save(loan, state="declined", decision_status="FAILED")
             emit("loan.evaluation_failed", loan["loan_id"], {"job_id": job["job_id"], "error": error[:300]}, "error",
                  req["as_of"])
-            return
+            return status
         assert result is not None
         rec = float(result.get("recommended_amount") or 0.0)
         ok = result.get("outcome") == "EVALUATED" and str(result.get("decision_status", "")).startswith("CONFIRMED") \
@@ -743,7 +809,7 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
         rid = req.get("rec_id")
         r = conn.fetchone("SELECT * FROM product_recommendations WHERE tenant_id=%s AND rec_id=%s", (p.tenant_id, rid))
         if r is None:
-            return
+            return status
         body = _load(r["body"])
         body["plan"] = result if not error else {"order_needed": False, "error": error[:300]}
         body["plan_status"] = "failed" if error else "ready"
@@ -752,6 +818,7 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
         emit("loan.recovery_plan_ready", loan["loan_id"], {"rec_id": rid, "plan_status": body["plan_status"],
                                                            "order_quantity": (result or {}).get("order_quantity")},
              "warning", req["as_of"])
+    return status
 
 
 def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[str, Any]:
@@ -780,6 +847,7 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
                          "started_at=%s WHERE tenant_id=%s AND job_id=%s",
                          ((now + JOB_LEASE).isoformat(), now.isoformat(), tenant_id, job_id))
             job = {**r, "request": _load(r["request"])}
+            fence = int(r["attempts"]) + 1             # this worker's claim generation
         result: dict[str, Any] | None = None
         error: str | None = None
         import time as _time
@@ -793,8 +861,11 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
         print(json.dumps({"product_job": job_id, "event": "computed", "seconds": round(_time.perf_counter() - t0, 1),
                           "error": (error or "")[:300] or None}), flush=True)
         with db.transaction(tenant_id):
-            complete_job(job, result, error)
-        return {"job_id": job_id, "status": "failed" if error else "succeeded", "error": error}
+            published = complete_job(job, result, error, fence=fence)
+        if published == "superseded_worker":
+            return {"job_id": job_id, "status": "superseded", "error": "lease lost: a newer claim owns this job"}
+        return {"job_id": job_id, "status": ("superseded" if published == "superseded_state" else
+                                             "failed" if error else "succeeded"), "error": error}
     finally:
         reset_principal(token)
 
@@ -804,7 +875,10 @@ def _compute(job: dict[str, Any]) -> dict[str, Any]:
     if job["kind"] == "evaluation":
         if req.get("out_of_scope"):
             return {"outcome": "OUT_OF_SCOPE", "decision_status": "OUT_OF_SCOPE", "recommended_amount": 0.0,
-                    "explanation": req["out_of_scope"], "scope_version": req.get("scope_version")}
+                    "explanation": req["out_of_scope"], "scope_version": req.get("scope_version"),
+                    "assessment_outcome": {"code": "LEGAL_OR_INSTITUTIONAL_RESTRICTION",
+                                           "meaning": "outside the legal, contractual or institution-configured scope",
+                                           "reason": "; ".join(req["out_of_scope"])}}
         return compute.evaluate(req)
     if job["kind"] == "recovery_plan":
         return compute.recovery_plan(req)
@@ -847,18 +921,30 @@ def book_loan(loan_id: str, amount: float, reason: str) -> dict[str, Any]:
     if not ev or ev[-1]["as_of"] != as_of.isoformat():
         raise Conflict("the evaluation is for another date: re-evaluate at the current date before booking")
     c = loan["body"]["policy"]["contract"]
-    amt = float(amount)
-    fee = amt * float(c.get("upfront_fee_rate", 0.0))
-    financed = bool(c.get("fee_financed", False))
+    # The booked amount is the OBLIGATION (the debt), which is what CRI verified; it can never
+    # exceed the approved exposure. Financed fees are inside it; cash fees and prepaid interest
+    # come out of the cash advanced (app/rc2/accounting.py: one model everywhere).
+    from app.rc2.accounting import drawdown
+    dd = drawdown(c, amount)
+    amt = float(dd.obligation)
+    if amt > float(loan["recommended_amount"] or 0) + 1e-6:
+        raise ProductError("the booked obligation would exceed the verified approved exposure")
     ref = loan["body"].get("assessment", {}).get("monitoring_reference") or {}
-    loan["body"]["balance"] = {"principal": amt + (fee if financed else 0.0), "capitalised": 0.0, "accrued": 0.0,
+    loan["body"]["balance"] = {"principal": amt, "capitalised": 0.0, "accrued": 0.0,
                                "last_accrual_on": as_of.isoformat(), "last_period_on": as_of.isoformat()}
+    loan["body"]["drawdown"] = dd.as_dict()
+    fee = float(dd.financed_fee + dd.cash_fee)
     loan["body"]["origination"] = {"as_of": as_of.isoformat(), "capacity": ref.get("origination_capacity"),
-                                   "recoverable": ref.get("origination_recoverable"), "amount": amt, "fee": fee}
+                                   "recoverable": ref.get("origination_recoverable"), "amount": amt, "fee": fee,
+                                   "cash_disbursed": float(dd.cash_disbursed)}
     loan["body"]["maturity_on"] = (as_of + timedelta(days=int(c["tenor_days"]))).isoformat()
-    _ledger(loan_id, "disbursement", amt, as_of, ref=f"simulated drawdown: {reason}")
-    if fee and not financed:
-        _ledger(loan_id, "borrower_payment", fee, as_of, ref="upfront fee deducted from the drawdown")
+    _ledger(loan_id, "disbursement", float(dd.cash_disbursed), as_of,
+            ref=f"simulated drawdown (cash advanced; obligation {amt:,.2f}): {reason}")
+    if dd.cash_fee:
+        _ledger(loan_id, "borrower_payment", float(dd.cash_fee), as_of, ref="upfront fee paid by the borrower")
+    if dd.prepaid_interest:
+        _ledger(loan_id, "borrower_payment", float(dd.prepaid_interest), as_of,
+                ref="interest for the term prepaid (deducted from the cash advanced)")
     _save(loan, state="active", principal=amt, opened_on=as_of.isoformat(), stage=0, last_monitored_on=None)
     append_audit("product_loan_booked_simulated", {"loan_id": loan_id, "amount": amt, "as_of": as_of.isoformat(),
                                                    "reason": reason})
@@ -904,12 +990,18 @@ def _accrue(loan: dict[str, Any], to: date) -> float:
     rate = float(c["annual_rate"]) + float(c.get("periodic_fee_rate", 0.0))
     period = int(c.get("accrual_period_days", 30))
     opened = date.fromisoformat(loan["opened_on"])
+    maturity = date.fromisoformat(loan["body"].get("maturity_on") or (opened + timedelta(days=int(c["tenor_days"])))
+                                  .isoformat())
     total = 0.0
     d = last
     while d < to:
         nxt = min(to, opened + timedelta(days=period * ((d - opened).days // period + 1)))
         base = b["principal"] + (b["capitalised"] if c.get("interest_treatment") == "capitalised" else 0.0)
-        inc = base * rate * (nxt - d).days / 365.0
+        # Prepaid contracts: contract interest for the term was paid at drawdown; only periodic
+        # fees accrue until maturity (same rule as the lifecycle simulator).
+        r_ = (float(c.get("periodic_fee_rate", 0.0)) if c.get("interest_treatment") == "prepaid" and nxt <= maturity
+              else rate)
+        inc = base * r_ * (nxt - d).days / 365.0
         b["accrued"] += inc
         total += inc
         if (nxt - opened).days % period == 0 and nxt <= to:
@@ -1119,9 +1211,15 @@ def decide(rec_id: str, approve: bool, reason: str) -> dict[str, Any]:
         return {"rec_id": rec_id, "status": "rejected"}
     if any(a["key_id"] == p.key_id for a in approvals):
         raise Conflict("four-eyes: this key has already approved; a different approver is required")
+    if kind in RECOVERY_KINDS or int(r["approvals_required"]) > 1:
+        if not p.person:
+            raise Forbidden("four-eyes approval needs a credential bound to an individual person")
+        if any(a.get("person") == p.person for a in approvals):
+            raise Conflict("four-eyes: this person has already approved (with another credential); a different "
+                           "person is required")
     if kind in RECOVERY_KINDS and body.get("plan_status") != "ready":
         raise Conflict("the recovery plan is not ready yet (job " + str(body.get("plan_job") or "") + ")")
-    approvals.append({"key_id": p.key_id, "actor": p.actor, "at": _now(), "reason": reason})
+    approvals.append({"key_id": p.key_id, "actor": p.actor, "person": p.person, "at": _now(), "reason": reason})
     conn.execute("UPDATE product_recommendations SET approvals=%s WHERE tenant_id=%s AND rec_id=%s",
                  (_dump(approvals), p.tenant_id, rec_id))
     append_audit("product_recommendation_approval", {"rec_id": rec_id, "kind": kind, "approvals": len(approvals),

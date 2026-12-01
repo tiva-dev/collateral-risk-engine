@@ -171,9 +171,9 @@ def _identity(conn: Any, email: str) -> str:
     key_id = "key_" + uuid.uuid4().hex[:16]
     now = datetime.now(UTC).isoformat()
     # The key row has a random hash and no secret: it identifies the person, never authenticates.
-    conn.execute("INSERT INTO api_keys (key_id, tenant_id, key_hash, role, label, created_at) "
-                 "VALUES (%s,'tiva',%s,'admin',%s,%s)",
-                 (key_id, "console-identity:" + secrets.token_hex(32), f"console:{email}", now))
+    conn.execute("INSERT INTO api_keys (key_id, tenant_id, key_hash, role, label, created_at, person_id) "
+                 "VALUES (%s,'tiva',%s,'admin',%s,%s,%s)",
+                 (key_id, "console-identity:" + secrets.token_hex(32), f"console:{email}", now, f"google:{email}"))
     conn.execute("INSERT INTO console_identities (email, key_id, created_at) VALUES (%s,%s,%s)", (email, key_id, now))
     return key_id
 
@@ -195,7 +195,7 @@ def session_principal(db: Any, raw: str | None) -> Any:
         return None
     with db.transaction("*") as conn:
         row = conn.fetchone(
-            "SELECT s.key_id, s.expires_at, k.tenant_id, k.role, t.kind, t.status FROM console_sessions s "
+            "SELECT s.key_id, s.email, s.expires_at, k.tenant_id, k.role, t.kind, t.status FROM console_sessions s "
             "JOIN api_keys k ON k.key_id=s.key_id JOIN tenants t ON t.tenant_id=k.tenant_id "
             "WHERE s.session_hash=%s AND s.revoked_at IS NULL AND k.revoked_at IS NULL",
             (hashlib.sha256(raw.encode()).hexdigest(),))
@@ -207,7 +207,8 @@ def session_principal(db: Any, raw: str | None) -> Any:
         exp_dt = exp_dt.replace(tzinfo=UTC)
     if exp_dt <= datetime.now(UTC):
         return None
-    return Principal(tenant_id=row["tenant_id"], role=row["role"], key_id=row["key_id"], tenant_kind=row["kind"])
+    return Principal(tenant_id=row["tenant_id"], role=row["role"], key_id=row["key_id"], tenant_kind=row["kind"],
+                     person=f"google:{row['email']}")
 
 
 def revoke_session(db: Any, raw: str | None) -> None:

@@ -166,7 +166,11 @@ def test_execution_delay_changes_recovery(ngx) -> None:
     a = _model(ngx)
     b = _model(ngx, liquidation_delay_sessions=5)
     assert b.surf_mc.grace == a.surf_mc.grace + 5
-    assert b.surf_mc.table.mean() <= a.surf_mc.table.mean() + 1e-9
+    # The grids follow each model's own scenario support, so compare values at common states.
+    ss, dd, qq = np.meshgrid([0.7, 1.0, 1.5, 2.5], [-1.5, 0.0, 1.0], [0.5, 1.0])
+    va = a.surf_mc(ss.ravel(), dd.ravel(), qq.ravel(), np.zeros(ss.size), np.zeros(ss.size))
+    vb = b.surf_mc(ss.ravel(), dd.ravel(), qq.ravel(), np.zeros(ss.size), np.zeros(ss.size))
+    assert vb.mean() <= va.mean() + 1e-9
 
 
 def test_long_data_gap_is_not_a_suspension() -> None:

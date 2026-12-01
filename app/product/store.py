@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS product_jobs (
   job_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk')),
   loan_id TEXT,
-  status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed')),
+  status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed','superseded')),
   request TEXT NOT NULL,
   request_sha256 TEXT NOT NULL,
   result TEXT,
@@ -176,6 +176,16 @@ CREATE TABLE IF NOT EXISTS product_clock (
 
 # Migration 10: asynchronous forward-looking conditional risk jobs (postgres; a fresh sqlite
 # database is created from M9, which already allows the kind).
+M13_SQLITE = """
+ALTER TABLE api_keys ADD COLUMN person_id TEXT;
+"""
+
+M13_POSTGRES = """
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS person_id TEXT;
+ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_status_check;
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_status_check CHECK (status IN ('queued','running','succeeded','failed','superseded'));
+"""
+
 M10_POSTGRES = """
 ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
 ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk'));

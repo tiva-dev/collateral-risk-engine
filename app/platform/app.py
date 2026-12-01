@@ -55,6 +55,12 @@ logger = logging.getLogger("cri.platform")
 PUBLIC_PATHS = {"/health", "/ready", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 IDEMPOTENCY_REQUIRED_PREFIXES = ("/monitoring/accounts", "/webhooks", "/policies", "/admin")
 LENDING_PATHS = ("/credit/originate", "/credit/draw/check")
+# Interfaces of the original architecture that decide (directive section 3): only the
+# successor (/product/...) is the current financial authority. Reads of historical records
+# stay available, labelled as historical references.
+LEGACY_DECISION_PATHS = ("/risk/evaluate", "/risk/pre-trade-check", "/portfolio/action/check", "/credit/",
+                         "/loan/monitor", "/monitoring/tick", "/monitoring/market-data/update")
+LEGACY_READ_PATHS = ("/monitoring/", "/risk/", "/backtests")
 # Long-running read-only endpoints that wait on external services (the Analyst waits on the
 # LLM for minutes): they must not hold one database transaction open for the whole request,
 # so the endpoint opens short transactions itself.
@@ -106,6 +112,14 @@ class PlatformMiddleware(BaseHTTPMiddleware):
                 reset_principal(token)
         if is_internal:
             return _json_error(404, "not found")
+        method0 = request.method.upper()
+        legacy_decision = path.startswith(LEGACY_DECISION_PATHS) or (
+            path.startswith("/monitoring/accounts") and method0 in {"POST", "PUT", "PATCH", "DELETE"})
+        if legacy_decision and not s.legacy_reference_endpoints:
+            return _json_error(410, "this interface belongs to the superseded original architecture and makes no "
+                                    "decision; the RC2 successor (/product/...) is the sole financial authority: "
+                                    "origination /product/loans, collateral and draw transactions "
+                                    "/product/loans/{loan_id}/transactions/assess, monitoring /product/monitoring")
         auth = request.headers.get("authorization", "")
         raw = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         principal = keymod.authenticate(self.p.db, raw, s.api_key_pepper) if raw else None
@@ -129,10 +143,12 @@ class PlatformMiddleware(BaseHTTPMiddleware):
                 t = conn.fetchone("SELECT kind, status FROM tenants WHERE tenant_id=%s", (act_as,))
                 if t is None:
                     return _json_error(404, "tenant not found")
-                if mutating:
-                    append_audit("operator_acted_as_tenant", {"tenant_id": act_as, "method": method, "path": path},
-                                 tenant_id="*", actor=principal.actor)
-            principal = Principal(tenant_id=act_as, role="admin", key_id=principal.key_id, tenant_kind=t["kind"])
+                # Every privileged use is recorded, reads included (F45).
+                append_audit("operator_acted_as_tenant", {"tenant_id": act_as, "method": method, "path": path,
+                                                          "read": not mutating, "person": principal.person},
+                             tenant_id="*", actor=principal.actor)
+            principal = Principal(tenant_id=act_as, role="admin", key_id=principal.key_id, tenant_kind=t["kind"],
+                                  person=principal.person)
         if path.startswith("/admin") and (principal.role != "admin" or principal.tenant_kind != "internal"):
             # Administration is for Tiva operator keys of the internal tenant only.
             return _json_error(403, "admin role required")
@@ -157,6 +173,8 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         response = await self._run(request, call_next, principal, idem=mutating, tx_tenant=tx_tenant)
         if path.startswith(LENDING_PATHS) and not controls["lending_enabled"]:
             response.headers["X-CRI-Lending"] = "disabled-non-binding"
+        if path.startswith(LEGACY_READ_PATHS) or legacy_decision:
+            response.headers["X-CRI-Authority"] = "historical-reference (original architecture; not a current decision)"
         response.headers["X-CRI-Environment"] = s.environment
         return response
 
@@ -314,6 +332,7 @@ class TenantCreate(BaseModel):
 class KeyCreate(BaseModel):
     role: str = Field(pattern=r"^(client|readonly|admin)$")
     label: str = ""
+    person: str | None = Field(default=None, max_length=200)
 
 
 class ControlUpdate(BaseModel):
@@ -678,9 +697,10 @@ def build_router(p: Platform) -> APIRouter:
         if req.role == "admin" and (kind or {}).get("kind") != "internal":
             raise HTTPException(422, "admin keys are issued to the internal operator tenant only")
         key_id, raw = keymod.issue_key(conn, tenant_id, req.role, req.label, p.settings.api_key_pepper,
-                                       p.settings.environment)
-        append_audit("api_key_issued", {"tenant_id": tenant_id, "key_id": key_id, "role": req.role}, tenant_id="*")
-        return {"key_id": key_id, "api_key": raw, "role": req.role}
+                                       p.settings.environment, person=req.person)
+        append_audit("api_key_issued", {"tenant_id": tenant_id, "key_id": key_id, "role": req.role,
+                                        "person": req.person}, tenant_id="*")
+        return {"key_id": key_id, "api_key": raw, "role": req.role, "person": req.person}
 
     @r.delete("/admin/keys/{key_id}")
     def admin_revoke_key(key_id: str) -> dict[str, Any]:
@@ -976,7 +996,11 @@ def build_internal_router(p: Platform) -> APIRouter:
     def tick_all() -> dict[str, Any]:
         if not _controls()["monitoring_enabled"]:
             return {"skipped": "monitoring_enabled is false"}
-        results = _per_tenant(lambda svc: svc.tick_all())
+        # The original account monitoring decides margin calls with the original methodology:
+        # it runs only where the deployment serves it as a labelled reference.
+        results = (_per_tenant(lambda svc: svc.tick_all()) if p.settings.legacy_reference_endpoints else
+                   [{"skipped": "original-architecture monitoring is a historical reference; the successor "
+                                "monitors product loans"}])
         return {"tenants": len(results), "results": results, "product": _launch_product_pass()}
 
     def _launch_product_pass() -> dict[str, Any]:

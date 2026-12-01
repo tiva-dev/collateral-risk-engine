@@ -318,6 +318,126 @@ def recoverable_direct_multi(ins: list[Instrument], qty: np.ndarray, var_mult: n
     return {d: float(r[0, 0, i]) for i, d in enumerate(ds)}
 
 
+def recoverable_direct_states(ins: list[Instrument], q: np.ndarray, level: np.ndarray, var_mult: np.ndarray,
+                              x0: np.ndarray, susp0: np.ndarray, carry0: np.ndarray | None, delays: list[int],
+                              settle: int, g_dist: np.ndarray, alpha: float, m_in: int, horizon: int,
+                              impact_k: float, rng: np.random.Generator, lam: float,
+                              process: dict[str, Any] | None = None, growth_from: int = 0,
+                              max_rows: int = 8000) -> np.ndarray:
+    """Direct nested recoverable share of current value for ``B`` arbitrary states at once:
+    each state has its own residual holdings ``q`` (B, n) (heterogeneous residuals are exact),
+    current price levels ``level`` (B, n) relative to ``ins`` prices, volatility multipliers,
+    volume states, suspension flags and outstanding carry. Returns (B, len(delays)), delays
+    ascending. This is the direct estimator the lifecycle falls back to wherever the surface
+    cannot represent the state (directive section 4.3)."""
+    q = np.atleast_2d(np.asarray(q, dtype=float))
+    b = q.shape[0]
+    ds = sorted({int(d) for d in delays})
+    out = np.empty((b, len(ds)))
+    per = max(1, max_rows // max(1, m_in))
+    price = np.array([i.price for i in ins])
+    rem_default = np.array([max(1.0, i.susp_mean) for i in ins])
+    g0 = g_dist[min(growth_from, g_dist.size - 1)]
+    k = max(1, math.ceil((1 - alpha) * m_in))
+    for a in range(0, b, per):
+        sl = slice(a, min(b, a + per))
+        nb = sl.stop - sl.start
+        su = np.asarray(susp0, dtype=bool)[sl]
+        sc = simulate(ins, nb * m_in, ds[-1] + horizon + 1, rng,
+                      var_mult=np.repeat(np.asarray(var_mult, dtype=float)[sl], m_in, axis=0),
+                      x0=np.repeat(np.asarray(x0, dtype=float)[sl], m_in, axis=0),
+                      susp0=np.repeat(su, m_in, axis=0),
+                      susp_remaining=np.repeat(np.where(su, rem_default, 0.0), m_in, axis=0), lam=lam,
+                      carry0=(None if carry0 is None else np.repeat(np.asarray(carry0, dtype=float)[sl], m_in,
+                                                                    axis=0)),
+                      **(process or {}))
+        lv = np.repeat(np.asarray(level, dtype=float)[sl], m_in, axis=0)
+        sc.level = sc.level * lv[:, None, :]
+        qq = np.repeat(q[sl], m_in, axis=0)
+        v = (q[sl] * price * np.asarray(level, dtype=float)[sl]).sum(axis=1)
+        for di, d in enumerate(ds):
+            ex = execute(sc, ins, qq, np.full(nb * m_in, d + 1), impact_k, None, horizon)
+            cover = (ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0)).reshape(nb, m_in)
+            cover = cover / np.maximum(v, 1e-12)[:, None]
+            out[sl, di] = np.sort(cover, axis=1)[:, :k].mean(axis=1)
+    return out
+
+
+@dataclass
+class DirectFallback:
+    """Direct resolution of lifecycle states the recovery surface cannot represent.
+
+    Used by ``lifecycle.run``: a live state outside the surface domain (volatility, volume
+    state or carry beyond the grid, heterogeneous residual legs, a partial suspension) is
+    first bracketed by the surface's monotone shape. Where the bracket already decides the
+    comparison with the obligation, nothing more is needed; otherwise (and wherever the
+    recoverable value itself is used as an amount) the state is computed directly with the
+    surface's own precision. Results for full-holding states are cached by (path, session),
+    so repeated evaluations of the same model (the amount search) reuse them. The budget
+    bounds the work per lifecycle run; states left unresolved when it is exhausted are
+    counted and reported, never silently treated as resolved."""
+    ins: list[Instrument]
+    qty0: np.ndarray
+    settle: int
+    g_dist: np.ndarray
+    alpha: float
+    m_in: int
+    horizon: int
+    impact_k: float
+    lam: float
+    process: dict[str, Any]
+    seed: int
+    budget_states: int = 4000
+    cache: dict[tuple[int, int, tuple[int, ...]], np.ndarray] = field(default_factory=dict)
+    stats: dict[str, int] = field(default_factory=lambda: {"ambiguous": 0, "direct": 0, "cache_hits": 0,
+                                                            "unresolved": 0, "bracket_decided": 0})
+
+    def reset_run(self) -> dict[str, int]:
+        old = dict(self.stats)
+        self.stats.update({k: 0 for k in self.stats})
+        self._used = 0
+        return old
+
+    def shares(self, sc: Any, rows: np.ndarray, t: int, q: np.ndarray, delays: list[int], sigma0: np.ndarray
+               ) -> tuple[np.ndarray, np.ndarray]:
+        """Direct shares (len(rows), len(delays)) and a resolved flag per row (False where
+        the budget ran out)."""
+        ds = sorted({int(d) for d in delays})
+        key_d = tuple(ds)
+        out = np.full((rows.size, len(ds)), np.nan)
+        full = np.all(np.abs(q - self.qty0[None, :]) <= 1e-9 * np.maximum(1.0, self.qty0[None, :]), axis=1)
+        todo = []
+        for j, i in enumerate(rows):
+            if full[j]:
+                hit = self.cache.get((int(i), int(t), key_d))
+                if hit is not None:
+                    out[j] = hit
+                    self.stats["cache_hits"] += 1
+                    continue
+            todo.append(j)
+        used = getattr(self, "_used", 0)
+        room = max(0, self.budget_states - used)
+        run, skip = todo[:room], todo[room:]
+        if run:
+            rr = rows[run]
+            rng = np.random.default_rng([self.seed, int(t), int(rr[0]), len(rr)])
+            car = sc.carry[rr, t] if sc.carry is not None else None
+            vals = recoverable_direct_states(self.ins, q[run], sc.level[rr, t], sc.sigma[rr, t] / np.maximum(sigma0, 1e-12),
+                                             sc.x[rr, t], sc.susp[rr, t], car, ds, self.settle, self.g_dist,
+                                             self.alpha, self.m_in, self.horizon, self.impact_k, rng, self.lam,
+                                             self.process, growth_from=int(t))
+            out[run] = vals
+            for jj, j in enumerate(run):
+                if full[j]:
+                    self.cache[(int(rows[j]), int(t), key_d)] = vals[jj]
+            self._used = used + len(run)
+            self.stats["direct"] += len(run)
+        self.stats["unresolved"] += len(skip)
+        ok = np.ones(rows.size, dtype=bool)
+        ok[skip] = False
+        return out, ok
+
+
 # Outstanding carry (weighted log move still to be realised after a limit close or a
 # suspension). Both signs: a limit-up or a suspension during a rise carries a positive move
 # (SRC-1 qualification: clipping it to 0 underestimated recovery by up to 69 pp).
@@ -327,9 +447,58 @@ DX_GRID = np.array([-3.0, -2.0, -1.0, -0.4, 0.2, 0.8, 1.6, 2.8])
 Q_GRID = np.array([0.25, 0.5, 1.0])
 
 
+def _extend(base: np.ndarray, lo: float, hi: float, step: float, lattice: float) -> np.ndarray:
+    """``base`` extended so that it covers [lo, hi]: points ``step`` apart beyond each end,
+    the last one at or beyond the extreme, rounded outward to ``lattice`` (so builds whose
+    scenarios reach similar extremes share the same grid)."""
+    pts = [float(v) for v in base]
+    if np.isfinite(lo) and lo < base[0] - 1e-12:
+        end = math.floor(lo / lattice) * lattice
+        x = float(base[0])
+        while x > end + 1e-12:
+            x = max(end, x - step)
+            pts.append(x)
+    if np.isfinite(hi) and hi > base[-1] + 1e-12:
+        end = math.ceil(hi / lattice) * lattice
+        x = float(base[-1])
+        while x < end - 1e-12:
+            x = min(end, x + step)
+            pts.append(x)
+    return np.array(sorted({round(v, 6) for v in pts}))
+
+
+def support_grids(sc: Any, ins: list[Instrument], sigma0: np.ndarray, sd_x: np.ndarray) -> dict[str, list[float]]:
+    """Surface grids covering the state support of the model's own scenarios (directive
+    section 4.3: out-of-domain clamping is corrected by expanding the domain, not tolerated).
+
+    The portfolio state is a value-weighted average of per-instrument states, so the
+    per-instrument extremes over every simulated path and session bound it. Volatility is
+    tabulated in logs (extended by factors of 1.4), the volume state in standard deviations
+    (steps of 1) and outstanding limit carry in log units (steps of 1). States beyond even
+    these grids (other path sets) are resolved by the direct estimator in the lifecycle."""
+    mu = np.array([i.vol.mu for i in ins])
+    s_rel = sc.sigma / np.maximum(np.asarray(sigma0), 1e-12)
+    dx = (sc.x - mu) / np.maximum(np.asarray(sd_x), 1e-9)
+    s_lo, s_hi = float(np.nanmin(s_rel)), float(np.nanmax(s_rel))
+    gs = [float(v) for v in S_GRID]
+    while s_lo < gs[0] - 1e-9:
+        gs.insert(0, round(max(gs[0] / 1.4, math.floor(s_lo * 0.98 * 20) / 20), 4))
+        if gs[0] <= 0.05:
+            break
+    while s_hi > gs[-1] + 1e-9:
+        gs.append(round(min(gs[-1] * 1.4, math.ceil(s_hi * 1.02 * 20) / 20), 4))
+    out = {"s": gs,
+           "dx": _extend(DX_GRID, float(np.nanmin(dx)), float(np.nanmax(dx)), 1.0, 0.5).tolist()}
+    if any(i.limit for i in ins) and sc.carry is not None:
+        out["carry"] = _extend(CARRY_GRID, float(np.nanmin(sc.carry)), float(np.nanmax(sc.carry)), 1.0,
+                               0.5).tolist()
+    return out
+
+
 def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], settle: int, g_dist: np.ndarray,
                    alpha: float, impact_k: float, seed: int, lam: float, m_in: int = 1000, horizon: int = 120,
-                   process: dict[str, Any] | None = None) -> dict[int, RecoverySurface]:
+                   process: dict[str, Any] | None = None, grids: dict[str, list[float]] | None = None
+                   ) -> dict[int, RecoverySurface]:
     """Recovery surfaces at all ``delays`` on a shared grid (volatility multiplier up to the
     simulator's cap, volume state +/-3 sd, remaining share, suspension, and outstanding limit
     carry for instruments with price limits). Each grid state is one nested simulation used
@@ -337,18 +506,20 @@ def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], se
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
     limited = any(i.limit for i in ins)
-    gc = CARRY_GRID if limited else np.array([0.0])
+    g_s = np.asarray((grids or {}).get("s", S_GRID), dtype=float)
+    g_dx = np.asarray((grids or {}).get("dx", DX_GRID), dtype=float)
+    gc = np.asarray((grids or {}).get("carry", CARRY_GRID), dtype=float) if limited else np.array([0.0])
     sd_x = [float(np.std(i.vol.eta_pool)) / math.sqrt(max(1e-6, 1 - i.vol.rho ** 2)) for i in ins]
     mu = np.array([i.vol.mu for i in ins])
     has_lim = np.array([1.0 if i.limit else 0.0 for i in ins])
     ds = sorted({int(d) for d in delays})
-    tab = np.empty((len(ds), 2, gc.size, S_GRID.size, DX_GRID.size, Q_GRID.size))
+    tab = np.empty((len(ds), 2, gc.size, g_s.size, g_dx.size, Q_GRID.size))
     n = len(ins)
-    vm_rows = np.repeat(S_GRID[:, None], n, axis=1)                       # one block: every s at one dx
+    vm_rows = np.repeat(g_s[:, None], n, axis=1)                          # one block: every s at one dx
     for si, sus in enumerate((False, True)):
         for ci, cv in enumerate(gc):
-            for b, dxs in enumerate(DX_GRID):
-                x0 = np.broadcast_to(mu + dxs * np.array(sd_x), (S_GRID.size, n))
+            for b, dxs in enumerate(g_dx):
+                x0 = np.broadcast_to(mu + dxs * np.array(sd_x), (g_s.size, n))
                 sub = np.random.default_rng(rng.integers(2**62))
                 r = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows, x0, np.full(n, sus), ds, settle,
                                              g_dist, alpha, m_in, horizon, impact_k, sub, lam, process,
@@ -371,7 +542,7 @@ def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], se
     secs = time.perf_counter() - t0
     out = {}
     for di, d in enumerate(ds):
-        out[d] = RecoverySurface(S_GRID, DX_GRID, Q_GRID, tab[di] if limited else tab[di][:, 0], d, alpha, m_in,
+        out[d] = RecoverySurface(g_s, g_dx, Q_GRID, tab[di] if limited else tab[di][:, 0], d, alpha, m_in,
                                  secs / len(ds), {"sd_x": sd_x, "horizon": horizon, "process": dict(process or {}),
                                                   "shape_adjustment_max": float(np.abs(tab[di] - raw[di]).max()),
                                                   "shared_build_delays": ds, "build_seconds_total": secs,

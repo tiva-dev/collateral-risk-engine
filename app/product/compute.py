@@ -113,7 +113,11 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     secs = time.perf_counter() - t0
     if out.get("status") == "UNSUPPORTED_DATA":
         return {"outcome": "UNSUPPORTED_DATA", "decision_status": "UNSUPPORTED_DATA", "recommended_amount": 0.0,
-                "data": out, "seconds": secs, "explanation": [out.get("message", "unsupported data")]}
+                "data": out, "seconds": secs, "explanation": [out.get("message", "unsupported data")],
+                "assessment_outcome": {"code": "INSUFFICIENT_EVIDENCE",
+                                       "meaning": "the data contract is not met (history, prices or volumes "
+                                                  "insufficient to assess)",
+                                       "reason": out.get("message", "unsupported data")}}
     return {"outcome": "EVALUATED", **summarise(out, req.get("requested_amount")), "seconds": secs,
             "full": _trim(out)}
 
@@ -154,12 +158,21 @@ def summarise(out: dict[str, Any], requested: float | None) -> dict[str, Any]:
         why.append(f"requested {float(requested):,.0f}: " + ("within the approved amount" if float(requested) <= final + 1e-6
                                                              else "ABOVE the approved amount (its profile is "
                                                                   "hypothetical, outside approved limits)"))
-    if status not in ("CONFIRMED", "CONFIRMED_AFTER_ESCALATION"):
+    if not str(status).startswith("CONFIRMED"):
         why.append(f"decision status {status}: not a lending recommendation")
     at = out.get("at_final") or {}
     ood = at.get("surface_out_of_domain_share")
-    if ood is not None and ood > 0.05:
-        why.append(f"{ood:.1%} of lifecycle recovery evaluations were outside the surface domain (flagged)")
+    bey = at.get("surface_beyond_grid_share")
+    if bey:
+        fb = at.get("direct_fallback") or {}
+        why.append(f"{bey:.1%} of lifecycle recovery evaluations lay beyond the surface grid: resolved directly "
+                   f"({fb.get('direct', 0)} computed, {fb.get('bracket_decided', 0)} decided by the surface bracket, "
+                   f"{fb.get('unresolved', 0)} unresolved)")
+    vres = out.get("verification_resolution")
+    if vres:
+        why.append(f"independent paths did not confirm the escalated amount {vres['start']:,.0f}: the largest "
+                   f"independently confirmed amount is {vres['amount']:,.0f} (binding: statistical verification)")
+    ao = out.get("assessment_outcome") or {}
     ok = str(status).startswith("CONFIRMED")
     return {"decision_status": status, "recommended_amount": final if ok else 0.0, "approved_amount": final if ok else 0.0,
             "engine_amount": final, "collateral_value": value, "collateral_market_value": value,
@@ -179,7 +192,8 @@ def summarise(out: dict[str, Any], requested: float | None) -> dict[str, Any]:
             "requested_within_recommendation": (None if requested is None else float(requested) <= final + 1e-6),
             "monitoring_reference": out.get("monitoring_reference"),
             "low_ltv_explanation": out.get("low_ltv_explanation"),
-            "surface_out_of_domain_share": ood, "status_text": out.get("status"),
+            "surface_out_of_domain_share": ood, "surface_beyond_grid_share": bey, "status_text": out.get("status"),
+            "assessment_outcome": ao, "verification_resolution": vres,
             "eligibility": out.get("eligibility"), "excluded_collateral": out.get("excluded_collateral"),
             "reproducibility": out.get("reproducibility"), "mode": out.get("mode"), "explanation": why}
 

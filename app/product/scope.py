@@ -1,129 +1,119 @@
-"""Supported scope of the SRC-1 sandbox release (docs/product/SUPPORTED_SCOPE.md).
+"""Legal, contractual and institutional scope of the product (directive section 4.1).
 
-Requests outside the supported scope are rejected with OUT_OF_SCOPE before any number is
-computed: an unqualified segment is excluded, never approximated. The scope is versioned;
-every evaluation records the version it was checked against.
+There is no instrument whitelist, no list of permitted portfolio combinations and no size
+ceiling in CRI's own scope: every instrument and portfolio in a supported market is
+assessed by the same framework, and the assessment itself states why an exposure is or is
+not supported (``app.rc2.v3.engine.ASSESSMENT_OUTCOMES``):
+
+* no supportable capacity       the appetite admits no positive exposure;
+* insufficient evidence         the data contract is not met (eligibility gate);
+* numerical uncertainty         the computation could not resolve the exposure (remediated by
+                                more computation, never by an eligibility restriction);
+* legal or institutional        this module: markets and asset classes CRI has data and legal
+  restriction                   arrangements for, contract structures the successor implements,
+                                cross-currency lending (unvalidated), and restrictions the
+                                institution configures in its own approved policy.
+
+Requests outside this scope are rejected with OUT_OF_SCOPE before any number is computed.
+The scope is versioned; every evaluation records the version it was checked against.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-SCOPE_VERSION = "rc2-v0.4.0-scope-1"
-# Qualification evidence (RC2 v0.4.0, corrected origination rule, lifecycle-estimator
-# validation with out-of-domain states, CRI-amount reproducibility): validation run
-# 46423489881 (src1q-US, src1q-NGX); docs/governance/FINAL_ACCEPTANCE.md.
+SCOPE_VERSION = "rc2-v0.5.0-scope-1"
 
 
 @dataclass(frozen=True)
 class MarketScope:
     currency: str
     asset_types: tuple[str, ...]
-    # Collateral market value (in the market's currency) above which no size class is
-    # qualified: evaluations above it are out of scope.
-    max_collateral_value: float
-    # Instruments whose every qualification case met F2.1, F2.2, F5.1, F5.2 and the
-    # eligibility gate. None: no allow-list (tests on synthetic data only).
-    qualified_instruments: frozenset[str] | None = None
-    # Instruments excluded at every size, with the reason.
-    excluded_instruments: dict[str, str] = field(default_factory=dict)
-    # Instrument-specific size ceilings (instrument -> (max value, reason)).
-    instrument_size_limits: dict[str, tuple[float, str]] = field(default_factory=dict)
-    # Portfolio configurations (directive §6: runtime scope = qualified scope). A portfolio of
-    # several instruments is in scope only when its instruments are a subset of a qualified
-    # basket; a single qualified instrument (with or without cash) is always in scope.
-    # None: no rule (synthetic test data only).
-    qualified_baskets: tuple[frozenset[str], ...] | None = None
 
 
-QUALIFIED: dict[str, MarketScope] = {
-    "NGX": MarketScope(
-        currency="NGN", asset_types=("listed_equity",), max_collateral_value=1.0e8,
-        qualified_instruments=frozenset({"GTCO", "ZENITHBANK", "ACCESSCORP", "UBA", "MTNN"}),
-        excluded_instruments={"DANGCEM": ("v0.4.0 qualification fails at NGN 5m, 100m and 2bn: near-threshold "
-                                          "classification (F2.2) and build-to-build confirmation (F5.2); root cause in "
-                                          "FINAL_ACCEPTANCE.md (reference noise at the threshold, carry beyond the "
-                                          "surface grid, five-session constraint binding at its limit)")},
-        qualified_baskets=(frozenset({"GTCO", "ZENITHBANK", "ACCESSCORP", "UBA"}),)),
-    "US": MarketScope(
-        currency="USD", asset_types=("listed_equity", "etf"), max_collateral_value=25.0e6,
-        qualified_instruments=frozenset({"AAPL", "TSLA", "SPY", "JPM", "XOM"}),
-        excluded_instruments={
-            "MSFT": ("v0.4.0 qualification: recovery overestimated by up to 5.9 pp (F2.1 limit 5 pp, "
-                     "anti-conservative) at USD 250k and 25m; not qualified"),
-            "QQQ": ("v0.4.0 qualification: the decision is not confirmed in every independent build on "
-                    "25 Nov 2026 (F5.2); not qualified")},
-        # The tested diversified basket (AAPL, MSFT, JPM, XOM, SPY) failed F2.1 at USD 250k on
-        # 25 Nov; no other US basket was tested, so US portfolios are single-instrument.
-        qualified_baskets=()),
+# Markets with licensed data and an implemented calendar, settlement and price-limit model.
+SCOPE: dict[str, MarketScope] = {
+    "NGX": MarketScope(currency="NGN", asset_types=("listed_equity",)),
+    "US": MarketScope(currency="USD", asset_types=("listed_equity", "etf")),
 }
-SCOPE: dict[str, MarketScope] = dict(QUALIFIED)     # the active table (tests may substitute entries)
-# Size classes tested: NGX NGN 5m, 100m and 2bn (2bn excluded: GTCO, UBA, ACCESSCORP and banks
-# 2bn fail F2.2 or F5.2 under v0.4.0); US USD 250k and 25m.
 
-SUPPORTED_TENOR_DAYS = (91, 182, 365)
-SUPPORTED_INTEREST = ("capitalised", "serviced")
+# Contract structures the successor's single accounting and lifecycle model implements
+# (app.rc2.accounting, app.rc2.v3.lifecycle). Tenor is bounded by the simulation horizon,
+# which the engine enforces with its own reason.
+SUPPORTED_INTEREST = ("capitalised", "serviced", "prepaid")
 SUPPORTED_AMORTISATION = ("bullet",)
 MAX_SETTLEMENT_DAYS = 3
 
 
+def institutional_restrictions(policy: dict[str, Any] | None) -> dict[str, Any]:
+    """The institution's own restrictions from its approved policy (``institutional_
+    restrictions``): ``excluded_instruments`` {symbol: reason} and an optional
+    ``max_collateral_value``. They are institutional choices, reported as such, never CRI
+    eligibility findings."""
+    r = dict((policy or {}).get("institutional_restrictions") or {})
+    ex = {str(k).upper(): str(v) for k, v in dict(r.get("excluded_instruments") or {}).items()}
+    mx = r.get("max_collateral_value")
+    return {"excluded_instruments": ex, "max_collateral_value": (None if mx is None else float(mx))}
+
+
+def validate_restrictions(r: Any) -> dict[str, Any]:
+    if r is None:
+        return {}
+    if not isinstance(r, dict):
+        raise ValueError("institutional_restrictions must be an object")  # noqa: TRY004 (input validation)
+    bad = sorted(set(r) - {"excluded_instruments", "max_collateral_value"})
+    if bad:
+        raise ValueError(f"unknown institutional_restrictions fields: {bad}")
+    ex = r.get("excluded_instruments") or {}
+    if not isinstance(ex, dict) or not all(isinstance(v, str) and v.strip() for v in ex.values()):
+        raise ValueError("institutional_restrictions.excluded_instruments must map symbols to a stated reason")
+    mx = r.get("max_collateral_value")
+    if mx is not None and (isinstance(mx, bool) or not isinstance(mx, (int, float)) or mx <= 0):
+        raise ValueError("institutional_restrictions.max_collateral_value must be a positive number")
+    return {"excluded_instruments": {str(k).upper(): v for k, v in ex.items()}, "max_collateral_value": mx}
+
+
 def check(market: str, holdings: list[dict[str, Any]], values: dict[str, float] | None,
-          contract: dict[str, Any] | None, table: dict[str, MarketScope] | None = None) -> list[str]:
-    """Reasons the request is outside the supported scope (empty: in scope)."""
+          contract: dict[str, Any] | None, table: dict[str, MarketScope] | None = None,
+          restrictions: dict[str, Any] | None = None) -> list[str]:
+    """Reasons the request is outside the legal, contractual or institutional scope (empty:
+    in scope). Each reason names its kind."""
     out: list[str] = []
     ms = (table or SCOPE).get(market)
     if ms is None:
-        return [f"market {market} is not supported (supported: {sorted(SCOPE)})"]
-    total = sum((values or {}).values())
-    if values is not None and total > ms.max_collateral_value:
-        out.append(f"collateral value {total:,.0f} {ms.currency} exceeds the qualified maximum "
-                   f"{ms.max_collateral_value:,.0f}")
-    syms = {str(h.get("symbol", "")).upper() for h in holdings}
-    if ms.qualified_baskets is not None and len(syms) > 1 and not any(syms <= b for b in ms.qualified_baskets):
-        out.append(f"portfolio of {', '.join(sorted(syms))}: this {market} combination is not a qualified "
-                   "configuration (qualified: single instruments" + "".join(
-                       f"; subsets of {{{', '.join(sorted(b))}}}" for b in ms.qualified_baskets) + ")")
+        return [f"legal/data restriction: market {market} is not supported (supported: {sorted(table or SCOPE)})"]
+    r = restrictions or {"excluded_instruments": {}, "max_collateral_value": None}
     for h in holdings:
         s = str(h.get("symbol", "")).upper()
-        if ms.qualified_instruments is not None and s not in ms.qualified_instruments \
-                and s not in ms.excluded_instruments:
-            out.append(f"{s}: not among the qualified {market} instruments "
-                       f"({', '.join(sorted(ms.qualified_instruments))})")
-        if s in ms.excluded_instruments:
-            out.append(f"{s}: {ms.excluded_instruments[s]}")
-        lim = ms.instrument_size_limits.get(s)
-        if lim and values is not None and values.get(s, 0.0) > lim[0]:
-            out.append(f"{s}: {lim[1]}")
+        if s in r["excluded_instruments"]:
+            out.append(f"institutional restriction: {s}: {r['excluded_instruments'][s]}")
+    total = sum((values or {}).values())
+    if values is not None and r.get("max_collateral_value") is not None and total > r["max_collateral_value"]:
+        out.append(f"institutional restriction: collateral value {total:,.0f} {ms.currency} exceeds the "
+                   f"institution's maximum {r['max_collateral_value']:,.0f}")
     c = dict(contract or {})
     if c:
-        if int(c.get("tenor_days", 365)) not in SUPPORTED_TENOR_DAYS:
-            out.append(f"tenor {c.get('tenor_days')} days is not qualified (supported: {list(SUPPORTED_TENOR_DAYS)})")
         if str(c.get("interest_treatment", "capitalised")) not in SUPPORTED_INTEREST:
-            out.append(f"interest treatment {c.get('interest_treatment')} is not supported in the sandbox "
-                       f"(supported: {list(SUPPORTED_INTEREST)})")
+            out.append(f"contract structure: interest treatment {c.get('interest_treatment')} is not implemented "
+                       f"(implemented: {list(SUPPORTED_INTEREST)})")
         if str(c.get("amortisation", "bullet")) not in SUPPORTED_AMORTISATION:
-            out.append("only bullet repayment is supported in the sandbox")
+            out.append("contract structure: only bullet repayment is implemented")
         if int(c.get("settlement_days", 1)) > MAX_SETTLEMENT_DAYS:
-            out.append(f"settlement beyond T+{MAX_SETTLEMENT_DAYS} is not supported")
+            out.append(f"contract structure: settlement beyond T+{MAX_SETTLEMENT_DAYS} is not modelled")
         if c.get("currency") not in (None, ms.currency):
-            out.append("cross-currency lending is not supported (unvalidated)")
+            out.append("legal/validation restriction: cross-currency lending is not supported (unvalidated)")
     return out
 
 
 def describe() -> dict[str, Any]:
+    from app.rc2.v3.engine import ASSESSMENT_OUTCOMES
     return {"version": SCOPE_VERSION,
-            "markets": {k: {"currency": v.currency, "asset_types": list(v.asset_types),
-                            "max_collateral_value": v.max_collateral_value,
-                            "qualified_instruments": (sorted(v.qualified_instruments)
-                                                      if v.qualified_instruments is not None else None),
-                            "excluded_instruments": v.excluded_instruments,
-                            "qualified_baskets": (None if v.qualified_baskets is None
-                                                  else [sorted(b) for b in v.qualified_baskets]),
-                            "instrument_size_limits": {s: {"max_value": a, "reason": b}
-                                                       for s, (a, b) in v.instrument_size_limits.items()}}
-                        for k, v in SCOPE.items()},
-            "tenor_days": list(SUPPORTED_TENOR_DAYS), "interest_treatment": list(SUPPORTED_INTEREST),
-            "amortisation": list(SUPPORTED_AMORTISATION), "max_settlement_days": MAX_SETTLEMENT_DAYS,
-            "cross_currency": False, "monitoring_policy": "cri (approved five-stage policy) only",
+            "markets": {k: {"currency": v.currency, "asset_types": list(v.asset_types)} for k, v in SCOPE.items()},
+            "instrument_whitelist": None, "portfolio_combinations": None, "size_ceiling": None,
+            "assessment_outcomes": ASSESSMENT_OUTCOMES,
+            "interest_treatment": list(SUPPORTED_INTEREST), "amortisation": list(SUPPORTED_AMORTISATION),
+            "max_settlement_days": MAX_SETTLEMENT_DAYS, "cross_currency": False,
+            "institutional_restrictions": "configured by the institution in its approved policy",
+            "monitoring_policy": "cri (approved five-stage policy) only",
             "environment": "sandbox tenants; simulated loans, ledger and execution; advisory only"}

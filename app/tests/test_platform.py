@@ -71,7 +71,8 @@ def _register(svc: MonitoringService, ref: str = "acct", loan: float = 1_000.0, 
 
 def _settings(db_url: str, **kw) -> PlatformSettings:
     base = {"environment": "test", "role": "api", "database_url": db_url, "api_key_pepper": PEPPER,
-            "lending_permitted": False, "execution_permitted": False, "webhook_allow_http": False}
+            "lending_permitted": False, "execution_permitted": False, "webhook_allow_http": False,
+            "legacy_reference_endpoints": True}
     base.update(kw)
     return PlatformSettings(**base)
 
@@ -527,6 +528,24 @@ class ApiTests(_DbCase):
         self.assertTrue(self.client.get("/monitoring/events", headers=self.h(self.alpha)).json()["events"])
         audit = self.client.get("/platform/audit/verify", headers=self.h(self.alpha)).json()
         self.assertTrue(audit["valid"])
+
+    def test_original_architecture_does_not_decide_by_default(self) -> None:
+        """Directive section 3 / review finding before F01: the successor is the sole financial
+        authority; the original decision interfaces answer 410 unless served as references."""
+        from app.platform.app import create_app
+        c = TestClient(create_app(_settings(self.db.url, legacy_reference_endpoints=False), self.app_db))
+        for path in ("/risk/evaluate", "/portfolio/action/check", "/credit/originate", "/credit/draw/check",
+                     "/loan/monitor", "/monitoring/tick", "/monitoring/accounts"):
+            r = c.post(path, json={}, headers=self.h(self.alpha, "x" + path))
+            self.assertEqual(r.status_code, 410, path)
+            self.assertIn("/product", r.json()["detail"] if "detail" in r.json() else r.text)
+        g = c.get("/monitoring/accounts", headers=self.h(self.alpha))
+        self.assertEqual(g.status_code, 200)
+        self.assertTrue(g.headers.get("X-CRI-Authority", "").startswith("historical-reference"))
+        w = TestClient(create_app(_settings(self.db.url, role="worker", legacy_reference_endpoints=False),
+                                  self.app_db))
+        out = w.post("/internal/monitoring/tick-all").json()
+        self.assertIn("historical reference", str(out["results"]))
 
     def test_lending_is_blocked_for_clients_and_non_binding_for_sandbox(self) -> None:
         body = {"holdings": [], "loan": {"principal": 0, "currency": "USD"}}

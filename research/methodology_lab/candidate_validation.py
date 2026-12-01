@@ -898,7 +898,7 @@ def run_src1(t: dict[str, Any]) -> dict[str, Any]:
              "passes": bool(max(ltvs) - min(ltvs) <= 0.05 and max(cri) - min(cri) <= 0.05
                             and all(str(b["decision_status"]).startswith("CONFIRMED") for b in builds))}
     # F2.1/F2.2: accuracy of the recoverable value used for decisions.
-    rv = V3.recovery_validation(m, k=24, m_direct=4000, policy=pol)
+    rv = V3.recovery_validation(m, m_direct=4000, policy=pol)
     rv_slim = {k: ({q: w for q, w in v.items() if q != "rows"} if isinstance(v, dict) else v) for k, v in rv.items()}
     rv_slim["worst_rows"] = {lab: sorted(rv[lab]["rows"], key=lambda r: -abs(r["decision"] - r["direct_a"]))[:4]
                              for lab in ("call", "urgent")}

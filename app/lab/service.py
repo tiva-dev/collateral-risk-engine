@@ -74,10 +74,10 @@ INPUT_EFFECTS = [
 
 
 def _num(x: Any, name: str, lo: float, hi: float) -> float:
-    try:
-        v = float(x)
-    except (TypeError, ValueError) as exc:
-        raise LabDataError(f"{name} must be a number") from exc
+    # Strict types (F46): booleans, numeric strings and other coercible values are rejected.
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        raise LabDataError(f"{name} must be a number (got {type(x).__name__})")
+    v = float(x)
     if not (math.isfinite(v) and lo <= v <= hi):
         raise LabDataError(f"{name} must be between {lo} and {hi}")
     return v
@@ -100,7 +100,10 @@ def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
     for k in ("tenor_days", "accrual_period_days", "margin_call_grace_sessions", "liquidation_delay_sessions",
               "settlement_days"):
         if k in base:
-            base[k] = int(_num(base[k], k, 0 if k != "tenor_days" else 1, 3650))
+            x = _num(base[k], k, 0 if k != "tenor_days" else 1, 3650)
+            if x != int(x):
+                raise LabDataError(f"{k} must be a whole number")
+            base[k] = int(x)
     for k in ("annual_rate", "upfront_fee_rate", "periodic_fee_rate"):
         if k in base:
             base[k] = _num(base[k], k, 0, 2)
@@ -108,8 +111,8 @@ def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
         if k in base:
             base[k] = _num(base[k], k, 0, 1)
     for k in ("fee_financed", "refinancing_allowed"):
-        if k in base:
-            base[k] = bool(base[k])
+        if k in base and not isinstance(base[k], bool):
+            raise LabDataError(f"{k} must be true or false")
     try:
         return ContractTerms(**base)
     except (TypeError, ValueError) as exc:
@@ -379,8 +382,8 @@ def v3_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
                           "advisory": "advisory research only: no lending, no liquidation"})
     except ValueError as exc:
         raise LabDataError(str(exc)) from exc
-    out = V3.decision(m, appetite, borrower, policy, econ, lp, rounding=_num(req.get("rounding", 1000), "rounding",
-                                                                             1, 1e9),
+    out = V3.decision(m, appetite, borrower, policy, econ, lp,
+                      rounding=(None if req.get("rounding") in (None, "") else _num(req["rounding"], "rounding", 1, 1e9)),
                       with_frontier=bool(opts.get("frontier", True)), with_compare=bool(opts.get("compare", True)),
                       requested_amount=(None if requested in (None, "") else
                                         _num(requested, "requested_amount", 0, 1e13)),

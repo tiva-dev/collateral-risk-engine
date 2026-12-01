@@ -151,15 +151,11 @@ def obligation_path(c: ContractTerms, sessions: int | None = None, path: str = "
 
 
 def disbursement(c: ContractTerms, obligation: float) -> dict[str, float]:
-    """Cash disbursed for a drawdown obligation: financed fees and prepaid interest are
-    deducted; a cash fee is paid separately by the borrower."""
-    fee = c.upfront_fee_rate * obligation
-    prepaid = c.annual_rate * c.tenor_days / 365.0 * obligation if c.interest_treatment == "prepaid" else 0.0
-    principal = obligation / (1.0 + c.upfront_fee_rate) if c.fee_financed else obligation
-    cash = principal - prepaid
-    return {"obligation_at_drawdown": obligation, "principal": principal, "financed_fee": obligation - principal,
-            "cash_fee_payable_by_borrower": 0.0 if c.fee_financed else fee, "prepaid_interest": prepaid,
-            "cash_disbursed": max(0.0, cash)}
+    """Cash disbursed for a drawdown obligation (the single accounting model,
+    ``app.rc2.accounting.drawdown``): financed fees are inside the obligation, prepaid
+    interest is deducted from the cash, a cash fee is paid separately by the borrower."""
+    from app.rc2.accounting import drawdown
+    return drawdown(c, obligation).as_dict()
 
 
 def drift_to_level(g: np.ndarray, start_ratio: float, level_ratio: float) -> int | None:
