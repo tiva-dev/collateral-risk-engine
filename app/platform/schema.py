@@ -238,20 +238,29 @@ def _shadow_rls() -> str:
     )
 
 
+# F49: two alternating application logins (cri_app, cri_app_b) hold identical privileges,
+# so the application credential can be rotated without downtime (docs/operations/
+# DB_CREDENTIAL_ROTATION.md): the inactive login is rotated, then made active.
+APP_ROLES = ("cri_app", "cri_app_b")
+
+
 def _grants() -> str:
-    return """
+    out = []
+    for role in APP_ROLES:
+        out.append(f"""
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cri_app') THEN
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO cri_app;
-    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO cri_app;
-    REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM cri_app;
-    REVOKE UPDATE, DELETE, TRUNCATE ON market_quote_history FROM cri_app;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO cri_app;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO cri_app;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role};
+    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role};
+    REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM {role};
+    REVOKE UPDATE, DELETE, TRUNCATE ON market_quote_history FROM {role};
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {role};
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {role};
   END IF;
 END $$;
-"""
+""")
+    return "".join(out)
 
 
 _M4 = """
@@ -394,6 +403,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
       "sqlite": _product.M14_SQLITE}),
     (15, "successor operational market-data store: provenance, observation/publication/ingestion times, revisions",
      {"postgres": _feed.M15 + _grants() + _intel.revoke(), "sqlite": _feed.M15}),
+    (16, "second application login (cri_app_b) with identical privileges, for zero-downtime credential rotation",
+     {"postgres": _grants() + _intel.revoke(), "sqlite": ""}),
 ]
 
 

@@ -117,6 +117,22 @@ variable "db_credential_rotation" {
   default     = ""
 }
 
+variable "db_app_b_rotation" {
+  description = "Rotation label for the second application login (cri_app_b). Empty means the login is created once and never rotated. Zero-downtime rotation (F49): rotate the inactive login, then make it active."
+  type        = string
+  default     = ""
+}
+
+variable "active_app_user" {
+  description = "Which application login the cri-database-url-app secret uses: a (cri_app) or b (cri_app_b). Both logins hold identical privileges (migration 16)."
+  type        = string
+  default     = "a"
+  validation {
+    condition     = contains(["a", "b"], var.active_app_user)
+    error_message = "active_app_user must be a or b."
+  }
+}
+
 variable "analyst_llm_enabled" {
   description = "Enable Vertex AI for CRI Analyst (Gemini) and grant the API and jobs identities aiplatform.user."
   type        = bool

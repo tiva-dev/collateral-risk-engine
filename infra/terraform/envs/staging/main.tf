@@ -45,7 +45,10 @@ module "cri" {
   # Staging rotation 1: 27 Nov 2026, after hardening Stage 2 (old shared Terraform identity
   # could read these values from state).
   db_credential_rotation = "2026-11-27"
-  analyst_llm_enabled    = true
+  # Zero-downtime rotation (F49): second application login; active login a or b.
+  db_app_b_rotation   = ""
+  active_app_user     = "a"
+  analyst_llm_enabled = true
   # Control Centre Google sign-in (OAuth client "CRI Control Centre (staging)", Internal audience).
   console_google_client_id = "792931274300-uul8sb01lrp9fqoq7fd3gvge834n6ep2.apps.googleusercontent.com"
   console_allowed_emails   = ["gilchrist.e@tivafinance.com"]

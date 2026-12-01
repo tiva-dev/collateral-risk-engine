@@ -76,14 +76,14 @@ def rls() -> str:
 
 
 def revoke() -> str:
-    return """
+    return "".join(f"""
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cri_app') THEN
-    REVOKE UPDATE, DELETE, TRUNCATE ON intel_events FROM cri_app;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
+    REVOKE UPDATE, DELETE, TRUNCATE ON intel_events FROM {role};
   END IF;
 END $$;
-"""
+""" for role in ("cri_app", "cri_app_b"))
 
 
 def canonical(obj: Any) -> str:

@@ -9,18 +9,20 @@ Set `db_credential_rotation` in the environment's `main.tf` to a new label (for 
 
 Then **immediately** run *GCP Deploy* for the same environment. New revisions and job executions read the new secret versions.
 
-**Known limitation.** Between the apply and the redeploy, the serving revisions hold the old password. New database connections fail until traffic moves; on staging, 27 Nov 2026, this window was about 6 minutes. This is acceptable for dev and staging only.
+**Earlier limitation (single login).** Between the apply and the redeploy, the serving revisions hold the old password. New database connections fail until traffic moves; on staging, 27 Nov 2026, this window was about 6 minutes. This is acceptable for dev and staging only.
 
 **Never remove or blank the label** once it is set. Blanking it removes the keepers, which replaces the passwords again.
 
-## Required before production (tracked)
+## Zero-downtime rotation of the application credential (F49)
 
-Rotation must be zero-downtime, using two alternating app credentials:
-1. Create the inactive user (`cri_app_b`) with the new password. It inherits a shared group role that holds the grants, so migrations grant to the group, not to a login user.
-2. Point the secret at the inactive user and deploy. The new revisions connect as `cri_app_b`.
-3. After traffic has moved and the old revisions have drained, rotate or disable `cri_app`.
+Two application logins hold identical privileges: `cri_app` (login **a**) and `cri_app_b` (login **b**). Migration 16 grants both, and every later migration grants both. The `cri-database-url-app` secret points at the active login (`active_app_user`).
 
-The owner credential, used only by migration jobs, follows the same pattern or is rotated between job runs.
+To rotate without interrupting service:
+1. Rotate the **inactive** login: change its label (`db_app_b_rotation` for b; for a, `db_credential_rotation`, which also rotates the owner login used only by the migration job between runs). Apply through the Terraform workflow. Serving revisions are unaffected because they use the other login.
+2. Make the rotated login active (`active_app_user`) and apply. Running instances keep the login they started with, which is still valid; new instances and the next deploy use the newly active login.
+3. Verify (health, staging report) and record the rotation below.
+
+Both logins stay valid throughout, so there is no window in which serving instances hold a revoked password.
 
 ## Staging record
 

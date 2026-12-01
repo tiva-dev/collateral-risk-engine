@@ -257,6 +257,13 @@ resource "random_password" "db_app" {
   keepers = var.db_credential_rotation == "" ? null : { rotation = var.db_credential_rotation }
 }
 
+resource "random_password" "db_app_b" {
+  length  = 32
+  special = false
+  # Zero-downtime rotation (F49): the second application login rotates on its own label.
+  keepers = var.db_app_b_rotation == "" ? null : { rotation = var.db_app_b_rotation }
+}
+
 resource "google_sql_database_instance" "main" {
   project             = var.project_id
   name                = "${local.prefix}-${local.env}-pg"
@@ -335,10 +342,21 @@ resource "google_sql_user" "app" {
   password = random_password.db_app.result
 }
 
+# Second application login with identical privileges (migration 16): the application
+# credential alternates between the two, so rotating the inactive one never interrupts service.
+resource "google_sql_user" "app_b" {
+  project  = var.project_id
+  instance = google_sql_database_instance.main.name
+  name     = "cri_app_b"
+  password = random_password.db_app_b.result
+}
+
 locals {
   db_host      = google_sql_database_instance.main.private_ip_address
   db_url_owner = "postgresql://cri_owner:${random_password.db_owner.result}@${local.db_host}:5432/cri?sslmode=require"
-  db_url_app   = "postgresql://cri_app:${random_password.db_app.result}@${local.db_host}:5432/cri?sslmode=require"
+  db_url_app_a = "postgresql://cri_app:${random_password.db_app.result}@${local.db_host}:5432/cri?sslmode=require"
+  db_url_app_b = "postgresql://cri_app_b:${random_password.db_app_b.result}@${local.db_host}:5432/cri?sslmode=require"
+  db_url_app   = var.active_app_user == "b" ? local.db_url_app_b : local.db_url_app_a
   worker_url   = google_cloud_run_v2_service.worker.uri
   queue_path   = "projects/${var.project_id}/locations/${var.region}/queues/${google_cloud_tasks_queue.webhooks.name}"
   topic_path   = google_pubsub_topic.market_data.id
