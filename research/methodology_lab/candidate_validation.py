@@ -1451,8 +1451,11 @@ def main() -> None:
                  for t in tasks if t.get("origination_mode", "matched") == "matched"]
         info["variant_set"] = "rc1"
         info["origination"] = "every policy lends RC1's own approved credit (RC1 engine capacity x 0.925)"
-    si, sn = (int(x) for x in a.shard.split("/"))
-    tasks = tasks[si::sn]
+    # "i/n" runs every n-th task from i; "i/n:j/k" splits that shard again (a shard that
+    # exceeded the runner's time limit is re-run in k parts covering exactly its tasks).
+    for part_ in a.shard.split(":"):
+        si, sn = (int(x) for x in part_.split("/"))
+        tasks = tasks[si::sn]
     info["shard"] = a.shard
     if a.paths:
         global CFG
