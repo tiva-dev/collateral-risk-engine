@@ -46,8 +46,8 @@ module "cri" {
   # could read these values from state).
   db_credential_rotation = "2026-11-27"
   # Zero-downtime rotation (F49): second application login; active login a or b.
-  db_app_b_rotation   = ""
-  active_app_user     = "a"
+  db_app_b_rotation   = "2026-12-01"
+  active_app_user     = "b"
   analyst_llm_enabled = true
   # Control Centre Google sign-in (OAuth client "CRI Control Centre (staging)", Internal audience).
   console_google_client_id = "792931274300-uul8sb01lrp9fqoq7fd3gvge834n6ep2.apps.googleusercontent.com"

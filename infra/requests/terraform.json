@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "apply", "note": "F49 zero-downtime rotation, step 0: create the second application login cri_app_b. Plan reviewed in run 46670085272: 2 to add (random_password.db_app_b, google_sql_user.app_b), 0 to change, 0 to destroy. The active login stays a until migration 16 has granted cri_app_b."}
+{"environment": "staging", "action": "plan", "note": "F49 zero-downtime rotation drill: rotate the inactive login cri_app_b (label 2026-12-01) and make it active. Migration 16 granted cri_app_b in deploy run 46727978893. Plan first."}
