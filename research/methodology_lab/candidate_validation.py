@@ -2012,8 +2012,6 @@ def _reverse(m: Any, b: float, econ: Any, pol: Any, ap: Any) -> dict[str, Any]:
     return out
 
 
-if __name__ == "__main__":
-    main()
 
 
 # ---------------------------------------------------------------- market-model validity (F09)
@@ -2122,3 +2120,7 @@ def run_mmv(t: dict[str, Any]) -> dict[str, Any]:
                                  "p_sim_at_least_that_many": float((sim_hits >= real_hits).mean()),
                                  "p_sim_two_or_more": float((sim_hits >= 2).mean())}
     return {**base, **res, "paths": int(m.paths), "data_until": t["origination"].isoformat()}
+
+
+if __name__ == "__main__":      # last: every part's functions are defined above
+    main()
