@@ -59,6 +59,10 @@ class LoanIn(BaseModel):
     requested_amount: float | None = Field(default=None, gt=0)
 
 
+class ReasonIn(BaseModel):
+    reason: str = Field(min_length=10, max_length=1000)
+
+
 class BookIn(BaseModel):
     amount: float = Field(gt=0)
     reason: str = Field(min_length=10, max_length=1000)
@@ -231,6 +235,10 @@ def build_product_router(platform: Any) -> APIRouter:
         out = _call(S.refresh_capacity, loan_id)
         out["job"] = _start(out.get("job"))
         return out
+
+    @r.post("/loans/{loan_id}/withdraw")
+    def withdraw(loan_id: str, req: ReasonIn) -> dict[str, Any]:
+        return _call(S.withdraw_loan, loan_id, req.reason)
 
     @r.post("/loans/{loan_id}/book")
     def book(loan_id: str, req: BookIn) -> dict[str, Any]:

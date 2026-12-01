@@ -1113,6 +1113,27 @@ def principal_for_job(row: dict[str, Any]) -> Principal:
                      tenant_kind=row.get("tenant_kind") or "client")
 
 
+def withdraw_loan(loan_id: str, reason: str) -> dict[str, Any]:
+    """Withdraw a proposal that will not be booked (F28): the collateral reserved for it at
+    proposal is released, so an abandoned evaluation never keeps shares encumbered. The loan
+    is recorded as declined with the withdrawal reason; any open evaluation job publishes
+    nothing (its state fingerprint no longer matches)."""
+    p = require("operator")
+    if not isinstance(reason, str) or not 10 <= len(reason.strip()) <= 1000:
+        raise ProductError("a reason of 10-1000 characters is required")
+    loan = _loan(loan_id, lock=True)
+    require_fn("origination", _borrower_of(loan))
+    if loan["state"] not in ("proposed", "evaluating", "evaluated"):
+        raise Conflict(f"only an unbooked proposal can be withdrawn (state {loan['state']})")
+    from app.product import custody
+    custody.set_status(current_connection(), p.tenant_id, loan_id, "released")
+    loan["body"]["withdrawn"] = {"on": _now(), "by": p.actor, "reason": reason}
+    _save(loan, state="declined", decision_status="WITHDRAWN")
+    append_audit("product_loan_withdrawn", {"loan_id": loan_id, "reason": reason})
+    emit("loan.withdrawn", loan_id, {"reason": reason})
+    return loan_view(loan_id)
+
+
 def book_loan(loan_id: str, amount: float, reason: str) -> dict[str, Any]:
     """Simulated drawdown (sandbox only): the amount may not exceed the confirmed
     recommendation. No money moves."""

@@ -786,3 +786,21 @@ def test_state_changes_trigger_reassessment_within_the_session_f20(env) -> None:
         out = S.monitor_all()
         assert any(m.get("loan_id") == "loan-ev" and "skipped" not in m for m in out["monitored"])
         assert S.loan_view("loan-ev")["latest_monitoring"]["freshness"]["trigger"] == "state change"
+
+
+def test_withdrawn_proposal_releases_its_reservation_f28(env) -> None:
+    """F28: an unbooked proposal that is withdrawn releases its collateral reservation, so
+    the same shares can back another proposal; a booked loan cannot be withdrawn."""
+    with as_(env, "op"):
+        S.create_portfolio("pf-wd", "borrower-wd", "NGX", [{"symbol": "S2", "quantity": 500.0}])
+        S.propose_loan("loan-wd1", "pf-wd", "margin", None)
+        S.create_portfolio("pf-wd2", "borrower-wd", "NGX", [{"symbol": "S2", "quantity": 500.0}])
+        with pytest.raises(S.Conflict, match="not available"):
+            S.propose_loan("loan-wd2", "pf-wd2", "margin", None)
+        with pytest.raises(S.ProductError):
+            S.withdraw_loan("loan-wd1", "short")
+        v = S.withdraw_loan("loan-wd1", "borrower no longer needs the facility")
+        assert v["state"] == "declined" and v["decision_status"] == "WITHDRAWN"
+        S.propose_loan("loan-wd2", "pf-wd2", "margin", None)            # the shares are free again
+        with pytest.raises(S.Conflict, match="unbooked"):
+            S.withdraw_loan("loan-wd1", "a declined proposal cannot be withdrawn twice")

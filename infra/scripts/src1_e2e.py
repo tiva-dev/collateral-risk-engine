@@ -451,6 +451,11 @@ def _repay_open(run: Run) -> int:
     """Close every active simulated loan of the demonstration tenant by a simulated borrower
     repayment of its full obligation."""
     n = 0
+    # Unbooked proposals of earlier runs hold collateral reservations (F28): withdraw them.
+    for state in ("proposed", "evaluating", "evaluated"):
+        for ln in run.call("op", "GET", f"/product/loans?state={state}")["loans"]:
+            run.call("op", "POST", f"/product/loans/{ln['loan_id']}/withdraw",
+                     {"reason": "end of a demonstration run: unbooked proposal withdrawn"}, ok=(200, 409))
     for state in ("active", "in_recovery"):
         for ln in run.call("op", "GET", f"/product/loans?state={state}")["loans"]:
             v = run.call("op", "GET", f"/product/loans/{ln['loan_id']}")
