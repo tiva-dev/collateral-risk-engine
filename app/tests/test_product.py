@@ -448,3 +448,12 @@ def test_transaction_control_on_the_successor_f17_f27(env) -> None:
             assert r["status"] == "declined" and not r["assessment"]["authorized"]
             with pytest.raises(S.Conflict):
                 S.execute_transaction("loan-tx", rel["tx_id"], "cannot execute a declined release")
+
+
+def test_book_risk_is_computed_on_the_successor_f30(env) -> None:
+    with as_(env, "op"):
+        r = S.book_risk("NGX", paths=200)
+        if r.get("loans"):
+            assert r["expected_loss"] >= r["expected_loss_standalone"] - 1e-6
+            assert r["concentration"]["by_economic_borrower"]
+            assert "shared_liquidity_expected_loss" in r

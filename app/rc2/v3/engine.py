@@ -1456,6 +1456,12 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
     out["granularity"] = {"rounding": rounding, "rule": "power of ten <= 0.01% of collateral market value",
                           "search_tolerance": dr.tolerance}
     out["assessment_outcome"] = assessment_outcome(out)
+    # F42: the decision is bound to the exact methodology and inputs that produced it.
+    import os as _os
+    out["model_binding"] = {"engine": ENGINE, "surface_version": SURFACE_VERSION,
+                            "code_commit": _os.environ.get("CRI_GIT_SHA", "unknown"),
+                            "surface_fingerprints": dm.surface_fingerprints, "seed": dm.seed, "paths": dm.paths,
+                            "data": {k: v for k, v in (m.evidence or {}).items() if k == "dataset"} or None}
     if dr.final < 0.05 * mv:
         out["low_ltv_explanation"] = explain_low(dm, appetite, borrower, policy, econ, dr)
     if with_frontier:

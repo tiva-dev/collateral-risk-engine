@@ -1782,4 +1782,73 @@ def book_summary() -> dict[str, Any]:
         m["loans"] += 1
         m["debt"] += debt(loan)
         m["in_call_or_recovery"] += 1 if (r["state"] == "in_recovery" or (r["stage"] or 0) >= 3) else 0
-    return {"by_market": by_market, "advisory_only": True}
+    return {"by_market": by_market, "advisory_only": True,
+            "note": "counts and debt only; the institution-wide risk measures are at /product/book/risk"}
+
+
+def book_risk(market: str, proposed_loan_id: str | None = None, paths: int = 1000) -> dict[str, Any]:
+    """Institution-wide risk of the tenant's active loans in ``market`` (F30): shared
+    executable liquidity, simultaneous recoveries on joint paths, connected borrowers,
+    concentrations and the book loss distribution; with ``proposed_loan_id`` (an evaluated
+    loan) the incremental risk of adding it at its approved amount."""
+    from app.rc2.book import BookLoan
+    from app.rc2.book import book_risk as _book_risk
+    from app.rc2.v3 import engine as V3
+    p = require_principal()
+    _market(market)
+    as_of = clock(market, p)
+    conn = current_connection()
+    rows = conn.fetchall("SELECT l.loan_id, l.state, l.body, l.recommended_amount, p.borrower_ref, p.holdings, p.cash "
+                         "FROM product_loans l JOIN product_portfolios p ON p.tenant_id=l.tenant_id AND "
+                         "p.portfolio_id=l.portfolio_id WHERE l.tenant_id=%s AND l.market=%s AND l.state IN "
+                         "('active','in_recovery','evaluated')", (p.tenant_id, market))
+    book, prop = [], None
+    for r in rows:
+        hold = {h["symbol"]: float(h["quantity"]) for h in _load(r["holdings"]) if float(h["quantity"]) > 0}
+        body = _load(r["body"])
+        if r["state"] == "evaluated":
+            if r["loan_id"] == proposed_loan_id:
+                prop = (r, hold, float(r["recommended_amount"] or 0.0))
+            continue
+        book.append((r, hold, debt({**r, "body": body}) if body.get("balance") else 0.0))
+    if proposed_loan_id and prop is None:
+        raise NotFound("the proposed loan is not an evaluated loan of this market")
+    syms = sorted({s_ for _, h, _ in book + ([prop] if prop else []) for s_ in h})
+    if not syms:
+        return {"market": market, "loans": 0, "note": "no active loans"}
+    agg = {s_: sum(h.get(s_, 0.0) for _, h, _ in book + ([prop] if prop else [])) for s_ in syms}
+    from app.lab import data as labdata
+    from app.rc2.assess import LenderPolicy
+    from app.rc2.contract import ContractTerms
+    pos = labdata.build_position(market, [{"symbol": s_, "quantity": agg[s_]} for s_ in syms], as_of)
+    model = V3.build(pos, ContractTerms(annual_rate=0.25 if market == "NGX" else 0.10), LenderPolicy(),
+                     paths=int(paths), build_surfaces=False)
+    key_of = {i.key.split(":")[1]: i.key for i in model.ins}
+    keys = [i.key for i in model.ins]
+
+    def bl(r: dict[str, Any], hold: dict[str, float], d: float) -> BookLoan:
+        return BookLoan(r["loan_id"], str(r["borrower_ref"]), {key_of[s_]: q for s_, q in hold.items()}, d,
+                        float(r["cash"] or 0.0))
+    loans = [bl(r, h, d) for r, h, d in book]
+    out = _book_risk(loans, model, keys, proposed=(bl(*prop) if prop else None))
+    out.update({"market": market, "as_of": as_of.isoformat(), "loans": len(loans), "paths": int(paths),
+                "engine": V3.ENGINE, "advisory_only": True})
+    return out
+
+
+def governance_drift(market: str) -> dict[str, Any]:
+    """Assumption drift for the instruments of the tenant's open loans (F55), recorded in the
+    governance stream."""
+    from app.learning.drift import assumption_drift
+    p = require_principal()
+    _market(market)
+    as_of = clock(market, p)
+    rows = current_connection().fetchall(
+        "SELECT p.holdings FROM product_loans l JOIN product_portfolios p ON p.tenant_id=l.tenant_id AND "
+        "p.portfolio_id=l.portfolio_id WHERE l.tenant_id=%s AND l.market=%s AND l.state IN "
+        "('active','in_recovery','evaluated')", (p.tenant_id, market))
+    syms = sorted({h["symbol"] for r in rows for h in _load(r["holdings"])})
+    out = assumption_drift(market, as_of, syms)
+    append_audit("governance_drift_assessed", {"market": market, "as_of": as_of.isoformat(),
+                                               "material_drift": out["material_drift"]})
+    return out

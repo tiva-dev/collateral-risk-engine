@@ -159,6 +159,35 @@ class ProductToolset:
         return {"loan_id": loan_id, "events": [{k: e.get(k) for k in ("type", "severity", "as_of", "data")}
                                                for e in service.list_events(loan_id, limit)]}
 
+    def loan_transactions(self, loan_id: str) -> dict[str, Any]:
+        from app.product import service
+        v = service.loan_view(loan_id)
+        return {"loan_id": loan_id, "transactions": [
+            {"tx_id": t["tx_id"], "kind": t["kind"], "status": t["status"], "as_of": t.get("as_of"),
+             "obligation_after": _num(t.get("obligation_after")),
+             "reason": (t.get("assessment") or {}).get("reason"),
+             "monitoring_stage_after": (t.get("assessment") or {}).get("monitoring_stage")}
+            for t in v.get("transactions") or []][:20],
+            "label": "proposed transactions assessed by the successor on the resulting state (simulated)"}
+
+    def book_risk(self, market: str) -> dict[str, Any]:
+        from app.product import service
+        r = service.book_risk(market.upper(), paths=500)
+        keep = ("market", "as_of", "loans", "expected_loss", "es", "expected_loss_standalone", "es_standalone",
+                "shared_liquidity_expected_loss", "p_any_recovery", "simultaneous_recoveries_p99", "method")
+        return {**{k: (_num(r.get(k)) if isinstance(r.get(k), float) else r.get(k)) for k in keep},
+                "concentration": r.get("concentration"), "label": "current institution-wide risk (simulated book)"}
+
+    def assumption_drift(self, market: str) -> dict[str, Any]:
+        from app.product import service
+        r = service.governance_drift(market.upper())
+        return {"market": r["market"], "as_of": r["as_of"], "material_drift": r["material_drift"],
+                "instruments": r["instruments"], "governance": r["governance"]}
+
+    def scope_and_outcomes(self) -> dict[str, Any]:
+        from app.product import scope
+        return scope.describe()
+
     def _safe(self, fn: Any) -> Any:
         """Product errors become gateway outcomes: a loan of another tenant (or none) is
         "not found"; any other product refusal is a refused tool call, never a 500."""
@@ -179,6 +208,8 @@ class ProductToolset:
     def tools(self) -> dict[str, Tool]:
         lid = {"type": "object", "properties": {"loan_id": _ID}, "required": ["loan_id"],
                "additionalProperties": False}
+        mk = {"type": "object", "properties": {"market": {"type": "string", "enum": ["NGX", "US"]}},
+              "required": ["market"], "additionalProperties": False}
         return {t.name: t for t in (
             Tool("list_loans", "The tenant's loans (state, approved amount, stage) and book exposure by market.",
                  {"type": "object", "properties": {}, "additionalProperties": False}, self._safe(self.list_loans)),
@@ -195,4 +226,16 @@ class ProductToolset:
                  {"type": "object", "properties": {"loan_id": _ID, "limit": {"type": "integer", "minimum": 1,
                                                                              "maximum": 50}},
                   "required": ["loan_id"], "additionalProperties": False}, self._safe(self.loan_events)),
+            Tool("loan_transactions", "Proposed collateral and credit transactions of a loan (drawdowns, "
+                 "repayments, collateral additions/withdrawals, substitutions, release) with the successor's "
+                 "assessment of the resulting state.", lid, self._safe(self.loan_transactions)),
+            Tool("book_risk", "Institution-wide risk of a market's loan book: shared executable liquidity, "
+                 "simultaneous recoveries on joint paths, concentrations, connected borrowers, book loss "
+                 "distribution (computed now; takes a few seconds).", mk, self._safe(self.book_risk)),
+            Tool("assumption_drift", "Drift of volatility, volume and dependence between the estimation window "
+                 "and recent sessions for the instruments of open loans (for human review).", mk,
+                 self._safe(self.assumption_drift)),
+            Tool("scope_and_outcomes", "The legal, contractual and institutional scope and the assessment "
+                 "outcome classes (no instrument whitelist).",
+                 {"type": "object", "properties": {}, "additionalProperties": False}, self._safe(self.scope_and_outcomes)),
         )}

@@ -187,45 +187,24 @@ def main(argv: list[str]) -> int:
                         added.append(rid)
             print(json.dumps({"excluded": added}))
         elif cmd == "dr-verify":
-            # Compare the live database with a restored clone reached at argv[2].
+            # Compare the live database with a restored clone reached at argv[2] (F52: every
+            # table, successor and intelligence records included, plus integrity checks).
             import re as _re
-
-            from app.platform.audit import verify_chain
-
-            clone_url = _re.sub(r"@[^:/]+:", f"@{argv[2]}:", s.database_url, count=1)
-            clone = Database(clone_url)
-            tables = ["tenants", "api_keys", "monitored_accounts", "monitoring_events", "audit_log",
-                      "idempotency_keys", "webhook_deliveries", "market_bars", "shadow_evaluations",
-                      "schema_migrations"]
-            report: dict = {"tables": {}}
-            for name, d in (("live", db), ("clone", clone)):
-                with d.transaction("*") as conn:
-                    for t in tables:
-                        # Table names come from the fixed list above, never from input.
-                        row = conn.fetchone(f"SELECT COUNT(*) AS n FROM {t}")  # nosec B608
-                        n = row["n"] if row else None
-                        report["tables"].setdefault(t, {})[name] = n
-                    mrow = conn.fetchone("SELECT MAX(created_at) AS m FROM audit_log")
-                    latest = mrow["m"] if mrow else None
-                    report.setdefault("latest_audit_record", {})[name] = str(latest)
-                    tenants = [r["tenant_id"] for r in conn.fetchall("SELECT DISTINCT tenant_id FROM audit_log")]
-                    report.setdefault("audit_chains_valid", {})[name] = {t: verify_chain(t)["valid"] for t in tenants}
-            clone.close()
-            same = all(v["live"] == v["clone"] for k, v in report["tables"].items()
-                       if k not in ("market_bars", "shadow_evaluations", "monitoring_events", "audit_log",
-                                    "idempotency_keys", "webhook_deliveries"))
-            chains_ok = all(report["audit_chains_valid"]["clone"].values())
-            report["static_tables_identical"] = same
-            report["clone_audit_chains_valid"] = chains_ok
             import uuid as _uuid
             from datetime import UTC, datetime
 
+            from app.platform import dr
+
+            clone_url = _re.sub(r"@[^:/]+:", f"@{argv[2]}:", s.database_url, count=1)
+            clone = Database(clone_url)
+            report = dr.verify(db, clone)
+            clone.close()
             with db.transaction("*") as conn:
                 conn.execute(
                     "INSERT INTO operational_drills (drill_id, kind, environment, recorded_at, source, passed, result) "
                     "VALUES (%s,'disaster_recovery',%s,%s,'cri-migrate dr-verify',%s,%s)",
                     ("drl_" + _uuid.uuid4().hex[:16], s.environment, datetime.now(UTC).isoformat(),
-                     1 if (same and chains_ok) else 0, json.dumps(report, default=str)))
+                     1 if report["passed"] else 0, json.dumps(report, default=str)))
             print(json.dumps(report, default=str))
         elif cmd == "shadow":
             from app.platform import shadow

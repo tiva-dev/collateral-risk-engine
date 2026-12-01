@@ -34,7 +34,8 @@ POLICY = {
 }
 FAST = {**POLICY, "label": "SRC-1 sandbox monitoring-load policy",
         "simulation": {"paths": 400, "surface_paths": 300, "seed": 7}}
-LOAD_SYMBOLS = ("GTCO", "ZENITHBANK", "ACCESSCORP", "UBA", "MTNN")     # the qualified NGX instruments
+# No whitelist (v0.5.0): DANGCEM is assessed by the same framework as the others.
+LOAD_SYMBOLS = ("GTCO", "ZENITHBANK", "ACCESSCORP", "UBA", "MTNN", "DANGCEM")
 
 
 class Run:
@@ -73,7 +74,7 @@ class Run:
         fell_back = False
         while time.time() - t0 < limit:
             j = self.call(who, "GET", f"/product/jobs/{job_id}")
-            if j["status"] in ("succeeded", "failed"):
+            if j["status"] in ("succeeded", "failed", "superseded"):
                 j["wall_seconds"] = time.time() - t0
                 j["started_by"] = "fallback runner" if fell_back else "platform"
                 return j
@@ -136,12 +137,15 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     # 1. Sandbox tenant and keys (operator, two approvers), product roles by the operator.
     r = run.call("admin", "POST", "/admin/tenants", {"tenant_id": TENANT, "name": "SRC-1 demonstration bank",
                                                      "kind": "sandbox"}, ok=(201, 409))
-    for name in ("op", "ap1", "ap2"):
-        k = run.call("admin", "POST", f"/admin/tenants/{TENANT}/keys", {"role": "client", "label": f"src1-{name}"})
+    # Isolated test identities (directive section 11): each key is bound to a distinct test
+    # person; "ap1b" is a second key of the same person as ap1 (must not satisfy four-eyes).
+    for name, person in (("op", "op"), ("ap1", "ap1"), ("ap2", "ap2"), ("ap1b", "ap1")):
+        k = run.call("admin", "POST", f"/admin/tenants/{TENANT}/keys",
+                     {"role": "client", "label": f"src1-{name}", "person": f"sandbox-test-person-{person}"})
         run.keys[name] = (k["key_id"], k["api_key"])
     if isinstance(r, dict) and r.get("key_id"):
         run.call("admin", "DELETE", f"/admin/keys/{r['key_id']}", ok=(200, 404), note="revoke initial key")
-    for name in ("ap1", "ap2"):
+    for name in ("ap1", "ap2", "ap1b"):
         run.call("admin", "POST", f"/admin/product/tenants/{TENANT}/keys/{run.keys[name][0]}/roles",
                  {"product_role": "approver"})
     st["roles"] = {n: run.call(n, "GET", "/product/whoami")["product_roles"] for n in ("op", "ap1", "ap2")}
@@ -193,8 +197,40 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
                                                 "profile_at_requested", "profile_at_institutional_maximum")}
     if loan["state"] != "evaluated":
         raise RuntimeError(f"loan not evaluated: {loan['state']} {asm.get('decision_status')}")
+    st["assessment"].update({k: asm.get(k) for k in ("assessment_outcome", "cri_capacity_verified_amount",
+                                                      "model_binding", "verification_resolution")})
+    # F17: a smaller amount is not presumed safe: booking it unassessed is refused; its exact
+    # assessment is a successor transaction job.
+    half = round(0.5 * float(loan["recommended_amount"]), 2)
+    st["unassessed_smaller_amount_refused"] = run.call(
+        "op", "POST", f"/product/loans/{loan_id}/book", {"amount": half, "reason": "unassessed smaller amount"},
+        ok=(409,))
+    tx = run.call("op", "POST", f"/product/loans/{loan_id}/transactions",
+                  {"kind": "initial_drawdown", "params": {"amount": half}, "reason": "assess a smaller drawdown"})
+    tj = run.wait_job("op", tx["job"]["job_id"])
+    tv = next(t for t in run.call("op", "GET", f"/product/loans/{loan_id}")["transactions"] if t["tx_id"] == tx["tx_id"])
+    st["initial_drawdown_assessment"] = {"job": tj["status"], "status": tv["status"],
+                                         "reason": (tv.get("assessment") or {}).get("reason"),
+                                         "seconds": (tv.get("assessment") or {}).get("seconds")}
     run.call("op", "POST", f"/product/loans/{loan_id}/book", {"amount": loan["recommended_amount"],
                                                              "reason": "simulated drawdown (SRC-1 demonstration)"})
+    # F27: a collateral withdrawal is assessed on the resulting state before it could execute.
+    pfv = run.call("op", "GET", f"/product/portfolios/{pf['portfolio_id']}")
+    h0 = pfv["holdings"][0]
+    wx = run.call("op", "POST", f"/product/loans/{loan_id}/transactions",
+                  {"kind": "collateral_withdrawal", "params": {"remove": [{"symbol": h0["symbol"],
+                                                                         "quantity": 0.3 * h0["quantity"]}]},
+                   "reason": "borrower asks to withdraw 30% of the pledged shares"})
+    wj = run.wait_job("op", wx["job"]["job_id"])
+    wv = next(t for t in run.call("op", "GET", f"/product/loans/{loan_id}")["transactions"] if t["tx_id"] == wx["tx_id"])
+    st["collateral_withdrawal_assessment"] = {"job": wj["status"], "status": wv["status"],
+                                              "reason": (wv.get("assessment") or {}).get("reason"),
+                                              "stage_after": (wv.get("assessment") or {}).get("monitoring_stage")}
+    st["book_risk"] = {k: v for k, v in run.call("op", "GET", "/product/book/risk?market=NGX").items()
+                       if k in ("loans", "expected_loss", "expected_loss_standalone", "shared_liquidity_expected_loss",
+                                "es", "p_any_recovery", "method")}
+    st["assumption_drift"] = run.call("op", "GET", "/product/governance/drift?market=NGX").get("material_drift")
+    st["legacy_decision_interface"] = run.call("op", "POST", "/credit/originate", {}, ok=(410,))
     # 6. Monitoring: a performing session, then an adverse market move (sandbox overlay).
     mons = []
     run.call("op", "POST", "/product/sandbox/clock/advance", {"market": "NGX", "sessions": 1})
@@ -237,6 +273,9 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     st["same_approver_twice_refused"] = run.call("ap1", "POST", f"/product/recommendations/{rec['rec_id']}/decision",
                                                  {"approve": True, "reason": "second approval by the same key"},
                                                  ok=(409,))
+    st["same_person_second_key_refused"] = run.call(
+        "ap1b", "POST", f"/product/recommendations/{rec['rec_id']}/decision",
+        {"approve": True, "reason": "second approval by the same person with another key"}, ok=(409,))
     run.call("ap2", "POST", f"/product/recommendations/{rec['rec_id']}/decision",
              {"approve": True, "reason": "second approver: four-eyes satisfied"})
     # 8. Simulated execution and settlement.

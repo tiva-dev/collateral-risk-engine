@@ -266,6 +266,17 @@ def build_product_router(platform: Any) -> APIRouter:
     def book_summary() -> dict[str, Any]:
         return _call(S.book_summary)
 
+    @r.get("/governance/drift")
+    def drift(market: str) -> dict[str, Any]:
+        """Assumption drift of the market inputs (F55): recorded for human review."""
+        return _call(S.governance_drift, market.upper())
+
+    @r.get("/book/risk")
+    def book_risk(market: str, proposed_loan_id: str | None = None) -> dict[str, Any]:
+        """Institution-wide risk (F30): shared liquidity, simultaneous recoveries, connected
+        borrowers, concentrations, book loss distribution, incremental risk of a proposal."""
+        return _call(S.book_risk, market.upper(), proposed_loan_id)
+
     @r.get("/events")
     def events(limit: int = 200) -> dict[str, Any]:
         return {"events": _call(S.list_events, None, limit)}

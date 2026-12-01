@@ -42,6 +42,7 @@ class Execution:
     sold: np.ndarray            # (M, n) quantity sold
     last_sale: np.ndarray       # (M,) session of the last sale (start if nothing sold)
     complete: np.ndarray        # (M,) bool: target or full quantity reached
+    proceeds_by: np.ndarray | None = None   # (M, n) net proceeds per instrument
 
 
 def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.ndarray, impact_k: float,
@@ -57,6 +58,7 @@ def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.nda
     got = np.zeros(m)
     gross = np.zeros(m)
     sold = np.zeros((m, n))
+    got_by = np.zeros((m, n))
     last = start.copy()
     rem = q.copy()
     t_end = min(sc.horizon, int(start.max()) + max_sessions) if m else 0
@@ -80,13 +82,14 @@ def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.nda
         scale[over] = np.where(val[over] > 0, np.maximum(need[over], 0.0) / np.maximum(val[over], 1e-300), 0.0)
         cap = cap * scale[:, None]
         got += (cap * net).sum(axis=1)
+        got_by += cap * net
         gross += (cap * px).sum(axis=1)
         sold += cap
         rem -= cap
         last = np.where(cap.sum(axis=1) > 0, t, last)
     done = (got >= tgt - 1e-9) | (rem.sum(axis=1) <= 1e-9)
     del rows
-    return Execution(got, gross, sold, last, done)
+    return Execution(got, gross, sold, last, done, got_by)
 
 
 def growth_factor(g: np.ndarray, sessions: np.ndarray) -> np.ndarray:

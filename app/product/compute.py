@@ -195,7 +195,9 @@ def summarise(out: dict[str, Any], requested: float | None) -> dict[str, Any]:
             "monitoring_reference": out.get("monitoring_reference"),
             "low_ltv_explanation": out.get("low_ltv_explanation"),
             "surface_out_of_domain_share": ood, "surface_beyond_grid_share": bey, "status_text": out.get("status"),
-            "assessment_outcome": ao, "verification_resolution": vres,
+            "assessment_outcome": ao, "verification_resolution": vres, "model_binding": out.get("model_binding"),
+            "cri_capacity_verified_amount": out.get("cri_capacity_verified_amount"),
+            "cri_capacity_verification": out.get("cri_capacity_verification"),
             "eligibility": out.get("eligibility"), "excluded_collateral": out.get("excluded_collateral"),
             "reproducibility": out.get("reproducibility"), "mode": out.get("mode"), "explanation": why}
 
