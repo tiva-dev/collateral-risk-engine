@@ -29,3 +29,4 @@ Both logins stay valid throughout, so there is no window in which serving instan
 | Rotation | Date | Apply run | Redeploy run | Verified |
 |---|---|---|---|---|
 | 1 | 2026-11-27 | 46067312421 | 46067709767 | Migration connects as owner; API ready on schema 8 as the app user; health check OK; no authentication errors in worker logs |
+| 2 (zero-downtime drill) | 2026-12-01 | 46746436983 (plan 46745444164) | none needed | Login b (`cri_app_b`, granted by migration 16) rotated and made active; api and worker rolled to new revisions reading the new secret version; the old secret version was destroyed. Database-backed readiness (`/ready`) probed every 2 s from just before the apply until 3 minutes after: 88 probes, 0 non-200. |
