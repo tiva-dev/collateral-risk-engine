@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS product_recommendations (
   rec_id TEXT NOT NULL,
   loan_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('issue_formal_call','cancel_call','urgent_recovery','recovery_at_grace_end',
-                                      'maturity_recovery','data_review','restrict_new_borrowing')),
+                                      'maturity_recovery','data_review','restrict_new_borrowing','recovery_top_up')),
   status TEXT NOT NULL CHECK (status IN ('open','approved','rejected','executed','superseded')),
   approvals_required INTEGER NOT NULL,
   approvals TEXT NOT NULL DEFAULT '[]',
@@ -218,6 +218,8 @@ ALTER TABLE product_loans DROP CONSTRAINT IF EXISTS product_loans_state_check;
 ALTER TABLE product_loans ADD CONSTRAINT product_loans_state_check CHECK (state IN ('proposed','evaluating','evaluated','declined','active','in_recovery','settling','closed'));
 ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
 ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction'));
+ALTER TABLE product_recommendations DROP CONSTRAINT IF EXISTS product_recommendations_kind_check;
+ALTER TABLE product_recommendations ADD CONSTRAINT product_recommendations_kind_check CHECK (kind IN ('issue_formal_call','cancel_call','urgent_recovery','recovery_at_grace_end','maturity_recovery','data_review','restrict_new_borrowing','recovery_top_up'));
 ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_status_check;
 ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_status_check CHECK (status IN ('queued','running','succeeded','failed','superseded'));
 """

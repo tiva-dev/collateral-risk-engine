@@ -879,6 +879,8 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
                                                            "status": tx["status"],
                                                            "reason": (result or {}).get("reason")},
              "info" if tx["status"] == "authorized" else "warning", req["as_of"])
+    elif job["kind"] == "recovery_plan" and req.get("replan_for"):
+        _apply_replan(loan, req, result, error)
     elif job["kind"] == "recovery_plan":
         rid = req.get("rec_id")
         r = conn.fetchone("SELECT * FROM product_recommendations WHERE tenant_id=%s AND rec_id=%s", (p.tenant_id, rid))
@@ -1398,7 +1400,7 @@ def execute_transaction(loan_id: str, tx_id: str, reason: str) -> dict[str, Any]
 # ------------------------------------------------------------------ recommendations
 
 APPROVALS = {"issue_formal_call": 1, "cancel_call": 1, "data_review": 1, "restrict_new_borrowing": 1}
-RECOVERY_KINDS = ("urgent_recovery", "recovery_at_grace_end", "maturity_recovery")
+RECOVERY_KINDS = ("urgent_recovery", "recovery_at_grace_end", "maturity_recovery", "recovery_top_up")
 
 
 def _open_recs(loan_id: str) -> list[dict[str, Any]]:
@@ -1431,7 +1433,7 @@ def _recommend(loan: dict[str, Any], kind: str, as_of: date, body: dict[str, Any
             return None
     need = APPROVALS.get(kind, int(loan["body"]["policy"]["recovery"]["approvals_required"]))
     rid = _id("rec")
-    if kind in RECOVERY_KINDS:
+    if kind in RECOVERY_KINDS and body.get("plan_status") != "ready":
         job = create_job("recovery_plan", loan["loan_id"], {**body["plan_request"], "rec_id": rid})
         body = {**body, "plan_job": job["job_id"], "plan_status": "pending"}
     current_connection().execute(
@@ -1761,6 +1763,12 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
         out["post_sale_verification"] = ver
         emit("loan.recovery_verified", loan_id, ver, "info" if ver["restored"] else "warning", as_of.isoformat())
     in_order = bool(loan["body"].get("order"))
+    od = loan["body"].get("order") or {}
+    if in_order and od.get("last_replan_requested") != as_of.isoformat() \
+            and as_of.isoformat() > od.get("placed_on", "") and not _open_job(loan_id, "recovery_plan"):
+        od["last_replan_requested"] = as_of.isoformat()
+        create_job("recovery_plan", loan_id, {**plan_req, "kind": od.get("kind") or "restore",
+                                              "replan_for": od["rec_id"]})
     if not in_order:
         if matured:
             if rec_pol.get("borrower_at_maturity") == "repay" and not loan["call_open"]:
@@ -1819,6 +1827,39 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
                                              "recommended_action": action}, "warning" if (stage or 0) >= 3 else "info",
              as_of.isoformat())
     return out
+
+
+def _apply_replan(loan: dict[str, Any], req: dict[str, Any], result: dict[str, Any] | None,
+                  error: str | None) -> None:
+    """F23: an open recovery order is re-planned on the residual after fills and pending
+    proceeds, with the lifecycle planner's semantics: quantity no longer needed is cancelled
+    at once (risk-reducing); an increase is a new order that needs the four-eyes approval
+    and executes after the contractual latency; an infeasible restoration escalates."""
+    order = loan["body"].get("order")
+    as_of = date.fromisoformat(req["as_of"])
+    if not order or order.get("rec_id") != req["replan_for"] or error or not result:
+        return
+    new = {k: float(v) for k, v in (result.get("order_quantity") or {}).items()}
+    cur = {k: float(v) for k, v in order["remaining"].items()}
+    cancelled = {k: cur[k] - new.get(k, 0.0) for k in cur if cur[k] - new.get(k, 0.0) > 1e-9}
+    increase = {k: new[k] - cur.get(k, 0.0) for k in new if new[k] - cur.get(k, 0.0) > 1e-9}
+    if not result.get("order_needed"):
+        cancelled = {k: v for k, v in cur.items() if v > 1e-9}
+        increase = {}
+    for k, q in cancelled.items():
+        order["remaining"][k] = max(0.0, cur[k] - q)
+        _ledger(loan["loan_id"], "order_cancelled", 0.0, as_of, instrument=k, quantity=q,
+                ref="re-planned on the residual: quantity no longer needed is cancelled")
+    order["last_replan"] = {"as_of": req["as_of"], "cancelled": cancelled, "increase_requested": increase,
+                            "plan_mode": result.get("order_mode")}
+    _save(loan)
+    if increase:
+        _recommend(loan, "recovery_top_up", as_of, {
+            "summary": "re-planned on the residual: the open order no longer restores the loan; the larger order "
+                       "needs approval and executes after the contractual latency",
+            "plan": result, "plan_status": "ready", "replaces_order_of": order["rec_id"], "increase": increase})
+    emit("loan.recovery_replanned", loan["loan_id"], {"cancelled": cancelled, "increase_requested": increase},
+         "warning" if increase else "info", req["as_of"])
 
 
 def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:

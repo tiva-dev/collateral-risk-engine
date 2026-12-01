@@ -470,3 +470,31 @@ def test_double_pledging_is_refused_atomically_f28(env) -> None:
             S.propose_loan("loan-dp2", "pf-dp2", "margin", None)
         liens = S.loan_view("loan-dp1")["liens"]
         assert liens and liens[0]["status"] == "reserved" and "simulated" in liens[0]["adapter"]
+
+
+def test_open_order_is_replanned_on_the_residual_f23(env) -> None:
+    """F23: an open recovery order is re-planned: quantity no longer needed is cancelled at
+    once; a larger requirement becomes a new four-eyes recommendation (with latency)."""
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 3, 16))
+        S.create_portfolio("pf-rp", "borrower-rp", "NGX", [{"symbol": "S0", "quantity": 200_000.0},
+                                                           {"symbol": "S1", "quantity": 100_000.0}])
+        S.propose_loan("loan-rp", "pf-rp", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        rec = S.loan_view("loan-rp")["recommended_amount"]
+        S.book_loan("loan-rp", rec, "simulated drawdown for the re-planning test")
+        loan = S._loan("loan-rp", lock=True)
+        loan["body"]["order"] = {"rec_id": "rec_test", "remaining": {"S0": 5000.0, "S1": 1000.0}, "params": {},
+                                 "placed_on": "2026-03-16", "first_executable_on": "2026-03-17", "kind": "restore",
+                                 "sessions_without_fill": 0}
+        S._save(loan)
+        loan = S._loan("loan-rp", lock=True)
+        plan = {"order_needed": True, "order_quantity": {"S0": 3000.0, "S1": 4000.0}, "order_mode": "restore",
+                "execution_parameters": {}, "kind": "restore"}
+        S._apply_replan(loan, {"as_of": "2026-03-16", "replan_for": "rec_test"}, plan, None)
+        v = S.loan_view("loan-rp")
+        assert v["order"]["remaining"]["S0"] == 3000.0 and v["order"]["remaining"]["S1"] == 1000.0
+        assert any(e["kind"] == "order_cancelled" for e in S.ledger("loan-rp"))
+        top = [r for r in v["recommendations"] if r["kind"] == "recovery_top_up"]
+        assert top and top[0]["approvals_required"] >= 2 and top[0]["status"] == "open"

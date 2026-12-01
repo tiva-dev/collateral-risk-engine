@@ -28,8 +28,8 @@ def test_restore_drill_covers_successor_and_intelligence_tables() -> None:
     names = set(rep["tables"])
     assert {"product_loans", "product_ledger", "product_jobs", "lending_policies", "intel_events",
             "console_sessions"} <= names
-    # A restored clone that lost a successor record fails.
-    with clone.transaction("*") as conn:
+    # A restored clone that lost a successor record (present in live before the backup point) fails.
+    with live.transaction("*") as conn:
         conn.execute("INSERT INTO product_portfolios (tenant_id, portfolio_id, borrower_ref, market, holdings, cash, "
                      "status, created_by, created_at) VALUES ('sbx','pf','b','NGX','[]',0,'active','t','1970-01-01')")
     rep2 = dr.verify(live, clone)
