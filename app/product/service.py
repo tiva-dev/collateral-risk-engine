@@ -1230,10 +1230,11 @@ def propose_transaction(loan_id: str, kind: str, params: dict[str, Any], reason:
             raise Conflict("the loan is at or past maturity")
     else:
         cur_debt = 0.0
-    amount = params.get("amount")
+    raw_amount = params.get("amount")
     if kind in ("initial_drawdown", "drawdown", "repayment") and (
-            isinstance(amount, bool) or not isinstance(amount, (int, float)) or not amount > 0):
+            isinstance(raw_amount, bool) or not isinstance(raw_amount, (int, float)) or not raw_amount > 0):
         raise ProductError("params.amount must be a positive number")
+    amount = float(raw_amount) if isinstance(raw_amount, (int, float)) else 0.0
     if kind == "initial_drawdown":
         if float(amount) > float(loan["recommended_amount"] or 0) + 1e-6:
             raise ProductError("an initial drawdown cannot exceed the approved amount")
