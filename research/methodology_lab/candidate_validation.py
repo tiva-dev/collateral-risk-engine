@@ -546,14 +546,20 @@ def run_rc2matrix(t: dict[str, Any]) -> dict[str, Any]:
 V3_CASES = {
     "NGX": {"positions": {"GTCO": {"GTCO": 1.0}, "DANGCEM": {"DANGCEM": 1.0}, "MTNN": {"MTNN": 1.0},
                           "ZENITHBANK": {"ZENITHBANK": 1.0}, "UBA": {"UBA": 1.0}, "ACCESSCORP": {"ACCESSCORP": 1.0},
-                          "banks": {"GTCO": .25, "ZENITHBANK": .25, "ACCESSCORP": .25, "UBA": .25}},
+                          "banks": {"GTCO": .25, "ZENITHBANK": .25, "ACCESSCORP": .25, "UBA": .25},
+                          # Not previously qualified (F04: unseen instruments and combinations,
+                          # assessed by the same framework with no manual exceptions).
+                          "SEPLAT": {"SEPLAT": 1.0}, "AIRTELAFRI": {"AIRTELAFRI": 1.0},
+                          "mixed": {"MTNN": .25, "DANGCEM": .25, "GTCO": .25, "SEPLAT": .25}},
             "sizes": (5e6, 100e6, 2e9), "dates": ("2026-07-07", "2026-11-25")},
     "US": {"positions": {"TSLA": {"TSLA": 1.0}, "AAPL": {"AAPL": 1.0}, "SPY": {"SPY": 1.0}, "QQQ": {"QQQ": 1.0},
                          "diversified": {"AAPL": .2, "MSFT": .2, "JPM": .2, "XOM": .2, "SPY": .2},
                          # Standalone qualification of the instruments the runtime scope admits
                          # (directive §6: runtime scope must match the qualified scope).
                          "MSFT": {"MSFT": 1.0}, "JPM": {"JPM": 1.0}, "XOM": {"XOM": 1.0},
-                         "AAPL_plus_cash": {"AAPL": 1.0}},
+                         "AAPL_plus_cash": {"AAPL": 1.0},
+                         # Not previously qualified (F04).
+                         "NVDA": {"NVDA": 1.0}, "TLT": {"TLT": 1.0}, "etf": {"SPY": .5, "QQQ": .3, "TLT": .2}},
            "sizes": (250e3, 25e6), "dates": ("2026-07-07", "2026-11-25")},
 }
 V3_SCENARIO_CASES = [  # the review's case: no NGX volume evidence before 1 Aug 2025
@@ -828,6 +834,18 @@ def src1_tasks(market: str, bars_by_symbol: dict[str, list[Any]], kind: str) -> 
                                           f"{tenor}|{interest}|refi={refi}",
                                     labels={**lab, "tenor_days": tenor, "interest_treatment": interest,
                                             "refinancing_allowed": refi}))
+        # F18: every structure the single accounting model advertises, plus irregular terms.
+        for name, cx in (("prepaid", {"tenor_days": 182, "interest_treatment": "prepaid"}),
+                         ("financed_fee_2pct", {"tenor_days": 182, "upfront_fee_rate": 0.02, "fee_financed": True}),
+                         ("cash_fee_2pct", {"tenor_days": 182, "upfront_fee_rate": 0.02, "fee_financed": False}),
+                         ("periodic_fee_1pct", {"tenor_days": 182, "periodic_fee_rate": 0.01}),
+                         ("linear_amortisation", {"tenor_days": 365, "interest_treatment": "serviced",
+                                                  "amortisation": "linear"}),
+                         ("accrued_simple", {"tenor_days": 182, "interest_treatment": "accrued_simple"}),
+                         ("irregular_120d", {"tenor_days": 120}), ("irregular_270d", {"tenor_days": 270})):
+            out.append(dict(t, kind="src1c", contract=cx,
+                            group=f"src1c|{lab['position']}|{lab['position_value']:g}|{lab['date']}|{name}",
+                            labels={**lab, "structure": name, **cx}))
     return out
 
 
@@ -843,6 +861,7 @@ def _src1_model(t: dict[str, Any], seed: int | None = None, contract: dict[str, 
 
 
 _SRC1_KEYS = ("expected_loss_lifetime", "expected_loss_se", "loss_es", "p_loss", "p_first_call_5_sessions",
+              "surface_beyond_grid_share", "direct_fallback", "net_economic_cash_flow", "return_on_assets_annualised",
               "p_margin_call", "p_sale", "p_in_term_sale", "p_maturity_sale", "p_full_recovery_order",
               "p_complete_liquidation", "p_settled_repayment", "borrower_execution_cost", "reconciliation_max_error",
               "unresolved_paths", "executable_sessions_lost_to_replanning", "surface_out_of_domain_share",
@@ -871,6 +890,12 @@ def run_src1(t: dict[str, Any]) -> dict[str, Any]:
                 "cri_amount": d["cri_amount"], "cri_ltv": d["cri_ltv"], "approved_ltv": d["approved_ltv"],
                 "binding_rule": (d.get("approval") or {}).get("binding_rule"),
                 "risk_capacity_ltv": d["risk_capacity_ltv"], "binding": d["binding"], "seed": m.seed,
+                "cri_capacity_verified_ltv": d.get("cri_capacity_verified_ltv"),
+                "cri_capacity_confirmed": (d.get("cri_capacity_verification") or {}).get("confirmed"),
+                "assessment_outcome": (d.get("assessment_outcome") or {}).get("code"),
+                "verification_resolution": d.get("verification_resolution") and {
+                    k: d["verification_resolution"].get(k) for k in ("start", "amount", "confirmed")},
+                "low_ltv_explanation": d.get("low_ltv_explanation"),
                 "surface_fingerprints": m.surface_fingerprints, "timings": m.timings,
                 "at_final": {k: (d.get("at_final") or {}).get(k) for k in _SRC1_KEYS}}
     try:
@@ -991,16 +1016,24 @@ def run_rc2adm(t: dict[str, Any]) -> dict[str, Any]:
         d = V3.decision(m, V3.Appetite(), LC.Borrower(), LC.Policy(),
                         LC.Economics(funding_rate=0.20 if t["ccy"] == "NGN" else 0.05), LenderPolicy(),
                         requested_amount=0.5 * m.mv, with_frontier=False, with_compare=False, with_comparators=False)
-        res.append({"method": "rc2_v040", "risk_supported_ltv": d["cri_ltv"], "approved_ltv": d["approved_ltv"],
+        res.append({"method": "rc2_v050", "risk_supported_ltv": d["cri_ltv"], "approved_ltv": d["approved_ltv"],
                     "institutional_ceiling_ltv": d["institutional_maximum_ltv"], "decision_status": d["decision_status"],
-                    "binding": d["binding"], "at_approved": {k: (d.get("at_final") or {}).get(k) for k in _FIN_KEYS}})
+                    "assessment_outcome": d.get("assessment_outcome"), "binding": d["binding"],
+                    "cri_capacity_verification": (d.get("cri_capacity_verification") or {}).get("confirmed"),
+                    "cri_capacity_verified_ltv": d.get("cri_capacity_verified_ltv"),
+                    "collateral_market_value": d["collateral_value"],
+                    "low_ltv_explanation": d.get("low_ltv_explanation"),
+                    "at_approved": {k: (d.get("at_final") or {}).get(k) for k in _FIN_KEYS}})
     except Exception as exc:  # noqa: BLE001 - counted: a failed method breaks the pair
-        res.append({"method": "rc2_v040", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
-    ok = [r.get("error") is None and r.get("risk_supported_ltv") is not None for r in res]
-    # F7: the admissible denominator is the number of SUCCESSFUL PAIRED outcomes (every
-    # method produced a number on the same eligible case), not the eligibility count.
-    return {**base, "eligibility": "eligible", "results": res, "paired_success": all(ok),
-            "method_success": dict(zip(["rc1", "fixed_regT_50", "rc2_v02_legacy", "rc2_v040"], ok, strict=True))}
+        res.append({"method": "rc2_v050", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+    completed = [r.get("error") is None and r.get("risk_supported_ltv") is not None for r in res]
+    # F01: numerical completion is not financial confirmation. A pair counts as a successful
+    # comparison only when every method completed AND the successor's decision is confirmed by
+    # independent paths; unconfirmed decisions stay in the denominator accounting as such.
+    confirmed = bool(completed[-1] and str(res[-1].get("decision_status", "")).startswith("CONFIRMED"))
+    return {**base, "eligibility": "eligible", "results": res, "numerically_completed": all(completed),
+            "financially_confirmed": confirmed, "paired_success": all(completed) and confirmed,
+            "method_success": dict(zip(["rc1", "fixed_regT_50", "rc2_v02_legacy", "rc2_v050"], completed, strict=True))}
 
 
 def _attribution(t: dict[str, Any], factory: Any) -> list[dict[str, Any]]:
@@ -1532,6 +1565,12 @@ FIN_TAIL = {"NGX": (("GTCO", 100e6, "2026-11-25"), ("banks", 100e6, "2026-11-25"
                     ("MTNN", 100e6, "2026-11-25"), ("GTCO", 2e9, "2026-11-25")),
             "US": (("AAPL", 25e6, "2026-11-25"), ("diversified", 25e6, "2026-11-25"), ("SPY", 25e6, "2026-11-25"),
                    ("TSLA", 25e6, "2026-11-25"))}
+FIN_BENCH = {"NGX": (("GTCO", 100e6, "2026-11-25"), ("banks", 100e6, "2026-11-25"), ("DANGCEM", 100e6, "2026-11-25"),
+                     ("MTNN", 100e6, "2026-11-25"), ("GTCO", 2e9, "2026-11-25"), ("ZENITHBANK", 5e6, "2026-07-07"),
+                     ("SEPLAT", 100e6, "2026-11-25"), ("mixed", 100e6, "2026-11-25")),
+             "US": (("AAPL", 25e6, "2026-11-25"), ("diversified", 25e6, "2026-11-25"), ("MSFT", 25e6, "2026-11-25"),
+                    ("QQQ", 25e6, "2026-11-25"), ("TSLA", 25e6, "2026-11-25"), ("SPY", 250e3, "2026-07-07"),
+                    ("NVDA", 25e6, "2026-11-25"), ("etf", 25e6, "2026-11-25"))}
 FIN_GTCO_OAT = (("size", 5e6), ("size", 2e9), ("date", "2026-07-07"), ("grace", 1), ("grace", 5),
                 ("latency", 2), ("latency", 3), ("participation", 0.5))
 
@@ -1573,6 +1612,10 @@ def fin_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[st
         add("frontier", key)
     for key in FIN_TAIL[market]:
         add("tail", key)
+    # Integrated comparison campaign (section 10, F34/F35): fair benchmarks on identical paths,
+    # matched and max-equivalent exposures, and per-loss-path attribution (section 6).
+    for key in FIN_BENCH[market]:
+        add("bench", key)
     # Root-cause investigations of the SRC-1 failures (NGX): DANGCEM (F2.2) and the 2bn July case.
     if market == "NGX":
         for key in (("DANGCEM", 100e6, "2026-11-25"), ("DANGCEM", 100e6, "2026-07-07"), ("DANGCEM", 5e6, "2026-11-25"),
@@ -1606,7 +1649,9 @@ def _decide_fin(m: Any, lp: Any, econ: Any, pol: Any = None, ap: Any = None, bor
     d = V3.decision(m, ap or V3.Appetite(), bor or LC.Borrower(), pol or LC.Policy(), econ, lp,
                     requested_amount=0.5 * m.mv, with_frontier=False, with_compare=False, with_comparators=False)
     keep = ("decision_status", "cri_amount", "cri_ltv", "institutional_maximum", "institutional_maximum_ltv",
-            "approved_amount", "approved_ltv", "binding", "approval", "valuation", "search_domain")
+            "approved_amount", "approved_ltv", "binding", "approval", "valuation", "search_domain",
+            "cri_capacity_verified_amount", "cri_capacity_verified_ltv", "cri_capacity_verification",
+            "assessment_outcome", "verification_resolution", "granularity")
     out = {k: d.get(k) for k in keep}
     out["at_approved"] = {k: (d.get("at_final") or {}).get(k) for k in _FIN_KEYS}
     out["profiles"] = {k: {q: (v or {}).get(q) for q in ("amount", "ltv", "hypothetical", *_FIN_KEYS)}
@@ -1770,6 +1815,8 @@ def run_fin(t: dict[str, Any]) -> dict[str, Any]:
                           "expected_loss_currency": e.get("expected_loss_currency"),
                           "within_approved": amt <= b + 1e-6})
         out["profit_curve"] = curve
+    elif study == "bench":
+        out.update(_bench(m, b, d, econ, pol, ap))
     elif study == "tail":
         out["tail"] = _tail(m, b, econ, pol)
         out["reverse_stress"] = _reverse(m, b, econ, pol, ap)
@@ -1781,6 +1828,86 @@ def run_fin(t: dict[str, Any]) -> dict[str, Any]:
         out["recovery_validation_surface_4000"] = _rv_breakdown(rv2)
         out["decision_surface_4000"] = _decide_fin(m2, lp, econ)
     out["seconds"] = _t.perf_counter() - t0
+    return out
+
+
+_BENCH_KEYS = ("obligation", "ltv", "expected_loss_lifetime", "expected_loss_se", "expected_loss_currency", "loss_es",
+               "p_loss", "principal_loss_mean", "interest_fee_loss_mean", "p_first_call_5_sessions", "p_margin_call",
+               "p_sale", "p_in_term_sale", "p_maturity_sale", "p_complete_liquidation", "excess_collateral_sold",
+               "borrower_execution_cost", "mean_recovery_duration_sessions", "interest_income", "fee_income",
+               "funding_cost", "servicing_cost", "recovery_cost", "net_economic_cash_flow",
+               "return_on_assets_annualised", "cash_disbursed", "unresolved_paths")
+
+
+def _bench(m: Any, b: float, d: dict[str, Any], econ: Any, pol: Any, ap: Any) -> dict[str, Any]:
+    """Section 10 / F34: fair benchmarks on the SAME paths, contract, borrower and execution
+    constraints. Each alternative is evaluated (a) at its own exposure (max-equivalent: the
+    benchmark's own LTV rule, or the largest amount its policy can lend within the SAME
+    appetite: the optimised conventional benchmark) and (b) at the CRI approved exposure
+    (matched exposure). Per-loss-path attribution (section 6): a loss path of the CRI policy is
+    avoidable when some admissible, non-hindsight policy in the comparison family incurs no
+    loss on the same path; the hindsight bound (the minimum loss over the family per path) is a
+    diagnostic only."""
+    from dataclasses import replace as _r
+
+    import numpy as np
+
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    bor = LC.Borrower()
+    mv = m.mv
+    sig = float(np.sqrt(np.sum((m.qty * np.array([i.price for i in m.ins]) / max(m.value, 1e-12)) ** 2
+                               * np.array([i.est.sigma_used for i in m.ins]) ** 2)))
+    vol_ltv = float(max(0.0, min(0.9, 1.0 - 2.33 * sig * math.sqrt(10.0))))
+    conv = {f"conventional_{int(mt * 100)}": LC.Policy(monitoring="conventional", maintenance_ltv=mt)
+            for mt in (0.65, 0.75, 0.85)}
+    family = {"cri": pol, **conv, "cri_sell_all": _r(pol, recovery="sell_all"),
+              "cri_mpc_ac_k=1": _r(pol, pacing="ac", ac_urgency=1.0)}
+
+    def ev(amount: float, policy: Any) -> dict[str, Any]:
+        if amount <= 0:
+            return {}
+        e = V3.evaluate(m, amount, bor, policy, econ)
+        return {k: e.get(k) for k in _BENCH_KEYS} | {"constraints_ok": all(x["ok"] for x in ap.check(e).values())}
+    bench: dict[str, Any] = {}
+    rules = {"fixed_50": (0.50, 0.75), "fixed_70": (0.70, 0.85), "volatility_based": (vol_ltv, min(0.95, vol_ltv + 0.15))}
+    for name, (ltv, maint) in rules.items():
+        pl = LC.Policy(monitoring="conventional", maintenance_ltv=maint)
+        bench[name] = {"ltv_rule": ltv, "maintenance_ltv": maint, "own_exposure": ev(ltv * mv, pl),
+                       "at_cri_approved_exposure": ev(b, pl)}
+    bench["volatility_based"]["rule"] = "LTV = 1 - 2.33 x portfolio daily sigma x sqrt(10 sessions)"
+    opt = {}
+    for name, pl in conv.items():
+        r = V3.search(m, ap, bor, pl, econ)
+        opt[name] = {"max_amount_same_appetite": r.final, "ltv": r.final / max(mv, 1e-12),
+                     "verified_in_sample": r.verified["all_satisfied"], "at_own_max": ev(r.final, pl),
+                     "at_cri_approved_exposure": ev(b, pl)}
+    best = max(opt, key=lambda k: opt[k]["max_amount_same_appetite"]) if opt else None
+    bench["optimised_conventional"] = {"by_maintenance": opt, "best": best}
+    out: dict[str, Any] = {"cri": {"approved": ev(b, pol), "cri_capacity": ev(float(d.get("cri_amount") or 0.0), pol),
+                                   "decision_status": d.get("decision_status")},
+                           "benchmarks": bench}
+    # Per-loss-path attribution at the CRI approved exposure.
+    if b > 0:
+        losses = {k: V3.run(m, b, bor, p_, econ).loss for k, p_ in family.items()}
+        cri_l = losses["cri"]
+        lossy = np.flatnonzero(cri_l > 1e-9)
+        others = np.stack([v for k, v in losses.items() if k != "cri"])
+        avoid = lossy[(others[:, lossy] <= 1e-9).any(axis=0)] if lossy.size else lossy
+        hind = np.minimum(cri_l, others.min(axis=0))
+        out["loss_path_attribution"] = {
+            "paths": int(cri_l.size), "loss_paths": int(lossy.size),
+            "avoidable_loss_paths": int(avoid.size), "unavoidable_loss_paths": int(lossy.size - avoid.size),
+            "avoidable_loss_share_of_cri_loss": float(cri_l[avoid].sum() / max(cri_l.sum(), 1e-12)) if lossy.size else 0.0,
+            "cri_expected_loss_currency": float(cri_l.mean()), "hindsight_bound_expected_loss_currency": float(hind.mean()),
+            "by_alternative_zero_loss_on_cri_loss_paths": {k: int((v[lossy] <= 1e-9).sum()) for k, v in losses.items()
+                                                           if k != "cri"},
+            "family": list(family), "loss_paths_sample": [
+                {"path": int(i), "cri_loss": float(cri_l[i]), **{k: float(v[i]) for k, v in losses.items() if k != "cri"}}
+                for i in lossy[:12]],
+            "reading": ("avoidable: another admissible policy in the family (same paths, no hindsight) had no loss on "
+                        "that path; the hindsight bound picks the best policy per path after the fact (diagnostic "
+                        "only, not achievable)")}
     return out
 
 

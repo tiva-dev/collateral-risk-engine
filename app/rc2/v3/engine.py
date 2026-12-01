@@ -1436,10 +1436,23 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
     # amount: the institutional maximum must not mask uncertainty about uncapped capacity.
     if verify and dr.final > final + 1e-9:
         cv = verify_independent(dm, dr.final, appetite, borrower, policy, econ, seeds=(51, 52))
+        ok = bool(cv.get("all_satisfied_pooled"))
         out["cri_capacity_verification"] = {
-            "amount": dr.final, "confirmed": bool(cv.get("all_satisfied_pooled")), "pooled": cv.get("pooled"),
+            "amount": dr.final, "confirmed": ok, "pooled": cv.get("pooled"),
             "reading": "independent outer paths at the uncapped CRI capacity; the approved amount is verified "
                        "separately above"}
+        if ok:
+            out["cri_capacity_verified_amount"] = dr.final
+        elif escalate:
+            # The capacity the search found is not confirmed on independent paths: the largest
+            # independently confirmed capacity is reported (maximum DEFENSIBLE capacity).
+            rv_ = resolve_verified_amount(dm, appetite, borrower, policy, econ, dr.final, rounding)
+            out["cri_capacity_verification"]["resolution"] = {k: v for k, v in rv_.items() if k != "confirmation"}
+            out["cri_capacity_verified_amount"] = rv_["amount"] if rv_["confirmed"] else None
+    elif verify and dr.final > 0 and out["decision_status"].startswith("CONFIRMED"):
+        out["cri_capacity_verified_amount"] = dr.final           # verified as the approved amount
+    if out.get("cri_capacity_verified_amount") is not None:
+        out["cri_capacity_verified_ltv"] = out["cri_capacity_verified_amount"] / max(mv, 1e-12)
     out["granularity"] = {"rounding": rounding, "rule": "power of ten <= 0.01% of collateral market value",
                           "search_tolerance": dr.tolerance}
     out["assessment_outcome"] = assessment_outcome(out)
