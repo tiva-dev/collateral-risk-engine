@@ -131,6 +131,8 @@ def _cycle_body(db: Any, seed: int, rounds: int, noise: float, eps_limit: float)
         "slippage": {k: stats.get("slippage_ols_v1", {}).get(k) for k in ("rows", "beta", "residual_sd", "privacy")},
         "recovery_duration": {k: stats.get("duration_ols_v1", {}).get(k) for k in ("rows", "beta", "residual_sd",
                                                                                      "privacy")},
+        "learned_parameters": demo.get("learned_parameters"),
+        "financial_evaluation": _financial_evaluation(demo.get("learned_parameters")),
         "influence_on_lending": "none: research/shadow artefacts are never read by the origination, monitoring "
                                 "or recovery engine; any use requires a new methodology version, independent "
                                 "validation and a signed human approval"}
@@ -146,6 +148,27 @@ def _cycle_body(db: Any, seed: int, rounds: int, noise: float, eps_limit: float)
             "comparison_mean_log_loss": (demo.get("5_6_comparison") or {}).get("_mean_log_loss"),
             "research_estimates": research, "moved_to_shadow": moved, "automated_approval_attempts": refusals,
             "lending_parameters": {"before": before, "after": after, "unchanged": before == after}}
+
+
+def _financial_evaluation(learned: dict[str, Any] | None) -> dict[str, Any]:
+    """F41: the learned parameters through the successor engine on an isolated research
+    scenario (examined NGX data, GTCO NGN 100m); never changes a lending parameter."""
+    if not learned:
+        return {"status": "not run: no learned parameters"}
+    try:
+        from app.federation.financial import financial_effect
+        from app.lab import data as labdata
+        from app.platform.governance.data_lock import EXAMINED_THROUGH
+        from app.rc2.assess import LenderPolicy
+        from app.rc2.contract import ContractTerms
+        from app.rc2.v3 import engine as V3
+        from app.rc2.v3 import lifecycle as LC
+        pos = labdata.build_position("NGX", [{"symbol": "GTCO", "market_value": 100e6}], EXAMINED_THROUGH,
+                                     "observed_only")
+        m = V3.build(pos, ContractTerms(annual_rate=0.25), LenderPolicy(), paths=500, surface_paths=300)
+        return financial_effect(m, learned, V3.Appetite(), LC.Economics(funding_rate=0.20))
+    except Exception as exc:  # noqa: BLE001 - reported, never fatal to the cycle
+        return {"status": f"not run: {type(exc).__name__}: {str(exc)[:200]}"}
 
 
 def max_version(reg: ModelRegistry, model_id: str) -> str:
