@@ -293,12 +293,12 @@ M14_POSTGRES = (
     "ALTER TABLE product_key_roles DROP CONSTRAINT IF EXISTS product_key_roles_product_role_check;\n"
     f"ALTER TABLE product_key_roles ADD CONSTRAINT product_key_roles_product_role_check CHECK ({_ROLE_CHECK});\n"
 ) + _M14_EXTERNAL
-M14_SQLITE = f"""
+M14_SQLITE = ("""
 CREATE TABLE product_ledger_m14 (
   tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
   entry_id TEXT NOT NULL,
   loan_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK ({_LEDGER_CHECK}),
+  kind TEXT NOT NULL CHECK (@LEDGER_CHECK@),
   amount DOUBLE PRECISION NOT NULL,
   instrument TEXT,
   quantity DOUBLE PRECISION,
@@ -319,7 +319,7 @@ CREATE INDEX IF NOT EXISTS product_ledger_loan ON product_ledger(tenant_id, loan
 CREATE TABLE product_key_roles_m14 (
   tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
   key_id TEXT NOT NULL,
-  product_role TEXT NOT NULL CHECK ({_ROLE_CHECK}),
+  product_role TEXT NOT NULL CHECK (@ROLE_CHECK@),
   granted_by TEXT NOT NULL,
   granted_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, key_id, product_role)
@@ -327,7 +327,8 @@ CREATE TABLE product_key_roles_m14 (
 INSERT INTO product_key_roles_m14 SELECT tenant_id, key_id, product_role, granted_by, granted_at FROM product_key_roles;
 DROP TABLE product_key_roles;
 ALTER TABLE product_key_roles_m14 RENAME TO product_key_roles;
-""" + _M14_EXTERNAL
+""".replace("@LEDGER_CHECK@", _LEDGER_CHECK).replace("@ROLE_CHECK@", _ROLE_CHECK)
+              + _M14_EXTERNAL)
 
 
 def external_rls() -> str:

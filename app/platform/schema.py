@@ -246,20 +246,21 @@ APP_ROLES = ("cri_app", "cri_app_b")
 
 def _grants() -> str:
     out = []
-    for role in APP_ROLES:
-        out.append(f"""
+    template = """
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role};
-    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role};
-    REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM {role};
-    REVOKE UPDATE, DELETE, TRUNCATE ON market_quote_history FROM {role};
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {role};
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {role};
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '@ROLE@') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO @ROLE@;
+    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO @ROLE@;
+    REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM @ROLE@;
+    REVOKE UPDATE, DELETE, TRUNCATE ON market_quote_history FROM @ROLE@;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO @ROLE@;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO @ROLE@;
   END IF;
 END $$;
-""")
+"""
+    for role in APP_ROLES:
+        out.append(template.replace("@ROLE@", role))
     return "".join(out)
 
 
