@@ -251,7 +251,8 @@ def create_overlay(market: str, symbol: str, effective_on: date, multiplier: flo
     append_audit("sandbox_market_overlay_created", {"overlay_id": oid, "market": market, "symbol": sym,
                                                     "effective_on": effective_on.isoformat(), "multiplier": multiplier,
                                                     "reason": reason})
-    return {"overlay_id": oid, "market": market, "symbol": sym, "effective_on": effective_on.isoformat(),
+    marked = _reassess_holders(market, sym)
+    return {"loans_marked_for_reassessment": marked, "overlay_id": oid, "market": market, "symbol": sym, "effective_on": effective_on.isoformat(),
             "multiplier": multiplier, "label": "SANDBOX SIMULATION: prices are hypothetical, never evidence"}
 
 
@@ -271,7 +272,22 @@ def deactivate_overlay(overlay_id: str) -> dict[str, Any]:
     if not cur.rowcount:
         raise NotFound("active overlay not found")
     append_audit("sandbox_market_overlay_deactivated", {"overlay_id": overlay_id})
-    return {"overlay_id": overlay_id, "active": False}
+    row = current_connection().fetchone("SELECT market, symbol FROM product_market_overlays WHERE tenant_id=%s AND "
+                                        "overlay_id=%s", (p.tenant_id, overlay_id))
+    marked = _reassess_holders(row["market"], row["symbol"]) if row else 0
+    return {"overlay_id": overlay_id, "active": False, "loans_marked_for_reassessment": marked}
+
+
+def _reassess_holders(market: str, symbol: str) -> int:
+    """F20: a price change (a simulated overlay created or withdrawn) marks the tenant's open
+    loans holding ``symbol`` for the next monitoring tick, as ingested market data does;
+    otherwise a loan already monitored today would wait for the next session."""
+    p = require_principal()
+    cur = current_connection().execute(
+        "UPDATE product_loans SET last_monitored_on=NULL WHERE tenant_id=%s AND market=%s AND state IN "
+        "('active','in_recovery','settling') AND portfolio_id IN (SELECT portfolio_id FROM product_portfolios pf "
+        "WHERE pf.tenant_id=%s AND pf.holdings LIKE %s)", (p.tenant_id, market, p.tenant_id, f'%"{symbol}"%'))
+    return max(0, int(getattr(cur, "rowcount", 0) or 0))
 
 
 def _market(market: str) -> None:

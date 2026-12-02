@@ -786,6 +786,16 @@ def test_state_changes_trigger_reassessment_within_the_session_f20(env) -> None:
         out = S.monitor_all()
         assert any(m.get("loan_id") == "loan-ev" and "skipped" not in m for m in out["monitored"])
         assert S.loan_view("loan-ev")["latest_monitoring"]["freshness"]["trigger"] == "state change"
+        # A (simulated) price change of a held instrument marks the holder too, and only it.
+        assert "skipped" in S.monitor_loan("loan-ev")
+        o1 = S.create_overlay("NGX", "S1", S.clock("NGX"), 0.8, "shock of an instrument this loan does not hold")
+        assert S._loan("loan-ev")["last_monitored_on"] is not None          # other holders only
+        S.deactivate_overlay(o1["overlay_id"])
+        ov = S.create_overlay("NGX", "S0", S.clock("NGX"), 0.8, "shock of the pledged instrument")
+        assert ov["loans_marked_for_reassessment"] >= 1 and S._loan("loan-ev")["last_monitored_on"] is None
+        assert "skipped" not in S.monitor_loan("loan-ev")
+        assert S.deactivate_overlay(ov["overlay_id"])["loans_marked_for_reassessment"] >= 1
+        assert S._loan("loan-ev")["last_monitored_on"] is None
 
 
 def test_withdrawn_proposal_releases_its_reservation_f28(env) -> None:

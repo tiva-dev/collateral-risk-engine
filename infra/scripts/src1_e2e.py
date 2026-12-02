@@ -170,6 +170,9 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     # 4. Simulated clock: far enough before the end of the recorded history for the term.
     # Loans left active by an earlier run are repaid first (simulated), so the clock may move.
     st["earlier_loans_repaid"] = _repay_open(run)
+    # Overlays multiply prices from their effective dates and the clock restarts at the same
+    # date each run, so an earlier run's overlays would compound with this run's: clear them.
+    st["earlier_overlays_cleared"] = _clear_overlays(run, "op")
     clk = run.call("op", "GET", "/product/sandbox/clock?market=NGX")
     start = date.fromisoformat(clk["history_ends"]) - timedelta(days=150)
     clk = run.call("op", "PUT", "/product/sandbox/clock", {"market": "NGX", "as_of": start.isoformat()})
@@ -378,9 +381,11 @@ def _partial(run: Run, policy_id: str) -> dict[str, Any]:
         now = run.call("op", "GET", "/product/sandbox/clock?market=NGX")["as_of"]
         stage = (passes[-1].get("stage") if passes else 0) or 0
         if stage < 3 and not any(k == "issue_formal_call" for k in kinds):
-            mult = round(mult * 0.96, 4)            # gradual decline until a call is due
+            # Gradual decline until a call is due: overlays compound, so each one is the day's
+            # own 4% fall (the cumulative level is reported).
+            mult = round(mult * 0.96, 4)
             run.call("op", "POST", "/product/sandbox/market-overlays",
-                     {"market": "NGX", "symbol": sym, "effective_on": _next_day(now), "multiplier": mult,
+                     {"market": "NGX", "symbol": sym, "effective_on": _next_day(now), "multiplier": 0.96,
                       "reason": "gradual simulated decline (partial restoration demonstration)"})
         run.call("op", "POST", "/product/sandbox/clock/advance", {"market": "NGX", "sessions": 1})
         passes.append(run.call("op", "POST", f"/product/loans/{lid}/monitor"))
@@ -394,6 +399,7 @@ def _partial(run: Run, policy_id: str) -> dict[str, Any]:
         rec = next((x for x in recs if x["kind"] in ("recovery_at_grace_end", "urgent_recovery")), None)
         if rec:
             break
+    out["cumulative_price_multiplier"] = mult
     out["stages_seen"] = sorted({p_.get("stage") for p_ in passes if p_.get("stage") is not None})
     out["recommendation_kinds"] = kinds
     if rec is None:
@@ -467,7 +473,7 @@ def _repay_open(run: Run) -> int:
 
 
 def _load(run: Run, policy_id: str, n: int) -> dict[str, Any]:
-    run.call("op", "DELETE", "/product/sandbox/market-overlays/" + _active_overlay(run), ok=(200, 404))
+    _clear_overlays(run, "op")
     jobs, ids = [], []
     for i in range(n):
         sym = LOAD_SYMBOLS[i % len(LOAD_SYMBOLS)]
@@ -522,6 +528,7 @@ def _successor_workload(run: Run, policy_id: str) -> dict[str, Any]:
     run.call("bop", "POST", "/product/policies", {"policy_id": bpid, "body": FAST})
     run.call("bap", "POST", f"/product/policies/{bpid}/1/approve", {"reason": "approved for the successor workload"})
     clk = run.call("op", "GET", "/product/sandbox/clock?market=NGX")
+    _clear_overlays(run, "bop")
     run.call("bop", "PUT", "/product/sandbox/clock", {"market": "NGX", "as_of": clk["as_of"]})
     out: dict[str, Any] = {"tenants": [TENANT, other]}
     # Overlapping collateral: the same borrower account cannot pledge the same shares twice.
@@ -643,10 +650,12 @@ def _portfolio(run: Run, pid: str, borrower: str, symbol: str, value: float) -> 
                                                                "cash": 0})
 
 
-def _active_overlay(run: Run) -> str:
-    ov = run.call("op", "GET", "/product/sandbox/market-overlays")["overlays"]
-    act = [o for o in ov if o["active"]]
-    return act[0]["overlay_id"] if act else "none"
+def _clear_overlays(run: Run, who: str) -> int:
+    """Withdraw every active simulated price overlay of the caller's tenant."""
+    act = [o for o in run.call(who, "GET", "/product/sandbox/market-overlays")["overlays"] if o["active"]]
+    for o in act:
+        run.call(who, "DELETE", f"/product/sandbox/market-overlays/{o['overlay_id']}", ok=(200, 404))
+    return len(act)
 
 
 def _next_day(iso: str) -> str:
