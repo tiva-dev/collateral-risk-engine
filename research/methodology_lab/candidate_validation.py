@@ -1586,6 +1586,11 @@ FIN_GTCO_OAT = (("size", 5e6), ("size", 2e9), ("date", "2026-07-07"), ("grace", 
                 ("latency", 2), ("latency", 3), ("participation", 0.5))
 
 
+FIN_SENS_VARIANTS = ("impact_x0.5", "impact_x1.5", "cure_0", "cure_0.8", "funding_x2", "appetite_el_x0.5",
+                     "appetite_el_x2", "five_session_limit_1pct")
+FIN_MONITOR_EVERY = (1, 2, 5)
+
+
 def fin_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
     base = [t for t in rc2v31_tasks(market, bars_by_symbol) if t["mode"] == "admissible"]
     by = {(t["labels"]["position"], float(t["labels"]["position_value"]), t["labels"]["date"]): t for t in base}
@@ -1617,8 +1622,13 @@ def fin_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[st
         else:
             add("ctrl", ref, oat=k, value=v)
     for key in FIN_BASE[market]:
-        add("sens", key)
-        add("monfreq", key)
+        # One task per sensitivity variant and per monitoring frequency: a single task holding
+        # every variant of a diversified case exceeded the 350-minute job limit (campaign
+        # 46668720586). The rows are computed exactly as before and are merged by the analysis.
+        for name in FIN_SENS_VARIANTS:
+            add("sens", key, variant=name)
+        for every in FIN_MONITOR_EVERY:
+            add("monfreq", key, every=every)
         add("mpc", key)
         add("frontier", key)
     for key in FIN_TAIL[market]:
@@ -1756,7 +1766,10 @@ def run_fin(t: dict[str, Any]) -> dict[str, Any]:
                     "appetite_el_x0.5": {"ap": _r(ap, expected_loss_lifetime=0.0005)},
                     "appetite_el_x2": {"ap": _r(ap, expected_loss_lifetime=0.002)},
                     "five_session_limit_1pct": {"ap": _r(ap, p_first_call_5_sessions=0.01)}}
+        assert tuple(variants) == FIN_SENS_VARIANTS
         for name, v in variants.items():
+            if p.get("variant") is not None and name != p["variant"]:
+                continue
             mm = m
             if "impact" in v:
                 import copy
@@ -1770,7 +1783,7 @@ def run_fin(t: dict[str, Any]) -> dict[str, Any]:
         out["sensitivity"] = rows
     elif study == "monfreq":
         rows = {}
-        for every in (1, 2, 5):
+        for every in ((int(p["every"]),) if p.get("every") is not None else FIN_MONITOR_EVERY):
             for grace in (1, 3, 5, 10):
                 try:
                     mm = _fin_model(t, contract={"margin_call_grace_sessions": grace}, lp=lp, seed=m.seed)
