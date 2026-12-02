@@ -87,3 +87,19 @@ that finished passed. The failures were single instruments on F2.1 only:
   validation alike.
 * **mixed 2bn (2026-07-07).** UNSUPPORTED_DATA: SEPLAT has insufficient and stale volume
   evidence at that date. This is a data outcome, not a numerical one.
+
+## v0.5.5 qualification (partial) and v0.5.6 change
+
+`/home/claude/work/v055_tally.txt` lists the partial v0.5.5 results. 38 of the first 41 cases
+passed. Two numerical failures remained, both F2.1 maximum overestimate, both at the
+volatility cap (5× normal):
+
+* **DANGCEM 100m.** The failing states were the directly computed ones. At 1,000 inner paths the
+  expected-shortfall estimate deviated by up to 13 pp from the 8,000-path reference.
+* **MSFT 25m.** A surface grid point at the cap with a very high volume state: 5.3 pp,
+  against reference noise of up to 4.2 pp.
+
+**v0.5.6 adds adaptive precision.** Inner paths scale with the square of the volatility
+multiplier (`recovery.precision_multiplier`: ×1, ×2, ×4). This applies to surface grid points,
+to the lifecycle's direct estimates and to the validation's emulation of them. The surface
+version is `surfaces-5`.

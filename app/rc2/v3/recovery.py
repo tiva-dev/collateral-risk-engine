@@ -425,10 +425,16 @@ class DirectFallback:
             rr = rows[run]
             rng = np.random.default_rng([self.seed, int(t), int(rr[0]), len(rr)])
             car = sc.carry[rr, t] if sc.carry is not None else None
-            vals = recoverable_direct_states(self.ins, q[run], sc.level[rr, t], sc.sigma[rr, t] / np.maximum(sigma0, 1e-12),
-                                             sc.x[rr, t], sc.susp[rr, t], car, ds, self.settle, self.g_dist,
-                                             self.alpha, self.m_in, self.horizon, self.impact_k, rng, self.lam,
-                                             self.process, growth_from=int(t))
+            vmr = sc.sigma[rr, t] / np.maximum(sigma0, 1e-12)
+            mult = precision_multiplier(vmr.max(axis=1) if vmr.ndim > 1 else vmr)
+            vals = np.empty((len(run), len(ds)))
+            run_a = np.asarray(run)
+            for mk in np.unique(mult):
+                sel = np.flatnonzero(mult == mk)
+                vals[sel] = recoverable_direct_states(
+                    self.ins, q[run_a[sel]], sc.level[rr[sel], t], vmr[sel], sc.x[rr[sel], t], sc.susp[rr[sel], t],
+                    None if car is None else car[sel], ds, self.settle, self.g_dist, self.alpha, int(self.m_in * mk),
+                    self.horizon, self.impact_k, rng, self.lam, self.process, growth_from=int(t))
             out[run] = vals
             for jj, j in enumerate(run):
                 if full[j]:
@@ -522,6 +528,16 @@ def support_grids(sc: Any, ins: list[Instrument], sigma0: np.ndarray, sd_x: np.n
     return out
 
 
+def precision_multiplier(s: np.ndarray | float) -> np.ndarray:
+    """Adaptive simulation precision (directive section 5): the noise of a tail expected
+    shortfall grows about in proportion to volatility, so inner paths grow with its square
+    (x1 up to 1.7 times normal volatility, x2, then x4 from about 3.4 times), keeping the
+    estimate's noise roughly level across states. Campaign v0.5.5: at the volatility cap a
+    1,000-path direct estimate deviated by up to 13 pp from 8,000-path references (DANGCEM)."""
+    r = (np.asarray(s, dtype=float) / 1.7) ** 2
+    return np.where(r <= 1.0, 1, np.where(r <= 2.5, 2, 4))
+
+
 def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], settle: int, g_dist: np.ndarray,
                    alpha: float, impact_k: float, seed: int, lam: float, m_in: int = 1000, horizon: int = 120,
                    process: dict[str, Any] | None = None, grids: dict[str, list[float]] | None = None
@@ -548,11 +564,15 @@ def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], se
             for b, dxs in enumerate(g_dx):
                 x0 = np.broadcast_to(mu + dxs * np.array(sd_x), (g_s.size, n))
                 sub = np.random.default_rng(rng.integers(2**62))
-                r = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows, x0, np.full(n, sus), ds, settle,
-                                             g_dist, alpha, m_in, horizon, impact_k, sub, lam, process,
-                                             carry0=cv * has_lim)
-                # r: (s, q, delay) -> tab[delay, sus, carry, s, dx, q]
-                tab[:, si, ci, :, b, :] = np.transpose(r, (2, 0, 1))
+                # Grid points at high volatility get proportionally more inner paths.
+                mult = precision_multiplier(g_s)
+                for mk in np.unique(mult):
+                    sel = np.flatnonzero(mult == mk)
+                    r = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows[sel], x0[sel], np.full(n, sus), ds,
+                                                 settle, g_dist, alpha, int(m_in * mk), horizon, impact_k, sub, lam,
+                                                 process, carry0=cv * has_lim)
+                    # r: (s, q, delay) -> tab[delay, sus, carry, s, dx, q]
+                    tab[:, si, ci, sel, b, :] = np.transpose(r, (2, 0, 1))
     raw = tab.copy()
     for di in range(len(ds)):
         t_ = tab[di]

@@ -59,12 +59,13 @@ from app.rc2.v3.recovery import (
     DirectFallback,
     RecoverySurface,
     build_surfaces,
+    precision_multiplier,
     summary_faithful,
     support_grids,
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.5"
+ENGINE = "rc2-v0.5.6"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -237,7 +238,7 @@ class _LRU:
 
 
 _SURFACE_CACHE = _LRU()
-SURFACE_VERSION = "surfaces-4 (grids cover the scenario support; direct resolution outside)"
+SURFACE_VERSION = "surfaces-5 (grids cover the scenario support; direct resolution outside; inner paths scale with volatility)"
 
 
 def _surface_key(m: Model, delays: list[int], inner_seed: int) -> str:
@@ -1375,7 +1376,8 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
                if pr is not None else None)
         pr_beyond = bool(pr.beyond(vm[None, :], xs_[None, :], car[None, :], w[None, :])[0]) if pr is not None else False
         coarse = bool(car_ > CARRY_GRID[-1] + 1e-9 or car_ < CARRY_GRID[0] - 1e-9)
-        dc = direct(int(rng.integers(2**62)), FALLBACK_INNER_PATHS(int(a_["m_in"]))) if (
+        dc = direct(int(rng.integers(2**62)), FALLBACK_INNER_PATHS(int(a_["m_in"])) * int(precision_multiplier(
+            float(vm.max())))) if (
             pr is None and (beyond or not dom or not faithful or coarse)) else None
         partial = 1e-9 < sus_ < 1 - 1e-9
         for lab, dd in labels.items():
