@@ -91,7 +91,55 @@ An item is ACCEPTED only when it is implemented and validated. A function existi
 
 ## B. Directive requirements (§1–§14)
 
-{{DIRECTIVE_TABLE}}
+Each directive requirement is evidenced by the findings named. Its disposition is derived from theirs: ACCEPTED only when every named finding is ACCEPTED (`docs/governance/derive_dispositions.py`).
+
+| § | Requirement | Evidenced by | Disposition |
+|---|---|---|---|
+| §1 | Supersede fragmented directives; baseline v0.4.0 at f051bc3; correct root causes, not concealment | F54 (the register reconciles all sources (§C)) | @DISP(F54)@ |
+| §2 | Overriding financial objective: capacity, zero avoidable loss, minimal interventions, continuation, efficient recovery — evaluated jointly | F03, F34, F35 (integrated comparison (§10)) | @DISP(F03,F34,F35)@ |
+| §2 | Profitability only as a comparative measure; optimizers subject to risk constraints | F31, F32, F33 (capital_allocation (MILP) bound by verified capacity) | @DISP(F31,F32,F33)@ |
+| §2 | Borrower protection: avoidable sales and costs distinguished from market depreciation | F03, F35 (attribution in the fin bench study) | @DISP(F03,F35)@ |
+| §3 | One authoritative successor architecture for origination, drawdown, portfolio actions, accounting, valuation, monitoring, recovery, book risk, intelligence | F15, F17, F19, F27, F30, F38 (legacy interfaces delegate to the successor (`legacy_decision_interface` in the E2E)) | @DISP(F15,F17,F19,F27,F30,F38)@ |
+| §3 | RC1 and earlier RC2 preserved immutably with provenance | F37, F42 (frozen RC1; tags untouched) | @DISP(F37,F42)@ |
+| §3 | One authoritative financial state (holdings, ownership, debt, dates, observations, pending transactions, calls, orders, proceeds) | F19, F23, F24, F28 (`_initial_state`; custody positions and liens) | @DISP(F19,F23,F24,F28)@ |
+| §4.1 | No instrument whitelisting; same framework for every assessable security; explicit outcome categories | F04 (ASSESSMENT_OUTCOMES) | @DISP(F04)@ |
+| §4.1 | Numerical problems remediated computationally, never as eligibility restrictions | F02, F05, F08 (NUMERICAL_UNCERTAINTY triggers computation) | @DISP(F02,F05,F08)@ |
+| §4.2 | Market-model validity established empirically on unseen instruments and markets | F09, F10, F12, F13 (mmv campaign part) | @DISP(F09,F10,F12,F13)@ |
+| §4.2 | Currency exposure and stressed convertibility | F14 (cross-currency restricted until validated (§8)) | @DISP(F14)@ |
+| §4.3 | Out-of-domain clamping, heterogeneous residual states, DANGCEM errors and near-threshold failures corrected at the root; validate the calculations used in decisions; F2.1/F2.2/F5.1/F5.2 preserved | F02, F05 (per-instrument representation (v0.5.3)) | @DISP(F02,F05)@ |
+| §5 | Uncapped independent CRI capacity; Approved = MIN(verified CRI, institutional maximum); no utilisation haircut; exact exposure verified | F06, F16, F17 (`approval.binding_rule`) | @DISP(F06,F16,F17)@ |
+| §5 | Search identifies the optimum to a justified tolerance; disconnected regions, uncertainty, granularity, rounding | F07 (cert dense check) | @DISP(F07)@ |
+| §5 | Independent verification not reusing the questioned approximation; adaptive precision and rare-event estimation; uncertainty sources separated | F06, F08 (rebuilt surfaces in verification (v0.5.2)) | @DISP(F06,F08)@ |
+| §5 | Anomalously low LTVs traced and explained; v0.4.0 capacity preserved where justified | F03, F34 (low_ltv_explanation; fin rootcause study) | @DISP(F03,F34)@ |
+| §6 | Loss attribution for every simulated loss path; avoidable vs unavoidable; hindsight bound diagnostic only | F25, F26, F35 (fin bench attribution; attr829) | @DISP(F25,F26,F35)@ |
+| §6 | Five-stage monitoring from the evolving financial state; dynamic safe waiting; reversible transitions; configurable 5-session call reference | F21, F22 (stages in the E2E partial restoration) | @DISP(F21,F22)@ |
+| §6 | Recovery methodology: cure vs restoration, selective vs full, partial fills, replanning, settlement, residual claims; path 829 preserved | F23, F24, F25, F26 (unified planner) | @DISP(F23,F24,F25,F26)@ |
+| §7 | Single contractual cash-flow and accounting model; initial obligation vs disbursement; funding on actual balance | F15, F16, F18 (app/rc2/accounting.py) | @DISP(F15,F16,F18)@ |
+| §7 | Conditional assessment preserves contractual history | F19 (initial_state) | @DISP(F19)@ |
+| §7 | Every supported contract structure validated | F18 (src1c part) | @DISP(F18)@ |
+| §7 | Pre-transaction assessment of drawdowns, repayments, collateral changes, trades, transfers, substitutions, refinancing, resizing, release | F27 (TRANSACTION_KINDS) | @DISP(F27)@ |
+| §7 | Custody linkage, atomic reservations, liens, reconciliation; simulated adapters labelled | F28, F29, F53 (simulated custodian; real custodian external) | @DISP(F28,F29,F53)@ |
+| §8 | One market-data pipeline separating valuation prices, adjusted returns, executable prices, volume, corporate-action cash | F10, F11, F12 (product_market_bars) | @DISP(F10,F11,F12)@ |
+| §8 | Exchange calendars, contractual dates, settlement conventions | F13 (calendar_for) | @DISP(F13)@ |
+| §8 | Multi-currency architecture; cross-currency restricted until validated | F14 (scope restriction) | @DISP(F14)@ |
+| §8 | Event-driven reassessment; 1/5/15-minute intervals; freshness distinguished; no false intraday claims | F20 (monitoring tick) | @DISP(F20)@ |
+| §9 | Institution-wide risk: concentration, connected borrowers, correlated distress, shared liquidity, simultaneous recoveries, incremental risk | F30 (app/rc2/book.py) | @DISP(F30)@ |
+| §9 | Optimizer for non-concave objectives; borrower aggregation; ROA/capital distinctions | F31, F32, F33 (MILP capital allocation) | @DISP(F31,F32,F33)@ |
+| §10 | One integrated campaign; independent samples and locked periods independent | F01, F37 (candidate-validation workflow) | @DISP(F01,F37)@ |
+| §10 | Credible comparison: fixed 50/70, volatility-based, optimised conventional; matched and max-equivalent exposure; stress; unseen instruments | F03, F34 (fin bench) | @DISP(F03,F34)@ |
+| §10 | Mandatory comparative results reported together; paired denominators; exposure-weighted and segmented | F01, F35 (CAMPAIGN_V050.md) | @DISP(F01,F35)@ |
+| §10 | Commercial evidence: benefit separate from charges; break-even where inputs are unknown | F36 (external inputs required) | @DISP(F36)@ |
+| §11 | Grounded read-only Analyst over the successor; authorization, minimisation, injection resistance, audit; cannot authorize | F38, F39, F45 (analyst tools) | @DISP(F38,F39,F45)@ |
+| §11 | ML and forecasting challengers qualified on financial outcomes; frozen prospective protocol | F40 (prospective window external) | @DISP(F40)@ |
+| §11 | Federation: enrolment, consent, secure aggregation, DP accounting, isolation, transcripts, release and rollback; financial effects of learned parameters | F41 (synthetic institutions) | @DISP(F41)@ |
+| §11 | Model governance: versioning, provenance, drift, signed human approval and rollback | F42, F55 (no automated promotion) | @DISP(F42,F55)@ |
+| §12 | Decisions bound to exact versions; stale results invalidated; fenced leases; atomic reservations; idempotency; out-of-order events | F28, F43, F44, F53 (PostgreSQL concurrency tests) | @DISP(F28,F43,F44,F53)@ |
+| §12 | Booked obligations cannot exceed verified exposure | F15, F17 (booking checks) | @DISP(F15,F17)@ |
+| §12 | Tenant isolation, least privilege, distinct-person four-eyes, privileged-read audit, strict validation, separated identities | F45, F46, F47, F49 (roles and grants) | @DISP(F45,F46,F47,F49)@ |
+| §12 | Scale: priority scheduling, partitioning, shared computation; measured throughput, deterioration monitoring, fairness, recovery, webhooks, backup, rotation, DR, alerting | F48, F49, F50, F51, F52 (staging E2E and drills) | @DISP(F48,F49,F50,F51,F52)@ |
+| §13 | Control Centre: no redesign; correct, non-contradictory display of successor results | F42 (existing pages only) | @DISP(F42)@ |
+| §14 | Reconcile all earlier requirements; correct defects before acceptance; re-run affected comparisons; deploy to staging | F54 (this register; staging deploy) | @DISP(F54)@ |
+| §14 | Deliverables 1–8, binary dispositions, external prerequisites separate | F54, F56 (§D) | @DISP(F54,F56)@ |
 
 ## C. Earlier requirement sources
 
