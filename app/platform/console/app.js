@@ -789,7 +789,13 @@ function v3Results(o) {
   const ev = Object.entries(o.evidence || {});
   return h("div", {},
     h("div", { class: "notice" }, `${o.status}. ${o.advisory}.`),
-    kv([["Collateral market value", fmt(o.collateral_value)], ["Independent CRI amount", `${fmt(o.cri_amount)} (${pct(o.cri_ltv, 2)})`],
+    kv([["Decision status", h("span", {}, pill(o.decision_status),
+        String(o.decision_status || "").startsWith("CONFIRMED") ? "" : " — not a lending recommendation: independent paths did not confirm it")],
+      ["Collateral market value", fmt(o.collateral_value)],
+      ["CRI capacity (independently verified)", o.cri_capacity_verified_amount != null
+        ? `${fmt(o.cri_capacity_verified_amount)} (${pct(o.cri_capacity_verified_ltv, 2)})` : "not independently confirmed"],
+      ["CRI search result (in-sample)", `${fmt(o.cri_amount)} (${pct(o.cri_ltv, 2)})`
+        + (o.cri_capacity_verified_amount != null && Math.abs(o.cri_capacity_verified_amount - o.cri_amount) < 0.5 ? " — confirmed" : " — estimate, not confirmed on independent paths")],
       ["Institutional maximum", `${fmt(o.institutional_maximum)} (${pct(o.institutional_maximum_ltv, 2)})`],
       ["Approved = MIN(CRI, institutional maximum)", `${fmt(o.approved_amount)} (${pct(o.approved_ltv, 2)})`],
       [h("b", {}, "Final lending amount"), h("b", {}, `${fmt(o.final_amount)} (${pct(o.final_ltv, 2)})`)], ["Binding", o.binding],
