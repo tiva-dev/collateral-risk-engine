@@ -2036,7 +2036,10 @@ def mmv_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[st
     is compared with the realised path that followed: multi-session returns, the worst
     drawdown, volume and no-trade sessions; baskets add the joint (portfolio) return and
     joint distress. No parameter is tuned on the outcome."""
-    from app.simulations.config.official_validation_universe import NGX_UNIVERSE, US_UNIVERSE
+    from app.simulations.config.official_validation_universe import (
+        NGX_UNIVERSE,
+        US_UNIVERSE,
+    )
     universe = set(US_UNIVERSE if market == "US" else NGX_UNIVERSE)
     # This market's instruments only: the bar store holds both markets, and an instrument
     # evaluated under the other market's exchange, calendar and currency is not a test of
