@@ -61,7 +61,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.0"
+ENGINE = "rc2-v0.5.1"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -975,9 +975,12 @@ def precision_escalation(m: Model, appetite: Appetite, borrower: lc.Borrower, po
             "confirmed": bool(v.get("all_satisfied_pooled", True)), "model": big}
 
 
+RESOLUTION_ROUNDS = 6
+
+
 def resolve_verified_amount(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy,
                             econ: lc.Economics, start: float, rounding: float = 1000.0,
-                            tol_share: float = 0.0025) -> dict[str, Any]:
+                            tol_share: float = 0.0025, rounds: int = RESOLUTION_ROUNDS) -> dict[str, Any]:
     """The largest amount at or below ``start`` that both the in-sample estimate and fresh
     independent path sets confirm (directive section 5: the exact exposure is verified;
     statistical uncertainty is resolved by verification, not by a haircut).
@@ -986,7 +989,14 @@ def resolve_verified_amount(m: Model, appetite: Appetite, borrower: lc.Borrower,
     optimistically biased; when independent paths reject it even after precision
     escalation, the verified amount is found by bisection between zero (feasible by
     definition) and the rejected amount, each candidate checked on path sets not used to
-    reject it, and the result is confirmed once more on further fresh sets."""
+    reject it, and the result is confirmed once more on further fresh sets.
+
+    The bisection's own winner is selected on its path sets, so it sits at their boundary
+    and the confirmation can reject it too. A rejected candidate is then the new upper
+    bound and the resolution repeats on fresh bisection and confirmation sets, up to
+    ``rounds`` times (more computation, never a haircut). Only if every round is rejected
+    is the amount unconfirmed (NUMERICAL_UNCERTAINTY); it is never resolved to zero merely
+    because one confirmation failed."""
     tol = max(rounding, tol_share * m.mv)
 
     def ok(b: float, seeds: tuple[int, ...]) -> bool:
@@ -996,16 +1006,29 @@ def resolve_verified_amount(m: Model, appetite: Appetite, borrower: lc.Borrower,
         if not all(x["ok"] for x in chk.values()):
             return False
         return bool(verify_independent(m, b, appetite, borrower, policy, econ, seeds=seeds).get("all_satisfied_pooled"))
-    lo, hi, steps = 0.0, float(start), 0
-    while hi - lo > tol:
-        mid = 0.5 * (lo + hi)
-        lo, hi = (mid, hi) if ok(mid, (31, 32)) else (lo, mid)
-        steps += 1
-    amount = math.floor(lo / rounding) * rounding if rounding > 0 else lo
-    final = verify_independent(m, amount, appetite, borrower, policy, econ, seeds=(41, 42, 43)) if amount > 0 else {}
-    confirmed = amount <= 0 or bool(final.get("all_satisfied_pooled"))
+    hi, steps, history = float(start), 0, []
+    amount, final, confirmed = 0.0, {}, False
+    for r in range(max(1, rounds)):
+        # Disjoint seed families per round (31/32 and 41-43 in round 0, as before); none
+        # coincides with the escalation (11, 12), capacity-verification (51, 52) or default sets.
+        bis, conf = (31 + 30 * r, 32 + 30 * r), (41 + 30 * r, 42 + 30 * r, 43 + 30 * r)
+        lo, up = 0.0, hi
+        while up - lo > tol:
+            mid = 0.5 * (lo + up)
+            lo, up = (mid, up) if ok(mid, bis) else (lo, mid)
+            steps += 1
+        amount = math.floor(lo / rounding) * rounding if rounding > 0 else lo
+        final = verify_independent(m, amount, appetite, borrower, policy, econ, seeds=conf) if amount > 0 else {}
+        confirmed = amount <= 0 or bool(final.get("all_satisfied_pooled"))
+        history.append({"round": r, "upper": hi, "candidate": amount, "confirmed": confirmed})
+        if confirmed:
+            break
+        hi = amount                       # rejected by independent sets: the new upper bound
+        if hi <= tol:
+            break
     return {"start": start, "amount": amount if confirmed else 0.0, "candidate": amount, "steps": steps,
-            "tolerance": tol, "confirmed": confirmed, "confirmation": final,
+            "rounds": len(history), "history": history, "tolerance": tol, "confirmed": confirmed,
+            "confirmation": final,
             "reading": "largest amount confirmed by fresh independent path sets after the first estimate and the "
                        "escalated estimate were not confirmed; binding constraint: statistical verification"}
 

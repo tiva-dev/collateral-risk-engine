@@ -118,3 +118,28 @@ def test_per_state_direct_estimator_matches_the_direct_estimator(model: E.Model)
                                      model.settle, a["gdist"], a["alpha"], 3000, 120, model.impact_k,
                                      np.random.default_rng(9), a["lam"], a["process"])
     assert half[0, 0] == pytest.approx(got[0, 0], abs=0.03)
+
+
+def test_rejected_resolution_is_resolved_again_on_fresh_sets_not_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Campaign 46668720586: the bisection's winner sits at its own path sets' boundary, so the
+    final confirmation rejected it (e.g. GTCO 100m: 73.46m) and the amount became 0 — five
+    UNCONFIRMED decisions. A rejected candidate must bound a fresh resolution instead."""
+    from types import SimpleNamespace
+    start = 100.0
+    # Each seed family accepts amounts up to its own sampled boundary; confirmation sets of
+    # round 0 sit lower than the round-0 bisection sets (selection bias), later ones agree.
+    boundary = {(31, 32): 97.0, (41, 42, 43): 95.0, (61, 62): 95.5, (71, 72, 73): 96.0}
+    monkeypatch.setattr(E, "evaluate", lambda *a, **k: {})
+    monkeypatch.setattr(E, "verify_independent",
+                        lambda m, b, *a, seeds, **k: {"all_satisfied_pooled": b <= boundary.get(tuple(seeds), 0.0)})
+    ap = SimpleNamespace(check=lambda e: {}, p_avoidable_intervention=None)
+    m = SimpleNamespace(mv=1000.0)
+    r = E.resolve_verified_amount(m, ap, None, None, None, start, rounding=0.1, tol_share=0.0001)
+    assert r["confirmed"] and r["rounds"] == 2 and r["history"][0]["confirmed"] is False
+    assert 95.0 < r["history"][0]["candidate"] <= 97.0             # round 0: rejected, not zeroed
+    assert 94.5 < r["amount"] <= 95.5 and r["amount"] <= r["history"][0]["candidate"]
+    # Every round rejected: unconfirmed (numerical uncertainty), never a silent haircut.
+    monkeypatch.setattr(E, "verify_independent",
+                        lambda m, b, *a, seeds, **k: {"all_satisfied_pooled": len(seeds) == 2})
+    r = E.resolve_verified_amount(m, ap, None, None, None, start, rounding=0.1, tol_share=0.0001, rounds=3)
+    assert not r["confirmed"] and r["amount"] == 0.0 and r["rounds"] == 3
