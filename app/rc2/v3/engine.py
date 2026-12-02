@@ -63,7 +63,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.3"
+ENGINE = "rc2-v0.5.4"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -1498,6 +1498,22 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
               "verification_resolution": {k: v for k, v in vr.items() if k != "confirmation"}}
     final = ap["approved_amount"]
     at = evaluate(dm, final, borrower, policy, econ, baseline=True) if final > 0 else {}
+    # F08: a tail constraint (expected shortfall) that rests on too few tail observations is
+    # remediated by computation: the decision is re-made on larger independent path sets
+    # (x4, then x16) before NUMERICAL_UNCERTAINTY is reported.
+    tail_escalation: list[dict[str, Any]] = []
+    if escalate and final > 0:
+        for k in (4, 16):
+            thin = [c for c, v in appetite.check(at).items() if v.get("tail_reliable") is False]
+            if not thin:
+                break
+            pe_t = precision_escalation(m, appetite, borrower, policy, econ, lp, rounding, factor=k)
+            pe, vr = pe_t, None               # the status reflects the escalated verification
+            dm, dr, ap = pe_t["model"], pe_t["search"], pe_t["approval"]
+            final = ap["approved_amount"]
+            at = evaluate(dm, final, borrower, policy, econ, baseline=True) if final > 0 else {}
+            tail_escalation.append({"factor": k, "paths": dm.paths, "thin_constraints": thin,
+                                    "confirmed": pe_t["confirmed"]})
     mv = dm.mv
     hypothetical = m.mode != "admissible"
     chk = appetite.check(at) if at else {}
@@ -1616,6 +1632,7 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
         out["cri_capacity_verified_ltv"] = out["cri_capacity_verified_amount"] / max(mv, 1e-12)
     out["granularity"] = {"rounding": rounding, "rule": "power of ten <= 0.01% of collateral market value",
                           "search_tolerance": dr.tolerance}
+    out["tail_escalation"] = tail_escalation or None
     out["assessment_outcome"] = assessment_outcome(out)
     # F42: the decision is bound to the exact methodology and inputs that produced it.
     import os as _os
