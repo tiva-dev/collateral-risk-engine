@@ -143,3 +143,10 @@ def test_rejected_resolution_is_resolved_again_on_fresh_sets_not_to_zero(monkeyp
                         lambda m, b, *a, seeds, **k: {"all_satisfied_pooled": len(seeds) == 2})
     r = E.resolve_verified_amount(m, ap, None, None, None, start, rounding=0.1, tol_share=0.0001, rounds=3)
     assert not r["confirmed"] and r["amount"] == 0.0 and r["rounds"] == 3
+
+
+def test_early_actual_sale_probability_is_reported_separately_from_calls(model: E.Model) -> None:
+    """REQUIREMENTS_TRACEABILITY §2: formal calls and actual sales are distinct measures."""
+    e = E.evaluate(model, 0.4 * model.mv, lc.Borrower(), lc.Policy(), lc.Economics(funding_rate=0.2))
+    assert "p_first_sale_5_sessions" in e and "p_first_call_5_sessions" in e
+    assert 0.0 <= e["p_first_sale_5_sessions"] <= 1.0 and 0.0 <= e["p_first_call_5_sessions"] <= 1.0
