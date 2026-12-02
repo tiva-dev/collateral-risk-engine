@@ -1,0 +1,71 @@
+# Recoverable-value representation (engine rc2-v0.5.3, in progress)
+
+## Diagnosis (campaign 46668720586, engine rc2-v0.5.0)
+
+The qualification measures the recoverable value used in decisions against a direct nested
+simulation at the exact state (`engine.recovery_validation`, F2.1/F2.2). 35 of 108 cases fail
+(NGX 23 of 64, US 12 of 44). The failures have two causes:
+
+1. **The summary state cannot represent multi-instrument portfolios.** The recovery surface
+   is indexed by value-weighted summaries of volatility, volume state, carry, suspension and the
+   largest remaining share. Under stress the instruments' own states disperse around these summaries,
+   and the surface misstates recovery. Examples: the `mixed` NGX portfolio was overestimated by
+   up to 30 pp, and one state showed a recoverable share of 1.06. The error also affects states the
+   domain test calls in-domain (17.6 pp).
+2. **The monotone bracket is not a valid bound.** Beyond the grid, the clamped edge value was
+   taken as a bound and decisions it "decided" were not computed. The edge value carries the
+   surface's own approximation error. AIRTELAFRI's direct values fell below it in 32 of 32
+   beyond-grid states, with errors up to 14 pp.
+
+Per-state direct computation is not a feasible remedy for portfolios. On a synthetic 3-stock
+portfolio, a summary-fidelity test (dispersion of the instruments' states around their
+summaries) flags 50,000–94,000 of 125,000 lifecycle states per evaluation. 4,000 direct states
+cost 400–500 s per evaluation, and a decision needs dozens of evaluations. For single-instrument
+positions none of these states arise and the remedy is cheap.
+
+## Design
+
+Represent each instrument separately; aggregate with a dependence model; compute directly
+only what the representation still cannot cover.
+
+* **Per-instrument recovery distributions.** For each instrument `i` (holding `qty_i` alone),
+  build a surface over its own state (volatility multiplier, standardised volume state,
+  remaining share, carry, suspended or not). Each surface stores the distribution of the
+  instrument's recovery proceeds per unit of current value, as quantiles at fixed probability
+  levels, rather than one expected shortfall. Proceeds of different instruments are additive.
+  Each instrument is sold in its own market, with its own impact, limits and suspensions, so
+  the expected proceeds of the portfolio are exactly the sum.
+* **Aggregation.** The portfolio's alpha expected shortfall is computed from a Gaussian copula
+  over the instruments' proceeds. Its correlation is calibrated on a joint inner simulation of
+  the portfolio at build time (rank correlation of the instruments' proceeds). The copula draws
+  are fixed per model (common random numbers), so the estimator is smooth in the amount.
+* **Direct computation** is kept for an instrument's state beyond its grid, as a single
+  instrument, which is cheap. No bracket shortcut is used.
+* **Validation** is unchanged in principle. The decision estimator is compared with the direct
+  nested simulation at the exact portfolio state. Reference noise is reported separately.
+
+The thresholds used (`SUMMARY_DISPERSION`, fallback precision) are computational settings, not
+financial policy.
+
+## Status (engine rc2-v0.5.3)
+
+* Implemented: `app/rc2/v3/portfolio_recovery.py`. The lifecycle (`shares`) and
+  `engine.recovery_validation` use it for two or more instruments. Single instruments keep the
+  summary surface; states it cannot represent are computed directly, with no bracket shortcut.
+  Independent verification rebuilds the representation too (`resample(fresh_surfaces=True)`).
+* Copula aggregation uses importance sampling (256 draws tilted toward the joint lower tail,
+  exact likelihood-ratio weights).
+* Synthetic 3-instrument check (`recovery_validation`, k=48, m_direct=2000) for the call and
+  urgent delays:
+
+  | Estimator | Max over | Max under | Mean abs | Misclassification (noise) |
+  |---|---|---|---|---|
+  | Summary surface | 9.8 pp | 2.4 pp | 2.1 pp | 15.6% (6.2%) |
+  | Per-instrument, 2,048 plain draws | 3.4 pp | 0.4 pp | 0.8 pp | 6.4% (6.2%) |
+  | Per-instrument, 256 tilted draws | 1.3 pp | 2.2 pp | 0.5 pp | 5.0% (6.2%) |
+
+* Cost: one lifecycle evaluation of a 3-instrument model at 500 paths takes 9–12 s (of which
+  the aggregation is about 7.6 s), against about 2.7 s for the lifecycle alone.
+* Tests: `app/tests/test_portfolio_recovery.py`.
+* Next: qualification (`src1q`) on the real data, where single-instrument in-domain accuracy
+  (DANGCEM, MSFT, SEPLAT, AIRTELAFRI) is measured again.

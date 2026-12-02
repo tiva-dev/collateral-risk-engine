@@ -441,6 +441,30 @@ class DirectFallback:
         return out, ok
 
 
+# Summary fidelity (computational settings, validated by ``engine.recovery_validation``): the
+# surface represents a portfolio by value-weighted summaries of volatility, volume state and
+# carry. Where the instruments' own states disperse around those summaries by more than this,
+# the summary cannot represent the state (campaign 46668720586: a mixed portfolio under stress
+# was overestimated by up to 30 pp) and the state is computed directly.
+SUMMARY_DISPERSION = {"s_rel": 0.25, "dx": 0.75, "carry": 0.05}
+
+
+def summary_faithful(w: np.ndarray, vm: np.ndarray, xs: np.ndarray, carry: np.ndarray | None) -> np.ndarray:
+    """True where per-instrument states ((rows, n) volatility multipliers, standardised volume
+    states, carries; weights ``w``) lie close enough to their value-weighted summaries."""
+    w = np.atleast_2d(w)
+    vm, xs = np.atleast_2d(vm), np.atleast_2d(xs)
+    s = (w * vm).sum(axis=1)
+    ok = (w * np.abs(vm - s[:, None])).sum(axis=1) <= SUMMARY_DISPERSION["s_rel"] * np.maximum(s, 1e-12)
+    d = (w * xs).sum(axis=1)
+    ok &= (w * np.abs(xs - d[:, None])).sum(axis=1) <= SUMMARY_DISPERSION["dx"]
+    if carry is not None:
+        c = np.atleast_2d(carry)
+        cm = (w * c).sum(axis=1)
+        ok &= (w * np.abs(c - cm[:, None])).sum(axis=1) <= SUMMARY_DISPERSION["carry"]
+    return ok
+
+
 # Outstanding carry (weighted log move still to be realised after a limit close or a
 # suspension). Both signs: a limit-up or a suspension during a rise carries a positive move
 # (SRC-1 qualification: clipping it to 0 underestimated recovery by up to 69 pp).

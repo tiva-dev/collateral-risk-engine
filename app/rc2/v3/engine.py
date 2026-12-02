@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import math
+import os
 import time
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
@@ -57,11 +58,12 @@ from app.rc2.v3.recovery import (
     DirectFallback,
     RecoverySurface,
     build_surfaces,
+    summary_faithful,
     support_grids,
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.2"
+ENGINE = "rc2-v0.5.3"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -149,6 +151,8 @@ class Model:
     fallback_state: dict[int, tuple[Any, DirectFallback]] = field(default_factory=dict)
     # Calendar days from the decision date to each exchange session (F13).
     session_days: np.ndarray | None = None
+    # v0.5.3: per-instrument recovery representation for multi-instrument collateral.
+    portfolio: Any = None
 
     @property
     def mv(self) -> float:
@@ -186,6 +190,32 @@ class Model:
             self.surfaces.update(got)
             self.surface_fingerprints[",".join(map(str, missing))] = key
         return self.surfaces
+
+
+    def portfolio_for(self, policy: lc.Policy) -> Any:
+        """The per-instrument recovery representation (``portfolio_recovery``) for collateral
+        of two or more instruments, at the delays the policy needs; None for one instrument
+        (its summary state is exact). Built once per model and cached by its inputs."""
+        if len(self.ins) < 2:
+            return None
+        need = sorted(set(lc.required_delays(policy, self.contract)) | set(self.surfaces))
+        if self.portfolio is not None and set(need) <= set(self.portfolio.delays):
+            return self.portfolio
+        from app.rc2.v3.portfolio_recovery import build_portfolio_recovery
+        a = self.surface_args
+        inner_seed = self.seed + 11 + int(a.get("inner_seed_offset", 0))
+        key = "pr|" + _surface_key(self, need, inner_seed)
+        got = _SURFACE_CACHE.get(key)
+        if got is None:
+            t0 = time.perf_counter()
+            got = build_portfolio_recovery(self.ins, self.qty, need, self.settle, a["gdist"], a["alpha"],
+                                           self.impact_k, inner_seed + 5, a["lam"], m_in=a["m_in"],
+                                           process=a["process"], grids=a.get("grids"))
+            _SURFACE_CACHE.put(key, got)
+            self.timings["portfolio_recovery_build"] = time.perf_counter() - t0
+        self.portfolio = got
+        self.surface_fingerprints["portfolio:" + ",".join(map(str, need))] = key
+        return got
 
 
 class _LRU:
@@ -251,6 +281,15 @@ def _estimate_shared(key: str, bars: list[dict[str, Any]], as_of: Any, prior: An
 
 
 FALLBACK_BUDGET_STATES = 4000
+# Inner paths of the direct estimate for states the surface cannot represent: its noise is
+# part of the decision's error, so it is not left at the surface's own (lower) precision.
+FALLBACK_MIN_INNER_PATHS = int(os.environ.get("CRI_FALLBACK_MIN_INNER_PATHS", "1000"))
+
+
+def FALLBACK_INNER_PATHS(m_in: int) -> int:
+    return max(int(m_in), FALLBACK_MIN_INNER_PATHS)
+
+
 # F08: a tail constraint (expected shortfall) is only decided on at least this many tail
 # observations; fewer make the assessment numerically uncertain (more paths are needed).
 TAIL_MIN_OBSERVATIONS = 50
@@ -265,7 +304,8 @@ def direct_fallback(m: Model, sc: Scenarios | None = None, budget: int | None = 
         fb = hit[1]
     else:
         a = m.surface_args
-        fb = DirectFallback(m.ins, m.qty, m.settle, a["gdist"], a["alpha"], int(a["m_in"]), 120, m.impact_k,
+        fb = DirectFallback(m.ins, m.qty, m.settle, a["gdist"], a["alpha"], FALLBACK_INNER_PATHS(int(a["m_in"])), 120,
+                            m.impact_k,
                             a["lam"], dict(a["process"]), m.seed + 31)
         m.fallback_state[id(sc)] = (sc, fb)
     fb.budget_states = int(budget or FALLBACK_BUDGET_STATES)
@@ -462,7 +502,7 @@ def evaluate(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Poli
 def run(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
         trace_paths: list[int] | None = None) -> lc.LifecycleResult:
     return lc.run(m.sc, m.ins, m.qty, m.cash, obligation, m.contract, borrower, policy, econ, m.settle, m.impact_k,
-                  m.surfaces_for(policy), m.sigma0, m.draws, trace_paths=trace_paths, fallback=direct_fallback(m), session_days=m.session_days)
+                  m.surfaces_for(policy), m.sigma0, m.draws, trace_paths=trace_paths, fallback=direct_fallback(m), session_days=m.session_days, portfolio=m.portfolio_for(policy))
 
 
 def _evaluate(m: Model, obligation: float, borrower: lc.Borrower, policy: lc.Policy, econ: lc.Economics,
@@ -565,7 +605,7 @@ def resample(m: Model, seed: int, paths: int | None = None, fresh_surfaces: bool
                   **m.surface_args["process"])
     extra: dict[str, Any] = {}
     if fresh_surfaces:
-        extra = {"surfaces": {}, "surface_fingerprints": {}, "timings": {}}
+        extra = {"surfaces": {}, "surface_fingerprints": {}, "timings": {}, "portfolio": None}
     m2 = replace(m, sc=sc, draws=lc.draws_for(n, seed + 17), seed=seed, paths=n, cache={}, fallback_state={},
                  **extra)
     return m2
@@ -669,7 +709,7 @@ def replay(m: Model, future: dict[str, list[dict[str, Any]]], market: str, start
                    sc1.horizon, True, rep(sc1.lock_dn) if sc1.lock_dn is not None else None, sc1.meta)
     r = lc.run(sc, m.ins, m.qty, m.cash, obligation, m.contract, borrower, policy, econ, m.settle, m.impact_k,
                m.surfaces_for(policy), m.sigma0, lc.draws_for(k, seed), censor_at_horizon=True,
-               fallback=direct_fallback(m, sc), session_days=m.session_days)
+               fallback=direct_fallback(m, sc), session_days=m.session_days, portfolio=m.portfolio_for(policy))
     s = r.summary()
     cens = r.details["censored"]
     return {"sessions_observed": sc1.horizon, "history_end": sc1.meta["end"],
@@ -810,7 +850,7 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
         # period boundaries, unsettled proceeds, the open order) instead of restarting it.
         r = lc.run(m.sc, m.ins, m.qty, m.cash, (float(debt) if initial_state else ob), m.contract, bor, pol, eco,
                    m.settle, m.impact_k, surfs, m.sigma0, m.draws,
-                   open_call_age=(call_age_sessions if open_call else None), fallback=direct_fallback(m), session_days=m.session_days,
+                   open_call_age=(call_age_sessions if open_call else None), fallback=direct_fallback(m), session_days=m.session_days, portfolio=m.portfolio_for(pol),
                    initial_state=initial_state)
         inc = r.incidence()
         cond = {k: inc[k] for k in ("escalation", "formal_call", "recovery_order", "first_sale", "full_recovery",
@@ -884,12 +924,12 @@ def recovery_plan(m: Model, debt: float, policy: lc.Policy | None = None, kind: 
                             p_refinance_maturity=0.0, p_paydown_refinance=0.0)
         r = lc.run(sc, m.ins, m.qty, m.cash, ob, replace(m.contract, tenor_days=1), nopay, pol, eco0, m.settle,
                    m.impact_k, m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0],
-                   fallback=direct_fallback(m, sc), session_days=m.session_days)
+                   fallback=direct_fallback(m, sc), session_days=m.session_days, portfolio=m.portfolio_for(pol))
     else:
         never = lc.Borrower(p_miss_payment=0.0, p_cure_full=0.0, p_cure_partial=0.0)
         r = lc.run(sc, m.ins, m.qty, m.cash, ob, m.contract, never, pol, eco0, m.settle, m.impact_k,
                    m.surfaces_for(pol), m.sigma0, lc.draws_for(1, 1), trace_paths=[0], open_call_age=g,
-                   fallback=direct_fallback(m, sc), session_days=m.session_days)
+                   fallback=direct_fallback(m, sc), session_days=m.session_days, portfolio=m.portfolio_for(pol))
     tr = r.details["trace"][0]
     start = next((x for x in tr if x["status"] in (4, 5)), None)
     keys = [i.key for i in m.ins]
@@ -1247,6 +1287,7 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
     pol = policy or lc.Policy()
     d = pol.delays(m.contract)
     surfs = m.surfaces_for(pol)
+    pr = m.portfolio_for(pol)
     rng = np.random.default_rng(m.seed + 23)
     mu = np.array([i.vol.mu for i in m.ins])
     sdx = m.sd_x
@@ -1322,8 +1363,18 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
         dn = (s_ > sf0.grid_s[-1] + 1e-9) or (dx_ < sf0.grid_dx[0] - 1e-9) or (
             sf0.grid_c is not None and car_ < sf0.grid_c[0] - 1e-9)
         beyond = up or dn
-        # The lifecycle's own fallback: a direct estimate at the surface's precision.
-        dc = direct(int(rng.integers(2**62)), int(a_["m_in"])) if beyond else None
+        faithful = bool(summary_faithful(w[None, :], vm[None, :], ((x0 - mu) / np.maximum(sdx, 1e-9))[None, :],
+                                         car[None, :])[0])
+        # The lifecycle's own rule. Several instruments: the per-instrument representation at
+        # the exact state. One instrument: the surface where its summary represents the
+        # state, otherwise the direct fallback at the fallback's precision.
+        xs_ = (x0 - mu) / np.maximum(sdx, 1e-9)
+        prv = (dict(zip(dl, pr.shares(dl, w[None, :], vm[None, :], xs_[None, :], u[None, :],
+                                       np.asarray(su, dtype=float)[None, :], car[None, :])[:, 0], strict=True))
+               if pr is not None else None)
+        pr_beyond = bool(pr.beyond(vm[None, :], xs_[None, :], car[None, :], w[None, :])[0]) if pr is not None else False
+        dc = direct(int(rng.integers(2**62)), FALLBACK_INNER_PATHS(int(a_["m_in"]))) if (
+            pr is None and (beyond or not dom or not faithful)) else None
         partial = 1e-9 < sus_ < 1 - 1e-9
         for lab, dd in labels.items():
             sur = float(surfs[dd](np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([sus_]),
@@ -1338,9 +1389,11 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
             # The advisory monitor computes directly at the exact state (``direct_b`` is its
             # independent-seed equivalent).
             rows[lab].append({"direct_a": da[dd], "direct_b": db[dd], "surface": sur,
-                              "decision": (dc[dd] if dc is not None else sur), "beyond_grid": beyond,
+                              "decision": (prv[dd] if prv is not None else dc[dd] if dc is not None else sur),
+                              "portfolio": (prv[dd] if prv is not None else None), "pr_beyond": pr_beyond,
+                              "beyond_grid": beyond,
                               "bracket": [(-math.inf if dn else lo), (math.inf if up else hi)],
-                              "clamped": sur,
+                              "clamped": sur, "faithful": faithful, "direct_decision": dc is not None,
                               "in_domain": dom, "sample": kind, "stressed": kind != "random", "s": s_, "dx": dx_,
                               "susp_frac": sus_, "carry": car_, "qshare_max": qs_, "qshare_min": qmin_,
                               "session": t})
@@ -1348,11 +1401,6 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
     band = np.linspace(-0.05, 0.05, 21)
 
     def above(r: dict[str, Any], key: str, debt: float) -> bool:
-        if key == "decision" and r.get("beyond_grid"):
-            lo, hi = r["bracket"]
-            # Outside the bracket the comparison is decided by the surface's shape (the
-            # clamped value lies on the same side); inside it the direct fallback decides.
-            return bool(debt > r["decision"]) if lo - 1e-12 <= debt <= hi + 1e-12 else bool(debt > r["clamped"])
         return bool(debt > r[key])
 
     def mis(rs: list[dict[str, Any]], key: str) -> float:

@@ -431,6 +431,13 @@ class _State:
         self.last_qmin = np.where(np.isfinite(self.last_qmin), self.last_qmin, qs)
         self.last_carry = ((w * sc.carry[rows, t]).sum(axis=1) if sc.carry is not None
                            else np.zeros(np.shape(V)))
+        from app.rc2.v3.recovery import summary_faithful
+        vm_i = sc.sigma[rows, t] / self.sigma0
+        xs_i = (sc.x[rows, t] - self.mu) / self.sdx
+        car_i = sc.carry[rows, t] if sc.carry is not None else None
+        self.last_faithful = summary_faithful(w, vm_i, xs_i, car_i)
+        # Per-instrument state, for the per-instrument representation (v0.5.3).
+        self.last_instr = (w, vm_i, xs_i, np.broadcast_to(q / self.qty0, w.shape), sc.susp[rows, t], car_i)
         return V, s, dx, sus, qs
 
 
@@ -440,7 +447,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         max_sale_sessions: int = 120, trace_paths: list[int] | None = None,
         censor_at_horizon: bool = False, open_call_age: int | None = None,
         fallback: DirectFallback | None = None, initial_state: dict[str, Any] | None = None,
-        session_days: np.ndarray | None = None) -> LifecycleResult:
+        session_days: np.ndarray | None = None, portfolio: Any = None) -> LifecycleResult:
     """``censor_at_horizon``: loans still open when the paths end are censored (historical
     replay with history ending before the loan resolved) rather than written off.
     ``initial_state`` (F19): an existing loan's exact financial state, so a conditional
@@ -605,14 +612,24 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                Ob: np.ndarray | list[np.ndarray] | None, count: bool) -> tuple[np.ndarray, np.ndarray]:
         """Recoverable shares of current value at delays ``ds`` (len(ds), rows) and the value.
 
-        Inside the surface domain: the surface. Outside it (directive section 4.3) the state
-        is not clamped silently: the surface's monotone shape brackets the share (volatility
-        below the grid, more volume or a larger positive carry can only raise it; the
-        opposite can only lower it; a partial suspension lies between none and all
-        suspended). Where ``Ob`` is given and
-        the bracket decides every comparison with it, the clamped value is used (the
-        decision cannot change); otherwise the state is computed directly."""
+        Where the surface's summary state represents the portfolio, the surface; every other
+        live state (beyond the grid, heterogeneous residual legs, a partial suspension, or
+        instruments' states dispersed around their summaries) is computed directly from its
+        exact per-instrument state, within the fallback's budget (states left unresolved are
+        counted). ``Ob`` is kept for the callers' interface; no comparison shortcut is taken."""
         V, s, dx, sus, qs = st(t, qm, rr)
+        if portfolio is not None:
+            # Several instruments: each keeps its own state (v0.5.3); no summary, no fallback.
+            w_, vm_, xs_, q_, su_, c_i = st.last_instr
+            live_ = V > 1e-12
+            if count:
+                ood[1] += int(live_.sum())
+                # Instruments beyond their own grid are clamped here; the recovery validation
+                # measures that error on beyond-grid states (reported, not hidden).
+                nb = int((live_ & portfolio.beyond(vm_, xs_, c_i, w_)).sum())
+                ood[0] += nb
+                beyond[0] += nb
+            return portfolio.shares(ds, w_, vm_, xs_, q_, np.asarray(su_, dtype=float), c_i), V
         car = st.last_carry
         qmin = st.last_qmin
         sfs = [surfaces[x] for x in ds]
@@ -629,29 +646,18 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             (c_ > gc[-1] + 1e-9) if gc is not None else (c_ > 1e-9))
         dn_open = (s > sf0.grid_s[-1] + 1e-9) | (dx < sf0.grid_dx[0] - 1e-9) | (
             (c_ < gc[0] - 1e-9) if gc is not None else (c_ < -1e-9))
-        # Heterogeneous residual legs and partial suspensions are interior states of the
-        # summary representation (interpolated; their accuracy is measured by the recovery
-        # validation). States beyond the tabulated grid would be clamped: they are resolved.
-        need = live & (up_open | dn_open)
+        # The surface is used only where its summary state represents the portfolio: inside
+        # the grid, residual legs proportional, suspension all-or-nothing, and instruments'
+        # own states close to their summaries. Every other live state is computed directly
+        # from its exact per-instrument state (directive section 4.3). The monotone bracket
+        # formerly used to skip such states is not a valid bound: the surface's clamped edge
+        # value carries its own approximation error (campaign 46668720586: AIRTELAFRI's direct
+        # values fell below the edge value in 32 of 32 beyond-grid states).
+        faithful = st.last_faithful
+        need = live & (up_open | dn_open | ~dom | ~faithful)
         if count:
-            beyond[0] += int(need.sum())
+            beyond[0] += int((live & (up_open | dn_open)).sum())
         if fallback is None or not need.any():
-            return vals, V
-        partial = (sus > 1e-9) & (sus < 1 - 1e-9)
-        lo = stack_eval(sfs, s, dx, qs, np.where(partial, 1.0, sus), car)
-        hi = stack_eval(sfs, s, dx, qs, np.where(partial, 0.0, sus), car)
-        hi = np.where(up_open[None, :], np.inf, hi)
-        lo = np.where(dn_open[None, :], -np.inf, lo)
-        if Ob is not None:
-            amb = np.zeros(V.shape, dtype=bool)
-            for o in (Ob if isinstance(Ob, list) else [Ob]):
-                ob = np.broadcast_to(o, V.shape) - cm
-                with np.errstate(invalid="ignore"):
-                    amb |= ((ob[None, :] >= V[None, :] * lo - 1e-12)
-                            & (ob[None, :] <= V[None, :] * hi + 1e-12)).any(axis=0)
-            fallback.stats["bracket_decided"] += int((need & ~amb).sum())
-            need = need & amb
-        if not need.any():
             return vals, V
         fallback.stats["ambiguous"] += int(need.sum())
         ridx = np.arange(m)[rr]
