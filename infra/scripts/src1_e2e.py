@@ -175,7 +175,7 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     clk = run.call("op", "PUT", "/product/sandbox/clock", {"market": "NGX", "as_of": start.isoformat()})
     st["clock_start"] = clk["as_of"]
     # 5. Portfolio registration and origination.
-    pf = _portfolio(run, f"pf-{run.tag}", "borrower-A", "GTCO", 80e6)
+    pf = _portfolio(run, f"pf-{run.tag}", f"borrower-A-{run.tag}", "GTCO", 80e6)
     st["portfolio_value"] = pf["valuation"]
     st["portfolio_eligibility"] = pf.get("eligibility")
     st["portfolio_scope"] = pf.get("scope")
@@ -358,7 +358,7 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
 
 def _partial(run: Run, policy_id: str) -> dict[str, Any]:
     sym = "ZENITHBANK"
-    pf = _portfolio(run, f"pfb-{run.tag}", "borrower-B", sym, 60e6)
+    pf = _portfolio(run, f"pfb-{run.tag}", f"borrower-B-{run.tag}", sym, 60e6)
     lid = f"loanb-{run.tag}"
     prop = run.call("op", "POST", "/product/loans", {"loan_id": lid, "portfolio_id": pf["portfolio_id"],
                                                      "policy_id": policy_id})
@@ -471,7 +471,7 @@ def _load(run: Run, policy_id: str, n: int) -> dict[str, Any]:
     jobs, ids = [], []
     for i in range(n):
         sym = LOAD_SYMBOLS[i % len(LOAD_SYMBOLS)]
-        pf = _portfolio(run, f"lpf-{run.tag}-{i}", f"b{i}", sym, 20e6)
+        pf = _portfolio(run, f"lpf-{run.tag}-{i}", f"b{i}-{run.tag}", sym, 20e6)
         lid = f"lload-{run.tag}-{i}"
         ids.append(lid)
         jobs.append(run.call("op", "POST", "/product/loans", {"loan_id": lid, "portfolio_id": pf["portfolio_id"],
@@ -525,10 +525,10 @@ def _successor_workload(run: Run, policy_id: str) -> dict[str, Any]:
     run.call("bop", "PUT", "/product/sandbox/clock", {"market": "NGX", "as_of": clk["as_of"]})
     out: dict[str, Any] = {"tenants": [TENANT, other]}
     # Overlapping collateral: the same borrower account cannot pledge the same shares twice.
-    _portfolio(run, f"wpf-{run.tag}-dup1", "w-dup", "GTCO", 10e6)
-    p2 = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"wpf-{run.tag}-dup2", "borrower_ref": "w-dup",
-                                                        "market": "NGX", "holdings": [{"symbol": "GTCO",
-                                                                                       "quantity": 1000}]})
+    _portfolio(run, f"wpf-{run.tag}-dup1", f"w-dup-{run.tag}", "GTCO", 10e6)
+    p2 = run.call("op", "POST", "/product/portfolios", {
+        "portfolio_id": f"wpf-{run.tag}-dup2", "borrower_ref": f"w-dup-{run.tag}", "market": "NGX",
+        "holdings": [{"symbol": "GTCO", "quantity": 1000}]})
     run.call("op", "POST", "/product/loans", {"loan_id": f"wl-{run.tag}-dup1", "portfolio_id": f"wpf-{run.tag}-dup1",
                                               "policy_id": policy_id})
     out["double_pledge_refused_status"] = run.call(
@@ -540,9 +540,9 @@ def _successor_workload(run: Run, policy_id: str) -> dict[str, Any]:
         for who, pol, tn in (("op", policy_id, "a"), ("bop", bpid, "b")):
             sym = LOAD_SYMBOLS[i % len(LOAD_SYMBOLS)]
             pid = f"w{tn}pf-{run.tag}-{i}"
-            px = run.call(who, "POST", "/product/portfolios", {"portfolio_id": pid, "borrower_ref": f"w{tn}{i}",
-                                                               "market": "NGX", "holdings": [{"symbol": sym,
-                                                                                              "quantity": 1000}]})
+            px = run.call(who, "POST", "/product/portfolios", {
+                "portfolio_id": pid, "borrower_ref": f"w{tn}{i}-{run.tag}", "market": "NGX",
+                "holdings": [{"symbol": sym, "quantity": 1000}]})
             q = round(15e6 / (px["valuation"]["by_instrument"][sym] / 1000.0))
             run.call(who, "PUT", f"/product/portfolios/{pid}", {"holdings": [{"symbol": sym, "quantity": q}], "cash": 0})
             specs.append((who, tn, pid, pol, f"w{tn}l-{run.tag}-{i}"))

@@ -62,7 +62,8 @@ jobs:
     needs: request
     if: needs.request.outputs.report_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Validation campaigns can hold most runners for hours; CI then queues behind them.
+    timeout-minutes: 130
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -70,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           required="quality-gates postgres"
-          for i in $(seq 1 80); do
+          for i in $(seq 1 240); do
             # Query each required check by name: a commit can carry more than 100 check runs
             # (validation matrices), and an unpaginated listing would miss the required ones.
             : > runs.ndjson

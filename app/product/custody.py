@@ -55,8 +55,14 @@ def reserve(conn: Any, tenant: str, account: str, holdings: list[dict[str, Any]]
     for h in holdings:
         free = available(conn, tenant, account, h["symbol"], exclude_loan=loan_id)
         if float(h["quantity"]) > free + EPS:
+            pos = conn.fetchone("SELECT quantity FROM product_custody_positions WHERE tenant_id=%s AND "
+                                "custody_account=%s AND symbol=%s", (tenant, account, h["symbol"]))
+            held = float(pos["quantity"]) if pos else 0.0
+            why = ("the rest is pledged to another loan" if held + EPS >= float(h["quantity"])
+                   else f"the custodian confirms only {held:,.4f} held, of which the rest is pledged to other loans"
+                   if held - free > EPS else f"the custodian confirms only {held:,.4f} held")
             raise ValueError(f"{h['symbol']}: {float(h['quantity']):,.4f} requested but only {max(free, 0.0):,.4f} "
-                             f"unencumbered in custody account {account} (already pledged to another loan)")
+                             f"unencumbered in custody account {account} ({why})")
     conn.execute("UPDATE product_collateral_liens SET status='released', released_at=%s WHERE tenant_id=%s AND "
                  "loan_id=%s AND status IN ('reserved','pledged')", (_now(), tenant, loan_id))
     ids = []
