@@ -61,7 +61,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.1"
+ENGINE = "rc2-v0.5.2"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -554,18 +554,26 @@ def dense_check(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.
             "missed_share_of_value": max(0.0, best - found) / max(m.mv, 1e-12)}
 
 
-def resample(m: Model, seed: int, paths: int | None = None) -> Model:
-    """The same model (instruments, contract, recovery surfaces) on independent outer paths and
-    borrower draws: for out-of-sample verification of a chosen amount and policy."""
+def resample(m: Model, seed: int, paths: int | None = None, fresh_surfaces: bool = False) -> Model:
+    """The same model (instruments, contract) on independent outer paths and borrower draws:
+    for out-of-sample verification of a chosen amount and policy. With ``fresh_surfaces`` the
+    recovery surfaces are rebuilt from the new seed's inner paths (same grids and process), so
+    the verification does not rest on the surfaces that selected the amount (F06: campaign
+    certification found capacities that held only on their own surfaces)."""
     n = paths or m.paths
     sc = simulate(m.ins, n, m.sc.horizon, np.random.default_rng(seed), lam=m.surface_args["lam"],
                   **m.surface_args["process"])
-    m2 = replace(m, sc=sc, draws=lc.draws_for(n, seed + 17), seed=seed, paths=n, cache={}, fallback_state={})
+    extra: dict[str, Any] = {}
+    if fresh_surfaces:
+        extra = {"surfaces": {}, "surface_fingerprints": {}, "timings": {}}
+    m2 = replace(m, sc=sc, draws=lc.draws_for(n, seed + 17), seed=seed, paths=n, cache={}, fallback_state={},
+                 **extra)
     return m2
 
 
 def verify_independent(m: Model, amount: float, appetite: Appetite, borrower: lc.Borrower, policy: lc.Policy,
-                       econ: lc.Economics, seeds: tuple[int, ...] = (1, 2, 3)) -> dict[str, Any]:
+                       econ: lc.Economics, seeds: tuple[int, ...] = (1, 2, 3),
+                       fresh_surfaces: bool = True) -> dict[str, Any]:
     """The chosen amount and policy re-evaluated on independent paths (several seeds). The
     in-sample estimate selected the amount, so it is optimistically biased near a binding
     constraint; these estimates are not. Reports each constraint's estimate, standard error
@@ -574,7 +582,7 @@ def verify_independent(m: Model, amount: float, appetite: Appetite, borrower: lc
         return {"amount": 0.0, "runs": []}
     runs: list[dict[str, Any]] = []
     for sk in seeds:
-        mm = resample(m, m.seed + 100_003 * sk)
+        mm = resample(m, m.seed + 100_003 * sk, fresh_surfaces=fresh_surfaces)
         sm = evaluate(mm, amount, borrower, policy, econ, baseline=appetite.p_avoidable_intervention is not None)
         chk = appetite.check(sm)
         runs.append({"seed": mm.seed, "constraints": chk, "all_satisfied": all(x["ok"] for x in chk.values())})

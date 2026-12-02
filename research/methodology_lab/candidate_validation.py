@@ -2186,13 +2186,30 @@ def run_cert(t: dict[str, Any]) -> dict[str, Any]:
     mi = V3.build(pos, ContractTerms(annual_rate=t["rate"]), lp, paths=V31_PATHS, seed=m.seed + 104729, cash=t["cash"],
                   liquidity=t["liquidity"], mode=t["mode"], surface_paths=V31_SURFACE_PATHS, inner_seed_offset=7)
     cri = float(d["cri_amount"])
+    verified = d.get("cri_capacity_verified_amount")
     indep = None
-    if cri > 0:
-        e = V3.evaluate(mi, cri, LC.Borrower(), pol, econ)
+
+    def assess(amount: float) -> dict[str, Any]:
+        e = V3.evaluate(mi, amount, LC.Borrower(), pol, econ)
         chk = ap.check(e)
-        indep = {"amount": cri, "confirmed": all(x["ok"] for x in chk.values()),
-                 "constraints": {k: {"value": v["value"], "limit": v["limit"], "ok": v["ok"],
-                                     "monte_carlo_se": v.get("monte_carlo_se")} for k, v in chk.items()},
+        cons = {k: {"value": v["value"], "limit": v["limit"], "ok": v["ok"], "monte_carlo_se": v.get("monte_carlo_se"),
+                    "excess_z": ((v["value"] - v["limit"]) / v["monte_carlo_se"]) if v.get("monte_carlo_se") else None}
+                for k, v in chk.items()}
+        zs = [c["excess_z"] for c in cons.values() if c["excess_z"] is not None]
+        return {"amount": amount, "confirmed": all(x["ok"] for x in chk.values()), "constraints": cons,
+                "max_excess_z": max(zs) if zs else None,
+                # Pre-specified F06 criterion (set before the v0.5.2 results): an amount chosen as
+                # the largest that passes its own path sets sits at their boundary, so a further
+                # independent estimate exceeds the limit about half the time by sampling noise
+                # alone; a capacity that depends on its surfaces shows as an excess beyond 2 SE.
+                "within_sampling_noise_2se": (max(zs) if zs else 0.0) <= 2.0}
+    if cri > 0:
+        # The capacity the engine reports as confirmed (v0.5.2: verified on rebuilt surfaces),
+        # re-assessed on a third, separately built model; the raw in-sample amount is kept for
+        # comparison with the v0.5.0 certification.
+        indep = {"verified_capacity": assess(float(verified)) if verified else None,
+                 "verified_capacity_amount": verified,
+                 "in_sample_capacity": assess(cri),
                  "surface_fingerprints_differ": sorted(mi.surface_fingerprints.values())
                  != sorted(m.surface_fingerprints.values())}
     return {**base, "decision_status": d["decision_status"], "cri_amount": cri, "cri_ltv": d["cri_ltv"],
