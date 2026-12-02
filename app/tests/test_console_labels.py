@@ -1,0 +1,18 @@
+"""Directive §13 / RELEASE_READINESS D2: the Control Centre must not present an unconfirmed
+financial figure as a confirmed one. Static guard on the console's assessment panel."""
+
+from pathlib import Path
+
+APP = (Path(__file__).resolve().parents[1] / "platform" / "console" / "app.js").read_text()
+
+
+def test_assessment_panel_separates_verified_capacity_from_the_in_sample_estimate() -> None:
+    assert "CRI capacity (independently verified)" in APP
+    assert "cri_capacity_verified_amount" in APP
+    assert "estimate, not confirmed on independent paths" in APP
+    assert "Independent CRI amount" not in APP          # the former label claimed independence
+
+
+def test_unconfirmed_decisions_and_assessment_outcomes_are_labelled() -> None:
+    assert "not a lending recommendation" in APP
+    assert "assessment_outcome" in APP

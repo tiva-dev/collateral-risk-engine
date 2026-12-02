@@ -887,8 +887,18 @@ async function renderLoanDetail(id) {
       ["active", "in_recovery"].includes(v.state) ? h("button", { class: "ghost", onclick: () => act(`/product/loans/${encodeURIComponent(id)}/monitor`) }, "Monitor now") : null,
       ["active", "in_recovery"].includes(v.state) ? h("button", { class: "ghost", onclick: () => act(`/product/loans/${encodeURIComponent(id)}/refresh-capacity`) }, "Refresh capacity") : null),
     h("h3", {}, "Assessment"),
-    a.decision_status ? kv([["Decision status", pill(a.decision_status)], ["Collateral value", fmt(a.collateral_value)],
-      ["Independent CRI amount", h("span", { "data-field": "cri_amount" }, `${fmt(a.cri_amount)} (${pct(a.cri_ltv, 2)})`)],
+    a.decision_status ? kv([["Decision status", h("span", {}, pill(a.decision_status),
+        String(a.decision_status).startsWith("CONFIRMED") ? "" : " — not a lending recommendation: independent paths did not confirm it")],
+      ["Assessment outcome", h("span", { "data-field": "assessment_outcome" },
+        a.assessment_outcome && a.assessment_outcome.code ? `${a.assessment_outcome.code}${a.assessment_outcome.reason ? " — " + a.assessment_outcome.reason : ""}` : "—")],
+      ["Collateral value", fmt(a.collateral_value)],
+      // The CRI capacity shown as a capacity is the independently verified one; the in-sample
+      // search result is labelled as such when independent paths did not confirm it.
+      ["CRI capacity (independently verified)", h("span", { "data-field": "cri_capacity_verified_amount" },
+        a.cri_capacity_verified_amount != null ? `${fmt(a.cri_capacity_verified_amount)} (${pct(a.cri_capacity_verified_amount / Math.max(a.collateral_value || 0, 1e-12), 2)})`
+          : "not independently confirmed")],
+      ["CRI search result (in-sample)", h("span", { "data-field": "cri_amount" }, `${fmt(a.cri_amount)} (${pct(a.cri_ltv, 2)})`
+        + (a.cri_capacity_verified_amount != null && Math.abs(a.cri_capacity_verified_amount - a.cri_amount) < 0.5 ? " — confirmed" : " — estimate, not confirmed on independent paths"))],
       ["Institutional maximum", h("span", { "data-field": "institutional_maximum" }, `${fmt(a.institutional_maximum)} (${pct(a.institutional_maximum_ltv, 2)})`)],
       [h("b", {}, "Approved = MIN(CRI, institutional maximum)"), h("b", { "data-field": "approved_amount" }, `${fmt(a.approved_amount)} (${pct(a.approved_ltv, 2)})`)],
       ["Binding constraint", h("span", { "data-field": "binding_constraint" }, a.binding_constraint || "—")],

@@ -28,7 +28,8 @@ READINESS = {
     "C5": "external prerequisite (production authorisation)",
     "C6": "external prerequisite (independent engagement: expenditure decision)",
     "C7": "external prerequisite (market-data licensing)", "C8": "@DISP(F13)@", "D1": "@DISP(F38)@",
-    "D2": "NOT ACCEPTED (open: Control Centre labelling of successor statuses not yet verified, §13)",
+    "D2": "ACCEPTED (assessment panel separates verified capacity from the in-sample estimate, labels unconfirmed "
+          "decisions and shows the assessment outcome; `test_console_labels.py`)",
     "D3": "external prerequisite (pilot agreements); runbook in repository", "D4": "@DISP(F39)@",
 }
 
