@@ -69,3 +69,21 @@ financial policy.
 * Tests: `app/tests/test_portfolio_recovery.py`.
 * Next: qualification (`src1q`) on the real data, where single-instrument in-domain accuracy
   (DANGCEM, MSFT, SEPLAT, AIRTELAFRI) is measured again.
+
+## v0.5.3 qualification on the real data (partial, 55 of 108 cases) and v0.5.5 changes
+
+48 of 55 cases passed, with no F2.2, F5.1 or F5.2 failure. Every multi-instrument portfolio
+that finished passed. The failures were single instruments on F2.1 only:
+
+* **MSFT and NVDA.** Overestimates of 5.3–6.1 pp against one direct reference, whose own
+  noise (two independent references) reached 8.3 pp. The criterion was measuring the
+  reference. From v0.5.5, F2.1 is measured against the mean of the two independent references
+  (twice the inner paths). The thresholds are unchanged, and the noise of each reference and
+  of their mean is reported (`direct_noise`, `reference_noise`).
+* **DANGCEM.** Underestimates of up to 22.1 pp at locked limit-up states, where 2.0–2.9 log
+  units of carry are still outstanding. The surface is tabulated there only on the coarse
+  extension of the carry grid (steps of one log unit). From v0.5.5, a single-instrument state
+  with carry outside the base carry grid is computed directly, in the lifecycle and in the
+  validation alike.
+* **mixed 2bn (2026-07-07).** UNSUPPORTED_DATA: SEPLAT has insufficient and stale volume
+  evidence at that date. This is a data outcome, not a numerical one.

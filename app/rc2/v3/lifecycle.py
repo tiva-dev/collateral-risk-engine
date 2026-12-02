@@ -654,7 +654,12 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         # value carries its own approximation error (campaign 46668720586: AIRTELAFRI's direct
         # values fell below the edge value in 32 of 32 beyond-grid states).
         faithful = st.last_faithful
-        need = live & (up_open | dn_open | ~dom | ~faithful)
+        # Outstanding limit carry beyond the base carry grid is tabulated only coarsely (steps
+        # of one log unit), where recovery changes fastest (campaign v0.5.3: DANGCEM locked
+        # limit-up states underestimated by 22 pp): computed directly.
+        from app.rc2.v3.recovery import CARRY_GRID
+        coarse = (car > CARRY_GRID[-1] + 1e-9) | (car < CARRY_GRID[0] - 1e-9)
+        need = live & (up_open | dn_open | ~dom | ~faithful | coarse)
         if count:
             beyond[0] += int((live & (up_open | dn_open)).sum())
         if fallback is None or not need.any():

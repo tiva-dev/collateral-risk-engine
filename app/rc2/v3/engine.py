@@ -55,6 +55,7 @@ from app.rc2.v3.market import (
     scenario_volume,
 )
 from app.rc2.v3.recovery import (
+    CARRY_GRID,
     DirectFallback,
     RecoverySurface,
     build_surfaces,
@@ -63,7 +64,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.4"
+ENGINE = "rc2-v0.5.5"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -1373,8 +1374,9 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
                                        np.asarray(su, dtype=float)[None, :], car[None, :])[:, 0], strict=True))
                if pr is not None else None)
         pr_beyond = bool(pr.beyond(vm[None, :], xs_[None, :], car[None, :], w[None, :])[0]) if pr is not None else False
+        coarse = bool(car_ > CARRY_GRID[-1] + 1e-9 or car_ < CARRY_GRID[0] - 1e-9)
         dc = direct(int(rng.integers(2**62)), FALLBACK_INNER_PATHS(int(a_["m_in"]))) if (
-            pr is None and (beyond or not dom or not faithful)) else None
+            pr is None and (beyond or not dom or not faithful or coarse)) else None
         partial = 1e-9 < sus_ < 1 - 1e-9
         for lab, dd in labels.items():
             sur = float(surfs[dd](np.array([s_]), np.array([dx_]), np.array([qs_]), np.array([sus_]),
@@ -1407,12 +1409,18 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
         return float(np.mean([[above(r, key, r["direct_a"] * (1 + b)) != (r["direct_a"] * (1 + b) > r["direct_a"])
                                for b in band] for r in rs]))
     for lab, rs in rows.items():
-        def err(key: str, rs: list[dict[str, Any]] = rs) -> dict[str, float]:
-            e = np.array([r[key] - r["direct_a"] for r in rs])
+        def err(key: str, rs: list[dict[str, Any]] = rs, ref: str = "reference") -> dict[str, float]:
+            # The reference is the mean of the two independent direct estimates (2 x m_direct
+            # inner paths): a single reference's own noise reached 8 pp on volatile states
+            # (campaign v0.5.3: MSFT, where it exceeded the estimator's error), so measuring
+            # the 5 pp criterion against one of them measured the reference, not the estimator.
+            e = np.array([r[key] - (0.5 * (r["direct_a"] + r["direct_b"]) if ref == "reference" else r[ref])
+                          for r in rs])
             return {"mean": float(e.mean()), "mean_abs": float(np.abs(e).mean()),
                     "max_overestimate": float(max(e.max(), 0.0)), "max_underestimate": float(max(-e.min(), 0.0)),
                     "max_abs": float(np.abs(e).max())}
-        dec_e, sur_e, noise = err("decision"), err("surface"), err("direct_b")
+        dec_e, sur_e, noise = err("decision"), err("surface"), err("direct_b", ref="direct_a")
+        ref_noise = {k: 0.5 * v for k, v in noise.items()}      # of the mean of the two references
         mis_dec, mis_noise = mis(rs, "decision"), mis(rs, "direct_b")
         ood_rows = [r for r in rs if not r["in_domain"]]
         bey = [r for r in rs if r["beyond_grid"]]
@@ -1435,6 +1443,7 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
                                         if len(ood_rows) < len(rs) else None),
                     "monitor_estimator_error": noise,
                     "decision_error": dec_e, "surface_error": sur_e, "direct_noise": noise,
+                    "reference": "mean of two independent direct estimates", "reference_noise": ref_noise,
                     "near_threshold_misclassification": {"decision": mis_dec, "surface": mis(rs, "surface"),
                                                          "direct_b_noise": mis_noise},
                     "criteria": {"F2.1_max_overestimate_le_5pp": dec_e["max_overestimate"] <= 0.05,
