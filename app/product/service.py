@@ -2277,10 +2277,15 @@ def book_risk(market: str, proposed_loan_id: str | None = None, paths: int = 100
     keys = [i.key for i in model.ins]
 
     def bl(r: dict[str, Any], hold: dict[str, float], d: float) -> BookLoan:
+        terms = ((_load(r["body"]).get("policy") or {}).get("contract") or {}) if r.get("body") else {}
         return BookLoan(r["loan_id"], str(r["borrower_ref"]), {key_of[s_]: q for s_, q in hold.items()}, d,
-                        float(r["cash"] or 0.0))
+                        float(r["cash"] or 0.0), annual_rate=float(terms.get("annual_rate") or 0.0))
     loans = [bl(r, h, d) for r, h, d in book]
+    from app.rc2.book import book_lifecycle
     out = _book_risk(loans, model, keys, proposed=(bl(*prop) if prop else None))
+    # F30: the dynamic book lifecycle (staggered pressure, accruing obligations, recoveries
+    # sharing session volume over time); the one-session simultaneous stress above is kept.
+    out["dynamic"] = book_lifecycle(loans, model, keys, proposed=(bl(*prop) if prop else None))
     out.update({"market": market, "as_of": as_of.isoformat(), "loans": len(loans), "paths": int(paths),
                 "engine": V3.ENGINE, "advisory_only": True})
     return out
@@ -2293,10 +2298,14 @@ def _institution_wide(loan: dict[str, Any], amount: float) -> dict[str, Any]:
         br = book_risk(loan["market"], loan["loan_id"], paths=int((pol.get("simulation") or {}).get("book_paths", 500)))
     except ProductError as exc:
         return {"status": "not computed", "reason": str(exc)[:200]}
-    inc = br.get("incremental")
+    # The book appetite is tested on the dynamic lifecycle (F30); the one-session stress is reported.
+    inc = (br.get("dynamic") or {}).get("incremental") or br.get("incremental")
     if not inc:
         return {"status": "no book", "note": br.get("note")}
     out: dict[str, Any] = {"status": "computed", "loans_in_book": br.get("loans"), "amount": amount, **inc,
+                           "measure": "dynamic book lifecycle" if (br.get("dynamic") or {}).get("incremental")
+                           else "one-session simultaneous stress",
+                           "one_session_stress": br.get("incremental"),
                            "book_appetite": ba or None, "breaches": []}
     share = inc["incremental_es"] / max(amount, 1e-12)
     out["incremental_es_share"] = share

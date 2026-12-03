@@ -512,6 +512,9 @@ def test_book_risk_is_computed_on_the_successor_f30(env) -> None:
             assert r["expected_loss"] >= r["expected_loss_standalone"] - 1e-6
             assert r["concentration"]["by_economic_borrower"]
             assert "shared_liquidity_expected_loss" in r
+            dyn = r["dynamic"]                                   # F30: the dynamic book lifecycle
+            assert dyn["expected_loss"] >= dyn["expected_loss_standalone"] - 1e-6
+            assert "peak_simultaneous_p99" in dyn and dyn["horizon_sessions"] > 0
 
 
 def test_double_pledging_is_refused_atomically_f28(env) -> None:
