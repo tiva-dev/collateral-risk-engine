@@ -26,6 +26,7 @@ actual simulated states.
 from __future__ import annotations
 
 import math
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -525,6 +526,13 @@ def support_grids(sc: Any, ins: list[Instrument], sigma0: np.ndarray, sd_x: np.n
     if any(i.limit for i in ins) and sc.carry is not None:
         out["carry"] = _extend(CARRY_GRID, float(np.nanmin(sc.carry)), float(np.nanmax(sc.carry)), 1.0,
                                0.5).tolist()
+    # Diagnostic only (CRI_GRID_REFINE=1): midpoints between grid points in s and dx, to
+    # measure interpolation error separately from grid-point error. Not used in decisions.
+    if os.environ.get("CRI_GRID_REFINE") == "1":
+        gs_ = np.asarray(out["s"], dtype=float)
+        out["s"] = sorted({*out["s"], *np.sqrt(gs_[:-1] * gs_[1:]).round(4).tolist()})
+        gd_ = np.asarray(out["dx"], dtype=float)
+        out["dx"] = sorted({*out["dx"], *(0.5 * (gd_[:-1] + gd_[1:])).round(4).tolist()})
     return out
 
 

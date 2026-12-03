@@ -31,7 +31,9 @@ jobs:
         - src1c-NGX
         - fin-US
         - fin-NGX
-        - attr829-NGX
+        # attr829-NGX (runs the original v0.3.1 commit; its result stands) yields its slot to the
+        # recovery-validation diagnosis while qualification failures are diagnosed; re-addable.
+        - rvdiag-NGX
         - mmv-US
         - mmv-NGX
         - cert-US

@@ -851,6 +851,41 @@ def src1_tasks(market: str, bars_by_symbol: dict[str, list[Any]], kind: str) -> 
     return out
 
 
+# Recovery-validation diagnosis (qualification failures): the failing cases rebuilt in
+# variants that separate grid-point precision from grid interpolation, each measured by the
+# engine's own recovery validation against direct nested simulation. Diagnostic only.
+RVDIAG_CASES = {"NGX": [("AIRTELAFRI", 5e6, "2026-07-07")], "US": []}
+RVDIAG_VARIANTS = ("default", "surface_paths_x4", "grid_refined")
+
+
+def rvdiag_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    want = {(p_, float(sz), d) for p_, sz, d in RVDIAG_CASES[market]}
+    out = []
+    for t in src1_tasks(market, bars_by_symbol, "src1q"):
+        lab = t["labels"]
+        if (lab["position"], float(lab["position_value"]), lab["date"]) not in want:
+            continue
+        for v in RVDIAG_VARIANTS:
+            out.append(dict(t, kind="rvdiag", variant=v, group=t["group"].replace("src1q|", "rvdiag|") + f"|{v}"))
+    return out
+
+
+def run_rvdiag(t: dict[str, Any]) -> dict[str, Any]:
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as V3
+    v = t["variant"]
+    os.environ["CRI_GRID_REFINE"] = "1" if v == "grid_refined" else "0"
+    pos = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
+    m = V3.build(pos, ContractTerms(annual_rate=t["rate"]), LenderPolicy(), paths=V31_PATHS, cash=t["cash"],
+                 liquidity=t["liquidity"], mode=t["mode"],
+                 surface_paths=V31_SURFACE_PATHS * (4 if v == "surface_paths_x4" else 1))
+    rv = V3.recovery_validation(m, k=96, m_direct=4000)
+    os.environ["CRI_GRID_REFINE"] = "0"
+    return {"group": t["group"], "labels": {**t["labels"], "variant": v}, "recovery_validation": rv,
+            "grids": m.surface_args.get("grids")}
+
+
 def _src1_model(t: dict[str, Any], seed: int | None = None, contract: dict[str, Any] | None = None,
                 lp: Any = None) -> Any:
     from app.rc2.assess import LenderPolicy, Position
@@ -1181,6 +1216,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                                                           "contract_cases": SRC1_CONTRACT_CASES[market]}
     if mode == "procdiag":
         return procdiag_tasks(market, bars_by_symbol), {"mode": "procdiag", "symbols": PROC_SYMBOLS[market]}
+    if mode == "rvdiag":
+        return rvdiag_tasks(market, bars_by_symbol), {"mode": "rvdiag", "cases": RVDIAG_CASES[market]}
     if mode == "mmv":
         return mmv_tasks(market, bars_by_symbol), {"mode": "mmv", "horizons": MMV_HORIZONS, "spacing": MMV_SPACING}
     if mode == "cert":
@@ -1421,7 +1458,7 @@ def main() -> None:
                                                                           "bench", "lvattr", "diag", "wstress",
                                                                           "rc2orig", "rc2matrix", "rc2v3",
                                                                           "rc2v31", "rc2adm", "procdiag", "src1q",
-                                                                          "src1c", "fin", "mmv", "cert")
+                                                                          "src1c", "fin", "mmv", "cert", "rvdiag")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -1438,7 +1475,7 @@ def main() -> None:
     bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
     if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3", "rc2adm",
-                                                          "procdiag", "mmv", "cert")):   # own variants
+                                                          "procdiag", "mmv", "cert", "rvdiag")):   # own variants
         # Confirmation of the frozen RC: matched exposure at the RC's utilisation (0.925),
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]
@@ -1470,13 +1507,13 @@ def main() -> None:
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
     if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c", "fin",
-                          "mmv", "cert")):
+                          "mmv", "cert", "rvdiag")):
         import base64
         import gzip
         fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix,
               "rc2v3": run_rc2v3, "rc2v31": run_rc2v31, "rc2adm": run_rc2adm,
               "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1, "fin": run_fin,
-              "mmv": run_mmv, "cert": run_cert}[a.part.split("-")[0]]
+              "mmv": run_mmv, "cert": run_cert, "rvdiag": run_rvdiag}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
             att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)
