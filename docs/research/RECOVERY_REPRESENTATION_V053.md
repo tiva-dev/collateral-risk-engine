@@ -103,3 +103,36 @@ volatility cap (5× normal):
 multiplier (`recovery.precision_multiplier`: ×1, ×2, ×4). This applies to surface grid points,
 to the lifecycle's direct estimates and to the validation's emulation of them. The surface
 version is `surfaces-5`.
+
+## v0.5.6 qualification (95 of 108 cases; 13 cases lost to the job time limit) and v0.5.7
+
+75 of the 95 cases that ran passed. 6 failed as data outcomes (UNSUPPORTED_DATA: SEPLAT and
+the mixed portfolio at dates with insufficient volume evidence). 14 failed numerically:
+
+* **diversified (US, 4 cases).** The per-instrument representation overstated recovery under
+  stress, by +2 pp on average, and misclassification was 19% against 7% noise.
+* **AIRTELAFRI, SEPLAT, DANGCEM.** F2.1 errors of 5.0–7.6 pp. Two independent 4,000-path
+  references of the same state differed by up to 13 pp, so the reference could not resolve a
+  5 pp criterion.
+
+v0.5.7 changes:
+
+1. **Stress-dependent copula.** Correlation is calibrated on joint simulations at volatility
+   multipliers 1, 2 and 3.5. A state uses the first level at or above its own.
+2. **Normal-score interpolation of each instrument's quantile function**, with linear
+   extrapolation below the lowest level, instead of clamping tilted draws to the 0.2% quantile.
+3. **Discount alignment.** The ratio of whole-recovery to per-instrument discounting, measured
+   on the joint simulation at each stress level, aligns the per-instrument proceeds with the
+   recoverable-value definition used by the direct estimate.
+4. **Validation references at adaptive precision** (`precision_multiplier`, as for the
+   engine's own estimates).
+
+Synthetic 3-instrument check at 1,000 surface paths (k=48):
+
+| Delay | Mean error | Max over | Max under | Misclassification (noise) |
+|---|---|---|---|---|
+| call | +0.05 pp | 2.0 pp | 2.8 pp | 8.6% (5.1%) |
+| urgent | +0.06 pp | 1.6 pp | 2.4 pp | 7.9% (5.3%) |
+
+Before the changes the mean error was +0.8 pp. Call misclassification remains marginal on the
+synthetic sample (limit: noise + 3 pp = 8.1%).

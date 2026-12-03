@@ -49,6 +49,12 @@ COPULA_DRAWS = 256
 # direction of the sum, reweighted by the exact likelihood ratio (unbiased), so the alpha
 # expected shortfall rests on many tail draws rather than (1 - alpha) of them.
 COPULA_TILT = 1.5
+# Stress regimes of the copula: instruments' proceeds co-move more when volatility is high
+# (campaign v0.5.6: a copula calibrated only at the calm starting state overstated the
+# diversification of a stressed diversified portfolio: +2 pp on average, misclassification
+# 19% vs 7% noise). The correlation is calibrated on joint inner simulations at each level
+# of the volatility multiplier; a state uses the first level at or above its own.
+STRESS_LEVELS = (1.0, 2.0, 3.5)
 
 
 def _cover_quantiles(ins: Instrument, qty: float, qscales: list[float], var_mult: np.ndarray, x0: np.ndarray,
@@ -143,30 +149,43 @@ class PortfolioRecovery:
     meta: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        corrs = self.meta.get("stress_corrs") or [self.corr]
+        self._regimes = [self._draws(np.asarray(c, dtype=float), k) for k, c in enumerate(corrs)]
+        self._levels = np.asarray(self.meta.get("stress_levels") or [STRESS_LEVELS[0]], dtype=float)
+        self._disc = list(self.meta.get("discount_alignment") or [1.0] * len(self._regimes))
+        self._tail = 1.0 - self.alpha
+
+    def _draws(self, corr: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+        """Importance-sampled copula draws for one correlation: per-instrument interpolation
+        matrices (n, L, K) and normalised likelihood-ratio weights (K,)."""
         n = len(self.surfaces)
-        rng = np.random.default_rng(int(self.meta.get("seed", 0)) + 977)
-        L = np.linalg.cholesky(self.corr + 1e-10 * np.eye(n))
+        rng = np.random.default_rng(int(self.meta.get("seed", 0)) + 977 + 101 * k)
+        L = np.linalg.cholesky(corr + 1e-10 * np.eye(n))
         one = np.ones(n)
-        mu = -COPULA_TILT * (self.corr @ one) / math.sqrt(float(one @ self.corr @ one))
+        mu = -COPULA_TILT * (corr @ one) / math.sqrt(float(one @ corr @ one))
         e = rng.standard_normal((COPULA_DRAWS, n))
         z = e @ L.T + mu
         # Likelihood ratio N(0, C) / N(mu, C): exp(-mu' C^-1 z + mu' C^-1 mu / 2).
-        ci_mu = np.linalg.solve(self.corr + 1e-10 * np.eye(n), mu)
+        ci_mu = np.linalg.solve(corr + 1e-10 * np.eye(n), mu)
         lw_ = -(z @ ci_mu) + 0.5 * float(mu @ ci_mu)
         wts = np.exp(lw_ - lw_.max())
-        self._wts = wts / wts.sum()
-        from math import erf, sqrt
-        u = 0.5 * (1.0 + np.vectorize(lambda t: erf(t / sqrt(2.0)))(z))
-        u = np.clip(u, LEVELS[0], LEVELS[-1])
-        li = np.clip(np.searchsorted(LEVELS, u) - 1, 0, LEVELS.size - 2)      # (K, n)
-        lw = (u - LEVELS[li]) / (LEVELS[li + 1] - LEVELS[li])
+        wts = wts / wts.sum()
+        # Interpolate each instrument's quantile function in normal-score space (the draw's
+        # own z), extrapolating linearly below the lowest stored level rather than clamping
+        # to it: the tilted draws reach far into the joint tail, and clamping them at the
+        # 0.2% quantile overstated recovery (synthetic check, v0.5.7: +0.8 pp mean).
+        from statistics import NormalDist
+        zl = np.array([NormalDist().inv_cdf(float(p_)) for p_ in LEVELS])
+        zc = np.minimum(z, zl[-1])
+        li = np.clip(np.searchsorted(zl, zc) - 1, 0, LEVELS.size - 2)          # (K, n)
+        lw = (zc - zl[li]) / (zl[li + 1] - zl[li])                              # < 0 below the lowest level
         # Interpolation in probability as one (L, K) matrix per instrument: x = Q @ A.
-        self._A = np.zeros((n, LEVELS.size, COPULA_DRAWS))
+        A = np.zeros((n, LEVELS.size, COPULA_DRAWS))
         k_ = np.arange(COPULA_DRAWS)
         for i in range(n):
-            np.add.at(self._A[i], (li[:, i], k_), 1.0 - lw[:, i])
-            np.add.at(self._A[i], (li[:, i] + 1, k_), lw[:, i])
-        self._tail = 1.0 - self.alpha
+            np.add.at(A[i], (li[:, i], k_), 1.0 - lw[:, i])
+            np.add.at(A[i], (li[:, i] + 1, k_), lw[:, i])
+        return A, wts
 
     def shares(self, delays: list[int], w: np.ndarray, vm: np.ndarray, xs: np.ndarray, q: np.ndarray,
                sus: np.ndarray, carry: np.ndarray | None) -> np.ndarray:
@@ -178,25 +197,40 @@ class PortfolioRecovery:
         rows, n = w.shape
         c = np.zeros((rows, n)) if carry is None else carry
         out = np.zeros((len(idx), rows))
-        tot = np.zeros((len(idx), rows, COPULA_DRAWS))
+        Qs: list[tuple[np.ndarray, np.ndarray]] = []
         for i, sf in enumerate(self.surfaces):
             live = w[:, i] > 1e-12
-            if not live.any():
-                continue
-            Q = sf.quantiles(idx, vm[live, i], xs[live, i], q[live, i], sus[live, i], c[live, i])   # (D, r, L)
-            Q = Q * w[live, i][None, :, None]
-            if live.all():
-                tot += Q @ self._A[i]
+            if live.any():
+                Q = sf.quantiles(idx, vm[live, i], xs[live, i], q[live, i], sus[live, i], c[live, i])   # (D, r, L)
+                Qs.append((live, Q * w[live, i][None, :, None]))
             else:
-                tot[:, live, :] += Q @ self._A[i]
-        # Weighted lower-tail mean of mass (1 - alpha): sort each row's sums, accumulate the
-        # draw weights, take the weighted mean up to the tail mass (the boundary draw partly).
-        order = np.argsort(tot, axis=2)
-        srt = np.take_along_axis(tot, order, axis=2)
-        wt = self._wts[order]
-        cum = np.cumsum(wt, axis=2)
-        take = np.clip(self._tail - (cum - wt), 0.0, wt)
-        out[:] = (srt * take).sum(axis=2) / self._tail
+                Qs.append((live, np.zeros((len(idx), 0, LEVELS.size))))
+        # Stress regime of each row: the first calibrated level at or above its value-weighted
+        # volatility multiplier.
+        wsum = np.maximum(w.sum(axis=1), 1e-12)
+        s_row = (w * vm).sum(axis=1) / wsum
+        reg = np.minimum(np.searchsorted(self._levels, s_row - 1e-9), len(self._regimes) - 1)
+        for r, (A, wts) in enumerate(self._regimes):
+            sel = reg == r
+            if not sel.any():
+                continue
+            tot = np.zeros((len(idx), int(sel.sum()), COPULA_DRAWS))
+            for i, (live, Q) in enumerate(Qs):
+                if not live.any():
+                    continue
+                pos = np.cumsum(live) - 1                    # row -> index among live rows
+                keep = sel & live
+                if not keep.any():
+                    continue
+                tot[:, keep[sel], :] += Q[:, pos[keep], :] @ A[i]
+            # Weighted lower-tail mean of mass (1 - alpha): sort each row's sums, accumulate
+            # the draw weights, take the weighted mean up to the tail mass.
+            order = np.argsort(tot, axis=2)
+            srt = np.take_along_axis(tot, order, axis=2)
+            wt = wts[order]
+            cum = np.cumsum(wt, axis=2)
+            take = np.clip(self._tail - (cum - wt), 0.0, wt)
+            out[:, sel] = (srt * take).sum(axis=2) / self._tail * self._disc[r]
         return out
 
     def beyond(self, vm: np.ndarray, xs: np.ndarray, carry: np.ndarray | None, w: np.ndarray) -> np.ndarray:
@@ -249,23 +283,45 @@ def build_portfolio_recovery(ins: list[Instrument], qty: np.ndarray, delays: lis
             tab[di] = np.minimum(tab[di], tab[di - 1])
         tab = np.sort(tab, axis=-1)
         surfs.append(InstrumentSurface(g_s, g_dx, Q_GRID, gc, ds, tab, sd_x, float(inst.vol.mu)))
-    # Copula: rank correlation of the instruments' discounted proceeds on a joint inner
-    # simulation of the whole portfolio from its starting state (first delay).
+    # Copula: rank correlation of the instruments' discounted proceeds on joint inner
+    # simulations of the whole portfolio, from its starting state and at each stress level
+    # of the volatility multiplier (first delay).
     n = len(ins)
     m_c = max(2000, m_in)
-    sc = simulate(ins, m_c, ds[0] + horizon + 1, np.random.default_rng(rng.integers(2**62)), lam=lam,
-                  **(process or {}))
-    ex = execute(sc, ins, np.asarray(qty, dtype=float), np.full(m_c, ds[0] + 1), impact_k, None, horizon)
-    pb = ex.proceeds_by if ex.proceeds_by is not None else np.repeat(ex.proceeds[:, None], n, axis=1)
-    ranks = np.argsort(np.argsort(pb, axis=0), axis=0).astype(float)
-    rs = np.corrcoef(ranks.T) if n > 1 else np.ones((1, 1))
-    rs = np.nan_to_num(rs, nan=0.0)
-    np.fill_diagonal(rs, 1.0)
-    corr = 2.0 * np.sin(np.pi * rs / 6.0)
-    vals, vecs = np.linalg.eigh(corr)
-    corr = vecs @ np.diag(np.maximum(vals, 1e-6)) @ vecs.T
-    dd = np.sqrt(np.diag(corr))
-    corr = corr / dd[:, None] / dd[None, :]
+
+    def calibrate(level: float) -> tuple[np.ndarray, np.ndarray]:
+        vmc = np.full((m_c, n), float(level))
+        sc = simulate(ins, m_c, ds[0] + horizon + 1, np.random.default_rng(rng.integers(2**62)), lam=lam,
+                      var_mult=vmc, **(process or {}))
+        ex = execute(sc, ins, np.asarray(qty, dtype=float), np.full(m_c, ds[0] + 1), impact_k, None, horizon)
+        pb = ex.proceeds_by if ex.proceeds_by is not None else np.repeat(ex.proceeds[:, None], n, axis=1)
+        # Discounting: the per-instrument surfaces discount each instrument's proceeds to its
+        # own last sale; the recoverable value is defined with the whole recovery's last sale
+        # (as the direct estimate). The ratio of the two on this joint simulation aligns them.
+        g0 = g_dist[0]
+        own = np.zeros(m_c)
+        for i in range(n):
+            q_i = np.zeros(n)
+            q_i[i] = float(qty[i])
+            ex_i = execute(sc, ins, q_i, np.full(m_c, ds[0] + 1), impact_k, None, horizon)
+            own += pb[:, i] / (growth_factor(g_dist, ex_i.last_sale + settle) / g0)
+        joint = ex.proceeds / (growth_factor(g_dist, ex.last_sale + settle) / g0)
+        disc.append(float(joint.mean() / max(own.mean(), 1e-12)))
+        ranks = np.argsort(np.argsort(pb, axis=0), axis=0).astype(float)
+        rs = np.corrcoef(ranks.T) if n > 1 else np.ones((1, 1))
+        rs = np.nan_to_num(rs, nan=0.0)
+        np.fill_diagonal(rs, 1.0)
+        cr = 2.0 * np.sin(np.pi * rs / 6.0)
+        vals, vecs = np.linalg.eigh(cr)
+        cr = vecs @ np.diag(np.maximum(vals, 1e-6)) @ vecs.T
+        dd = np.sqrt(np.diag(cr))
+        return cr / dd[:, None] / dd[None, :], rs
+    disc: list[float] = []
+    cal = [calibrate(lv) for lv in STRESS_LEVELS]
+    corr, rs = cal[0]
     return PortfolioRecovery(surfs, ds, alpha, corr, np.asarray(qty, dtype=float), time.perf_counter() - t0,
                              {"seed": seed, "inner_paths": m_in, "copula_paths": m_c, "levels": LEVELS.tolist(),
-                              "spearman": rs.tolist()})
+                              "spearman": rs.tolist(), "stress_levels": list(STRESS_LEVELS),
+                              "stress_corrs": [c_.tolist() for c_, _ in cal],
+                              "stress_spearman": [r_.tolist() for _, r_ in cal],
+                              "discount_alignment": disc})

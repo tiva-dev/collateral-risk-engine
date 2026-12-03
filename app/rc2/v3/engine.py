@@ -65,7 +65,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.6"
+ENGINE = "rc2-v0.5.7"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -1350,7 +1350,10 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
             return recoverable_direct_multi(ins_t, qres, vm, x0, su, dl, m.settle, a_["gdist"], a_["alpha"], paths,
                                             surfs[dl[0]].meta["horizon"], m.impact_k, np.random.default_rng(seed),
                                             a_["lam"], a_["process"], carry0=car, growth_from=t)
-        da, db = direct(int(rng.integers(2**62))), direct(int(rng.integers(2**62)))
+        # References at adaptive precision too: at high volatility two 4,000-path references
+        # differed by up to 13 pp (v0.5.6: AIRTELAFRI), more than the 5 pp being tested.
+        m_ref = int(m_direct * int(precision_multiplier(float(vm.max()))))
+        da, db = direct(int(rng.integers(2**62)), m_ref), direct(int(rng.integers(2**62)), m_ref)
         val = qres * price * lvl
         w = val / max(val.sum(), 1e-12)
         s_ = float((w * vm).sum())

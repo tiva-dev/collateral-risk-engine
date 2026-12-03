@@ -73,7 +73,7 @@ def h(key: str, idem: str | None = None) -> dict:
 def test_product_api_roles_isolation_and_sandbox_only(api) -> None:
     c = api["c"]
     assert c.get("/product/scope").status_code == 401
-    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.5.6"
+    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.5.7"
     assert c.get("/product/whoami", headers=h(api["op"])).json()["product_roles"] == ["operator", "viewer"]
     # Policy: create (operator), approve needs the approver role, author cannot approve.
     r = c.post("/product/policies", json={"policy_id": "p1", "body": POLICY}, headers=h(api["op"], "p1"))
@@ -172,7 +172,7 @@ def test_analyst_on_the_successor_engine_is_grounded_read_only_isolated_and_audi
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] in ("answered", "needs_review") and out["read_only"] is True
-    assert out["provenance"]["engine"] == "rc2-v0.5.6" and "RC1" in out["provenance"]["rc1"]
+    assert out["provenance"]["engine"] == "rc2-v0.5.7" and "RC1" in out["provenance"]["rc1"]
     assert [t["tool"] for t in out["tool_calls"]] == ["list_loans", "loan_origination"]
     # Every tool is read-only; no tool can approve, book, call or sell.
     from app.analyst.product_tools import ProductToolset
