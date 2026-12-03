@@ -136,3 +136,17 @@ Synthetic 3-instrument check at 1,000 surface paths (k=48):
 
 Before the changes the mean error was +0.8 pp. Call misclassification remains marginal on the
 synthetic sample (limit: noise + 3 pp = 8.1%).
+
+## v0.5.7 qualification (interim, 44 of 108 cases at 17:40 UTC, 3 Dec)
+
+41 cases passed. 2 were data outcomes (UNSUPPORTED_DATA: SEPLAT and the mixed portfolio,
+5m, 2026-07-07). One failed numerically: **AIRTELAFRI 5m 2026-07-07**, on F2.1 and F5.1.
+
+* The surface overestimates by 7.0 pp at the urgent delay, at an in-domain state (s 2.16,
+  dx 0.48, q 0.254, no carry). Both references agree (0.392 and 0.382), so this is a real
+  surface error, not reference noise.
+* Build-to-build LTVs were 3.6%, 10% and 8.9%: the capacity is tiny and sensitive.
+
+Diagnosis is running as part `rvdiag-NGX` (run 47165536376). It rebuilds the case three
+ways (default, ×4 surface paths, refined s/dx grid) and measures each against the direct
+estimate, to separate grid-point error from interpolation error.
