@@ -23,6 +23,7 @@ measured against the direct nested simulation at the exact portfolio state by
 from __future__ import annotations
 
 import math
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -45,11 +46,11 @@ from app.rc2.v3.scenarios import Instrument, simulate
 # expected shortfall of the sum is decided.
 LEVELS = np.array([0.002, 0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7,
                    0.8, 0.9, 0.95, 0.99])
-COPULA_DRAWS = 256
+COPULA_DRAWS = int(os.environ.get("CRI_PR_DRAWS", "256"))
 # Importance sampling of the copula: draws shifted toward the joint lower tail along the
 # direction of the sum, reweighted by the exact likelihood ratio (unbiased), so the alpha
 # expected shortfall rests on many tail draws rather than (1 - alpha) of them.
-COPULA_TILT = 1.5
+COPULA_TILT = float(os.environ.get("CRI_PR_TILT", "1.5"))
 # Stress regimes of the copula: instruments' proceeds co-move more when volatility is high
 # (campaign v0.5.6: a copula calibrated only at the calm starting state overstated the
 # diversification of a stressed diversified portfolio: +2 pp on average, misclassification
@@ -163,6 +164,8 @@ class PortfolioRecovery:
         self._regimes = [self._draws(np.asarray(c, dtype=float), k, emp[k]) for k, c in enumerate(corrs)]
         self._levels = np.asarray(self.meta.get("stress_levels") or [STRESS_LEVELS[0]], dtype=float)
         self._disc = list(self.meta.get("discount_alignment") or [1.0] * len(self._regimes))
+        if os.environ.get("CRI_PR_NO_DISC_ALIGN") == "1":          # diagnostic only
+            self._disc = [1.0] * len(self._regimes)
         self._tail = 1.0 - self.alpha
 
     def _draws(self, corr: np.ndarray, k: int, emp: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:

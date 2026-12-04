@@ -858,8 +858,13 @@ def src1_tasks(market: str, bars_by_symbol: dict[str, list[Any]], kind: str) -> 
 # Recovery-validation diagnosis (qualification failures): the failing cases rebuilt in
 # variants that separate grid-point precision from grid interpolation, each measured by the
 # engine's own recovery validation against direct nested simulation. Diagnostic only.
-RVDIAG_CASES = {"NGX": [("AIRTELAFRI", 5e6, "2026-07-07")], "US": []}
-RVDIAG_VARIANTS = ("default", "surface_paths_x4", "grid_refined")
+RVDIAG_CASES = {"NGX": [("AIRTELAFRI", 5e6, "2026-07-07")],
+                "US": [("diversified", 250000.0, "2026-11-25"), ("diversified", 2.5e7, "2026-07-07")]}
+RVDIAG_VARIANTS = {"NGX": ("default", "surface_paths_x4", "grid_refined"),
+                   # Portfolio recovery bias (v0.5.9): one suspected source switched off at a time.
+                   "US": ("default", "pr_no_tilt_2048_draws", "pr_no_discount_alignment", "surface_paths_x4")}
+RVDIAG_ENV = {"pr_no_tilt_2048_draws": {"CRI_PR_TILT": "0", "CRI_PR_DRAWS": "2048"},
+              "pr_no_discount_alignment": {"CRI_PR_NO_DISC_ALIGN": "1"}}
 
 
 def rvdiag_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -869,7 +874,7 @@ def rvdiag_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
         lab = t["labels"]
         if (lab["position"], float(lab["position_value"]), lab["date"]) not in want:
             continue
-        for v in RVDIAG_VARIANTS:
+        for v in RVDIAG_VARIANTS[market]:
             out.append(dict(t, kind="rvdiag", variant=v, group=t["group"].replace("src1q|", "rvdiag|") + f"|{v}"))
     return out
 
@@ -880,6 +885,15 @@ def run_rvdiag(t: dict[str, Any]) -> dict[str, Any]:
     from app.rc2.v3 import engine as V3
     v = t["variant"]
     os.environ["CRI_GRID_REFINE"] = "1" if v == "grid_refined" else "0"
+    # Portfolio-recovery switches are read at import: set them, then reload the module.
+    import importlib
+    for k_ in ("CRI_PR_TILT", "CRI_PR_DRAWS", "CRI_PR_NO_DISC_ALIGN"):
+        os.environ.pop(k_, None)
+    os.environ.update(RVDIAG_ENV.get(v, {}))
+    import app.rc2.v3.portfolio_recovery as _pr
+    importlib.reload(_pr)
+    from app.rc2.v3 import engine as _eng
+    _eng._SURFACE_CACHE.data.clear()          # no variant may reuse another variant's surfaces
     pos = Position(t["holdings"], t["bars_rc2"], t["prices"], t["origination"], t["priors"], t["ccy"])
     m = V3.build(pos, ContractTerms(annual_rate=t["rate"]), LenderPolicy(), paths=V31_PATHS, cash=t["cash"],
                  liquidity=t["liquidity"], mode=t["mode"],
