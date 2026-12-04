@@ -173,4 +173,17 @@ def test_surface_grid_points_are_refined_to_the_noise_target(model: E.Model, mon
     calls.clear()
     monkeypatch.setattr(R, "SURFACE_SE_TARGET", 1e-6)
     build()
-    assert max(calls) == 60 * 4 * 16 or max(calls) >= 60 * 16   # noisy rows recomputed at x16
+    assert max(calls) == 60 * 4 * 4                             # noisy rows recomputed at x4 (cap)
+
+
+def test_verification_resamples_share_one_independent_surface_set(model: E.Model) -> None:
+    """v0.5.9: every verification resample rebuilds surfaces from one inner seed that differs
+    from the in-sample surfaces' (F06 independence) and is shared across verification seeds."""
+    def inner(mm: E.Model) -> int:
+        return mm.seed + 11 + int(mm.surface_args.get("inner_seed_offset", 0))
+    a, b = E.resample(model, model.seed + 100_003, fresh_surfaces=True), E.resample(model, model.seed + 200_006,
+                                                                                    fresh_surfaces=True)
+    assert inner(a) == inner(b) != inner(model)
+    assert a.surfaces == {} and a.portfolio is None
+    plain = E.resample(model, model.seed + 100_003)
+    assert plain.surfaces is model.surfaces                    # path-only resample keeps them

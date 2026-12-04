@@ -595,10 +595,10 @@ def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], se
                     # (diagnosis v0.5.7, AIRTELAFRI: x4 surface paths cut the error 7.0 -> 3.0 pp).
                     # The tail mean's error falls with the square root of the paths, so the
                     # factor needed is (measured / target)^2, rounded up to a power of two
-                    # (at most x16); one recomputation instead of stepwise escalation.
+                    # (at most x4); one recomputation instead of stepwise escalation.
                     se_row = se.reshape(len(sel), -1).max(axis=1)
                     need = np.ceil((se_row / max(SURFACE_SE_TARGET, 1e-9)) ** 2)
-                    fac = np.where(need <= 1, 1, np.minimum(16, 2 ** np.ceil(np.log2(np.maximum(need, 1)))))
+                    fac = np.where(need <= 1, 1, np.minimum(4, 2 ** np.ceil(np.log2(np.maximum(need, 1)))))
                     for f_ in np.unique(fac[fac > 1]).astype(int):
                         noisy = fac == f_
                         rows_ = sel[noisy]

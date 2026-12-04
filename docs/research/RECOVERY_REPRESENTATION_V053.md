@@ -185,3 +185,21 @@ Grid-point precision, not interpolation, is the cause.
    row's tail-mean standard error is measured; rows above target are recomputed on ×4, then
    ×16, the paths. Surface version `surfaces-6`.
 3. **`positions` request field** to re-qualify a subset of cases.
+
+## v0.5.8 cost, and v0.5.9
+
+The v0.5.8 qualification and CI did not complete. CI's test job reached GitHub's 6-hour limit,
+and heavy cases were cancelled at the 350-minute job limit in every eighth. 41 of the 42 cases
+that finished passed; the other was a data outcome. None of the hard cases finished.
+
+* At a 1 pp target, noise-adaptive refinement made a single-instrument surface build 5.2×
+  slower on the synthetic model (565 s against 109 s).
+* Independent verification rebuilt every surface (for portfolios, every instrument's) for
+  each verification seed.
+
+v0.5.9 changes:
+
+* **One independent verification surface set per model.** It uses inner seed
+  m.seed + 7,777 and is shared by all verification seeds through the cache. It is still never
+  the in-sample surfaces (`test_verification_resamples_share_one_independent_surface_set`).
+* **Refinement capped at ×4.** The AIRTELAFRI diagnosis showed ×4 was sufficient.

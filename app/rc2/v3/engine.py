@@ -65,7 +65,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.8"
+ENGINE = "rc2-v0.5.9"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -596,6 +596,9 @@ def dense_check(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.
             "missed_share_of_value": max(0.0, best - found) / max(m.mv, 1e-12)}
 
 
+VERIFICATION_SURFACE_SEED = 7_777
+
+
 def resample(m: Model, seed: int, paths: int | None = None, fresh_surfaces: bool = False) -> Model:
     """The same model (instruments, contract) on independent outer paths and borrower draws:
     for out-of-sample verification of a chosen amount and policy. With ``fresh_surfaces`` the
@@ -607,7 +610,15 @@ def resample(m: Model, seed: int, paths: int | None = None, fresh_surfaces: bool
                   **m.surface_args["process"])
     extra: dict[str, Any] = {}
     if fresh_surfaces:
-        extra = {"surfaces": {}, "surface_fingerprints": {}, "timings": {}, "portfolio": None}
+        # One independent surface set per model for all verification seeds: built from its own
+        # inner seed (m.seed + VERIFICATION_SURFACE_SEED), never from the surfaces that chose
+        # the amount, and shared across the verification resamples through the surface cache
+        # instead of rebuilt for each (v0.5.8: per-seed rebuilds pushed single cases past the
+        # 350-minute job limit).
+        sa = dict(m.surface_args)
+        sa["inner_seed_offset"] = int(m.seed + VERIFICATION_SURFACE_SEED + int(m.surface_args.get(
+            "inner_seed_offset", 0))) - int(seed)
+        extra = {"surfaces": {}, "surface_fingerprints": {}, "timings": {}, "portfolio": None, "surface_args": sa}
     m2 = replace(m, sc=sc, draws=lc.draws_for(n, seed + 17), seed=seed, paths=n, cache={}, fallback_state={},
                  **extra)
     return m2
