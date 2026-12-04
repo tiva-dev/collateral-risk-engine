@@ -29,6 +29,7 @@ from typing import Any
 
 import numpy as np
 
+from app.rc2.v3 import recovery as _R
 from app.rc2.v3.recovery import (
     CARRY_GRID,
     DX_GRID,
@@ -60,7 +61,7 @@ STRESS_LEVELS = (1.0, 2.0, 3.5)
 def _cover_quantiles(ins: Instrument, qty: float, qscales: list[float], var_mult: np.ndarray, x0: np.ndarray,
                      susp0: bool, delays: list[int], settle: int, g_dist: np.ndarray, m_in: int, horizon: int,
                      impact_k: float, rng: np.random.Generator, lam: float, process: dict[str, Any] | None,
-                     carry0: float) -> np.ndarray:
+                     carry0: float, return_se: bool = False) -> np.ndarray:
     """Quantiles at ``LEVELS`` of one instrument's discounted recovery proceeds per unit of
     value, for B starting volatility multipliers ``var_mult`` (B,) at volume state ``x0`` (B,):
     (B, len(qscales), len(delays), len(LEVELS)). Inner paths are shared across remaining
@@ -77,11 +78,18 @@ def _cover_quantiles(ins: Instrument, qty: float, qscales: list[float], var_mult
     v = qty * ins.price
     g0 = g_dist[0]
     out = np.empty((b, len(qscales), len(ds), LEVELS.size))
+    se_max = 0.0
     for qi, qs in enumerate(qscales):
         for di, d in enumerate(ds):
             ex = execute(sc, [ins], np.array([qty * qs]), np.full(b * m_in, d + 1), impact_k, None, horizon)
             cover = ex.proceeds / (growth_factor(g_dist, ex.last_sale + settle) / g0) / max(v * qs, 1e-12)
-            out[:, qi, di, :] = np.quantile(cover.reshape(b, m_in), LEVELS, axis=1).T
+            cv = cover.reshape(b, m_in)
+            out[:, qi, di, :] = np.quantile(cv, LEVELS, axis=1).T
+            k5 = max(2, math.ceil(0.05 * m_in))
+            tail = np.sort(cv, axis=1)[:, :k5]
+            se_max = max(se_max, float((tail.std(axis=1, ddof=1) / math.sqrt(k5)).max()))
+    if return_se:
+        return out, se_max
     return out
 
 
@@ -277,8 +285,15 @@ def build_portfolio_recovery(ins: list[Instrument], qty: np.ndarray, delays: lis
             for ci, cv in enumerate(gc):
                 for b, dxs in enumerate(g_dx):
                     sub = np.random.default_rng(rng.integers(2**62))
-                    r = _cover_quantiles(inst, float(qty[i]), list(Q_GRID), g_s, np.full(g_s.size, inst.vol.mu + dxs * sd_x),
-                                         sus, ds, settle, g_dist, m_in, horizon, impact_k, sub, lam, process, cv)
+                    args_ = (inst, float(qty[i]), list(Q_GRID), g_s, np.full(g_s.size, inst.vol.mu + dxs * sd_x),
+                             sus, ds, settle, g_dist)
+                    r, se_ = _cover_quantiles(*args_, m_in, horizon, impact_k, sub, lam, process, cv, return_se=True)
+                    # Adaptive precision by measured tail noise, as for the summary surface
+                    # (v0.5.9: diversified 250k misclassified 16.8% against 4.4% noise).
+                    need = math.ceil((se_ / max(_R.SURFACE_SE_TARGET, 1e-9)) ** 2)
+                    if need > 1:
+                        f_ = int(min(4, 2 ** math.ceil(math.log2(need))))
+                        r = _cover_quantiles(*args_, m_in * f_, horizon, impact_k, sub, lam, process, cv)
                     tab[:, si, ci, :, b, :, :] = np.transpose(r, (2, 0, 1, 3))
         # Shape constraints per quantile level (as the summary surface): non-increasing in
         # volatility and remaining share, non-decreasing in volume state and carry, a
@@ -302,7 +317,7 @@ def build_portfolio_recovery(ins: list[Instrument], qty: np.ndarray, delays: lis
     # simulations of the whole portfolio, from its starting state and at each stress level
     # of the volatility multiplier (first delay).
     n = len(ins)
-    m_c = max(4000, m_in)
+    m_c = max(8000, m_in)
 
     def calibrate(level: float) -> tuple[np.ndarray, np.ndarray]:
         vmc = np.full((m_c, n), float(level))

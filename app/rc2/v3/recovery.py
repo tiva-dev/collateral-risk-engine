@@ -318,14 +318,26 @@ def recoverable_direct_multi(ins: list[Instrument], qty: np.ndarray, var_mult: n
                              susp0: np.ndarray, delays: list[int], settle: int, g_dist: np.ndarray, alpha: float,
                              m_in: int, horizon: int, impact_k: float, rng: np.random.Generator, lam: float,
                              process: dict[str, Any] | None = None, susp_remaining: np.ndarray | None = None,
-                             carry0: np.ndarray | None = None, growth_from: int = 0) -> dict[int, float]:
+                             carry0: np.ndarray | None = None, growth_from: int = 0,
+                             adaptive: bool = False) -> dict[int, float]:
     """Direct nested recoverable share at several action delays from one set of inner paths
     (the same market evolution, sale starting after each delay): consistent across delays
-    and one simulation instead of one per delay."""
+    and one simulation instead of one per delay. With ``adaptive``, recomputed on more paths
+    (at most x4) when the measured tail noise exceeds the target, as the lifecycle's own
+    direct estimates are."""
     ds = sorted({int(d) for d in delays})
-    r = recoverable_direct_block(ins, qty, [1.0], np.asarray(var_mult, dtype=float)[None, :],
-                                 np.asarray(x0, dtype=float)[None, :], susp0, ds, settle, g_dist, alpha, m_in,
-                                 horizon, impact_k, rng, lam, process, susp_remaining, carry0, growth_from)
+    r, se = recoverable_direct_block(ins, qty, [1.0], np.asarray(var_mult, dtype=float)[None, :],
+                                     np.asarray(x0, dtype=float)[None, :], susp0, ds, settle, g_dist, alpha, m_in,
+                                     horizon, impact_k, rng, lam, process, susp_remaining, carry0, growth_from,
+                                     return_se=True)
+    if adaptive:
+        need = math.ceil((float(se.max()) / max(SURFACE_SE_TARGET, 1e-9)) ** 2)
+        if need > 1:
+            f_ = int(min(4, 2 ** math.ceil(math.log2(need))))
+            r = recoverable_direct_block(ins, qty, [1.0], np.asarray(var_mult, dtype=float)[None, :],
+                                         np.asarray(x0, dtype=float)[None, :], susp0, ds, settle, g_dist, alpha,
+                                         m_in * f_, horizon, impact_k, rng, lam, process, susp_remaining, carry0,
+                                         growth_from)
     return {d: float(r[0, 0, i]) for i, d in enumerate(ds)}
 
 
@@ -334,7 +346,7 @@ def recoverable_direct_states(ins: list[Instrument], q: np.ndarray, level: np.nd
                               settle: int, g_dist: np.ndarray, alpha: float, m_in: int, horizon: int,
                               impact_k: float, rng: np.random.Generator, lam: float,
                               process: dict[str, Any] | None = None, growth_from: int = 0,
-                              max_rows: int = 8000) -> np.ndarray:
+                              max_rows: int = 8000, adaptive: bool = False) -> np.ndarray:
     """Direct nested recoverable share of current value for ``B`` arbitrary states at once:
     each state has its own residual holdings ``q`` (B, n) (heterogeneous residuals are exact),
     current price levels ``level`` (B, n) relative to ``ins`` prices, volatility multipliers,
@@ -345,6 +357,7 @@ def recoverable_direct_states(ins: list[Instrument], q: np.ndarray, level: np.nd
     b = q.shape[0]
     ds = sorted({int(d) for d in delays})
     out = np.empty((b, len(ds)))
+    se = np.zeros((b, len(ds)))
     per = max(1, max_rows // max(1, m_in))
     price = np.array([i.price for i in ins])
     rem_default = np.array([max(1.0, i.susp_mean) for i in ins])
@@ -370,7 +383,25 @@ def recoverable_direct_states(ins: list[Instrument], q: np.ndarray, level: np.nd
             ex = execute(sc, ins, qq, np.full(nb * m_in, d + 1), impact_k, None, horizon)
             cover = (ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0)).reshape(nb, m_in)
             cover = cover / np.maximum(v, 1e-12)[:, None]
-            out[sl, di] = np.sort(cover, axis=1)[:, :k].mean(axis=1)
+            tail = np.sort(cover, axis=1)[:, :k]
+            out[sl, di] = tail.mean(axis=1)
+            if adaptive:
+                se[sl, di] = tail.std(axis=1, ddof=1) / math.sqrt(k) if k > 1 else 0.0
+    if adaptive:
+        # Adaptive precision by measured noise, as for the surface grid points: states whose
+        # tail estimate is noisier than the target are recomputed on (SE/target)^2 more paths,
+        # rounded to a power of two, at most x4 (v0.5.9: AIRTELAFRI's extreme directly
+        # computed states were 5.5 pp off at 4,000 paths).
+        se_row = se.max(axis=1)
+        need = np.ceil((se_row / max(SURFACE_SE_TARGET, 1e-9)) ** 2)
+        fac = np.where(need <= 1, 1, np.minimum(4, 2 ** np.ceil(np.log2(np.maximum(need, 1)))))
+        for f_ in np.unique(fac[fac > 1]).astype(int):
+            rows_ = np.flatnonzero(fac == f_)
+            out[rows_] = recoverable_direct_states(
+                ins, q[rows_], np.asarray(level, dtype=float)[rows_], np.asarray(var_mult, dtype=float)[rows_],
+                np.asarray(x0, dtype=float)[rows_], np.asarray(susp0, dtype=bool)[rows_],
+                None if carry0 is None else np.asarray(carry0, dtype=float)[rows_], delays, settle, g_dist, alpha,
+                int(m_in * f_), horizon, impact_k, rng, lam, process, growth_from=growth_from, max_rows=max_rows)
     return out
 
 
@@ -442,7 +473,7 @@ class DirectFallback:
                 vals[sel] = recoverable_direct_states(
                     self.ins, q[run_a[sel]], sc.level[rr[sel], t], vmr[sel], sc.x[rr[sel], t], sc.susp[rr[sel], t],
                     None if car is None else car[sel], ds, self.settle, self.g_dist, self.alpha, int(self.m_in * mk),
-                    self.horizon, self.impact_k, rng, self.lam, self.process, growth_from=int(t))
+                    self.horizon, self.impact_k, rng, self.lam, self.process, growth_from=int(t), adaptive=True)
             out[run] = vals
             for jj, j in enumerate(run):
                 if full[j]:

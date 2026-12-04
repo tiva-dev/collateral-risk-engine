@@ -65,7 +65,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.9"
+ENGINE = "rc2-v0.5.10"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -1357,10 +1357,10 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
 
         def direct(seed: int, paths: int = m_direct, ins_t: list[Any] = ins_t, qres: np.ndarray = qres,
                    vm: np.ndarray = vm, x0: np.ndarray = x0, su: np.ndarray = su, car: np.ndarray = car,
-                   t: int = t) -> dict[int, float]:
+                   t: int = t, adaptive: bool = False) -> dict[int, float]:
             return recoverable_direct_multi(ins_t, qres, vm, x0, su, dl, m.settle, a_["gdist"], a_["alpha"], paths,
                                             surfs[dl[0]].meta["horizon"], m.impact_k, np.random.default_rng(seed),
-                                            a_["lam"], a_["process"], carry0=car, growth_from=t)
+                                            a_["lam"], a_["process"], carry0=car, growth_from=t, adaptive=adaptive)
         # References at adaptive precision too: at high volatility two 4,000-path references
         # differed by up to 13 pp (v0.5.6: AIRTELAFRI), more than the 5 pp being tested.
         m_ref = int(m_direct * int(precision_multiplier(float(vm.max()))))
@@ -1391,7 +1391,7 @@ def recovery_validation(m: Model, k: int = 96, m_direct: int = 4000, policy: lc.
         pr_beyond = bool(pr.beyond(vm[None, :], xs_[None, :], car[None, :], w[None, :])[0]) if pr is not None else False
         coarse = bool(car_ > CARRY_GRID[-1] + 1e-9 or car_ < CARRY_GRID[0] - 1e-9)
         dc = direct(int(rng.integers(2**62)), FALLBACK_INNER_PATHS(int(a_["m_in"])) * int(precision_multiplier(
-            float(vm.max())))) if (
+            float(vm.max()))), adaptive=True) if (
             pr is None and (beyond or not dom or not faithful or coarse)) else None
         partial = 1e-9 < sus_ < 1 - 1e-9
         for lab, dd in labels.items():

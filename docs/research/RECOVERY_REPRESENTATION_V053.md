@@ -203,3 +203,25 @@ v0.5.9 changes:
   m.seed + 7,777 and is shared by all verification seeds through the cache. It is still never
   the in-sample surfaces (`test_verification_resamples_share_one_independent_surface_set`).
 * **Refinement capped at ×4.** The AIRTELAFRI diagnosis showed ×4 was sufficient.
+
+## v0.5.9 qualification (partial) and v0.5.10
+
+The v0.5.9 qualification had no job timeouts in its first 168 of 304 jobs (longest 241 min).
+Of the hard cases that finished:
+
+| Case | Result |
+|---|---|
+| etf 250k | passed |
+| AIRTELAFRI 5m, 2026-07-07 | passed F2.1 and F2.2; F5.1 failed (build-to-build LTV 3.6–10%) |
+| AIRTELAFRI 5m, 2026-11-25 | F2.1/F2.2 failed: directly computed extreme states (s 4.0, dx 6.0, carry 0.61) at 4,000 paths were 5.5 pp above 16,000-path references |
+| diversified 250k | F2.2 failed: per-instrument estimate ±3–4 pp at stressed states, misclassification 16.8% against 4.4% noise |
+
+CI failed on 16 API tests: `opentelemetry-api` 1.46.0, a transitive dependency, broke
+FastAPI 0.165's telemetry. It is pinned below 1.46.
+
+v0.5.10 changes:
+
+* **Direct state estimates in the lifecycle and the validation are noise-adaptive**
+  (recomputed up to ×4 where the tail standard error exceeds 1 pp).
+* **Per-instrument quantile tables are noise-adaptive** in the same way.
+* **The copula calibration sample is raised to 8,000 joint paths.**
