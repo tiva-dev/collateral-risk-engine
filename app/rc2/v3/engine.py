@@ -65,7 +65,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.7"
+ENGINE = "rc2-v0.5.8"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -238,7 +238,7 @@ class _LRU:
 
 
 _SURFACE_CACHE = _LRU()
-SURFACE_VERSION = "surfaces-5 (grids cover the scenario support; direct resolution outside; inner paths scale with volatility)"
+SURFACE_VERSION = "surfaces-6 (grids cover the scenario support; direct resolution outside; inner paths scale with volatility and measured tail noise)"
 
 
 def _surface_key(m: Model, delays: list[int], inner_seed: int) -> str:

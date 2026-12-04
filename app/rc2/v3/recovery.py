@@ -276,7 +276,7 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
                              alpha: float, m_in: int, horizon: int, impact_k: float, rng: np.random.Generator,
                              lam: float, process: dict[str, Any] | None = None,
                              susp_remaining: np.ndarray | None = None, carry0: np.ndarray | None = None,
-                             growth_from: int = 0) -> np.ndarray:
+                             growth_from: int = 0, return_se: bool = False) -> np.ndarray:
     """Direct nested recoverable share for a block of ``B`` starting states at once.
 
     ``var_mult`` and ``x0`` are (B, n): each state gets its own ``m_in`` inner paths (one
@@ -299,11 +299,18 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
     g0 = g_dist[min(growth_from, g_dist.size - 1)]
     k = max(1, math.ceil((1 - alpha) * m_in))
     out = np.empty((b, len(qscales), len(ds)))
+    se = np.empty((b, len(qscales), len(ds)))
     for qi, qs in enumerate(qscales):
         for di, d in enumerate(ds):
             ex = execute(sc, ins, qty * qs, np.full(b * m_in, d + 1), impact_k, None, horizon)
             cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v * qs, 1e-12)
-            out[:, qi, di] = np.sort(cover.reshape(b, m_in), axis=1)[:, :k].mean(axis=1)
+            tail = np.sort(cover.reshape(b, m_in), axis=1)[:, :k]
+            out[:, qi, di] = tail.mean(axis=1)
+            # Standard error of the tail mean (the spread of the tail samples over their
+            # count): the estimate's own noise, used for adaptive precision.
+            se[:, qi, di] = tail.std(axis=1, ddof=1) / math.sqrt(k) if k > 1 else 0.0
+    if return_se:
+        return out, se
     return out
 
 
@@ -536,6 +543,10 @@ def support_grids(sc: Any, ins: list[Instrument], sigma0: np.ndarray, sd_x: np.n
     return out
 
 
+# Target standard error of a surface grid point's tail estimate (share of value): 1 pp.
+SURFACE_SE_TARGET = float(os.environ.get("CRI_SURFACE_SE_TARGET", "0.01"))
+
+
 def precision_multiplier(s: np.ndarray | float) -> np.ndarray:
     """Adaptive simulation precision (directive section 5): the noise of a tail expected
     shortfall grows about in proportion to volatility, so inner paths grow with its square
@@ -576,9 +587,26 @@ def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], se
                 mult = precision_multiplier(g_s)
                 for mk in np.unique(mult):
                     sel = np.flatnonzero(mult == mk)
-                    r = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows[sel], x0[sel], np.full(n, sus), ds,
-                                                 settle, g_dist, alpha, int(m_in * mk), horizon, impact_k, sub, lam,
-                                                 process, carry0=cv * has_lim)
+                    r, se = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows[sel], x0[sel], np.full(n, sus),
+                                                     ds, settle, g_dist, alpha, int(m_in * mk), horizon, impact_k, sub,
+                                                     lam, process, carry0=cv * has_lim, return_se=True)
+                    # Adaptive precision by measured noise: grid rows whose tail estimate is
+                    # noisier than SURFACE_SE_TARGET are recomputed on x4, then x16, the paths
+                    # (diagnosis v0.5.7, AIRTELAFRI: x4 surface paths cut the error 7.0 -> 3.0 pp).
+                    # The tail mean's error falls with the square root of the paths, so the
+                    # factor needed is (measured / target)^2, rounded up to a power of two
+                    # (at most x16); one recomputation instead of stepwise escalation.
+                    se_row = se.reshape(len(sel), -1).max(axis=1)
+                    need = np.ceil((se_row / max(SURFACE_SE_TARGET, 1e-9)) ** 2)
+                    fac = np.where(need <= 1, 1, np.minimum(16, 2 ** np.ceil(np.log2(np.maximum(need, 1)))))
+                    for f_ in np.unique(fac[fac > 1]).astype(int):
+                        noisy = fac == f_
+                        rows_ = sel[noisy]
+                        r2, se2 = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows[rows_], x0[rows_],
+                                                           np.full(n, sus), ds, settle, g_dist, alpha,
+                                                           int(m_in * mk * f_), horizon, impact_k, sub, lam, process,
+                                                           carry0=cv * has_lim, return_se=True)
+                        r[noisy], se[noisy] = r2, se2
                     # r: (s, q, delay) -> tab[delay, sus, carry, s, dx, q]
                     tab[:, si, ci, sel, b, :] = np.transpose(r, (2, 0, 1))
     raw = tab.copy()

@@ -150,3 +150,38 @@ synthetic sample (limit: noise + 3 pp = 8.1%).
 Diagnosis is running as part `rvdiag-NGX` (run 47165536376). It rebuilds the case three
 ways (default, ×4 surface paths, refined s/dx grid) and measures each against the direct
 estimate, to separate grid-point error from interpolation error.
+
+## v0.5.7 qualification (final) and v0.5.8
+
+95 of 108 cases ran; 13 were cancelled at the 350-minute job limit (NGX sub-shards 1, 6 and
+9 in each sixth, and US sub-shard 2 once). Of the 95, 73 passed. Full tally:
+`docs/research/qualification_v057_tally.txt`.
+
+| Failure | Cases | Cause |
+|---|---|---|
+| UNSUPPORTED_DATA | SEPLAT ×3, mixed ×3 (2026-07-07) | insufficient or stale volume evidence (data outcome) |
+| F2.2 (and F2.1 mean) | banks 100m, diversified ×3, etf ×2 | Gaussian copula: no tail dependence, so a US/NGX portfolio's diversification is overstated in the joint tail (+1.3 to +2.0 pp mean) |
+| F2.1 / F2.2 / F5.1 | AIRTELAFRI ×6, SEPLAT ×3, DANGCEM 2bn | surface grid-point noise for illiquid, volatile single names |
+
+**Diagnosis (`rvdiag-NGX`, run 47165536376, AIRTELAFRI 5m 2026-07-07), urgent delay.** The
+call delay passed in every variant.
+
+| Variant | Mean | Max over | Max under | Passes |
+|---|---|---|---|---|
+| default | +1.07 | 7.0 | 2.5 | no |
+| ×4 surface paths | +0.32 | 3.0 | 2.6 | yes |
+| refined s/dx grid | +0.62 | 3.3 | 2.5 | yes |
+
+Grid-point precision, not interpolation, is the cause.
+
+**v0.5.8 changes:**
+
+1. **Empirical copula.** The joint inner simulation's own ranks, as normal scores, at each
+   stress level. Draws are importance-resampled with probabilities tilted toward a low sum
+   of scores and weighted by the exact (1/M)/p ratio. The calibration sample is raised to
+   4,000 paths. Synthetic check: misclassification 6.2%/5.6% against noise 5.1%/5.3%, mean
+   error −0.2 to −0.4 pp.
+2. **Adaptive surface precision by measured noise** (`SURFACE_SE_TARGET` = 1 pp). Each grid
+   row's tail-mean standard error is measured; rows above target are recomputed on ×4, then
+   ×16, the paths. Surface version `surfaces-6`.
+3. **`positions` request field** to re-qualify a subset of cases.

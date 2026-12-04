@@ -820,7 +820,11 @@ def src1_tasks(market: str, bars_by_symbol: dict[str, list[Any]], kind: str) -> 
     F4.1, F4.2, F5.1, F5.2); ``src1c`` contract coverage on representative cases (F5.4)."""
     base = [t for t in rc2v31_tasks(market, bars_by_symbol) if t["mode"] == "admissible"]
     if kind == "src1q":
-        return [dict(t, kind="src1q", group=t["group"].replace("rc2v31|", "src1q|")) for t in base]
+        # Optional subset by position (request field `positions`), e.g. to re-qualify the
+        # cases a change can affect; the full qualification runs without it.
+        only = {p_ for p_ in os.environ.get("CRI_SRC1_POSITIONS", "").split(",") if p_}
+        return [dict(t, kind="src1q", group=t["group"].replace("rc2v31|", "src1q|")) for t in base
+                if not only or t["labels"]["position"] in only]
     want = {(p, float(sz), d) for p, sz, d in SRC1_CONTRACT_CASES[market]}
     out = []
     for t in base:

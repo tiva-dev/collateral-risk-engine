@@ -146,30 +146,45 @@ class PortfolioRecovery:
     corr: np.ndarray
     qty0: np.ndarray
     seconds: float
+    copula_samples: list[np.ndarray] | None = None      # empirical normal scores per stress level
     meta: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         corrs = self.meta.get("stress_corrs") or [self.corr]
-        self._regimes = [self._draws(np.asarray(c, dtype=float), k) for k, c in enumerate(corrs)]
+        emp = self.copula_samples or [None] * len(corrs)
+        self._regimes = [self._draws(np.asarray(c, dtype=float), k, emp[k]) for k, c in enumerate(corrs)]
         self._levels = np.asarray(self.meta.get("stress_levels") or [STRESS_LEVELS[0]], dtype=float)
         self._disc = list(self.meta.get("discount_alignment") or [1.0] * len(self._regimes))
         self._tail = 1.0 - self.alpha
 
-    def _draws(self, corr: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
-        """Importance-sampled copula draws for one correlation: per-instrument interpolation
-        matrices (n, L, K) and normalised likelihood-ratio weights (K,)."""
+    def _draws(self, corr: np.ndarray, k: int, emp: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Importance-sampled copula draws for one stress level: per-instrument interpolation
+        matrices (n, L, K) and normalised likelihood-ratio weights (K,). With ``emp`` (the
+        empirical copula's normal scores, (M, n)), the draws are resampled from it with
+        probabilities tilted toward a low sum of scores, weighted by the exact ratio
+        (1/M) / p; otherwise a Gaussian copula with ``corr``, mean-shifted likewise."""
         n = len(self.surfaces)
         rng = np.random.default_rng(int(self.meta.get("seed", 0)) + 977 + 101 * k)
-        L = np.linalg.cholesky(corr + 1e-10 * np.eye(n))
-        one = np.ones(n)
-        mu = -COPULA_TILT * (corr @ one) / math.sqrt(float(one @ corr @ one))
-        e = rng.standard_normal((COPULA_DRAWS, n))
-        z = e @ L.T + mu
-        # Likelihood ratio N(0, C) / N(mu, C): exp(-mu' C^-1 z + mu' C^-1 mu / 2).
-        ci_mu = np.linalg.solve(corr + 1e-10 * np.eye(n), mu)
-        lw_ = -(z @ ci_mu) + 0.5 * float(mu @ ci_mu)
-        wts = np.exp(lw_ - lw_.max())
-        wts = wts / wts.sum()
+        if emp is not None and len(emp) >= COPULA_DRAWS:
+            score = emp.sum(axis=1) / math.sqrt(n)
+            lp = -COPULA_TILT * score
+            p_ = np.exp(lp - lp.max())
+            p_ = p_ / p_.sum()
+            idx = rng.choice(len(emp), size=COPULA_DRAWS, replace=True, p=p_)
+            z = emp[idx]
+            wts = (1.0 / len(emp)) / p_[idx]
+            wts = wts / wts.sum()
+        else:
+            L = np.linalg.cholesky(corr + 1e-10 * np.eye(n))
+            one = np.ones(n)
+            mu = -COPULA_TILT * (corr @ one) / math.sqrt(float(one @ corr @ one))
+            e = rng.standard_normal((COPULA_DRAWS, n))
+            z = e @ L.T + mu
+            # Likelihood ratio N(0, C) / N(mu, C): exp(-mu' C^-1 z + mu' C^-1 mu / 2).
+            ci_mu = np.linalg.solve(corr + 1e-10 * np.eye(n), mu)
+            lw_ = -(z @ ci_mu) + 0.5 * float(mu @ ci_mu)
+            wts = np.exp(lw_ - lw_.max())
+            wts = wts / wts.sum()
         # Interpolate each instrument's quantile function in normal-score space (the draw's
         # own z), extrapolating linearly below the lowest stored level rather than clamping
         # to it: the tilted draws reach far into the joint tail, and clamping them at the
@@ -287,7 +302,7 @@ def build_portfolio_recovery(ins: list[Instrument], qty: np.ndarray, delays: lis
     # simulations of the whole portfolio, from its starting state and at each stress level
     # of the volatility multiplier (first delay).
     n = len(ins)
-    m_c = max(2000, m_in)
+    m_c = max(4000, m_in)
 
     def calibrate(level: float) -> tuple[np.ndarray, np.ndarray]:
         vmc = np.full((m_c, n), float(level))
@@ -315,11 +330,21 @@ def build_portfolio_recovery(ins: list[Instrument], qty: np.ndarray, delays: lis
         vals, vecs = np.linalg.eigh(cr)
         cr = vecs @ np.diag(np.maximum(vals, 1e-6)) @ vecs.T
         dd = np.sqrt(np.diag(cr))
+        # Empirical copula: the instruments' joint ranks themselves (as normal scores), so the
+        # dependence in the joint tail is the simulated one, crash clustering included
+        # (v0.5.7: a Gaussian copula overstated a US diversified portfolio's recovery under
+        # stress by 1.3-2.0 pp on average).
+        from statistics import NormalDist
+        nd = NormalDist()
+        zs = np.vectorize(nd.inv_cdf)((ranks + 0.5) / m_c)
+        emp.append(zs)
         return cr / dd[:, None] / dd[None, :], rs
     disc: list[float] = []
+    emp: list[np.ndarray] = []
     cal = [calibrate(lv) for lv in STRESS_LEVELS]
     corr, rs = cal[0]
     return PortfolioRecovery(surfs, ds, alpha, corr, np.asarray(qty, dtype=float), time.perf_counter() - t0,
+                             emp,
                              {"seed": seed, "inner_paths": m_in, "copula_paths": m_c, "levels": LEVELS.tolist(),
                               "spearman": rs.tolist(), "stress_levels": list(STRESS_LEVELS),
                               "stress_corrs": [c_.tolist() for c_, _ in cal],

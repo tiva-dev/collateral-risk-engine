@@ -150,3 +150,27 @@ def test_early_actual_sale_probability_is_reported_separately_from_calls(model: 
     e = E.evaluate(model, 0.4 * model.mv, lc.Borrower(), lc.Policy(), lc.Economics(funding_rate=0.2))
     assert "p_first_sale_5_sessions" in e and "p_first_call_5_sessions" in e
     assert 0.0 <= e["p_first_sale_5_sessions"] <= 1.0 and 0.0 <= e["p_first_call_5_sessions"] <= 1.0
+
+
+def test_surface_grid_points_are_refined_to_the_noise_target(model: E.Model, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Adaptive precision by measured noise (v0.5.8): grid rows whose tail estimate is noisier
+    than the target are recomputed on more inner paths; a loose target recomputes nothing."""
+    from app.rc2.v3 import recovery as R
+    calls: list[int] = []
+    orig = R.recoverable_direct_block
+
+    def counted(*a: object, **k: object) -> object:
+        calls.append(int(a[10]))                               # m_in
+        return orig(*a, **k)
+    monkeypatch.setattr(R, "recoverable_direct_block", counted)
+    args = model.surface_args
+    def build() -> None:
+        R.build_surfaces(model.ins, model.qty, [2], model.settle, args["gdist"], args["alpha"], model.impact_k, 5,
+                         args["lam"], m_in=60, process=args["process"], grids=args.get("grids"))
+    monkeypatch.setattr(R, "SURFACE_SE_TARGET", 1.0)
+    build()
+    assert calls and max(calls) <= 60 * 4                       # volatility multiplier only
+    calls.clear()
+    monkeypatch.setattr(R, "SURFACE_SE_TARGET", 1e-6)
+    build()
+    assert max(calls) == 60 * 4 * 16 or max(calls) >= 60 * 16   # noisy rows recomputed at x16
