@@ -425,7 +425,8 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
                 vm = VolumeModel(f"HYPOTHETICAL: constant executable volume {liq:,.0f} shares per session, no "
                                  "dynamics (not evidence)", 0, float(liq), 0.0, 0.0, 0.0, 0.8)
         a: SessionAudit = audit
-        p_s = max(1e-4, a.suspected_suspension_spells / max(1, a.calendar_sessions - a.data_gap_sessions))
+        p_s = (max(1e-4, a.suspected_suspension_spells / max(1, a.calendar_sessions - a.data_gap_sessions))
+               if cfg.suspension_inference else 0.0)
         s_mean = a.suspected_suspension_sessions / a.suspected_suspension_spells if a.suspected_suspension_spells else 5.0
         part = min(prof.max_participation_rate, lp.max_participation_rate)
         px = p.prices[h.asset_id] * (1 - est.spread / 2)

@@ -176,8 +176,8 @@ def estimate_instrument(
 
     prev, now = ewma(r, cfg.ewma_lambda)
     long = float(r[-252:].std(ddof=1)) if n >= 3 else now
-    sigma_raw = max(now, long, 1e-6)
-    vr = variance_ratio(r, cfg.multi_session_lag)
+    sigma_raw = max(now, long, 1e-6) if cfg.longrun_vol_floor else max(now, 1e-6)
+    vr = variance_ratio(r, cfg.multi_session_lag) if cfg.variance_ratio_correction else 1.0
     sigma_own = sigma_raw * math.sqrt(vr)
     resid = np.clip(r / np.maximum(prev, 1e-8), -10.0, 10.0)
     if n > 60:

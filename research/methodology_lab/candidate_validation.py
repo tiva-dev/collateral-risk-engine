@@ -1241,6 +1241,89 @@ def run_procdiag(t: dict[str, Any]) -> dict[str, Any]:
     return {**base, "date": t["date"].isoformat(), "variants": rows}
 
 
+# Attribution of the stacked conservatism layers (5 Dec): one AIRTELAFRI loan as of 2026-07-07
+# (CRI LTV 3.6% at ₦5m, 0.5% at ₦2bn; about 69% / 25% as of 2026-11-25), each layer removed
+# alone and cumulatively, on identical data and common random paths. Diagnostic only.
+LAYERS: tuple[tuple[str, dict[str, Any], dict[str, Any]], ...] = (
+    ("central_volatility (no +1 posterior sd)", {"uncertainty_z": 0.0}, {}),
+    ("no_longrun_floor (EWMA, not max with 252-session vol)", {"longrun_vol_floor": False}, {}),
+    ("no_variance_ratio_multiplier", {"variance_ratio_correction": False}, {}),
+    ("no_suspensions_inferred_from_missing_data", {"suspension_inference": False}, {}),
+    ("no_limit_carry", {}, {"carry": False}),
+    ("centered_returns", {}, {"z_mode": "centered"}),
+    ("limit_down_volume_unrestricted (bounding only)", {}, {"limit_volume": "unrestricted"}),
+)
+LAYER_CASES = {"NGX": (("AIRTELAFRI", 5e6, date(2026, 7, 7), True), ("AIRTELAFRI", 2e9, date(2026, 7, 7), False)),
+               "US": ()}
+
+
+def layers_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    syms = {c[0] for c in LAYER_CASES[market]}
+    all_syms = sorted({s for p in PORTFOLIOS[market].values() for s in p} | syms)
+    all_market = {s: to_bar_dicts(market, s, bars_by_symbol[s], None, 1.0) for s in all_syms if bars_by_symbol.get(s)}
+    out = []
+    for s, size, d, singles in LAYER_CASES[market]:
+        if not bars_by_symbol.get(s):
+            continue
+        specs = [("base", ())]
+        if singles:
+            specs += [(f"only:{LAYERS[k][0]}", (k,)) for k in range(len(LAYERS))]
+        specs += [(f"cumulative:{k + 1}", tuple(range(k + 1))) for k in range(1, len(LAYERS))]
+        common = {"kind": "layers", "symbol": s, "market": market, "size": size, "date": d,
+                  "full": _full_rc2_bars(market, bars_by_symbol, s), "priors": priors_at(market, all_market, d)}
+        for name, ks in specs:
+            out.append({**common, "variant": name, "layers": ks, "group": f"layers|{s}|{size:g}|{d}|{name}",
+                        "labels": {"market": market, "symbol": s, "size": size, "date": d.isoformat(),
+                                   "variant": name, "removed": [LAYERS[k][0] for k in ks]}})
+    return out
+
+
+def run_layers(t: dict[str, Any]) -> dict[str, Any]:
+    import dataclasses
+    import time
+
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import lifecycle as LC
+    t0 = time.perf_counter()
+    market, sym = t["market"], t["symbol"]
+    bars = [b for b in t["full"] if b["bar_date"] <= t["date"]]
+    px = float(bars[-1]["close"])
+    h = Holding(sym, AssetType.LISTED_EQUITY, t["size"] / px, CCY[market], EXCH[market])
+    pos = Position([h], {data_key(h): bars}, {sym: px}, t["date"], t["priors"], CCY[market])
+    cfg_kw: dict[str, Any] = {}
+    proc: dict[str, Any] = {}
+    for k in t["layers"]:
+        cfg_kw.update(LAYERS[k][1])
+        proc.update(LAYERS[k][2])
+    cfg = dataclasses.replace(V3.rc_config(n_paths=V31_PATHS), **cfg_kw)
+    base = {"group": t["group"], "labels": t["labels"]}
+    try:
+        m = V3.build(pos, ContractTerms(annual_rate=RATE[market]), LenderPolicy(), paths=V31_PATHS, cfg=cfg,
+                     process=proc or None, surface_paths=V31_SURFACE_PATHS)
+    except Exception as exc:  # noqa: BLE001 - reported per variant
+        return {**base, "error": str(exc)[:300]}
+    econ = LC.Economics(funding_rate=0.20 if market == "NGX" else 0.05)
+    r = V3.search(m, V3.Appetite(), LC.Borrower(), LC.Policy(), econ)
+    keys = ("expected_loss_lifetime", "expected_loss_se", "p_loss", "loss_es", "p_margin_call",
+            "p_first_call_5_sessions", "p_sale", "loss_share_by_cause")
+    at = {}
+    for lv in (r.final / m.value, 0.30, 0.50, 0.65):
+        if lv > 0:
+            ev = V3.evaluate(m, lv * m.value, LC.Borrower(), LC.Policy(), econ)
+            at[f"{lv:.4f}"] = {k: ev.get(k) for k in keys}
+    ins = m.ins[0]
+    est = ins.est
+    return {**base, "final_ltv": r.final / m.value, "verified": r.verified.get("all_satisfied"),
+            "sigma_daily": {"ewma_or_longrun_max": est.sigma_raw, "variance_ratio": est.variance_ratio,
+                            "own": est.sigma_own, "posterior": est.sigma_posterior, "used": est.sigma_used,
+                            "annual_used": est.sigma_used * math.sqrt(252)},
+            "p_suspension_start": ins.p_susp_start, "suspension_mean_sessions": ins.susp_mean,
+            "stale_share": est.stale_share, "missing_share": est.missing_share,
+            "process": m.sc.meta, "at": at, "seconds": time.perf_counter() - t0}
+
+
 def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     market = part.split("-")[1]
     mode = part.split("-")[0]
@@ -1261,6 +1344,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
                                                           "contract_cases": SRC1_CONTRACT_CASES[market]}
     if mode == "procdiag":
         return procdiag_tasks(market, bars_by_symbol), {"mode": "procdiag", "symbols": PROC_SYMBOLS[market]}
+    if mode == "layers":
+        return layers_tasks(market, bars_by_symbol), {"mode": "layers", "layers": [x[0] for x in LAYERS]}
     if mode == "rvdiag":
         return rvdiag_tasks(market, bars_by_symbol), {"mode": "rvdiag", "cases": RVDIAG_CASES[market]}
     if mode == "mmv":
@@ -1503,7 +1588,7 @@ def main() -> None:
                                                                           "bench", "lvattr", "diag", "wstress",
                                                                           "rc2orig", "rc2matrix", "rc2v3",
                                                                           "rc2v31", "rc2adm", "procdiag", "src1q",
-                                                                          "src1c", "fin", "mmv", "cert", "rvdiag")
+                                                                          "src1c", "fin", "mmv", "cert", "rvdiag", "layers")
                                                        for k in ("US", "NGX")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
@@ -1520,7 +1605,7 @@ def main() -> None:
     bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
     if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3", "rc2adm",
-                                                          "procdiag", "mmv", "cert", "rvdiag")):   # own variants
+                                                          "procdiag", "mmv", "cert", "rvdiag", "layers")):   # own variants
         # Confirmation of the frozen RC: matched exposure at the RC's utilisation (0.925),
         # one variant set, no policy-originated duplicates.
         util = dict(RC_OVERRIDES)["capacity_utilisation"]
@@ -1552,13 +1637,14 @@ def main() -> None:
         print("DIAG " + json.dumps(info, default=str), flush=True)
         return
     if a.part.startswith(("lvattr", "rc2orig", "rc2matrix", "rc2v3", "rc2adm", "procdiag", "src1q", "src1c", "fin",
-                          "mmv", "cert", "rvdiag")):
+                          "mmv", "cert", "rvdiag", "layers")):
         import base64
         import gzip
         fn = {"lvattr": run_lvattr, "rc2orig": run_rc2orig, "rc2matrix": run_rc2matrix,
               "rc2v3": run_rc2v3, "rc2v31": run_rc2v31, "rc2adm": run_rc2adm,
               "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1, "fin": run_fin,
-              "mmv": run_mmv, "cert": run_cert, "rvdiag": run_rvdiag}[a.part.split("-")[0]]
+              "mmv": run_mmv, "cert": run_cert, "rvdiag": run_rvdiag,
+              "layers": run_layers}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
             att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)

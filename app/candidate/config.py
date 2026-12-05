@@ -39,6 +39,12 @@ class CandidateConfig:
     min_data_quality: float = 0.5
     uncertainty_z: float = 1.0      # one-sided credible bound on log volatility
     multi_session_lag: int = 10     # variance-ratio horizon for stale-price correction
+    # Layer switches for attribution of the volatility and suspension assumptions (defaults are
+    # the current methodology): the long-run volatility floor (max of EWMA and 252-session
+    # volatility), the variance-ratio multiplier, and suspensions inferred from missing data.
+    longrun_vol_floor: bool = True
+    variance_ratio_correction: bool = True
+    suspension_inference: bool = True
     max_exit_sessions: int = 60     # lending value only for what can be sold in this many sessions
     # Execution cost model.
     impact_coefficient: float = 0.7
