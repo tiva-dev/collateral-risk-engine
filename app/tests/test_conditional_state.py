@@ -57,7 +57,13 @@ def test_existing_balances_are_continued_not_restarted(model: E.Model) -> None:
     assert float(cont.cash_disbursed) == 0.0
     # Accrued and capitalised interest are part of the continued debt.
     more = _run(model, ob, initial_state={"principal": ob, "accrued": 0.02 * ob, "arrears": 0.03 * ob})
-    assert more.summary()["expected_loss_lifetime"] >= cont.summary()["expected_loss_lifetime"] - 1e-6
+    # More debt never lowers the expected loss beyond Monte Carlo noise: the two runs share
+    # their market paths, but states computed directly (after partial sales, which differ with
+    # the debt) carry their own nested-simulation noise, so the comparison is path by path
+    # within three standard errors of the mean difference.
+    diff = np.asarray(more.loss, dtype=float) - np.asarray(cont.loss, dtype=float)
+    se = float(diff.std(ddof=1) / np.sqrt(diff.size)) if diff.size > 1 else 0.0
+    assert float(diff.mean()) >= -3.0 * se - 1e-9
 
 
 def test_unsettled_proceeds_and_open_order_are_continued(model: E.Model) -> None:
