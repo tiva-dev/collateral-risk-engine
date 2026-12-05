@@ -109,3 +109,18 @@ def test_simulated_volatility_reverts_from_the_current_level_toward_the_long_run
     assert math.isclose(float(s[:, 1].mean()), est.sigma_start, rel_tol=1e-6)
     late = float(np.sqrt((s[:, 150:200] ** 2).mean()))
     assert abs(late - est.sigma_anchor) < abs(est.sigma_start - est.sigma_anchor) + 0.25 * est.sigma_anchor
+
+
+def test_sessions_without_trades_do_not_make_a_stock_look_calm() -> None:
+    rng = np.random.default_rng(11)
+    days = _weekdays(700)
+    r = rng.standard_normal(699) * 0.02
+    r[-80:] = 0.0                                       # no trades for the last 80 sessions
+    closes = 100 * np.exp(np.concatenate([[0.0], np.cumsum(r)]))
+    bars = _bars(closes, days)
+    for b in bars[-80:]:
+        b["volume"] = 0.0
+    central = estimate_instrument("k", bars, days[-1], None, 0.001, 0.01,
+                                  dataclasses.replace(CandidateConfig(), **CENTRAL_METHOD))
+    # Counted as zero moves, 80 quiet sessions would pull the current (EWMA) level to ~0.2%.
+    assert central.sigma_start > 0.012

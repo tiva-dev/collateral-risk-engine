@@ -1281,6 +1281,7 @@ def layers_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
 # Loan term and rate (5 Dec): the qualification cases were all 365-day loans with a one-session
 # cure. AIRTELAFRI ₦5m under the stacked and the central volatility methods, 5-session cure.
 TENORS = (30, 90, 180, 365)
+TENOR_VARIANTS = (("central", 0.25), ("central", 0.33))
 TENOR_CASES = {"NGX": (("AIRTELAFRI", 5e6, date(2026, 7, 7)), ("AIRTELAFRI", 5e6, date(2026, 11, 25))), "US": ()}
 # Calibration of the volatility methods against what happened (5 Dec): for each instrument and
 # date, the simulated distribution of the h-session return and of the lowest price within h
@@ -1288,6 +1289,7 @@ TENOR_CASES = {"NGX": (("AIRTELAFRI", 5e6, date(2026, 7, 7)), ("AIRTELAFRI", 5e6
 VOLCAL_SYMBOLS = {"NGX": PROC_SYMBOLS["NGX"] + ("AIRTELAFRI", "SEPLAT"), "US": PROC_SYMBOLS["US"] + ("NVDA", "JPM")}
 VOLCAL_H = (5, 10, 21)
 VOLCAL_PATHS = 2000
+VOLCAL_METHODS = ("stacked", "central|carry0.33", "central|carry0.25")
 
 
 def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -1306,15 +1308,16 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                 continue
             full = _full_rc2_bars(market, bars_by_symbol, s)
             pri = priors_at(market, all_market, d)
-            for method in ("stacked", "central"):
+            for method, kf in TENOR_VARIANTS:
                 for ten in TENORS:
-                    name = f"{method}|{ten}d"
+                    name = f"{method}|carry{kf}|{ten}d"
                     out.append({"kind": "layers", "symbol": s, "market": market, "size": size, "date": d,
-                                "full": full, "priors": pri, "method": method,
+                                "full": full, "priors": pri, "method": method, "carry_fraction": kf,
                                 "contract": {"tenor_days": ten, "margin_call_grace_sessions": 5},
                                 "group": f"tenor|{s}|{size:g}|{d}|{name}",
                                 "labels": {"market": market, "symbol": s, "size": size, "date": d.isoformat(),
-                                           "method": method, "tenor_days": ten, "cure_sessions": 5}})
+                                           "method": method, "carry_fraction": kf, "tenor_days": ten,
+                                           "cure_sessions": 5}})
     if "limits" in kinds and market == "NGX":
         from research.methodology_lab.real_data import NGX as NGX_ALL
         syms_l = [x for x in NGX_ALL if bars_by_symbol.get(x)]
@@ -1371,16 +1374,18 @@ def run_volcal(t: dict[str, Any]) -> dict[str, Any]:
                      EXCH[market])
         pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, t["priors"][d.isoformat()], CCY[market])
         row: dict[str, Any] = {"date": d.isoformat(), "ret": real_ret, "low": real_low, "methods": {}}
-        for method in ("stacked", "central"):
-            cfg = dataclasses.replace(V3.rc_config(n_paths=10), **(CENTRAL_METHOD if method == "central" else {}))
+        for method in VOLCAL_METHODS:
+            cfg = dataclasses.replace(V3.rc_config(n_paths=10),
+                                      **(CENTRAL_METHOD if method.startswith("central") else {}))
             try:
                 m = V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30), LenderPolicy(), paths=10,
                              cfg=cfg, build_surfaces=False)
             except Exception as exc:  # noqa: BLE001 - ineligible dates are recorded
                 row["methods"][method] = {"error": str(exc)[:120]}
                 continue
+            kf_ = float(method.split("carry")[1]) if "carry" in method else 1.0
             sc = simulate(m.ins, VOLCAL_PATHS, hmax + 1, np.random.default_rng(1000 + d.toordinal()),
-                          lam=m.surface_args["lam"], **m.surface_args["process"])
+                          lam=m.surface_args["lam"], **{**m.surface_args["process"], "carry_fraction": kf_})
             lv = np.log(np.maximum(sc.level[:, 1:hmax + 1, 0], 1e-12))
             res = {"sigma_daily": m.ins[0].est.sigma_used}
             for h in VOLCAL_H:
@@ -1400,7 +1405,7 @@ def run_volcal(t: dict[str, Any]) -> dict[str, Any]:
 # with the stock's own or the market's pooled limit-down trading. Outcomes before the lock date.
 LIMIT_TOL = 0.0025
 LIMITS_DATES = (date(2026, 7, 7), date(2026, 11, 25))
-CARRY_FRACTIONS = (1.0, 0.5, 0.25, 0.0)
+CARRY_FRACTIONS = (1.0, 0.5, 0.33, 0.25, 0.0)
 
 
 def _ld_history(bars: list[dict[str, Any]], limit: float) -> dict[str, Any]:
@@ -1408,6 +1413,7 @@ def _ld_history(bars: list[dict[str, Any]], limit: float) -> dict[str, Any]:
     pos_vol = [float(b["volume"]) for b in bars if (b.get("volume") or 0) > 0]
     med = float(np.median(pos_vol)) if pos_vol else 0.0
     flags, ratios, nxt = [], [], []
+    days_: list[dict[str, Any]] = []
     prev_ld = None
     for p_, c in itertools.pairwise(bars):
         contiguous = int(np.busday_count(p_["bar_date"], c["bar_date"])) == 1
@@ -1416,6 +1422,10 @@ def _ld_history(bars: list[dict[str, Any]], limit: float) -> dict[str, Any]:
         flags.append(ld if contiguous else None)
         if ld and med > 0:
             ratios.append(float(c.get("volume") or 0.0) / med)
+        if ld:
+            days_.append({"date": str(c["bar_date"]), "return": r, "volume": float(c.get("volume") or 0.0),
+                          "prev_volume": float(p_.get("volume") or 0.0), "volume_source": c.get("volume_source"),
+                          "median_volume": med})
         if prev_ld and contiguous:
             nxt.append(r)
         prev_ld = ld if contiguous else None
@@ -1436,7 +1446,7 @@ def _ld_history(bars: list[dict[str, Any]], limit: float) -> dict[str, Any]:
             "p_ld_after_ld": (sum(after) / len(after)) if after else None, "ld_followed": len(after),
             "runs": runs, "volume_ratios": ratios,
             "zero_volume_share": (sum(1 for x in ratios if x <= 0) / len(ratios)) if ratios else None,
-            "next_return_after_ld": nxt}
+            "next_return_after_ld": nxt, "days": days_}
 
 
 def _ld_sim(sc: Any, limit: float, med: float) -> dict[str, Any]:
@@ -1479,9 +1489,14 @@ def run_limits(t: dict[str, Any]) -> dict[str, Any]:
         p0 = float(bars[-1]["close"])
         h_ = Holding(sym, AssetType.LISTED_EQUITY, 1e6 / p0, CCY[market], EXCH[market])
         pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, t["priors"][d.isoformat()], CCY[market])
+        import dataclasses
+
+        from app.candidate.config import CENTRAL_METHOD
+        cfg_l = dataclasses.replace(V3.rc_config(n_paths=10),
+                                    **(CENTRAL_METHOD if t.get("method", "central") == "central" else {}))
         try:
             m = V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30), LenderPolicy(), paths=10,
-                         build_surfaces=False)
+                         build_surfaces=False, cfg=cfg_l)
         except Exception as exc:  # noqa: BLE001 - ineligible dates recorded
             out["simulated"][d.isoformat()] = {"error": str(exc)[:160]}
             continue
@@ -1530,6 +1545,8 @@ def run_layers(t: dict[str, Any]) -> dict[str, Any]:
     for k in t.get("layers", ()):
         cfg_kw.update(LAYERS[k][1])
         proc.update(LAYERS[k][2])
+    if t.get("carry_fraction") is not None:
+        proc["carry_fraction"] = float(t["carry_fraction"])
     cfg = dataclasses.replace(V3.rc_config(n_paths=V31_PATHS), **cfg_kw)
     base = {"group": t["group"], "labels": t["labels"]}
     try:

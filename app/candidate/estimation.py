@@ -199,16 +199,25 @@ def estimate_instrument(
     range_share, volume_share = float(range_ok.mean()), float(vol_ok.mean())
 
     central = cfg.volatility_method == "central"
+    dates_k = dates
     if central:
-        # A return across k missing sessions is k sessions of variance: scale it to one session
-        # so gaps in the provider's data neither inflate nor deflate daily volatility.
-        span_k = np.array([max(1, int(np.busday_count(a_, b_))) for a_, b_ in itertools.pairwise(dates)],
-                          dtype=float) if n else np.ones(0)
-        r_est = r / np.sqrt(span_k)
+        # Sessions without a trade (no volume and an unchanged close) carry no price
+        # information: they are skipped, not counted as zero moves, so a stock that has not
+        # traded for weeks does not look calm. A return across k sessions (skipped or missing in
+        # the provider's data) is k sessions of variance: it is scaled to one session.
+        vol_ = [float(b.get("volume") or 0.0) for b in rows]
+        keep = [0] + [k for k in range(1, len(rows)) if vol_[k] > 0 or closes[k] != closes[k - 1]]
+        dates_k = [dates[k] for k in keep]
+        ck = closes[keep]
+        r_k = np.diff(np.log(ck))
+        span_k = np.array([max(1, int(np.busday_count(a_, b_))) for a_, b_ in itertools.pairwise(dates_k)],
+                          dtype=float) if r_k.size else np.ones(0)
+        r_est = r_k / np.sqrt(span_k)
     else:
         r_est = r
+    n_k = r_est.size
     prev, now = ewma(r_est, cfg.ewma_lambda)
-    long = float(r_est[-252:].std(ddof=1)) if n >= 3 else now
+    long = float(r_est[-252:].std(ddof=1)) if n_k >= 3 else now
     if central:
         sigma_raw = max(long, 1e-6)                 # the pooled level is the long-run anchor
         vr = variance_ratio_central(r_est, cfg.multi_session_lag) if cfg.variance_ratio_correction else 1.0
@@ -217,7 +226,7 @@ def estimate_instrument(
         vr = variance_ratio(r, cfg.multi_session_lag) if cfg.variance_ratio_correction else 1.0
     sigma_own = sigma_raw * math.sqrt(vr)
     resid = np.clip(r_est / np.maximum(prev, 1e-8), -10.0, 10.0)
-    if n > 60:
+    if n_k > 60:
         resid = resid[60:]
     if central and resid.size > 1:
         resid = resid - float(resid.mean())        # no historical drift carried into the future
@@ -279,7 +288,7 @@ def estimate_instrument(
     gaps = [int(np.busday_count(a, b)) - 1 for a, b in itertools.pairwise(dates)]
     spells = [g for g in gaps if g > 0]
     return InstrumentEstimate(
-        key, n, dates, r, resid, sigma_raw, vr, sigma_own, sigma_post, sigma_used, w, sd_post, n_eff,
+        key, n, dates_k, r_est, resid, sigma_raw, vr, sigma_own, sigma_post, sigma_used, w, sd_post, n_eff,
         stale_share, missing_share, range_share, volume_share, dq, tail_weight, adv, spread, source,
         eligible, reasons, long_ratio=float(min(1.0, long / sigma_raw)),
         worst_day_loss=float(max(0.0, -float(np.min(r[-250:])))) if r.size else 0.0,
