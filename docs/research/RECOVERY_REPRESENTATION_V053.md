@@ -225,3 +225,38 @@ v0.5.10 changes:
   (recomputed up to ×4 where the tail standard error exceeds 1 pp).
 * **Per-instrument quantile tables are noise-adaptive** in the same way.
 * **The copula calibration sample is raised to 8,000 joint paths.**
+
+## Portfolio bias diagnosis and v0.5.11
+
+**Diagnosis (run 47447157630).** Rows are the call / urgent delays: mean error, then
+misclassification against reference noise.
+
+| Variant | diversified 250k (2026-11-25) | diversified 25m (2026-07-07) |
+|---|---|---|
+| default (v0.5.10) | −1.5 / −0.36 pp; 20.0% / 9.0% against 4.2% / 3.9% | −0.26 / +0.52 pp; 9.3% / 7.6% against 4.5% / 4.2% |
+| no tilt, 2,048 draws | −1.14 / −0.25 pp; urgent passes | −1.0 / −0.23 pp |
+| no discount alignment | −2.24 / −0.95 pp | −0.09 / +0.63 pp; **passes** |
+| ×4 surface paths | −2.25 / −0.98 pp | unchanged |
+
+* Surface precision is not the cause.
+* The discount alignment, measured once at the first delay, helps one size and hurts the
+  other.
+* The bias is largest at the longer call delay, while the copula was calibrated only at the
+  first (shortest) delay.
+
+**v0.5.11 changes:**
+
+* **Copula and discount alignment calibrated per delay** at each stress level (4,000 joint
+  paths), with 512 draws and tilt 1.0. Synthetic check: misclassification 5.1% / 5.6% against
+  noise 5.1% / 5.3%; mean −0.23 / −0.25 pp.
+* **Summary surface refinement for single instruments only.** For portfolios the
+  per-instrument representation carries the decisions.
+* **Origination recoverable from the per-instrument representation** for portfolios.
+* **Short sale window (30 sessions) first in the surface estimators**, with a full-window
+  fallback if any path has not sold out. No gain on the synthetic model (large holdings);
+  may help liquid ones.
+* **Qualification cases split into components** (decision, two reproducibility builds,
+  recovery validation), each with the same construction and seeds, merged by
+  `research/methodology_lab/analysis/src1q_tally.py` with the runner's F5.1 rule (it
+  reproduces the v0.5.9 tally exactly). Heavy NGX cases took 240–284 minutes whole, near the
+  350-minute limit.

@@ -823,8 +823,13 @@ def src1_tasks(market: str, bars_by_symbol: dict[str, list[Any]], kind: str) -> 
         # Optional subset by position (request field `positions`), e.g. to re-qualify the
         # cases a change can affect; the full qualification runs without it.
         only = {p_ for p_ in os.environ.get("CRI_SRC1_POSITIONS", "").split(",") if p_}
-        return [dict(t, kind="src1q", group=t["group"].replace("rc2v31|", "src1q|")) for t in base
-                if not only or t["labels"]["position"] in only]
+        sel = [dict(t, kind="src1q", group=t["group"].replace("rc2v31|", "src1q|")) for t in base
+               if not only or t["labels"]["position"] in only]
+        if os.environ.get("CRI_SRC1_SPLIT", "1") == "1":
+            # Components of each case as separate tasks (merged by the analysis).
+            sel = [dict(t, component=c, group=t["group"] + f"|c={c}") for t in sel
+                   for c in ("decision", "repro1", "repro2", "rv")]
+        return sel
     want = {(p, float(sz), d) for p, sz, d in SRC1_CONTRACT_CASES[market]}
     out = []
     for t in base:
@@ -959,12 +964,28 @@ def run_src1(t: dict[str, Any]) -> dict[str, Any]:
         return {**base, "unsupported": exc.payload()}
     except ValueError as exc:
         return {**base, "error": str(exc)[:400]}
+    # A qualification case may run as separate components (decision; reproducibility builds 1
+    # and 2; recovery validation), each with the same model construction and seeds as the
+    # whole case, merged by the analysis (`component` in the result): a heavy case then no
+    # longer has to fit one 350-minute job.
+    comp = t.get("component", "all")
+    if comp in ("repro1", "repro2"):
+        k = int(comp[-1])
+        mk = _src1_model(t, seed=m.seed + 7919 * k)
+        return {**base, "component": comp, "build": decide(mk), "seconds": _t.perf_counter() - t0}
+    if comp == "rv":
+        rv = V3.recovery_validation(m, m_direct=4000, policy=pol)
+        rv_slim = {k_: ({q: w for q, w in v.items() if q != "rows"} if isinstance(v, dict) else v)
+                   for k_, v in rv.items()}
+        rv_slim["worst_rows"] = {lab: sorted(rv[lab]["rows"], key=lambda r: -abs(r["decision"] - r["direct_a"]))[:4]
+                                 for lab in ("call", "urgent")}
+        return {**base, "component": "rv", "recovery_validation": rv_slim, "seconds": _t.perf_counter() - t0}
     d0 = decide(m)
     if t["kind"] == "src1c":
         return {**base, "contract": t["contract"], "decision": d0, "seconds": _t.perf_counter() - t0}
     # F5.1: two further independent builds (fresh outer paths and fresh surface inner seeds).
     builds = [d0]
-    for k in (1, 2):
+    for k in ((1, 2) if comp == "all" else ()):
         mk = _src1_model(t, seed=m.seed + 7919 * k)
         builds.append(decide(mk))
     ltvs = [b["final_ltv"] for b in builds]
@@ -977,11 +998,16 @@ def run_src1(t: dict[str, Any]) -> dict[str, Any]:
              "statuses": [b["decision_status"] for b in builds],
              "passes": bool(max(ltvs) - min(ltvs) <= 0.05 and max(cri) - min(cri) <= 0.05
                             and all(str(b["decision_status"]).startswith("CONFIRMED") for b in builds))}
+    if comp != "all":
+        repro = None          # from the merged components (decision + repro1 + repro2), not one build
     # F2.1/F2.2: accuracy of the recoverable value used for decisions.
-    rv = V3.recovery_validation(m, m_direct=4000, policy=pol)
-    rv_slim = {k: ({q: w for q, w in v.items() if q != "rows"} if isinstance(v, dict) else v) for k, v in rv.items()}
-    rv_slim["worst_rows"] = {lab: sorted(rv[lab]["rows"], key=lambda r: -abs(r["decision"] - r["direct_a"]))[:4]
-                             for lab in ("call", "urgent")}
+    rv_slim: dict[str, Any] | None = None
+    if comp == "all":
+        rv = V3.recovery_validation(m, m_direct=4000, policy=pol)
+        rv_slim = {k: ({q: w for q, w in v.items() if q != "rows"} if isinstance(v, dict) else v)
+                   for k, v in rv.items()}
+        rv_slim["worst_rows"] = {lab: sorted(rv[lab]["rows"], key=lambda r: -abs(r["decision"] - r["direct_a"]))[:4]
+                                 for lab in ("call", "urgent")}
     # F4.1: stress at the same exposure (the recommended amount of build 1).
     b = d0["final_amount"]
     stress: dict[str, Any] = {}
@@ -1024,7 +1050,8 @@ def run_src1(t: dict[str, Any]) -> dict[str, Any]:
                             "expected_loss_lifetime": r.summary()["expected_loss_lifetime"]}
             sched[f"ltv_{share:.4f}"] = row
     lost = (d0["at_final"] or {}).get("executable_sessions_lost_to_replanning")
-    return {**base, "decision": d0, "reproducibility": repro, "builds": builds[1:], "recovery_validation": rv_slim,
+    return {**base, "component": comp, "decision": d0, "reproducibility": repro, "builds": builds[1:],
+            "recovery_validation": rv_slim,
             "stress_at_recommended": stress, "scheduler_counterfactual": sched,
             "lost_executable_sessions_at_final": lost, "seconds": _t.perf_counter() - t0}
 

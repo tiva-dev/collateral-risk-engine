@@ -65,7 +65,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.10"
+ENGINE = "rc2-v0.5.11"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -1605,9 +1605,15 @@ def decision(m: Model, appetite: Appetite, borrower: lc.Borrower, policy: lc.Pol
         st0 = lc._State(dm.sc, dm.ins, dm.qty, dm.sigma0, dm.sd_x)
         V0, s0, dx0, su0, qs0 = st0(0, dm.qty[None, :], np.array([0]))
         dn = policy.delays(dm.contract)["next_observation"]
+        pr0 = dm.portfolio_for(policy)
+        if pr0 is not None:      # several instruments: the same representation as the decisions
+            w_, vm_, xs_, q_, su_i, c_i = st0.last_instr
+            share0 = float(pr0.shares([dn], w_, vm_, xs_, q_, np.asarray(su_i, dtype=float), c_i)[0, 0])
+        else:
+            share0 = float(dm.surfaces_for(policy)[dn](s0, dx0, qs0, su0)[0])
         out["monitoring_reference"] = {
             "origination_capacity": dr.final,
-            "origination_recoverable": float(dm.cash + V0[0] * dm.surfaces_for(policy)[dn](s0, dx0, qs0, su0)[0]),
+            "origination_recoverable": float(dm.cash + V0[0] * share0),
             "use": "stage 1 compares the obligation with the CRI capacity recalculated at the current state; the "
                    "origination figures serve only as a labelled approximation when no refreshed capacity exists"}
     if iv is not None:

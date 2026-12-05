@@ -276,7 +276,8 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
                              alpha: float, m_in: int, horizon: int, impact_k: float, rng: np.random.Generator,
                              lam: float, process: dict[str, Any] | None = None,
                              susp_remaining: np.ndarray | None = None, carry0: np.ndarray | None = None,
-                             growth_from: int = 0, return_se: bool = False) -> Any:
+                             growth_from: int = 0, return_se: bool = False, _short: bool = True,
+                             _need_complete: bool = False) -> Any:
     """Direct nested recoverable share for a block of ``B`` starting states at once.
 
     ``var_mult`` and ``x0`` are (B, n): each state gets its own ``m_in`` inner paths (one
@@ -284,6 +285,14 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
     remaining-share scale in ``qscales`` and every action delay (the market evolution does
     not depend on the quantity sold, so quantity and delay comparisons are exact common-path
     comparisons). Returns (B, len(qscales), len(delays)), delays sorted ascending."""
+    if _short and horizon > SHORT_SALE_HORIZON:
+        # Sales of liquid holdings finish within a few sessions: try a short sale window and
+        # keep it only if every inner path sold out within it; otherwise the full window.
+        got = recoverable_direct_block(ins, qty, qscales, var_mult, x0, susp0, delays, settle, g_dist, alpha, m_in,
+                                       SHORT_SALE_HORIZON, impact_k, rng, lam, process, susp_remaining, carry0,
+                                       growth_from, True, False, True)
+        if got is not None:
+            return got if return_se else got[0]
     vm = np.atleast_2d(np.asarray(var_mult, dtype=float))
     xs = np.atleast_2d(np.asarray(x0, dtype=float))
     b = vm.shape[0]
@@ -303,6 +312,8 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
     for qi, qs in enumerate(qscales):
         for di, d in enumerate(ds):
             ex = execute(sc, ins, qty * qs, np.full(b * m_in, d + 1), impact_k, None, horizon)
+            if _need_complete and not bool(np.all(ex.complete)):
+                return None
             cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v * qs, 1e-12)
             tail = np.sort(cover.reshape(b, m_in), axis=1)[:, :k]
             out[:, qi, di] = tail.mean(axis=1)
@@ -574,6 +585,10 @@ def support_grids(sc: Any, ins: list[Instrument], sigma0: np.ndarray, sd_x: np.n
     return out
 
 
+# Sale window tried first by the surface estimators (sessions); the full window is used for
+# any block in which an inner path has not sold out within it.
+SHORT_SALE_HORIZON = 30
+
 # Target standard error of a surface grid point's tail estimate (share of value): 1 pp.
 SURFACE_SE_TARGET = float(os.environ.get("CRI_SURFACE_SE_TARGET", "0.01"))
 
@@ -627,7 +642,10 @@ def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], se
                     # The tail mean's error falls with the square root of the paths, so the
                     # factor needed is (measured / target)^2, rounded up to a power of two
                     # (at most x4); one recomputation instead of stepwise escalation.
-                    se_row = se.reshape(len(sel), -1).max(axis=1)
+                    # Only where the summary surface carries the decision: for several
+                    # instruments the per-instrument representation does (portfolio_recovery,
+                    # refined there), and this surface is reported for comparison only.
+                    se_row = se.reshape(len(sel), -1).max(axis=1) if len(ins) == 1 else np.zeros(len(sel))
                     need = np.ceil((se_row / max(SURFACE_SE_TARGET, 1e-9)) ** 2)
                     fac = np.where(need <= 1, 1, np.minimum(4, 2 ** np.ceil(np.log2(np.maximum(need, 1)))))
                     for f_ in np.unique(fac[fac > 1]).astype(int):
