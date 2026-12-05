@@ -400,6 +400,15 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
             raise ValueError(f"{h.asset_id}: insufficient price history for a return model "
                              f"({est.residuals.size} residuals)")
         vm = estimate_volume(mk, kept, cls, _z_by_date(est), limit=prof.daily_price_limit)
+        pooled_ = tuple(getattr(p.priors.get(prof.code), "limit_down_ratios", None) or ())
+        if vm.limit_down is not None and not vm.limit_down.get("ratios") and pooled_:
+            # No limit-down session of its own with reported volume: the market's record (5 Dec;
+            # previously treated as zero executable volume).
+            r_ = list(pooled_)
+            vm.limit_down = {"sessions": len(r_), "ratios": r_, "dates": [],
+                             "zero_share": sum(1 for x in r_ if x <= 0) / len(r_),
+                             "median_ratio": float(np.median(r_)),
+                             "basis": f"market pooled ({prof.code}): no limit-down session of its own with reported volume"}
         audits[h.asset_id] = audit
         vols.append(vm)
         ests.append((h, est, prof, audit, est_all, return_basis))

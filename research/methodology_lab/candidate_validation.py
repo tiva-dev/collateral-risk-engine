@@ -168,6 +168,13 @@ def priors_at(market: str, all_bars: dict[str, list[dict[str, Any]]], d: date) -
         if x:
             lv.append(math.log(x))
     p = group_prior(lv, f"{market} dataset instruments with >= 250 sessions to {d}")
+    if p:
+        import dataclasses
+
+        from app.rc2.v3.market import pooled_limit_down_ratios
+        lim = 0.10 if market == "NGX" else None
+        p = dataclasses.replace(p, limit_down_ratios=pooled_limit_down_ratios(
+            {k: [b for b in v if b["bar_date"] <= d] for k, v in all_bars.items()}, lim))
     return {market: p} if p else {}
 
 
@@ -1281,8 +1288,10 @@ def layers_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
 # Loan term and rate (5 Dec): the qualification cases were all 365-day loans with a one-session
 # cure. AIRTELAFRI ₦5m under the stacked and the central volatility methods, 5-session cure.
 TENORS = (30, 90, 180, 365)
-TENOR_VARIANTS = (("central", 0.25), ("central", 0.33))
-TENOR_CASES = {"NGX": (("AIRTELAFRI", 5e6, date(2026, 7, 7)), ("AIRTELAFRI", 5e6, date(2026, 11, 25))), "US": ()}
+TENOR_VARIANTS = (("central", 0.25), ("stacked", 1.0))
+TENOR_CASES = {"NGX": (("AIRTELAFRI", 5e6, date(2026, 7, 7), TENORS), ("AIRTELAFRI", 5e6, date(2026, 11, 25), TENORS),
+                       ("AIRTELAFRI", 2e9, date(2026, 7, 7), (30, 365)), ("DANGCEM", 5e6, date(2026, 7, 7), (30, 365)),
+                       ("GTCO", 5e6, date(2026, 7, 7), (30, 365))), "US": ()}
 # Calibration of the volatility methods against what happened (5 Dec): for each instrument and
 # date, the simulated distribution of the h-session return and of the lowest price within h
 # sessions, against the realised outcome (outcomes before the lock date only).
@@ -1303,13 +1312,13 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
         all_market = {s: to_bar_dicts(market, s, bars_by_symbol[s], None, 1.0) for s in all_syms
                       if bars_by_symbol.get(s)}
     if "tenor" in kinds:
-        for s, size, d in TENOR_CASES[market]:
+        for s, size, d, tenors in TENOR_CASES[market]:
             if not bars_by_symbol.get(s):
                 continue
             full = _full_rc2_bars(market, bars_by_symbol, s)
             pri = priors_at(market, all_market, d)
             for method, kf in TENOR_VARIANTS:
-                for ten in TENORS:
+                for ten in tenors:
                     name = f"{method}|carry{kf}|{ten}d"
                     out.append({"kind": "layers", "symbol": s, "market": market, "size": size, "date": d,
                                 "full": full, "priors": pri, "method": method, "carry_fraction": kf,
@@ -1566,7 +1575,25 @@ def run_layers(t: dict[str, Any]) -> dict[str, Any]:
             at[f"{lv:.4f}"] = {k: ev.get(k) for k in keys}
     ins = m.ins[0]
     est = ins.est
-    return {**base, "final_ltv": r.final / m.value, "verified": r.verified.get("all_satisfied"),
+    vmod = getattr(ins, "vol", None)
+    liq: dict[str, Any] = {}
+    try:
+        mon = V3.monitor(m, max(r.final, 0.05 * m.value))
+        liq["call_threshold_ltv"] = float(mon["call_threshold"]) / m.value
+        liq["recoverable_by_action"] = {k: float(v["recoverable_obligation"]) / m.value
+                                        for k, v in mon["recoverable_by_action_delay"].items()}
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        liq["monitor_error"] = str(exc)[:160]
+    if vmod is not None:
+        shares = float(m.qty[0])
+        per_day = ins.participation * vmod.median_volume * max(1e-9, 1 - vmod.zero_share)
+        liq.update({"median_daily_volume_shares": vmod.median_volume, "zero_volume_share": vmod.zero_share,
+                    "participation": ins.participation, "position_shares": shares,
+                    "sessions_to_sell_at_median_volume": shares / per_day if per_day > 0 else None,
+                    "limit_day_volume_basis": (vmod.limit_down or {}).get("basis"),
+                    "limit_day_median_ratio": (vmod.limit_down or {}).get("median_ratio")})
+    return {**base, "final_ltv": r.final / m.value, "verified": r.verified.get("all_satisfied"), "liquidity": liq,
+            "binding": {k: getattr(r, k) for k in ("binding_rule", "binding") if hasattr(r, k)},
             "sigma_daily": {"start": est.sigma_start, "anchor": est.sigma_anchor,
                             "ewma_or_longrun_max": est.sigma_raw, "variance_ratio": est.variance_ratio,
                             "own": est.sigma_own, "posterior": est.sigma_posterior, "used": est.sigma_used,

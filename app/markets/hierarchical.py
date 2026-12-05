@@ -27,6 +27,10 @@ class Prior:
     tau2: float         # between-instrument variance of log volatility
     n_instruments: int
     source: str         # e.g. "US full histories", "NGX banks"
+    # Volume traded on sessions that closed at the lower price limit, relative to each
+    # instrument's median traded volume, pooled across the market's instruments (reported
+    # volume only). Used for an instrument with no such session of its own (5 Dec).
+    limit_down_ratios: tuple[float, ...] = ()
 
 
 def log_sd_sampling_variance(n_obs: int) -> float:

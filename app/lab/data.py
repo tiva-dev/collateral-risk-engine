@@ -106,6 +106,14 @@ def _priors(market: str, all_rows: dict[str, list[dict[str, Any]]], d: date) -> 
         if x:
             lv.append(math.log(x))
     p = group_prior(lv, f"{market} dataset instruments with >= 250 sessions to {d}")
+    if p and market == "NGX":
+        import dataclasses
+
+        from app.rc2.v3.market import pooled_limit_down_ratios
+        bars = {k: [{"bar_date": r["date"], "close": float(r["close"]), "volume": float(r.get("volume") or 0.0),
+                     "volume_reported": bool(r.get("volume_reported"))} for r in rows if r["date"] <= d]
+                for k, rows in all_rows.items()}
+        p = dataclasses.replace(p, limit_down_ratios=pooled_limit_down_ratios(bars, 0.10))
     return {market: p} if p else {}
 
 

@@ -198,6 +198,31 @@ def limit_down_evidence(bars: list[dict[str, Any]], cls: dict[date, str], limit:
             "basis": "observed limit-down sessions with reported volume"}
 
 
+def pooled_limit_down_ratios(bars_by_key: dict[str, list[dict[str, Any]]], limit: float | None,
+                             window: int = 500) -> tuple[float, ...]:
+    """Reported volume on sessions that closed at the lower price limit, relative to the
+    instrument's median reported traded volume, across a market's instruments (5 Dec): the
+    market's own record of trading at the limit. Only bars whose volume is reported count, and
+    only one-session moves (consecutive business days)."""
+    if not limit:
+        return ()
+    dn = math.log(1 - limit)
+    out: list[float] = []
+    for bars in bars_by_key.values():
+        rep = [b for b in bars[-window - 1:] if b.get("volume_source", "observed" if b.get("volume_reported")
+                                                                  else "missing") == "observed"]
+        pos = [float(b["volume"]) for b in rep if float(b.get("volume") or 0) > 0]
+        if len(pos) < 20:
+            continue
+        med = float(np.median(pos))
+        for p_, c in itertools.pairwise(rep):
+            if int(np.busday_count(p_["bar_date"], c["bar_date"])) != 1:
+                continue
+            if math.log(max(float(c["close"]), 1e-12) / max(float(p_["close"]), 1e-12)) <= dn + LIMIT_TOL:
+                out.append(float(c.get("volume") or 0.0) / med)
+    return tuple(out)
+
+
 def estimate_volume(market: str, bars: list[dict[str, Any]], cls: dict[date, str], z_by_date: dict[date, float],
                     window: int = 500, limit: float | None = None) -> VolumeModel:
     """Volume dynamics from traded and zero-volume sessions only (see module docstring)."""

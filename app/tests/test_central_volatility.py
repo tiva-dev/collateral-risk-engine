@@ -124,3 +124,17 @@ def test_sessions_without_trades_do_not_make_a_stock_look_calm() -> None:
                                   dataclasses.replace(CandidateConfig(), **CENTRAL_METHOD))
     # Counted as zero moves, 80 quiet sessions would pull the current (EWMA) level to ~0.2%.
     assert central.sigma_start > 0.012
+
+
+def test_market_record_of_trading_on_full_limit_days_is_pooled_from_reported_volume() -> None:
+    from app.rc2.v3.market import pooled_limit_down_ratios
+    days = _weekdays(60)
+    closes = np.full(60, 100.0)
+    closes[30:] = 90.0                                  # one full -10% session
+    bars = _bars(closes, days)
+    for b in bars:
+        b["volume_source"] = "observed"
+    bars[30]["volume"] = 2e5                            # twice the usual volume at the limit
+    missing = [dict(b, volume_source="missing", volume=0.0) for b in bars]
+    out = pooled_limit_down_ratios({"A": bars, "B": missing}, 0.10)
+    assert out == (2.0,)                                # the unreported market's session is not a zero
