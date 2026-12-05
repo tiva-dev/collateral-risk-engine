@@ -1327,6 +1327,28 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                                 "labels": {"market": market, "symbol": s, "size": size, "date": d.isoformat(),
                                            "method": method, "carry_fraction": kf, "tenor_days": ten,
                                            "cure_sessions": 5}})
+    if "compare" in kinds or "backtest" in kinds:
+        from research.methodology_lab.real_data import NGX as NGX_ALL
+        from research.methodology_lab.real_data import US as US_ALL
+        uni = [x for x in (NGX_ALL if market == "NGX" else US_ALL) if bars_by_symbol.get(x)]
+        all_c = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0) for x in
+                 sorted(set(uni) | {s for p in PORTFOLIOS[market].values() for s in p}) if bars_by_symbol.get(x)}
+        for x in uni:
+            full = [b for b in _full_rc2_bars(market, bars_by_symbol, x) if b["bar_date"] < LOCK_DATE]
+            if "compare" in kinds:
+                for d in COMPARE_DATES:
+                    out.append({"kind": "compare", "symbol": x, "market": market, "size": COMPARE_SIZE[market],
+                                "date": d, "full": full, "priors": priors_at(market, all_c, d), "method": "central",
+                                "carry_fraction": 0.25, "contract": {"tenor_days": 30, "margin_call_grace_sessions": CURE},
+                                "group": f"compare|{x}|{d}", "labels": {"market": market, "symbol": x, "size":
+                                                                       COMPARE_SIZE[market], "date": d.isoformat()}})
+            if "backtest" in kinds:
+                dts = [b["bar_date"] for b in full]
+                step = 5 if market == "NGX" else 10
+                cand = [dts[k] for k in range(300, len(dts) - BACKTEST_TENOR - 130, step)]
+                out.append({"kind": "backtest", "symbol": x, "market": market, "full": full, "dates": cand,
+                            "priors": {d.isoformat(): priors_at(market, all_c, d) for d in cand},
+                            "group": f"backtest|{x}", "labels": {"market": market, "symbol": x}})
     if "limits" in kinds and market == "NGX":
         from research.methodology_lab.real_data import NGX as NGX_ALL
         syms_l = [x for x in NGX_ALL if bars_by_symbol.get(x)]
@@ -1528,7 +1550,125 @@ def run_limits(t: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Side-by-side (6 Dec): the corrected CRI engine (central volatility, a quarter of an over-limit
+# fall carried, the market's record of trading on full -10% sessions) against the time-to-cash
+# method (research/methodology_lab/ttc.py) on every single stock, and both against what
+# happened next. Fixed-LTV baselines in the backtest. 30-day loans, 5-session cure.
+COMPARE_SIZE = {"NGX": 5e6, "US": 2.5e5}
+COMPARE_DATES = (date(2026, 7, 7), date(2026, 11, 25))
+BACKTEST_SIZES = {"NGX": (5e6, 5e8), "US": (2.5e5, 2.5e7)}
+BACKTEST_TENOR = 21
+FIXED_BASELINES = ((0.50, 0.65), (0.70, 0.80))   # (starting LTV, call LTV)
+CURE = 5
+
+
+def _realised(fut: list[dict[str, Any]], shares: float, p0: float, ltv0: float, call: float, rate: float,
+              cost: float, per_session_fallback: float, participation: float, tenor: int) -> dict[str, Any]:
+    """What would have happened: daily checks for `tenor` sessions; at a call the borrower is
+    assumed not to top up (the stress case); after the cure the shares are sold at the allowed
+    share of each session's reported volume (the typical session's where none is reported) at
+    the close less costs, until the debt is repaid. A loss is debt not covered when the shares
+    run out or the history ends (remaining shares then valued at the last close)."""
+    debt0 = ltv0 * shares * p0
+    if debt0 <= 0:
+        return {"called": False, "loss": 0.0}
+    for k, b in enumerate(fut[:tenor]):
+        debt = debt0 * (1 + rate * (k + 1) / 252)
+        if debt > call * shares * float(b["close"]):
+            rem, cash = shares, 0.0
+            j = k + 1 + CURE
+            while rem > 1e-9 and j < len(fut) and cash < debt * (1 + rate * (j - k) / 252):
+                v = float(fut[j].get("volume") or 0.0) if fut[j].get("volume_source") == "observed" else per_session_fallback
+                q = min(rem, participation * v)
+                cash += q * float(fut[j]["close"]) * (1 - cost)
+                rem -= q
+                j += 1
+            owed = debt * (1 + rate * (j - k) / 252)
+            left = rem * float(fut[min(j, len(fut) - 1)]["close"]) * (1 - cost) if rem > 1e-9 else 0.0
+            return {"called": True, "call_session": k + 1, "loss": max(0.0, owed - cash - left) / debt0,
+                    "sale_sessions": j - (k + 1 + CURE), "history_ended": j >= len(fut) and rem > 1e-9}
+    return {"called": False, "loss": 0.0}
+
+
+def _light_model(t: dict[str, Any], d: date, size: float, bars: list[dict[str, Any]], priors: Any) -> Any:
+    import dataclasses
+
+    from app.candidate.config import CENTRAL_METHOD
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as V3
+    market, sym = t["market"], t["symbol"]
+    p0 = float(bars[-1]["close"])
+    h_ = Holding(sym, AssetType.ETF if sym in US_ETF else AssetType.LISTED_EQUITY, size / p0, CCY[market], EXCH[market])
+    pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, priors, CCY[market])
+    cfg = dataclasses.replace(V3.rc_config(n_paths=10), **CENTRAL_METHOD)
+    return V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30, margin_call_grace_sessions=CURE),
+                    LenderPolicy(), paths=10, cfg=cfg, process={"carry_fraction": 0.25}, build_surfaces=False)
+
+
+def run_compare(t: dict[str, Any]) -> dict[str, Any]:
+    from research.methodology_lab.ttc import inputs_from_model, ttc
+    cri = run_layers(t)
+    d = t["date"]
+    full = t["full"]
+    bars = [b for b in full if b["bar_date"] <= d]
+    fut = [b for b in full if b["bar_date"] > d]
+    try:
+        m = _light_model(t, d, t["size"], bars, t["priors"])
+        i = inputs_from_model(m, RATE[t["market"]], CURE, 21)
+        tt = ttc(i)
+    except Exception as exc:  # noqa: BLE001 - reported
+        return {**cri, "ttc_error": str(exc)[:200]}
+    per = i.median_volume * (1 - i.zero_share)
+    p0 = float(bars[-1]["close"])
+    out = {**cri, "ttc": tt}
+    if len(fut) >= BACKTEST_TENOR:
+        liq = cri.get("liquidity") or {}
+        if cri.get("final_ltv") is not None and liq.get("call_threshold_ltv"):
+            out["cri_realised"] = _realised(fut, i.shares, p0, cri["final_ltv"], liq["call_threshold_ltv"],
+                                            i.annual_rate, tt["selling_cost"], per, i.participation, BACKTEST_TENOR)
+        out["ttc_realised"] = _realised(fut, i.shares, p0, tt["starting_ltv"], tt["call_ltv"], i.annual_rate,
+                                        tt["selling_cost"], per, i.participation, BACKTEST_TENOR)
+    return out
+
+
+def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
+    import time
+
+    from research.methodology_lab.ttc import inputs_from_model, ttc
+    t0 = time.perf_counter()
+    full = t["full"]
+    idx = {b["bar_date"]: k for k, b in enumerate(full)}
+    rows = []
+    for d in t["dates"]:
+        k0 = idx[d]
+        bars, fut = full[:k0 + 1], full[k0 + 1:]
+        for size in BACKTEST_SIZES[t["market"]]:
+            try:
+                m = _light_model(t, d, size, bars, t["priors"][d.isoformat()])
+                i = inputs_from_model(m, RATE[t["market"]], CURE, 21)
+                tt = ttc(i, m=4000)
+            except Exception as exc:  # noqa: BLE001 - ineligible dates recorded
+                rows.append({"date": d.isoformat(), "size": size, "error": str(exc)[:120]})
+                continue
+            per = i.median_volume * (1 - i.zero_share)
+            p0 = float(bars[-1]["close"])
+            row = {"date": d.isoformat(), "size": size, "ttc_ltv": tt["starting_ltv"], "ttc_call": tt["call_ltv"],
+                   "sessions_to_sell": tt["sessions_to_sell"], "bad_case_fall": tt["bad_case_fall"],
+                   "ttc": _realised(fut, i.shares, p0, tt["starting_ltv"], tt["call_ltv"], i.annual_rate,
+                                    tt["selling_cost"], per, i.participation, BACKTEST_TENOR)}
+            for l0, lc in FIXED_BASELINES:
+                row[f"fixed_{l0:.2f}"] = _realised(fut, i.shares, p0, l0, lc, i.annual_rate, tt["selling_cost"], per,
+                                                   i.participation, BACKTEST_TENOR)
+            rows.append(row)
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
+
+
 def run_method(t: dict[str, Any]) -> dict[str, Any]:
+    if t["kind"] == "compare":
+        return run_compare(t)
+    if t["kind"] == "backtest":
+        return run_backtest(t)
     if t["kind"] == "limits":
         return run_limits(t)
     return run_volcal(t) if t["kind"] == "volcal" else run_layers(t)
