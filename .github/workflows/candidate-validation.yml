@@ -34,9 +34,9 @@ jobs:
         # attr829-NGX (runs the original v0.3.1 commit; its result stands) yields its slot to the
         # attribution of the stacked conservatism layers; re-addable.
         - layers-NGX
-        # mmv-US (corrected run 46798890403 stands) yields its slot to the portfolio recovery
-        # diagnosis while it is needed; re-addable.
-        - rvdiag-US
+        # mmv-US (corrected run 46798890403 stands) yields its slot to the methodology
+        # diagnostics (layers, loan term, volatility calibration); re-addable.
+        - layers-US
         - mmv-NGX
         - cert-US
         - cert-NGX
@@ -63,7 +63,7 @@ jobs:
 
         n=$(jq -r ''.shards // 1'' infra/requests/validation.json 2>/dev/null || echo 1); [ "${{ matrix.shard }}" -ge "$n" ] && run=false
 
-        base=$(jq -r ''.base_shard // ""'' infra/requests/validation.json 2>/dev/null || echo ""); if [ -n "$base" ]; then echo "SHARD=$base:${{ matrix.shard }}/$n" >> "$GITHUB_ENV"; else echo "SHARD=${{ matrix.shard }}/$n" >> "$GITHUB_ENV"; fi; echo "PATHS=$(jq -r ''.paths // 0'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "CRI_SRC1_POSITIONS=$(jq -r ''(.positions // []) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "SCALES=$(jq -r ''(.scales // []) | map(tostring) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"
+        base=$(jq -r ''.base_shard // ""'' infra/requests/validation.json 2>/dev/null || echo ""); if [ -n "$base" ]; then echo "SHARD=$base:${{ matrix.shard }}/$n" >> "$GITHUB_ENV"; else echo "SHARD=${{ matrix.shard }}/$n" >> "$GITHUB_ENV"; fi; echo "PATHS=$(jq -r ''.paths // 0'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "CRI_SRC1_POSITIONS=$(jq -r ''(.positions // []) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "CRI_METHOD_TASKS=$(jq -r ''(.tasks // ["layers"]) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "SCALES=$(jq -r ''(.scales // []) | map(tostring) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"
 
         echo "SOURCE_RUN=$src" >> "$GITHUB_ENV"; echo "run=$run" >> "$GITHUB_OUTPUT"
 

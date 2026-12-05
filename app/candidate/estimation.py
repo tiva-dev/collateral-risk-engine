@@ -66,6 +66,10 @@ class InstrumentEstimate:
     long_ratio: float = 1.0           # long-run / max(EWMA, long-run) volatility
     worst_day_loss: float = 0.0       # largest one-session loss in the last 250 sessions
     mean_gap_spell: float = 1.0       # mean length (sessions) of runs of missing sessions
+    # Central method only: the simulation starts at sigma_start and reverts toward
+    # sigma_anchor (both None under the stacked method: sigma_used throughout).
+    sigma_start: float | None = None
+    sigma_anchor: float | None = None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -124,6 +128,26 @@ def variance_ratio(r: np.ndarray, q: int) -> float:
     return float(np.clip(vq / (q * v1), 1.0, 6.0))
 
 
+def variance_ratio_central(r: np.ndarray, q: int) -> float:
+    """The q-session variance ratio without the 1-6 clip, shrunk toward 1 (an efficient market)
+    by its sampling noise under the null (Lo-MacKinlay overlapping-return variance): a ratio
+    within noise of 1 is treated as 1, a clear departure is kept in proportion to its evidence.
+    Below 1 (mean reversion, bid-ask bounce) it lowers multi-session risk as above 1 raises it."""
+    n = r.size
+    if n < 3 * q:
+        return 1.0
+    v1 = float(r.var(ddof=1))
+    if v1 <= 0:
+        return 1.0
+    c = np.concatenate([[0.0], np.cumsum(r - r.mean())])
+    vq = float(((c[q:] - c[:-q]) ** 2).mean())
+    vr = vq / (q * v1)
+    se2 = 2.0 * (2 * q - 1) * (q - 1) / (3.0 * q * n)
+    d = vr - 1.0
+    shrink = max(0.0, 1.0 - se2 / max(d * d, 1e-12))
+    return float(np.clip(1.0 + d * shrink, 0.25, 6.0))
+
+
 def ewma(r: np.ndarray, lam: float) -> tuple[np.ndarray, float]:
     seed = float(np.var(r[: min(60, r.size)])) + 1e-10
     var = seed
@@ -174,16 +198,31 @@ def estimate_instrument(
     vol_ok = np.array([bool(b.get("volume_reported")) and (b.get("volume") or 0) > 0 for b in rows])
     range_share, volume_share = float(range_ok.mean()), float(vol_ok.mean())
 
-    prev, now = ewma(r, cfg.ewma_lambda)
-    long = float(r[-252:].std(ddof=1)) if n >= 3 else now
-    sigma_raw = max(now, long, 1e-6) if cfg.longrun_vol_floor else max(now, 1e-6)
-    vr = variance_ratio(r, cfg.multi_session_lag) if cfg.variance_ratio_correction else 1.0
+    central = cfg.volatility_method == "central"
+    if central:
+        # A return across k missing sessions is k sessions of variance: scale it to one session
+        # so gaps in the provider's data neither inflate nor deflate daily volatility.
+        span_k = np.array([max(1, int(np.busday_count(a_, b_))) for a_, b_ in itertools.pairwise(dates)],
+                          dtype=float) if n else np.ones(0)
+        r_est = r / np.sqrt(span_k)
+    else:
+        r_est = r
+    prev, now = ewma(r_est, cfg.ewma_lambda)
+    long = float(r_est[-252:].std(ddof=1)) if n >= 3 else now
+    if central:
+        sigma_raw = max(long, 1e-6)                 # the pooled level is the long-run anchor
+        vr = variance_ratio_central(r_est, cfg.multi_session_lag) if cfg.variance_ratio_correction else 1.0
+    else:
+        sigma_raw = max(now, long, 1e-6) if cfg.longrun_vol_floor else max(now, 1e-6)
+        vr = variance_ratio(r, cfg.multi_session_lag) if cfg.variance_ratio_correction else 1.0
     sigma_own = sigma_raw * math.sqrt(vr)
-    resid = np.clip(r / np.maximum(prev, 1e-8), -10.0, 10.0)
+    resid = np.clip(r_est / np.maximum(prev, 1e-8), -10.0, 10.0)
     if n > 60:
         resid = resid[60:]
+    if central and resid.size > 1:
+        resid = resid - float(resid.mean())        # no historical drift carried into the future
     # Effective observations: non-stale returns, deflated by serial dependence.
-    n_eff = max(1.0, n * (1 - stale_share) / vr)
+    n_eff = max(1.0, n * (1 - stale_share) / max(vr, 1.0))
     v = log_sd_sampling_variance(round(n_eff))
     if prior is not None:
         w = prior.tau2 / (prior.tau2 + v)
@@ -195,6 +234,13 @@ def estimate_instrument(
     sd_post = math.sqrt(var_post)
     sigma_post = math.exp(mu_post)
     sigma_used = math.exp(mu_post + cfg.uncertainty_z * sd_post)
+    sigma_start = sigma_anchor = None
+    if central:
+        # Start at the current level (EWMA relative to long-run, applied to the pooled
+        # long-run anchor); revert toward the anchor in the simulation.
+        sigma_anchor = sigma_used
+        sigma_start = sigma_used * max(now, 1e-8) / max(long, 1e-8)
+        sigma_used = sigma_start
     tail_weight = float(min(1.0, resid.size / cfg.full_tail_sessions))
 
     # Liquidity: median reported shares volume over the last 20 sessions.
@@ -237,7 +283,8 @@ def estimate_instrument(
         stale_share, missing_share, range_share, volume_share, dq, tail_weight, adv, spread, source,
         eligible, reasons, long_ratio=float(min(1.0, long / sigma_raw)),
         worst_day_loss=float(max(0.0, -float(np.min(r[-250:])))) if r.size else 0.0,
-        mean_gap_spell=float(np.mean(spells)) if spells else 1.0)
+        mean_gap_spell=float(np.mean(spells)) if spells else 1.0, sigma_start=sigma_start,
+        sigma_anchor=sigma_anchor)
 
 
 def group_prior(log_vols: list[float], source: str) -> Prior | None:

@@ -1278,6 +1278,113 @@ def layers_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
     return out
 
 
+# Loan term and rate (5 Dec): the qualification cases were all 365-day loans with a one-session
+# cure. AIRTELAFRI ₦5m under the stacked and the central volatility methods, 5-session cure.
+TENORS = (30, 90, 180, 365)
+TENOR_CASES = {"NGX": (("AIRTELAFRI", 5e6, date(2026, 7, 7)), ("AIRTELAFRI", 5e6, date(2026, 11, 25))), "US": ()}
+# Calibration of the volatility methods against what happened (5 Dec): for each instrument and
+# date, the simulated distribution of the h-session return and of the lowest price within h
+# sessions, against the realised outcome (outcomes before the lock date only).
+VOLCAL_SYMBOLS = {"NGX": PROC_SYMBOLS["NGX"] + ("AIRTELAFRI", "SEPLAT"), "US": PROC_SYMBOLS["US"] + ("NVDA", "JPM")}
+VOLCAL_H = (5, 10, 21)
+VOLCAL_PATHS = 2000
+
+
+def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    kinds = [k for k in os.environ.get("CRI_METHOD_TASKS", "layers").split(",") if k]
+    out: list[dict[str, Any]] = []
+    if "layers" in kinds:
+        out += layers_tasks(market, bars_by_symbol)
+    if "tenor" in kinds or "volcal" in kinds:
+        syms = {c[0] for c in TENOR_CASES[market]} | set(VOLCAL_SYMBOLS[market])
+        all_syms = sorted({s for p in PORTFOLIOS[market].values() for s in p} | syms)
+        all_market = {s: to_bar_dicts(market, s, bars_by_symbol[s], None, 1.0) for s in all_syms
+                      if bars_by_symbol.get(s)}
+    if "tenor" in kinds:
+        for s, size, d in TENOR_CASES[market]:
+            if not bars_by_symbol.get(s):
+                continue
+            full = _full_rc2_bars(market, bars_by_symbol, s)
+            pri = priors_at(market, all_market, d)
+            for method in ("stacked", "central"):
+                for ten in TENORS:
+                    name = f"{method}|{ten}d"
+                    out.append({"kind": "layers", "symbol": s, "market": market, "size": size, "date": d,
+                                "full": full, "priors": pri, "method": method,
+                                "contract": {"tenor_days": ten, "margin_call_grace_sessions": 5},
+                                "group": f"tenor|{s}|{size:g}|{d}|{name}",
+                                "labels": {"market": market, "symbol": s, "size": size, "date": d.isoformat(),
+                                           "method": method, "tenor_days": ten, "cure_sessions": 5}})
+    if "volcal" in kinds:
+        for s in VOLCAL_SYMBOLS[market]:
+            if not bars_by_symbol.get(s):
+                continue
+            full = [b for b in _full_rc2_bars(market, bars_by_symbol, s) if b["bar_date"] < LOCK_DATE]
+            dts = [b["bar_date"] for b in full]
+            step = 5 if market == "NGX" else 10
+            last = len(dts) - 1 - max(VOLCAL_H)
+            cand = [dts[k] for k in range(250, max(250, last), step)]
+            out.append({"kind": "volcal", "symbol": s, "market": market, "full": full, "dates": cand,
+                        "priors": {d.isoformat(): priors_at(market, all_market, d) for d in cand},
+                        "group": f"volcal|{s}", "labels": {"market": market, "symbol": s}})
+    return out
+
+
+def run_volcal(t: dict[str, Any]) -> dict[str, Any]:
+    import dataclasses
+    import time
+
+    from app.candidate.config import CENTRAL_METHOD
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3.scenarios import simulate
+    t0 = time.perf_counter()
+    market, sym = t["market"], t["symbol"]
+    full = t["full"]
+    idx = {b["bar_date"]: k for k, b in enumerate(full)}
+    hmax = max(VOLCAL_H)
+    rows = []
+    for d in t["dates"]:
+        k0 = idx[d]
+        p0 = float(full[k0]["close"])
+        fut = np.array([float(b["close"]) for b in full[k0 + 1:k0 + 1 + hmax]])
+        if fut.size < hmax:
+            continue
+        real_ret = {h: math.log(fut[h - 1] / p0) for h in VOLCAL_H}
+        real_low = {h: math.log(float(fut[:h].min()) / p0) for h in VOLCAL_H}
+        bars = full[:k0 + 1]
+        h_ = Holding(sym, AssetType.ETF if sym in US_ETF else AssetType.LISTED_EQUITY, 1e6 / p0, CCY[market],
+                     EXCH[market])
+        pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, t["priors"][d.isoformat()], CCY[market])
+        row: dict[str, Any] = {"date": d.isoformat(), "ret": real_ret, "low": real_low, "methods": {}}
+        for method in ("stacked", "central"):
+            cfg = dataclasses.replace(V3.rc_config(n_paths=10), **(CENTRAL_METHOD if method == "central" else {}))
+            try:
+                m = V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30), LenderPolicy(), paths=10,
+                             cfg=cfg, build_surfaces=False)
+            except Exception as exc:  # noqa: BLE001 - ineligible dates are recorded
+                row["methods"][method] = {"error": str(exc)[:120]}
+                continue
+            sc = simulate(m.ins, VOLCAL_PATHS, hmax + 1, np.random.default_rng(1000 + d.toordinal()),
+                          lam=m.surface_args["lam"], **m.surface_args["process"])
+            lv = np.log(np.maximum(sc.level[:, 1:hmax + 1, 0], 1e-12))
+            res = {"sigma_daily": m.ins[0].est.sigma_used}
+            for h in VOLCAL_H:
+                ret = lv[:, h - 1]
+                low = lv[:, :h].min(axis=1)
+                res[str(h)] = {"ret_q01": float(np.quantile(ret, 0.01)), "ret_q05": float(np.quantile(ret, 0.05)),
+                               "low_q01": float(np.quantile(low, 0.01)), "low_q05": float(np.quantile(low, 0.05)),
+                               "ret_pit": float((ret < real_ret[h]).mean()), "low_pit": float((low < real_low[h]).mean())}
+            row["methods"][method] = res
+        rows.append(row)
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
+
+
+def run_method(t: dict[str, Any]) -> dict[str, Any]:
+    return run_volcal(t) if t["kind"] == "volcal" else run_layers(t)
+
+
 def run_layers(t: dict[str, Any]) -> dict[str, Any]:
     import dataclasses
     import time
@@ -1292,15 +1399,17 @@ def run_layers(t: dict[str, Any]) -> dict[str, Any]:
     px = float(bars[-1]["close"])
     h = Holding(sym, AssetType.LISTED_EQUITY, t["size"] / px, CCY[market], EXCH[market])
     pos = Position([h], {data_key(h): bars}, {sym: px}, t["date"], t["priors"], CCY[market])
-    cfg_kw: dict[str, Any] = {}
+    from app.candidate.config import CENTRAL_METHOD
+    cfg_kw: dict[str, Any] = dict(CENTRAL_METHOD) if t.get("method") == "central" else {}
     proc: dict[str, Any] = {}
-    for k in t["layers"]:
+    for k in t.get("layers", ()):
         cfg_kw.update(LAYERS[k][1])
         proc.update(LAYERS[k][2])
     cfg = dataclasses.replace(V3.rc_config(n_paths=V31_PATHS), **cfg_kw)
     base = {"group": t["group"], "labels": t["labels"]}
     try:
-        m = V3.build(pos, ContractTerms(annual_rate=RATE[market]), LenderPolicy(), paths=V31_PATHS, cfg=cfg,
+        m = V3.build(pos, ContractTerms(annual_rate=RATE[market], **t.get("contract", {})), LenderPolicy(),
+                     paths=V31_PATHS, cfg=cfg,
                      process=proc or None, surface_paths=V31_SURFACE_PATHS)
     except Exception as exc:  # noqa: BLE001 - reported per variant
         return {**base, "error": str(exc)[:300]}
@@ -1316,7 +1425,8 @@ def run_layers(t: dict[str, Any]) -> dict[str, Any]:
     ins = m.ins[0]
     est = ins.est
     return {**base, "final_ltv": r.final / m.value, "verified": r.verified.get("all_satisfied"),
-            "sigma_daily": {"ewma_or_longrun_max": est.sigma_raw, "variance_ratio": est.variance_ratio,
+            "sigma_daily": {"start": est.sigma_start, "anchor": est.sigma_anchor,
+                            "ewma_or_longrun_max": est.sigma_raw, "variance_ratio": est.variance_ratio,
                             "own": est.sigma_own, "posterior": est.sigma_posterior, "used": est.sigma_used,
                             "annual_used": est.sigma_used * math.sqrt(252)},
             "p_suspension_start": ins.p_susp_start, "suspension_mean_sessions": ins.susp_mean,
@@ -1345,7 +1455,8 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
     if mode == "procdiag":
         return procdiag_tasks(market, bars_by_symbol), {"mode": "procdiag", "symbols": PROC_SYMBOLS[market]}
     if mode == "layers":
-        return layers_tasks(market, bars_by_symbol), {"mode": "layers", "layers": [x[0] for x in LAYERS]}
+        return method_tasks(market, bars_by_symbol), {"mode": "layers", "layers": [x[0] for x in LAYERS],
+                                                      "kinds": os.environ.get("CRI_METHOD_TASKS", "layers")}
     if mode == "rvdiag":
         return rvdiag_tasks(market, bars_by_symbol), {"mode": "rvdiag", "cases": RVDIAG_CASES[market]}
     if mode == "mmv":
@@ -1644,7 +1755,7 @@ def main() -> None:
               "rc2v3": run_rc2v3, "rc2v31": run_rc2v31, "rc2adm": run_rc2adm,
               "procdiag": run_procdiag, "src1q": run_src1, "src1c": run_src1, "fin": run_fin,
               "mmv": run_mmv, "cert": run_cert, "rvdiag": run_rvdiag,
-              "layers": run_layers}[a.part.split("-")[0]]
+              "layers": run_method}[a.part.split("-")[0]]
         with Pool(a.workers) as pool:
             att = pool.map(fn, tasks, chunksize=1)
         Path(a.out).mkdir(parents=True, exist_ok=True)

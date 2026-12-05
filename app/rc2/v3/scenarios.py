@@ -148,6 +148,10 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
             zero[:, :, j] = np.where(ev, z_d[dates_drawn], zero[:, :, j])
     sig0 = np.array([i.est.sigma_used / (1.0 if vr_scaling else math.sqrt(max(i.est.variance_ratio, 1.0)))
                      for i in ins])
+    # Long-run level the variance reverts toward and the cap is set from: sigma_used itself
+    # under the stacked method; the central method's long-run anchor otherwise.
+    sig_lr = np.array([(getattr(i.est, "sigma_anchor", None) or i.est.sigma_used)
+                       / (1.0 if vr_scaling else math.sqrt(max(i.est.variance_ratio, 1.0))) for i in ins])
     vm = np.ones(n) if var_mult is None else np.asarray(var_mult, dtype=float)
     var = np.broadcast_to((sig0 * vm) ** 2, (m, n)).copy()
     xs = np.broadcast_to(np.array([i.vol.x_last for i in ins]) if x0 is None else x0, (m, n)).copy()
@@ -225,8 +229,8 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
         remaining = np.where(suspended, remaining - 1, remaining)
         suspended = suspended & (remaining > 0)
         shock = z[:, t] if z_mode == "raw" else s * z[:, t]
-        var = (1 - reversion) * (lam * var + (1 - lam) * shock ** 2) + reversion * sig0 ** 2
-        var = np.minimum(var, var_cap * sig0 ** 2)
+        var = (1 - reversion) * (lam * var + (1 - lam) * shock ** 2) + reversion * sig_lr ** 2
+        var = np.minimum(var, var_cap * np.maximum(sig0, sig_lr) ** 2)
     return Scenarios(level, sigma, volume, susp_out, lock_out, x_out, horizon, joint, lock_dn_out,
                      {"limit_volume": limit_volume, "carry": carry_on, "z_mode": z_mode,
                       "vol_dynamics": vol_dynamics, "vr_scaling": vr_scaling,

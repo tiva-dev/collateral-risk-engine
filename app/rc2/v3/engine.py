@@ -245,7 +245,7 @@ def _surface_key(m: Model, delays: list[int], inner_seed: int) -> str:
     h = hashlib.sha256()
     h.update(SURFACE_VERSION.encode())
     for i in m.ins:
-        h.update(repr((i.key, i.est.sigma_used, i.limit, i.price, i.extra_cost, i.participation, i.p_susp_start,
+        h.update(repr((i.key, i.est.sigma_used, getattr(i.est, "sigma_anchor", None), i.limit, i.price, i.extra_cost, i.participation, i.p_susp_start,
                        i.susp_mean, i.vol.median_volume, i.vol.mu, i.vol.rho, i.vol.beta, i.vol.abs_z_mean,
                        i.vol.zero_share)).encode())
         h.update(np.asarray(i.est.residuals, dtype=float).tobytes())
