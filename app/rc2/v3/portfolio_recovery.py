@@ -62,7 +62,7 @@ STRESS_LEVELS = (1.0, 2.0, 3.5)
 def _cover_quantiles(ins: Instrument, qty: float, qscales: list[float], var_mult: np.ndarray, x0: np.ndarray,
                      susp0: bool, delays: list[int], settle: int, g_dist: np.ndarray, m_in: int, horizon: int,
                      impact_k: float, rng: np.random.Generator, lam: float, process: dict[str, Any] | None,
-                     carry0: float, return_se: bool = False) -> np.ndarray:
+                     carry0: float, return_se: bool = False) -> Any:
     """Quantiles at ``LEVELS`` of one instrument's discounted recovery proceeds per unit of
     value, for B starting volatility multipliers ``var_mult`` (B,) at volume state ``x0`` (B,):
     (B, len(qscales), len(delays), len(LEVELS)). Inner paths are shared across remaining
@@ -160,7 +160,7 @@ class PortfolioRecovery:
 
     def __post_init__(self) -> None:
         corrs = self.meta.get("stress_corrs") or [self.corr]
-        emp = self.copula_samples or [None] * len(corrs)
+        emp: list[np.ndarray | None] = list(self.copula_samples) if self.copula_samples else [None] * len(corrs)
         self._regimes = [self._draws(np.asarray(c, dtype=float), k, emp[k]) for k, c in enumerate(corrs)]
         self._levels = np.asarray(self.meta.get("stress_levels") or [STRESS_LEVELS[0]], dtype=float)
         self._disc = list(self.meta.get("discount_alignment") or [1.0] * len(self._regimes))

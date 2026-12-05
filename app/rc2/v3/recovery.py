@@ -276,7 +276,7 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
                              alpha: float, m_in: int, horizon: int, impact_k: float, rng: np.random.Generator,
                              lam: float, process: dict[str, Any] | None = None,
                              susp_remaining: np.ndarray | None = None, carry0: np.ndarray | None = None,
-                             growth_from: int = 0, return_se: bool = False) -> np.ndarray:
+                             growth_from: int = 0, return_se: bool = False) -> Any:
     """Direct nested recoverable share for a block of ``B`` starting states at once.
 
     ``var_mult`` and ``x0`` are (B, n): each state gets its own ``m_in`` inner paths (one
