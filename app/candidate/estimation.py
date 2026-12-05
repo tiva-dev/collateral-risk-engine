@@ -206,7 +206,15 @@ def estimate_instrument(
         # traded for weeks does not look calm. A return across k sessions (skipped or missing in
         # the provider's data) is k sessions of variance: it is scaled to one session.
         vol_ = [float(b.get("volume") or 0.0) for b in rows]
-        keep = [0] + [k for k in range(1, len(rows)) if vol_[k] > 0 or closes[k] != closes[k - 1]]
+        # On the NGX an unchanged close on volume below the exchange's price-movement minimum
+        # is not an observation of the price either (app.markets.ngx_rules).
+        ngx = key.split(":")[0].upper() in ("NGX", "XNSA")
+        if ngx:
+            from app.markets.ngx_rules import min_units_to_move_price
+            keep = [0] + [k for k in range(1, len(rows)) if closes[k] != closes[k - 1]
+                          or vol_[k] >= min_units_to_move_price(dates[k], float(closes[k - 1]))]
+        else:
+            keep = [0] + [k for k in range(1, len(rows)) if vol_[k] > 0 or closes[k] != closes[k - 1]]
         dates_k = [dates[k] for k in keep]
         ck = closes[keep]
         r_k = np.diff(np.log(ck))

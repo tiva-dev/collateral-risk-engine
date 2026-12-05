@@ -138,3 +138,19 @@ def test_market_record_of_trading_on_full_limit_days_is_pooled_from_reported_vol
     missing = [dict(b, volume_source="missing", volume=0.0) for b in bars]
     out = pooled_limit_down_ratios({"A": bars, "B": missing}, 0.10)
     assert out == (2.0,)                                # the unreported market's session is not a zero
+
+
+def test_ngx_closes_pinned_by_the_price_movement_minimum_are_not_read_as_calm() -> None:
+    rng = np.random.default_rng(13)
+    days = _weekdays(700)
+    r = rng.standard_normal(699) * 0.02
+    r[-80:] = 0.0                                       # price pinned: trades below the minimum
+    closes = 2000 * np.exp(np.concatenate([[0.0], np.cumsum(r)]))
+    bars = _bars(closes, days)
+    for b in bars[-80:]:
+        b["volume"] = 1300.0                            # ~AIRTELAFRI's typical NGX session
+    cfg = dataclasses.replace(CandidateConfig(), **CENTRAL_METHOD)
+    ngx = estimate_instrument("NGX:X:NGN", bars, days[-1], None, 0.001, 0.01, cfg)
+    other = estimate_instrument("XNYS:X:USD", bars, days[-1], None, 0.001, 0.01, cfg)
+    assert ngx.sigma_start > 0.012
+    assert other.sigma_start < 0.006                    # elsewhere a traded unchanged close is a price
