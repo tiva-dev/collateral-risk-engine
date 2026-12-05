@@ -260,3 +260,42 @@ misclassification against reference noise.
   `research/methodology_lab/analysis/src1q_tally.py` with the runner's F5.1 rule (it
   reproduces the v0.5.9 tally exactly). Heavy NGX cases took 240–284 minutes whole, near the
   350-minute limit.
+
+## v0.5.12: discounting from each sale's own settlement; interpolated stress regimes
+
+**Qualification v0.5.11** (runs 47500407839, 47500444445, 47500480705, 47500515880; 78 complete
+cases at the interim read): the single-instrument cases pass; four portfolio cases fail.
+
+| Case | Failing criterion | Worst states |
+|---|---|---|
+| diversified 25m (2026-11-25) | F2.1 maximum overestimate 5.2 pp (call) | s 2.0–2.7 |
+| diversified 250k (2026-07-07) | F2.2 misclassification 7.0% against 3.5% + 3 pp (urgent) | s 1.8–3.3 |
+| etf 25m (2026-11-25) | F2.2 7.9% against 4.3% + 3 pp (urgent) | s 2.2–3.7 |
+| mixed 100m (2026-11-25) | F2.1 maximum underestimate 27–41 pp; F2.2 18% | s 1.6–3.6 |
+
+The mixed case is decisive. At its worst state (s 3.6) both independent references give a
+recoverable share of 0.88 and the portfolio representation 0.48. The mixed portfolio holds an
+illiquid instrument beside liquid ones. The recoverable value discounted **all** proceeds to
+the last sale of the whole recovery, so when the illiquid instrument takes long to sell, the
+liquid instruments' proceeds were discounted as if received at the end. The per-instrument
+surfaces discount each instrument's proceeds to its own last sale, and a single alignment ratio
+per stress level and delay, measured on paths from the starting state, cannot reproduce that
+coupling at other states.
+
+That convention was also not the lifecycle's. The lifecycle applies each fill's proceeds to the
+debt when they settle (session + settlement lag), and interest then accrues only on the
+remainder. Discounting to the last sale overstated the carry cost of early proceeds.
+
+**v0.5.12 changes:**
+
+* **Each session's proceeds are discounted from their own settlement**, by the distress
+  obligation's growth to that settlement, in every estimator: the direct references, the summary
+  surfaces, the per-instrument quantile surfaces and the copula calibration. This is the
+  lifecycle's own accounting. Because the executor sells each instrument independently when no
+  target caps the sale, the instruments' discounted proceeds now add up exactly to the
+  portfolio's, and the discount alignment is no longer needed (recorded as 1).
+* **Stress regimes interpolated.** A state's copula tail mean is interpolated in log s between
+  the two bracketing calibrated stress levels (1, 2, 3.5), instead of taking the first level at
+  or above s.
+* Engine rc2-v0.5.12, surfaces-7. Both the references and the engine use the new discounting, so
+  the qualification is re-run in full on the same cases, data and seeds.

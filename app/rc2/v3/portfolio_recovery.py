@@ -37,7 +37,6 @@ from app.rc2.v3.recovery import (
     Q_GRID,
     S_GRID,
     execute,
-    growth_factor,
     pav,
 )
 from app.rc2.v3.scenarios import Instrument, simulate
@@ -84,15 +83,16 @@ def _cover_quantiles(ins: Instrument, qty: float, qscales: list[float], var_mult
                   susp_remaining=np.broadcast_to(rem, (b * m_in, 1)), lam=lam,
                   carry0=(np.full((b * m_in, 1), float(carry0)) if ins.limit else None), **(process or {}))
     v = qty * ins.price
-    g0 = g_dist[0]
+    disc = _R.session_discount(g_dist, settle, 0, sc.level.shape[1])
     out = np.empty((b, len(qscales), len(ds), LEVELS.size))
     se_max = 0.0
     for qi, qs in enumerate(qscales):
         for di, d in enumerate(ds):
-            ex = execute(sc, [ins], np.array([qty * qs]), np.full(b * m_in, d + 1), impact_k, None, horizon)
+            ex = execute(sc, [ins], np.array([qty * qs]), np.full(b * m_in, d + 1), impact_k, None, horizon,
+                         disc)
             if _need_complete and not bool(np.all(ex.complete)):
                 return None
-            cover = ex.proceeds / (growth_factor(g_dist, ex.last_sale + settle) / g0) / max(v * qs, 1e-12)
+            cover = np.asarray(ex.proceeds_disc, dtype=float) / max(v * qs, 1e-12)
             cv = cover.reshape(b, m_in)
             out[:, qi, di, :] = np.quantile(cv, LEVELS, axis=1).T
             k5 = max(2, math.ceil(0.05 * m_in))
@@ -164,7 +164,7 @@ class PortfolioRecovery:
     corr: np.ndarray
     qty0: np.ndarray
     seconds: float
-    copula_samples: list[np.ndarray] | None = None      # empirical normal scores per stress level
+    copula_samples: list[list[np.ndarray]] | None = None      # empirical normal scores per stress level
     meta: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -245,13 +245,25 @@ class PortfolioRecovery:
                 Qs.append((live, Q * w[live, i][None, :, None]))
             else:
                 Qs.append((live, np.zeros((len(idx), 0, LEVELS.size))))
-        # Stress regime of each row: the first calibrated level at or above its value-weighted
-        # volatility multiplier.
+        # Stress regime of each row (v0.5.12): its value-weighted volatility multiplier
+        # interpolated in log between the two bracketing calibrated levels (below the first or
+        # above the last: that level alone). Snapping to the first level at or above it gave a
+        # state at s 2.67 the 3.5 copula (qualification v0.5.11, diversified 25m).
         wsum = np.maximum(w.sum(axis=1), 1e-12)
-        s_row = (w * vm).sum(axis=1) / wsum
-        reg = np.minimum(np.searchsorted(self._levels, s_row - 1e-9), len(self._regimes) - 1)
+        s_row = np.maximum((w * vm).sum(axis=1) / wsum, 1e-9)
+        nl = len(self._regimes)
+        lv = self._levels[:nl]
+        wreg = np.zeros((nl, rows))
+        if nl == 1:
+            wreg[0] = 1.0
+        else:
+            hi = np.clip(np.searchsorted(lv, s_row), 1, nl - 1)
+            lo = hi - 1
+            f = np.clip((np.log(s_row) - np.log(lv[lo])) / (np.log(lv[hi]) - np.log(lv[lo])), 0.0, 1.0)
+            np.add.at(wreg, (lo, np.arange(rows)), 1.0 - f)
+            np.add.at(wreg, (hi, np.arange(rows)), f)
         for r, per_delay in enumerate(self._regimes):
-            sel = reg == r
+            sel = wreg[r] > 1e-12
             if not sel.any():
                 continue
             for jd, dix in enumerate(idx):
@@ -272,7 +284,7 @@ class PortfolioRecovery:
                 wt = wts[order]
                 cum = np.cumsum(wt, axis=1)
                 take = np.clip(self._tail - (cum - wt), 0.0, wt)
-                out[jd, sel] = (srt * take).sum(axis=1) / self._tail * self._disc[r][dix]
+                out[jd, sel] += wreg[r, sel] * (srt * take).sum(axis=1) / self._tail * self._disc[r][dix]
         return out
 
     def beyond(self, vm: np.ndarray, xs: np.ndarray, carry: np.ndarray | None, w: np.ndarray) -> np.ndarray:
@@ -338,31 +350,24 @@ def build_portfolio_recovery(ins: list[Instrument], qty: np.ndarray, delays: lis
     n = len(ins)
     m_c = max(4000, m_in)
 
-    def calibrate(level: float) -> tuple[np.ndarray, np.ndarray]:
+    def calibrate(level: float) -> tuple[Any, Any]:
         # Per delay (v0.5.11): the dependence of the instruments' proceeds and the discounting
         # depend on how long the sale waits; calibrating only at the first delay biased the
         # longer call delay (diagnosis run 47447157630: diversified 250k -1.5 pp at the call).
         vmc = np.full((m_c, n), float(level))
         sc = simulate(ins, m_c, ds[-1] + horizon + 1, np.random.default_rng(rng.integers(2**62)), lam=lam,
                       var_mult=vmc, **(process or {}))
-        g0 = g_dist[0]
         from statistics import NormalDist
         nd = NormalDist()
+        dsc = _R.session_discount(g_dist, settle, 0, sc.level.shape[1])
         emp_d, disc_d, cr0, rs0 = [], [], None, None
         for d in ds:
-            ex = execute(sc, ins, np.asarray(qty, dtype=float), np.full(m_c, d + 1), impact_k, None, horizon)
-            pb = ex.proceeds_by if ex.proceeds_by is not None else np.repeat(ex.proceeds[:, None], n, axis=1)
-            # Discounting: the per-instrument surfaces discount each instrument's proceeds to
-            # its own last sale; the recoverable value uses the whole recovery's last sale (as
-            # the direct estimate). Their ratio on this joint simulation aligns them.
-            own = np.zeros(m_c)
-            for i in range(n):
-                q_i = np.zeros(n)
-                q_i[i] = float(qty[i])
-                ex_i = execute(sc, ins, q_i, np.full(m_c, d + 1), impact_k, None, horizon)
-                own += pb[:, i] / (growth_factor(g_dist, ex_i.last_sale + settle) / g0)
-            joint = ex.proceeds / (growth_factor(g_dist, ex.last_sale + settle) / g0)
-            disc_d.append(float(joint.mean() / max(own.mean(), 1e-12)))
+            ex = execute(sc, ins, np.asarray(qty, dtype=float), np.full(m_c, d + 1), impact_k, None, horizon, dsc)
+            pb = np.asarray(ex.proceeds_disc_by, dtype=float)
+            # v0.5.12: each sale's proceeds are discounted from their own settlement (as the
+            # lifecycle applies them to the debt), so the instruments' discounted proceeds add
+            # up exactly to the portfolio's and no discount alignment is needed (recorded as 1).
+            disc_d.append(1.0)
             ranks = np.argsort(np.argsort(pb, axis=0), axis=0).astype(float)
             # Empirical copula: the instruments' joint ranks themselves (as normal scores), so
             # the dependence in the joint tail is the simulated one, crash clustering included.

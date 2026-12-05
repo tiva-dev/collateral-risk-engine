@@ -44,10 +44,14 @@ class Execution:
     last_sale: np.ndarray       # (M,) session of the last sale (start if nothing sold)
     complete: np.ndarray        # (M,) bool: target or full quantity reached
     proceeds_by: np.ndarray | None = None   # (M, n) net proceeds per instrument
+    # With per-session discount factors: each session's proceeds discounted from its own
+    # settlement (the debt is reduced when they settle), total and per instrument.
+    proceeds_disc: np.ndarray | None = None
+    proceeds_disc_by: np.ndarray | None = None
 
 
 def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.ndarray, impact_k: float,
-            target: np.ndarray | None = None, max_sessions: int = 120) -> Execution:
+            target: np.ndarray | None = None, max_sessions: int = 120, disc: np.ndarray | None = None) -> Execution:
     m = sc.level.shape[0]
     n = len(ins)
     q = np.broadcast_to(np.asarray(qty, dtype=float), (m, n)).copy() if np.ndim(qty) == 1 else np.asarray(qty).copy()
@@ -60,6 +64,8 @@ def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.nda
     gross = np.zeros(m)
     sold = np.zeros((m, n))
     got_by = np.zeros((m, n))
+    got_d = np.zeros(m)
+    got_d_by = np.zeros((m, n))
     last = start.copy()
     rem = q.copy()
     t_end = min(sc.horizon, int(start.max()) + max_sessions) if m else 0
@@ -84,13 +90,26 @@ def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.nda
         cap = cap * scale[:, None]
         got += (cap * net).sum(axis=1)
         got_by += cap * net
+        if disc is not None:
+            got_d += (cap * net).sum(axis=1) * disc[t]
+            got_d_by += cap * net * disc[t]
         gross += (cap * px).sum(axis=1)
         sold += cap
         rem -= cap
         last = np.where(cap.sum(axis=1) > 0, t, last)
     done = (got >= tgt - 1e-9) | (rem.sum(axis=1) <= 1e-9)
     del rows
-    return Execution(got, gross, sold, last, done, got_by)
+    return Execution(got, gross, sold, last, done, got_by, got_d if disc is not None else None,
+                     got_d_by if disc is not None else None)
+
+
+def session_discount(g_dist: np.ndarray, settle: int, growth_from: int, sessions: int) -> np.ndarray:
+    """Discount factor per session of an inner simulation for proceeds received then: the
+    distress obligation's growth from the state to that session's settlement (v0.5.12: the
+    recoverable value discounts each sale's proceeds from its own settlement, not all
+    proceeds to the last sale of the whole recovery)."""
+    g0 = g_dist[min(growth_from, g_dist.size - 1)]
+    return np.asarray(g0 / growth_factor(g_dist, growth_from + np.arange(sessions) + settle))
 
 
 def growth_factor(g: np.ndarray, sessions: np.ndarray) -> np.ndarray:
@@ -263,10 +282,10 @@ def recoverable_direct(ins: list[Instrument], qty: np.ndarray, var_mult: np.ndar
         else susp_remaining
     sc = simulate(ins, m_in, grace + horizon + 1, rng, var_mult=var_mult, x0=x0, susp0=susp0,
                   susp_remaining=rem, lam=lam, carry0=carry0, **(process or {}))
-    ex = execute(sc, ins, qty, np.full(m_in, grace + 1), impact_k, None, horizon)
+    ex = execute(sc, ins, qty, np.full(m_in, grace + 1), impact_k, None, horizon,
+                 session_discount(g_dist, settle, growth_from, sc.level.shape[1]))
     v = float(qty @ np.array([i.price for i in ins]))
-    g0 = g_dist[min(growth_from, g_dist.size - 1)]
-    cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v, 1e-12)
+    cover = np.asarray(ex.proceeds_disc, dtype=float) / max(v, 1e-12)
     k = max(1, math.ceil((1 - alpha) * cover.size))
     return float(np.sort(cover)[:k].mean())
 
@@ -305,16 +324,16 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
                   susp_remaining=np.broadcast_to(rem, (b * m_in, n)), lam=lam,
                   carry0=(None if carry0 is None else np.broadcast_to(carry0, (b * m_in, n))), **(process or {}))
     v = float(qty @ np.array([i.price for i in ins]))
-    g0 = g_dist[min(growth_from, g_dist.size - 1)]
     k = max(1, math.ceil((1 - alpha) * m_in))
+    disc = session_discount(g_dist, settle, growth_from, sc.level.shape[1])
     out = np.empty((b, len(qscales), len(ds)))
     se = np.empty((b, len(qscales), len(ds)))
     for qi, qs in enumerate(qscales):
         for di, d in enumerate(ds):
-            ex = execute(sc, ins, qty * qs, np.full(b * m_in, d + 1), impact_k, None, horizon)
+            ex = execute(sc, ins, qty * qs, np.full(b * m_in, d + 1), impact_k, None, horizon, disc)
             if _need_complete and not bool(np.all(ex.complete)):
                 return None
-            cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v * qs, 1e-12)
+            cover = np.asarray(ex.proceeds_disc, dtype=float) / max(v * qs, 1e-12)
             tail = np.sort(cover.reshape(b, m_in), axis=1)[:, :k]
             out[:, qi, di] = tail.mean(axis=1)
             # Standard error of the tail mean (the spread of the tail samples over their
@@ -372,7 +391,6 @@ def recoverable_direct_states(ins: list[Instrument], q: np.ndarray, level: np.nd
     per = max(1, max_rows // max(1, m_in))
     price = np.array([i.price for i in ins])
     rem_default = np.array([max(1.0, i.susp_mean) for i in ins])
-    g0 = g_dist[min(growth_from, g_dist.size - 1)]
     k = max(1, math.ceil((1 - alpha) * m_in))
     for a in range(0, b, per):
         sl = slice(a, min(b, a + per))
@@ -391,8 +409,9 @@ def recoverable_direct_states(ins: list[Instrument], q: np.ndarray, level: np.nd
         qq = np.repeat(q[sl], m_in, axis=0)
         v = (q[sl] * price * np.asarray(level, dtype=float)[sl]).sum(axis=1)
         for di, d in enumerate(ds):
-            ex = execute(sc, ins, qq, np.full(nb * m_in, d + 1), impact_k, None, horizon)
-            cover = (ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0)).reshape(nb, m_in)
+            ex = execute(sc, ins, qq, np.full(nb * m_in, d + 1), impact_k, None, horizon,
+                         session_discount(g_dist, settle, growth_from, sc.level.shape[1]))
+            cover = np.asarray(ex.proceeds_disc, dtype=float).reshape(nb, m_in)
             cover = cover / np.maximum(v, 1e-12)[:, None]
             tail = np.sort(cover, axis=1)[:, :k]
             out[sl, di] = tail.mean(axis=1)

@@ -25,7 +25,7 @@ from app.platform.db import current_connection
 from app.product import compute, scope
 
 PRODUCT_VERSION = "src-1"
-ENGINE_VERSION = "rc2-v0.5.11"
+ENGINE_VERSION = "rc2-v0.5.12"
 POLICY_SCHEMA = "rc2-v0.4.0-product-1"   # backward-compatible: v0.5.0 adds optional fields only
 JOB_LEASE = timedelta(minutes=45)
 MAX_JOB_ATTEMPTS = 3
