@@ -64,6 +64,7 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
              susp_remaining: np.ndarray | None = None, lam: float = 0.94,
              reversion: float = 1.0 / 63.0, var_cap: float = 25.0, limit_volume: str = "empirical",
              carry: bool = True, carry0: np.ndarray | None = None, z_mode: str = "standardized",
+             carry_fraction: float = 1.0,
              vol_dynamics: str = "ewma_reversion", vr_scaling: bool = True) -> Scenarios:
     """``reversion``: per-session pull of the variance towards the credible level sigma_used^2
     (experimental, inventory A-21: RC1's EWMA has no mean reversion, which is harmless over
@@ -202,7 +203,7 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
         dn_hit, up_hit = r < lim, r > lim_up
         locked = dn_hit | up_hit
         if carry_on:            # suspension catch-up is always carried; limit excess only under ``carry``
-            cv = cv + np.where(dn_hit, r - lim, 0.0) + np.where(up_hit, r - lim_up, 0.0)
+            cv = cv + carry_fraction * (np.where(dn_hit, r - lim, 0.0) + np.where(up_hit, r - lim_up, 0.0))
         r = np.clip(r, lim, lim_up)
         logp = logp + r
         level[:, t + 1] = np.exp(np.clip(logp, -50, 13.8))
@@ -232,7 +233,8 @@ def simulate(ins: list[Instrument], m: int, horizon: int, rng: np.random.Generat
         var = (1 - reversion) * (lam * var + (1 - lam) * shock ** 2) + reversion * sig_lr ** 2
         var = np.minimum(var, var_cap * np.maximum(sig0, sig_lr) ** 2)
     return Scenarios(level, sigma, volume, susp_out, lock_out, x_out, horizon, joint, lock_dn_out,
-                     {"limit_volume": limit_volume, "carry": carry_on, "z_mode": z_mode,
+                     {"limit_volume": limit_volume, "carry": carry_on, "carry_fraction": carry_fraction,
+                      "z_mode": z_mode,
                       "vol_dynamics": vol_dynamics, "vr_scaling": vr_scaling,
                       "limit_down_volume_basis": dict(zip([i.key for i in ins], ratio_src, strict=True))},
                      carry_out)

@@ -1315,6 +1315,19 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                                 "group": f"tenor|{s}|{size:g}|{d}|{name}",
                                 "labels": {"market": market, "symbol": s, "size": size, "date": d.isoformat(),
                                            "method": method, "tenor_days": ten, "cure_sessions": 5}})
+    if "limits" in kinds and market == "NGX":
+        from research.methodology_lab.real_data import NGX as NGX_ALL
+        syms_l = [x for x in NGX_ALL if bars_by_symbol.get(x)]
+        all_l = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0) for x in
+                 sorted(set(syms_l) | {s for p in PORTFOLIOS[market].values() for s in p}) if bars_by_symbol.get(x)}
+        fulls = {x: [b for b in _full_rc2_bars(market, bars_by_symbol, x) if b["bar_date"] < LOCK_DATE]
+                 for x in syms_l}
+        pooled = [r for x in syms_l for r in _ld_history(fulls[x], 0.10)["volume_ratios"]]
+        pri = {d.isoformat(): priors_at(market, all_l, d) for d in LIMITS_DATES}
+        for x in syms_l:
+            out.append({"kind": "limits", "symbol": x, "market": market, "full": fulls[x], "priors": pri,
+                        "pooled_ratios": pooled, "group": f"limits|{x}", "labels": {"market": market, "symbol": x,
+                                                                                   "pooled_ld_sessions": len(pooled)}})
     if "volcal" in kinds:
         for s in VOLCAL_SYMBOLS[market]:
             if not bars_by_symbol.get(s):
@@ -1381,7 +1394,119 @@ def run_volcal(t: dict[str, Any]) -> dict[str, Any]:
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
 
+# Limit-down behaviour (5 Dec): what NGX stocks actually did on sessions that closed at the
+# lower price limit (how much traded, how often the next session closed there too, how long
+# streaks lasted), against the simulation with the excess fall carried in full or in part and
+# with the stock's own or the market's pooled limit-down trading. Outcomes before the lock date.
+LIMIT_TOL = 0.0025
+LIMITS_DATES = (date(2026, 7, 7), date(2026, 11, 25))
+CARRY_FRACTIONS = (1.0, 0.5, 0.25, 0.0)
+
+
+def _ld_history(bars: list[dict[str, Any]], limit: float) -> dict[str, Any]:
+    dn = math.log(1 - limit)
+    pos_vol = [float(b["volume"]) for b in bars if (b.get("volume") or 0) > 0]
+    med = float(np.median(pos_vol)) if pos_vol else 0.0
+    flags, ratios, nxt = [], [], []
+    prev_ld = None
+    for p_, c in itertools.pairwise(bars):
+        contiguous = int(np.busday_count(p_["bar_date"], c["bar_date"])) == 1
+        r = math.log(max(float(c["close"]), 1e-12) / max(float(p_["close"]), 1e-12))
+        ld = contiguous and r <= dn + LIMIT_TOL
+        flags.append(ld if contiguous else None)
+        if ld and med > 0:
+            ratios.append(float(c.get("volume") or 0.0) / med)
+        if prev_ld and contiguous:
+            nxt.append(r)
+        prev_ld = ld if contiguous else None
+    obs = [f for f in flags if f is not None]
+    runs, cur = [], 0
+    for f in flags:
+        if f:
+            cur += 1
+        else:
+            if cur:
+                runs.append(cur)
+            cur = 0
+    if cur:
+        runs.append(cur)
+    pairs = [(a_, b_) for a_, b_ in itertools.pairwise(flags) if a_ is not None and b_ is not None]
+    after = [b_ for a_, b_ in pairs if a_]
+    return {"sessions": len(obs), "ld_sessions": int(sum(obs)), "ld_freq": (sum(obs) / len(obs)) if obs else None,
+            "p_ld_after_ld": (sum(after) / len(after)) if after else None, "ld_followed": len(after),
+            "runs": runs, "volume_ratios": ratios,
+            "zero_volume_share": (sum(1 for x in ratios if x <= 0) / len(ratios)) if ratios else None,
+            "next_return_after_ld": nxt}
+
+
+def _ld_sim(sc: Any, limit: float, med: float) -> dict[str, Any]:
+    lv = np.log(np.maximum(sc.level[:, :, 0], 1e-12))
+    r = np.diff(lv, axis=1)
+    ld = r <= math.log(1 - limit) + LIMIT_TOL
+    vol = sc.volume[:, 1:, 0]
+    after = ld[:, 1:][ld[:, :-1]]
+    best = np.zeros(ld.shape[0])
+    run = np.zeros(ld.shape[0])
+    for k in range(ld.shape[1]):
+        run = np.where(ld[:, k], run + 1, 0)
+        best = np.maximum(best, run)
+    low21 = (lv[:, 1:22] - lv[:, :1]).min(axis=1) if lv.shape[1] > 21 else lv.min(axis=1)
+    return {"ld_freq": float(ld.mean()), "p_ld_after_ld": float(after.mean()) if after.size else None,
+            "p_path_run_ge_3": float((best >= 3).mean()), "p_path_run_ge_10": float((best >= 10).mean()),
+            "zero_volume_share_on_ld": float((vol[ld] <= 0).mean()) if ld.any() else None,
+            "median_volume_ratio_on_ld": float(np.median(vol[ld] / max(med, 1e-12))) if ld.any() and med > 0
+            else None,
+            "fall_21_sessions_q01": float(np.quantile(low21, 0.01)),
+            "fall_21_sessions_q001": float(np.quantile(low21, 0.001))}
+
+
+def run_limits(t: dict[str, Any]) -> dict[str, Any]:
+    import time
+
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3.scenarios import simulate
+    t0 = time.perf_counter()
+    market, sym = t["market"], t["symbol"]
+    full = t["full"]
+    out: dict[str, Any] = {"group": t["group"], "labels": t["labels"],
+                           "history": _ld_history(full, 0.10), "simulated": {}}
+    for d in LIMITS_DATES:
+        bars = [b for b in full if b["bar_date"] <= d]
+        if len(bars) < 300:
+            continue
+        p0 = float(bars[-1]["close"])
+        h_ = Holding(sym, AssetType.LISTED_EQUITY, 1e6 / p0, CCY[market], EXCH[market])
+        pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, t["priors"][d.isoformat()], CCY[market])
+        try:
+            m = V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30), LenderPolicy(), paths=10,
+                         build_surfaces=False)
+        except Exception as exc:  # noqa: BLE001 - ineligible dates recorded
+            out["simulated"][d.isoformat()] = {"error": str(exc)[:160]}
+            continue
+        ins = m.ins[0]
+        lim = ins.limit or 0.10
+        med = ins.vol.median_volume
+        own = dict(ins.vol.limit_down or {})
+        res: dict[str, Any] = {"own_limit_down_sessions": len(own.get("ratios") or []),
+                               "sigma_daily": ins.est.sigma_used, "grid": {}}
+        for vsrc in ("own", "market_pooled"):
+            if vsrc == "market_pooled":
+                ins.vol.limit_down = {**own, "ratios": list(t["pooled_ratios"])}
+            for kf in CARRY_FRACTIONS:
+                sc = simulate(m.ins, 2000, 253, np.random.default_rng(77 + d.toordinal()), lam=m.surface_args["lam"],
+                              **{**m.surface_args["process"], "carry_fraction": kf})
+                res["grid"][f"{vsrc}|carry{kf}"] = _ld_sim(sc, lim, med)
+            ins.vol.limit_down = own
+        out["simulated"][d.isoformat()] = res
+    out["seconds"] = time.perf_counter() - t0
+    return out
+
+
 def run_method(t: dict[str, Any]) -> dict[str, Any]:
+    if t["kind"] == "limits":
+        return run_limits(t)
     return run_volcal(t) if t["kind"] == "volcal" else run_layers(t)
 
 
