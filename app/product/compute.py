@@ -326,14 +326,23 @@ def recovery_plan(req: dict[str, Any]) -> dict[str, Any]:
     (_mk, pos, c, lp, n_paths, seed, mode, _b, policy, _e, liq, cash, partial) = lab._v3_inputs(lr, overlay or None)
     c = replace(c, tenor_days=max(1, int(req["remaining_days"])))
     sim = pol.get("simulation") or {}
+    ttc_method = str(pol.get("decision_method", "time_to_cash")) == "time_to_cash"
     try:
         m = lab._v3_model(pos, c, lp, min(n_paths, 1000), seed, cash, liq, mode, partial, policy,
-                          surface_paths=int(sim.get("surface_paths", 1000)))
+                          surface_paths=int(sim.get("surface_paths", 1000)), surfaces=not ttc_method)
     except UnsupportedData as exc:
         return {"order_needed": False, "status": "UNSUPPORTED_DATA", "data": exc.payload(),
                 "reason": "no recovery plan on unsupported data: plan on the last reliable data (data review)"}
-    out = V3.recovery_plan(m, float(req["debt"]), policy, str(req.get("kind", "restore")),
-                           float(req.get("pending_proceeds", 0.0)))
+    if ttc_method:
+        # Time-to-cash recovery (6 Dec, approved): the least collateral that brings the loan back
+        # to the level where the 5-day notice clears; what to sell is chosen, not pro rata.
+        from app.rc2.v3 import ttc_recovery as TR
+        out = TR.plan(m, float(req["debt"]), policy.delays(c), str(req.get("kind", "restore")),
+                      float(req.get("pending_proceeds", 0.0)), lab._ttc_policy({"time_to_cash": pol.get("time_to_cash")
+                                                                                or {}}))
+    else:
+        out = V3.recovery_plan(m, float(req["debt"]), policy, str(req.get("kind", "restore")),
+                               float(req.get("pending_proceeds", 0.0)))
     # Engine instrument keys -> the portfolio's symbols.
     from app.candidate.engine import data_key
     sym = {data_key(h): h.asset_id for h in pos.holdings}

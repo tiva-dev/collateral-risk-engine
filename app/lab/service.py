@@ -539,6 +539,7 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
     except ValueError as exc:
         raise LabDataError(str(exc)) from exc
     rec_fn = None
+    restore_fn = None
     ttc_now = None
     if str(req.get("method", "time_to_cash")) == "time_to_cash":
         from app.rc2.v3 import ttc as T
@@ -549,6 +550,9 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
         def rec_fn(ds: list[int]) -> dict[int, float]:
             r = T.recoverable(prep, list(ds), tp)
             return {d: r[d]["recoverable"] for d in ds}
+
+        def restore_fn(call_threshold: float) -> float:
+            return T.notice_clear_level(prep, call_threshold, pol=tp)
         # New draws are restricted above the starting amount recomputed now (no stale capacity).
         ccap = ttc_now["starting_amount"]
         req = {**req, "current_capacity_as_of": f"{pos.decision_date} (time-to-cash, this pass)"}
@@ -560,7 +564,8 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
                      pending_proceeds=pending,
                      current_capacity=None if ccap in (None, "") else _num(ccap, "current_capacity", 0, 1e13),
                      current_capacity_as_of=req.get("current_capacity_as_of"), conditional=conditional,
-                     initial_state=_initial_state(req.get("initial_state"), None, m), recoverable_fn=rec_fn)
+                     initial_state=_initial_state(req.get("initial_state"), None, m), recoverable_fn=rec_fn,
+                     restoration_fn=restore_fn if rec_fn is not None else None)
     if ttc_now is not None:
         out["time_to_cash"] = ttc_now
         out["explanation_lines"] = T.explain(ttc_now)

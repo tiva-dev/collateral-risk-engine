@@ -1326,6 +1326,24 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                                 "labels": {"market": market, "symbol": s, "size": size, "date": d.isoformat(),
                                            "method": method, "carry_fraction": kf, "tenor_days": ten,
                                            "cure_sessions": 5}})
+    if "recovery_bt" in kinds:
+        from research.methodology_lab.real_data import NGX as NGX_ALL
+        from research.methodology_lab.real_data import US as US_ALL
+        uni = [x for x in (NGX_ALL if market == "NGX" else US_ALL) if bars_by_symbol.get(x)]
+        all_r = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0) for x in
+                 sorted(set(uni) | {s for p in PORTFOLIOS[market].values() for s in p}) if bars_by_symbol.get(x)}
+        cases = {x: {x: 1.0} for x in uni}
+        cases.update({k: dict(v) for k, v in PORTFOLIOS[market].items()})
+        for name, w in cases.items():
+            if not all(bars_by_symbol.get(x) for x in w):
+                continue
+            fulls = {x: [b for b in _full_rc2_bars(market, bars_by_symbol, x) if b["bar_date"] < LOCK_DATE] for x in w}
+            dts = sorted(set.intersection(*[{b["bar_date"] for b in v} for v in fulls.values()]))
+            step = 5 if market == "NGX" else 10
+            cand = [dts[k] for k in range(300, len(dts) - RECOVERY_BT_WALK - 70, step)]
+            pri = {d.isoformat(): priors_at(market, all_r, d) for d in cand}
+            out.append({"kind": "recovery_bt", "market": market, "weights": w, "fulls": fulls, "dates": cand,
+                        "priors": pri, "group": f"recovery_bt|{name}", "labels": {"market": market, "case": name}})
     if "compare" in kinds or "backtest" in kinds:
         from research.methodology_lab.real_data import NGX as NGX_ALL
         from research.methodology_lab.real_data import US as US_ALL
@@ -1660,7 +1678,170 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
 
+# Recovery on real crashes (6 Dec): loans at the time-to-cash starting amount (30-day terms,
+# 5-session cure) walked forward on real prices; at the first session the obligation passes the
+# call level (the borrower assumed not to cure), the old and the new recovery rules size an
+# order on the data to that session and both are executed on the real subsequent prices and
+# reported volumes. Old rule (approximated with time-to-cash levels): pro rata, the 1.645 sigma
+# sqrt(days) price-risk buffer (2% to 50%), restore to the escalation-clear level. New rule
+# (app/rc2/v3/ttc_recovery.py): chosen holdings, one session's cushion, restore to the level
+# where the 5-day notice clears. Outcomes: collateral sold, proceeds, collateral kept, loss, and
+# whether the restored loan was called again within 21 sessions.
+RECOVERY_BT_SIZES = {"NGX": 5e6, "US": 2.5e5}
+RECOVERY_BT_WALK = 63
+
+
+def _bt_model(t: dict[str, Any], d: date, qty: dict[str, float], fulls: dict[str, list[dict[str, Any]]],
+              priors: Any) -> Any:
+    from app.rc2.assess import LenderPolicy, Position
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as V3
+    market = t["market"]
+    hs, bars, px = [], {}, {}
+    for sym, q in qty.items():
+        if q <= 1e-9:
+            continue
+        b = [x for x in fulls[sym] if x["bar_date"] <= d]
+        h_ = Holding(sym, AssetType.ETF if sym in US_ETF else AssetType.LISTED_EQUITY, q, CCY[market], EXCH[market])
+        hs.append(h_)
+        bars[data_key(h_)] = b
+        px[sym] = float(b[-1]["close"])
+    pos = Position(hs, bars, px, d, priors, CCY[market])
+    return V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30, margin_call_grace_sessions=CURE),
+                    LenderPolicy(), paths=50, build_surfaces=False)
+
+
+def _old_rule(m: Any, debt: float, delays: dict[str, int]) -> np.ndarray:
+    """The previous planner's sizing, with time-to-cash levels: pro rata over what sells in 10
+    sessions, proceeds less the 1.645 sigma sqrt(days) buffer (2% to 50%), restored when the
+    obligation is within the residual's recoverable amount at the escalation delay."""
+    from app.rc2.v3 import ttc as T
+    from app.rc2.v3 import ttc_recovery as TR
+    p = T.prepare(m, int(delays["call_and_grace"]))
+    pl = TR.Planner(p, debt, int(delays["next_observation"]))
+    sig = np.array([h.sigma_start for h in p.holdings])
+    cost = np.array([h.cost for h in p.holdings])
+
+    def ok(f: float) -> bool:
+        q = np.minimum(pl.cap, f * pl.shares)
+        days = np.where(pl.per > 0, q / np.maximum(pl.per, 1e-12), 60.0) + p.settle
+        buf = np.clip(1.645 * sig * np.sqrt(np.maximum(1.0, days)), 0.02, 0.5)
+        net = float((q * pl.price * (1 - cost) * (1 - buf)).sum())
+        owed = debt * (1 + p.rate * (float(days.max()) if q.sum() > 0 else 0.0) / 252) - net
+        r = TR._residual(p, q)
+        lvl = r.cash if not r.holdings else T.recoverable(r, [int(delays["escalation"])], pl.search)[
+            int(delays["escalation"])]["recoverable"]
+        return owed <= lvl + 1e-6
+    if not ok(1.0):
+        return pl.shares.copy()
+    lo, hi = 0.0, 1.0
+    for _ in range(14):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if ok(mid) else (mid, hi)
+    return np.minimum(pl.cap, hi * pl.shares)
+
+
+def _execute_real(fulls: dict[str, list[dict[str, Any]]], keys: list[str], syms: list[str], q: np.ndarray,
+                  start: date, params: dict[str, Any], rate: float, debt: float) -> dict[str, Any]:
+    """Sell ``q`` from the session after ``start`` at the allowed share of each session's
+    reported volume (the typical session's where none is reported), at the close less costs."""
+    rem = {s_: float(x) for s_, x in zip(syms, q, strict=True)}
+    cash, days, k = 0.0, 0, 0
+    fut = {s_: [b for b in fulls[s_] if b["bar_date"] > start] for s_ in syms}
+    n = min(len(v) for v in fut.values()) if fut else 0
+    while any(v > 1e-9 for v in rem.values()) and k < min(n, 40):
+        for key, s_ in zip(keys, syms, strict=True):
+            if rem[s_] <= 1e-9:
+                continue
+            b = fut[s_][k]
+            pr = params[key]
+            vol = float(b.get("volume") or 0.0) if b.get("volume_source") == "observed" else pr["typical"]
+            fill = min(rem[s_], pr["participation"] * vol)
+            cash += fill * float(b["close"]) * (1 - pr["selling_cost"])
+            rem[s_] -= fill
+        k += 1
+    days = k
+    return {"proceeds": cash, "sessions": days, "unsold": rem, "debt_after": debt * (1 + rate * days / 252) - cash}
+
+
+def run_recovery_bt(t: dict[str, Any]) -> dict[str, Any]:
+    import time
+
+    from app.rc2.v3 import lifecycle as LC
+    from app.rc2.v3 import ttc as T
+    from app.rc2.v3 import ttc_recovery as TR
+    t0 = time.perf_counter()
+    market, fulls, weights = t["market"], t["fulls"], t["weights"]
+    syms = sorted(weights)
+    common = sorted(set.intersection(*[{b["bar_date"] for b in fulls[s_]} for s_ in syms]))
+    rows = []
+    for d in t["dates"]:
+        try:
+            px0 = {s_: float([b for b in fulls[s_] if b["bar_date"] <= d][-1]["close"]) for s_ in syms}
+            qty = {s_: RECOVERY_BT_SIZES[market] * w / px0[s_] for s_, w in weights.items()}
+            m0 = _bt_model(t, d, qty, fulls, t["priors"][d.isoformat()])
+            a = T.assess(m0, action_delay=CURE + 1)
+        except Exception as exc:  # noqa: BLE001 - ineligible dates recorded
+            rows.append({"date": d.isoformat(), "error": str(exc)[:120]})
+            continue
+        debt0, call_ltv = a["starting_amount"], a["call_ltv"]
+        walk = [x for x in common if x > d][:RECOVERY_BT_WALK]
+        event = None
+        for k, x in enumerate(walk):
+            val = sum(qty[s_] * float(next(b for b in fulls[s_] if b["bar_date"] == x)["close"]) for s_ in syms)
+            debt = debt0 * (1 + RATE[market] * (k + 1) / 252)
+            if debt > call_ltv * val:
+                event = (x, debt)
+                break
+        row: dict[str, Any] = {"date": d.isoformat(), "starting_ltv": a["starting_ltv"], "called": event is not None}
+        if event is None:
+            rows.append(row)
+            continue
+        de, debt_e = event
+        try:
+            me = _bt_model(t, de, qty, fulls, t["priors"].get(de.isoformat()) or t["priors"][d.isoformat()])
+        except Exception as exc:  # noqa: BLE001
+            rows.append({**row, "error": str(exc)[:120]})
+            continue
+        delays = LC.Policy().delays(me.contract)
+        keys = [i.key for i in me.ins]
+        ksym = {i.key: i.key.split(":")[1] for i in me.ins}
+        pe = T.prepare(me, CURE + 1)
+        params = {h.key: {"participation": float(me.ins[j].participation), "selling_cost": h.cost,
+                          "typical": float(me.ins[j].vol.median_volume)} for j, h in enumerate(pe.holdings)}
+        val_e = sum(h.value for h in pe.holdings)
+        new = TR.plan(me, debt_e, delays, "restore")
+        q_new = np.array([new["order_quantity"].get(k_, 0.0) for k_ in keys]) if new.get("order_needed") else \
+            np.zeros(len(keys))
+        q_old = _old_rule(me, debt_e, delays)
+        out = {}
+        for name, q in (("new", q_new), ("old", q_old)):
+            ex = _execute_real(fulls, keys, [ksym[k_] for k_ in keys], q, de, params, RATE[market], debt_e)
+            left = {ksym[k_]: me.qty[j] - q[j] + ex["unsold"][ksym[k_]] for j, k_ in enumerate(keys)}
+            # Called again within 21 sessions after the sale, at the same call LTV.
+            later = [x for x in common if x > de][ex["sessions"]:ex["sessions"] + 21]
+            recall = False
+            for k, x in enumerate(later):
+                v = sum(left[s_] * float(next(b for b in fulls[s_] if b["bar_date"] == x)["close"]) for s_ in left)
+                if ex["debt_after"] * (1 + RATE[market] * (k + 1) / 252) > call_ltv * v:
+                    recall = True
+                    break
+            end_v = sum(left[s_] * float(next(b for b in fulls[s_] if b["bar_date"] == (later[-1] if later else de))[
+                "close"]) for s_ in left)
+            out[name] = {"market_value_sold": float((q * np.array([h.value / h.shares for h in pe.holdings])).sum()),
+                         "share_of_collateral_sold": float((q * np.array([h.value / h.shares for h in pe.holdings])
+                                                            ).sum()) / max(val_e, 1e-12),
+                         "proceeds": ex["proceeds"], "debt_after": ex["debt_after"],
+                         "called_again_21": recall, "loss": max(0.0, ex["debt_after"] - end_v) / max(debt_e, 1e-12),
+                         "strategy": new.get("strategy") if name == "new" else "pro rata"}
+        rows.append({**row, "event_date": de.isoformat(), "debt_at_event": debt_e, "collateral_at_event": val_e,
+                     **out})
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
+
+
 def run_method(t: dict[str, Any]) -> dict[str, Any]:
+    if t["kind"] == "recovery_bt":
+        return run_recovery_bt(t)
     if t["kind"] == "compare":
         return run_compare(t)
     if t["kind"] == "backtest":

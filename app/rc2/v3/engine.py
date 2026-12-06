@@ -769,7 +769,7 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
             current_capacity_as_of: str | None = None, estimator: str = "direct",
             m_direct: int = 4000, conditional: bool = True,
             initial_state: dict[str, Any] | None = None,
-            recoverable_fn: Any = None) -> dict[str, Any]:
+            recoverable_fn: Any = None, restoration_fn: Any = None) -> dict[str, Any]:
     """Advisory monitoring of an existing loan, using the same decision rule as the lifecycle
     (``lifecycle.cri_decision`` and ``lifecycle.safe_wait``).
 
@@ -849,6 +849,10 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
         warn_basis = f"recoverable after the {pol.warning_horizon}-session warning horizon"
     restore = rec_val[d[{"call_clear": "next_observation", "escalation_clear": "escalation",
                          "warning_clear": "warning"}[pol.restore_to]]]
+    if restoration_fn is not None:
+        # Time-to-cash (6 Dec, approved): restored when the 5-day margin-call notice clears, i.e.
+        # the residual loan would survive a 1-in-100 bad week without a formal call.
+        restore = float(restoration_fn(rec_val[d["next_observation"]]))
     immediate = bool(pol.immediate_threshold and c.immediate_recovery_allowed)
     dec = lc.cri_decision(np.array([ob]), Rd, d, np.array([bool(open_call)]), np.array([int(call_age_sessions)]), g,
                           immediate, np.array([restore]), np.array([warn_level]))

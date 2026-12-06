@@ -260,6 +260,15 @@ def advance_warning(p: Prepared, debt: float, call_threshold: float, stage: int,
                         f"(a {g:.1%} fall)")}
 
 
+def notice_clear_level(p: Prepared, call_threshold: float, sessions: int = 5, quantile: float = 0.01,
+                       pol: TTCPolicy = DEFAULT) -> float:
+    """The obligation at which the advance notice clears: a bad week (the 1-in-100 fall over
+    ``sessions``) would still leave the obligation, with its interest, within the formal-call
+    threshold. Recovery restores a loan to this level (6 Dec, approved)."""
+    g = bad_week_fall(p, sessions, quantile, pol)
+    return float(call_threshold) * (1 - g) / (1 + p.rate * sessions / 252)
+
+
 def assess(m: Any, pol: TTCPolicy = DEFAULT, action_delay: int | None = None) -> dict[str, Any]:
     """The time-to-cash decision for a model, with its components and an independent re-run."""
     p = prepare(m, action_delay)

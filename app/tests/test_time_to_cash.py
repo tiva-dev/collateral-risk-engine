@@ -74,3 +74,32 @@ def test_waiting_longer_never_recovers_more(models: dict[str, Any]) -> None:
     rec = T.recoverable(p, [1, 6, 12, 25])
     vals = [rec[d]["recoverable"] for d in (1, 6, 12, 25)]
     assert all(a >= b - 1e-9 for a, b in itertools.pairwise(vals))
+
+
+DELAYS = {"call_and_grace": 6, "next_observation": 7}
+
+
+def test_restoration_sells_the_least_collateral_that_clears_the_notice(models: dict[str, Any]) -> None:
+    from app.rc2.v3 import ttc_recovery as TR
+    m = models["pair"]
+    t = T.assess(m, action_delay=6)
+    debt = 1.05 * t["call_amount"]
+    out = TR.plan(m, debt, DELAYS, "restore")
+    assert out["order_needed"] and out["order_mode"] == "restore"
+    assert out["expected_obligation_after"] <= out["restoration_level_after"] + 1e-6
+    feasible = [s for s in out["strategies_compared"] if s.get("feasible")]
+    assert {s["strategy"] for s in out["strategies_compared"]} >= {"pro rata", "fastest to sell first",
+                                                                   "riskiest first"}
+    assert out["market_value_sold"] <= min(s["market_value_sold"] for s in feasible) * 1.05 + 1.0
+    assert out["market_value_sold"] < t["value"]
+
+
+def test_no_sale_within_the_restoration_level_and_full_recovery_repays(models: dict[str, Any]) -> None:
+    from app.rc2.v3 import ttc_recovery as TR
+    m = models["small"]
+    t = T.assess(m, action_delay=6)
+    calm = TR.plan(m, 0.5 * t["starting_amount"], DELAYS, "restore")
+    assert not calm["order_needed"]
+    full = TR.plan(m, t["call_amount"], DELAYS, "full")
+    assert full["order_needed"] and full["order_mode"] == "repay in full"
+    assert full["expected_obligation_after"] <= 1e-6
