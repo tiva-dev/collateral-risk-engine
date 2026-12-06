@@ -33,7 +33,7 @@ from app.rc2.bars import engine_bars, volume_evidence
 
 DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-4715f9503c941403",
             # Crypto (USD pairs, Alpaca): published by the research-dataset-publish workflow.
-            "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-b2b8181b2a7da55b")}
+            "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-23afd5d4f95684a5")}
 CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD"}
 EXCH = {"US": "NYSE", "NGX": "NGX", "CRYPTO": "CRYPTO"}
 US_ETF = {"SPY", "QQQ", "IWM", "TLT", "HYG"}
