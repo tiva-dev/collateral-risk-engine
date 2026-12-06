@@ -1382,6 +1382,17 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                 out.append({"kind": "backtest", "symbol": x, "market": market, "full": full, "dates": cand,
                             "priors": {d.isoformat(): priors_at(market, all_c, d) for d in cand},
                             "group": f"backtest|{x}", "labels": {"market": market, "symbol": x}})
+    if "replay" in kinds:
+        # The CRI's own monitoring replayed on real history (research/methodology_lab/replay.py):
+        # a loan every 10 sessions per asset, 40 loans per task.
+        for x in [y for y in market_universe(market) if bars_by_symbol.get(y)]:
+            dts = sorted({(b.timestamp.date() if hasattr(b.timestamp, "date") else b.timestamp)
+                          for b in bars_by_symbol[x]})
+            dts = [d for d in dts if d < LOCK_DATE]
+            cand = [dts[k] for k in range(300, len(dts) - 45, 10)]
+            for j in range(0, len(cand), 40):
+                out.append({"kind": "replay", "symbol": x, "market": market, "dates": cand[j:j + 40],
+                            "group": f"replay|{x}|{j // 40}", "labels": {"market": market, "symbol": x}})
     if "limits" in kinds and market == "NGX":
         from research.methodology_lab.real_data import NGX as NGX_ALL
         syms_l = [x for x in NGX_ALL if bars_by_symbol.get(x)]
@@ -1698,6 +1709,21 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
 
+REPLAY_SIZE = {"US": 2.5e5, "NGX": 5e6, "CRYPTO": 2.5e5}
+
+
+def run_replay(t: dict[str, Any]) -> dict[str, Any]:
+    import time
+
+    from research.methodology_lab import replay as RP
+    t0 = time.perf_counter()
+    m = t["market"]
+    rows = RP.replay_symbol(m, t["symbol"], t["dates"], REPLAY_SIZE[m], os.environ.get("CRI_REPLAY_DS_DIR"),
+                            spy=SPY_[m], rate=RATE[m])
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "summary": RP.summarise(rows),
+            "seconds": time.perf_counter() - t0}
+
+
 def run_backtest_product(t: dict[str, Any]) -> dict[str, Any]:
     """The product's time-to-cash (app.rc2.v3.ttc, as deployed) on real history: loans at its
     starting amount and call level, walked forward on the real prices and volumes (the borrower
@@ -1920,6 +1946,8 @@ def run_method(t: dict[str, Any]) -> dict[str, Any]:
         return run_recovery_bt(t)
     if t["kind"] == "compare":
         return run_compare(t)
+    if t["kind"] == "replay":
+        return run_replay(t)
     if t["kind"] == "backtest":
         return run_backtest(t)
     if t["kind"] == "limits":
@@ -2305,9 +2333,21 @@ def main() -> None:
         # given; outcomes before the lock date only (as for US and NGX).
         bars = crypto_bars(LOCK_DATE - timedelta(days=1))
         print("CRYPTO_COVERAGE " + json.dumps(coverage(bars, "CRYPTO")), flush=True)
+        if os.environ.get("CRI_CRYPTO_DATASET_DIR"):
+            os.environ["CRI_REPLAY_DS_DIR"] = os.environ["CRI_CRYPTO_DATASET_DIR"]
     else:
         manifest = json.loads(Path(a.manifest).read_text())
         bars, _fx = _load_replay_inputs(manifest)
+        if "replay" in os.environ.get("CRI_METHOD_TASKS", ""):
+            # The replay values positions with the Lab: the market's research dataset built from
+            # the same provider snapshot (as published for the product), cut at its boundary.
+            import tempfile
+
+            from app.learning.datasets import build_research_dataset
+            mk = a.part.rsplit("-", 1)[-1]
+            out_ds = Path(tempfile.mkdtemp(prefix="replay_")) / mk
+            build_research_dataset(Path(a.manifest), mk, out_ds, source_run="validation", snapshot_id="validation")
+            os.environ["CRI_REPLAY_DS_DIR"] = str(out_ds)
     tasks, info = build_tasks(a.part, bars)
     if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3", "rc2adm",
                                                           "procdiag", "mmv", "cert", "rvdiag", "layers")):   # own variants
