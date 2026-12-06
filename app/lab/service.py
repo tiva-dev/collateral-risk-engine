@@ -418,8 +418,10 @@ def _ttc_policy(req: dict[str, Any]) -> Any:
 
 # Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
 # backtest and calibration on real history have passed; until then decisions say so.
-MARKET_QUALIFICATION = {"CRYPTO": "pending: the crypto backtest and calibration on real history are in progress; "
-                                  "treat crypto amounts as provisional"}
+MARKET_QUALIFICATION = {"CRYPTO": "pending: on real crypto prices from 2018 to 2026, loans at these amounts lost "
+                                  "money about 1 time in 85 (a fixed 50% lender: about 1 in 150), because crypto's "
+                                  "worst weeks are about twice as frequent as the method assumes; treat crypto "
+                                  "amounts as provisional until that is corrected and re-tested"}
 
 
 def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
