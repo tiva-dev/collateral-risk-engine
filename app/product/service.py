@@ -2034,7 +2034,10 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
     # Stage 1 must use a CURRENT capacity: a stale one triggers an automatic asynchronous
     # refresh, and until it lands the pass says so explicitly (never silently stale).
     refresh_job = None
-    if not fresh and not _open_job(loan_id, "evaluation", "capacity_refresh"):
+    ttc_method = str(pol.get("decision_method", "time_to_cash")) == "time_to_cash"
+    # Under time-to-cash the monitoring pass recomputes the capacity itself (seconds), so no
+    # separate refresh is queued.
+    if not ttc_method and not fresh and not _open_job(loan_id, "evaluation", "capacity_refresh"):
         refresh_job = _queue_evaluation(loan, purpose="capacity_refresh")["job_id"]
     org = loan["body"].get("origination") or {}
     req = {"policy": pol, "market": loan["market"], "holdings": held, "cash": float(pf["cash"]),
@@ -2073,6 +2076,14 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
                                       "refresh_job_queued": refresh_job,
                                       "stage1_basis": res.get("warning_basis")},
                "conditional_risk": _conditional_risk_view(loan, as_of)}
+    tt = res.get("time_to_cash") or None
+    if tt:
+        summary["capacity_freshness"].update({"current_capacity": tt.get("starting_amount"), "as_of": as_of.isoformat(),
+                                              "age_sessions": 0, "fresh": True})
+        summary["term_outlook"] = {
+            "p_margin_call_during_term": tt.get("p_call_during_term"), "call_amount": tt.get("call_amount"),
+            "starting_amount": tt.get("starting_amount"),
+            "basis": "time-to-cash at this pass; the full lifecycle simulation is available on request"}
     cad = (pol.get("monitoring_cadence") or {})
     summary["state_fingerprint"] = fp_now
     summary["freshness"] = {
@@ -2083,7 +2094,10 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
                     "re-evaluates the same close; it reacts within the interval to state changes (payments, "
                     "collateral transactions, executions) and to new data when a live feed is connected")}
     loan["body"]["latest_monitoring"] = summary
-    if not _open_job(loan_id, "conditional_risk") and (summary["conditional_risk"] or {}).get("fresh") is not True:
+    # The full conditional lifecycle simulation is heavy (recovery surfaces per loan): under
+    # time-to-cash it runs on request (request_conditional_risk), not after every pass.
+    if (not ttc_method and not _open_job(loan_id, "conditional_risk")
+            and (summary["conditional_risk"] or {}).get("fresh") is not True):
         create_job("conditional_risk", loan_id, {**req, "conditional": True, "trigger_run_id": run_id,
                                                  "initial_state": _initial_state(loan, as_of)})
     out = {"loan_id": loan_id, **summary, "recommendations": []}

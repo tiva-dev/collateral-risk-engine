@@ -236,6 +236,15 @@ def build_product_router(platform: Any) -> APIRouter:
         out["job"] = _start(out.get("job"))
         return out
 
+    @r.post("/loans/{loan_id}/conditional-risk", status_code=202)
+    def conditional_risk(loan_id: str) -> dict[str, Any]:
+        """The full conditional lifecycle simulation for one loan, on request (under time-to-cash
+        it no longer runs after every monitoring pass)."""
+        out = _call(S.request_conditional_risk, loan_id)
+        if out.get("job_id"):
+            out["job"] = _start({"job_id": out["job_id"]})
+        return out
+
     @r.post("/loans/{loan_id}/withdraw")
     def withdraw(loan_id: str, req: ReasonIn) -> dict[str, Any]:
         return _call(S.withdraw_loan, loan_id, req.reason)

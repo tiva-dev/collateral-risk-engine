@@ -156,17 +156,20 @@ def _financial_evaluation(learned: dict[str, Any] | None) -> dict[str, Any]:
     if not learned:
         return {"status": "not run: no learned parameters"}
     try:
-        from app.federation.financial import financial_effect
+        from app.federation.financial import financial_effect_ttc
         from app.lab import data as labdata
         from app.platform.governance.data_lock import EXAMINED_THROUGH
         from app.rc2.assess import LenderPolicy
         from app.rc2.contract import ContractTerms
         from app.rc2.v3 import engine as V3
-        from app.rc2.v3 import lifecycle as LC
         pos = labdata.build_position("NGX", [{"symbol": "GTCO", "market_value": 100e6}], EXAMINED_THROUGH,
                                      "observed_only")
-        m = V3.build(pos, ContractTerms(annual_rate=0.25), LenderPolicy(), paths=500, surface_paths=300)
-        return financial_effect(m, learned, V3.Appetite(), LC.Economics(funding_rate=0.20))
+        # Through CRI's decision method (time-to-cash): seconds, no recovery surfaces. The
+        # simulation's lifecycle search took most of the cycle and ran past the service's
+        # 900-second request limit (staging E2E, 6 Dec).
+        m = V3.build(pos, ContractTerms(annual_rate=0.25, margin_call_grace_sessions=5), LenderPolicy(), paths=200,
+                     build_surfaces=False)
+        return financial_effect_ttc(m, learned)
     except Exception as exc:  # noqa: BLE001 - reported, never fatal to the cycle
         return {"status": f"not run: {type(exc).__name__}: {str(exc)[:200]}"}
 

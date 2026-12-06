@@ -43,3 +43,40 @@ def test_learned_parameters_change_engine_outcomes_on_identical_paths() -> None:
     rd = r["recovery_duration"]
     assert rd["learned_log"] is not None and "delay_shift_sessions" in rd
     assert rd["applied"] == (rd["delay_shift_sessions"] != 0)
+
+
+def test_learned_parameters_through_time_to_cash() -> None:
+    """F41 under CRI's decision method: slippage and recovery duration move the starting and
+    call amounts on the same resampled paths; the cure probability is not used."""
+    import os
+    import tempfile
+    from datetime import date
+    from pathlib import Path
+
+    import app.lab.data as labdata
+    from app.federation.financial import financial_effect_ttc
+    from app.lab.data import build_position
+    from app.rc2.assess import LenderPolicy
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as E
+    from app.tests.test_intelligence import write_dataset
+    d = Path(tempfile.mkdtemp())
+    write_dataset(d / "NGX", market="NGX", n_sym=1, start=date(2024, 1, 2), seed=7)
+    old = os.environ.get("CRI_LAB_DATASET_DIR")
+    os.environ["CRI_LAB_DATASET_DIR"] = str(d)
+    labdata._CACHE.clear()
+    try:
+        pos = build_position("NGX", [{"symbol": "S0", "market_value": 5e6}], date(2026, 11, 25), "observed_only")
+        m = E.build(pos, ContractTerms(annual_rate=0.25, margin_call_grace_sessions=5), LenderPolicy(), paths=50,
+                    build_surfaces=False)
+    finally:
+        if old is None:
+            os.environ.pop("CRI_LAB_DATASET_DIR", None)
+        else:
+            os.environ["CRI_LAB_DATASET_DIR"] = old
+        labdata._CACHE.clear()
+    worse = financial_effect_ttc(m, {"slippage_fraction": 0.05, "recovery_duration_log": 3.0, "p_cure_full": 0.5})
+    assert worse["applied"]["impact_multiplier"] > 1 and worse["recovery_duration"]["applied"]
+    assert worse["delta"]["cri_capacity"] < 0 and worse["delta"]["call_amount"] < 0
+    assert "not used" in worse["applied"]["p_cure_full"]
+    assert worse["status"].startswith("research only")
