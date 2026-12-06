@@ -178,8 +178,9 @@ def estimate_instrument(
     cfg: CandidateConfig,
     quote_spread: float | None = None,
 ) -> InstrumentEstimate:
-    rows = sorted((b for b in bars if _as_date(b["bar_date"]) <= as_of and b.get("close")),
-                  key=lambda b: _as_date(b["bar_date"]))[-(cfg.history + 1):]
+    rows_all = sorted((b for b in bars if _as_date(b["bar_date"]) <= as_of and b.get("close")),
+                      key=lambda b: _as_date(b["bar_date"]))
+    rows = rows_all[-(cfg.history + 1):]
     reasons: list[str] = []
     dates = [_as_date(b["bar_date"]) for b in rows]
     closes = np.array([float(b["close"]) for b in rows])
@@ -205,18 +206,23 @@ def estimate_instrument(
         # information: they are skipped, not counted as zero moves, so a stock that has not
         # traded for weeks does not look calm. A return across k sessions (skipped or missing in
         # the provider's data) is k sessions of variance: it is scaled to one session.
-        vol_ = [float(b.get("volume") or 0.0) for b in rows]
+        # The window is the last `history` informative sessions (going further back when many
+        # sessions are skipped), so a rarely priced stock is measured on enough real prices.
+        d_all = [_as_date(b["bar_date"]) for b in rows_all]
+        c_all = np.array([float(b["close"]) for b in rows_all])
+        vol_ = [float(b.get("volume") or 0.0) for b in rows_all]
         # On the NGX an unchanged close on volume below the exchange's price-movement minimum
         # is not an observation of the price either (app.markets.ngx_rules).
         ngx = key.split(":")[0].upper() in ("NGX", "XNSA")
         if ngx:
             from app.markets.ngx_rules import min_units_to_move_price
-            keep = [0] + [k for k in range(1, len(rows)) if closes[k] != closes[k - 1]
-                          or vol_[k] >= min_units_to_move_price(dates[k], float(closes[k - 1]))]
+            keep = [0] + [k for k in range(1, len(rows_all)) if c_all[k] != c_all[k - 1]
+                          or vol_[k] >= min_units_to_move_price(d_all[k], float(c_all[k - 1]))]
         else:
-            keep = [0] + [k for k in range(1, len(rows)) if vol_[k] > 0 or closes[k] != closes[k - 1]]
-        dates_k = [dates[k] for k in keep]
-        ck = closes[keep]
+            keep = [0] + [k for k in range(1, len(rows_all)) if vol_[k] > 0 or c_all[k] != c_all[k - 1]]
+        keep = keep[-(cfg.history + 1):]
+        dates_k = [d_all[k] for k in keep]
+        ck = c_all[keep]
         r_k = np.diff(np.log(ck))
         span_k = np.array([max(1, int(np.busday_count(a_, b_))) for a_, b_ in itertools.pairwise(dates_k)],
                           dtype=float) if r_k.size else np.ones(0)
