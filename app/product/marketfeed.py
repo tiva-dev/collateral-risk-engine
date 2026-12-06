@@ -85,8 +85,8 @@ def validate(bar: dict[str, Any]) -> dict[str, Any]:
     if bad:
         raise ValueError(f"unknown bar fields: {bad}")
     m = str(bar.get("market", "")).upper()
-    if m not in ("NGX", "US"):
-        raise ValueError("market must be NGX or US")
+    if m not in ("NGX", "US", "CRYPTO"):
+        raise ValueError("market must be NGX, US or CRYPTO")
     sym = str(bar.get("symbol", "")).upper()
     if not sym or len(sym) > 20 or not sym.replace(".", "").replace("-", "").isalnum():
         raise ValueError("symbol must be a short alphanumeric code")

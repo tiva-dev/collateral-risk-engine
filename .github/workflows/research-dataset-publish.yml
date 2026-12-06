@@ -11,10 +11,10 @@ on:
   workflow_dispatch:
     inputs:
       market:
-        description: "US, NGX or both"
+        description: "US, NGX, both (US and NGX) or CRYPTO"
         default: both
         type: choice
-        options: [both, US, NGX]
+        options: [both, US, NGX, CRYPTO]
 
 permissions:
   actions: read
@@ -141,3 +141,56 @@ jobs:
           echo "published $dest"
           echo "### ${{ matrix.market }} research dataset" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat build.json >> "$GITHUB_STEP_SUMMARY"; echo "$dest" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # Crypto (6 Dec 2026): fetched directly from Alpaca's crypto data (daily USD-pair bars from
+  # January 2021), cut at the same examined-through boundary, and published the same way.
+  # Crypto is not part of RC1, so no RC1 snapshot applies.
+  publish-crypto:
+    if: ${{ inputs.market == 'CRYPTO' }}
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Build dataset (cut at the examined-through boundary)
+        id: build
+        run: |
+          python -m app.learning.datasets build-crypto --out ds | tee build.json
+          python -m app.learning.datasets verify ds
+          echo "id=$(python -c 'import json;print(json.load(open("ds/DATASET.json"))["dataset_id"])')" >> "$GITHUB_OUTPUT"
+          python -c 'import json;m=json.load(open("ds/DATASET.json"));print("excluded:", m["excluded_other_market_symbols"])'
+      - id: cfg
+        run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Publish (create-only; existing versions are never overwritten)
+        run: |
+          tok=$(gcloud auth print-access-token)
+          bucket=tiva-cri-stg-cda9-research-data
+          prefix="examined/CRYPTO/${{ steps.build.outputs.id }}"
+          for f in bars.csv.gz fx.csv.gz DATASET.json; do
+            name=$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$prefix/$f")
+            code=$(curl -sS -o resp.json -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" \
+              -H "Content-Type: application/octet-stream" --data-binary "@ds/$f" \
+              "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&ifGenerationMatch=0&name=$name")
+            case "$code" in
+              200) echo "$f uploaded" ;;
+              412) echo "$f already published (content-addressed path)" ;;
+              *) echo "upload of $f failed: HTTP $code"; cat resp.json; exit 1 ;;
+            esac
+          done
+          echo "published gs://$bucket/$prefix"
+          echo "### CRYPTO research dataset" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; cat build.json >> "$GITHUB_STEP_SUMMARY"; echo "gs://$bucket/$prefix" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"

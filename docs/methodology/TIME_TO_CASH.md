@@ -157,7 +157,33 @@ The borrower's cure period is the contract's `margin_call_grace_sessions`.
 
 ## Limits
 
-- Loans in one currency backed by shares in another remain unsupported.
+- Loans in one currency backed by collateral priced in another remain unsupported.
 - The NGX backtest covers only the period with recorded volume, from August 2025.
 - The simulation engine remains available as a cross-check. It over-forecasts falls longer than
   about three weeks, which is one reason it no longer sets the LTV.
+
+## Crypto collateral (added 6 Dec 2026)
+
+Crypto assets priced in US dollars are a third market, `CRYPTO`, next to US and NGX. The method
+is the same; only the market's rules differ:
+
+| Rule | Crypto | Where |
+|---|---|---|
+| Trading days | every calendar day (365 a year; one daily bar per UTC day) | `app/rc2/v3/market.calendar_for` |
+| Price limit | none | `app/markets/rc2_profiles.CRYPTO` |
+| Settlement | same day (T+0); the contract's own settlement days still apply | `app/rc2/settlement` |
+| Interest and tenor | per calendar day (365); a 30-day loan is 30 sessions; the first-month cushion is 30 days | `app/rc2/v3/ttc.py` (`spy`) |
+| Loan currency | US dollars only | `app/product/scope.py` |
+| Institutional maximum | `crypto_ltv`, default 20% (the lender's own setting) | `app/rc2/assess.LenderPolicy` |
+
+Data: Alpaca crypto daily bars for USD pairs from January 2021 (BTC, ETH, SOL, XRP, DOGE, LTC,
+BCH, LINK, AVAX, DOT, UNI, AAVE in the research set; any listed pair is accepted). The volume is
+Alpaca's own venue only, a small part of worldwide trading, so the time to sell, and with it the
+LTV, is conservative for large positions. The research dataset is built by the
+`research-dataset-publish` workflow (market `CRYPTO`) and cut at the same examined-through
+boundary as the other markets; new days arrive through the platform's ingestion.
+
+RC1's frozen market profiles are unchanged: crypto lives in `app/markets/rc2_profiles.py`.
+
+Qualification: crypto LTVs are shown as reliable only after the crypto backtest and calibration
+(`layers-CRYPTO` in the candidate validation, tasks `backtest` and `volcal`) pass.

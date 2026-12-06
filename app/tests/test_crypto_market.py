@@ -1,0 +1,133 @@
+"""Crypto collateral (6 Dec 2026): USD pairs, every-day trading, no price limit, T+0 settlement."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from app.core.enums import AssetType
+
+
+def _write_crypto_dataset(out: Path, n_sym: int = 2, start: date = date(2023, 1, 1),
+                          end: date = date(2026, 11, 25), seed: int = 11) -> Path:
+    from app.learning.datasets import BAR_FIELDS, _gz_csv, _sha256
+    rng = np.random.default_rng(seed)
+    rows = []
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]     # every calendar day
+    for k, sym in enumerate(("BTC", "ETH", "SOL")[:n_sym]):
+        p = 30000.0 / (k + 1)
+        for d in days:
+            o = p
+            p *= float(np.exp(rng.standard_t(4) * 0.03 / np.sqrt(2)))
+            rows.append([sym, d.isoformat(), o, max(o, p) * 1.01, min(o, p) * 0.99, p, "", 500.0 * (k + 1), "",
+                         "USD", "traded", 1, 1, 1.0])
+    out.mkdir(parents=True, exist_ok=True)
+    _gz_csv(out / "bars.csv.gz", BAR_FIELDS, rows)
+    _gz_csv(out / "fx.csv.gz", ["from", "to", "date", "rate"], [])
+    files = [{"name": n, "sha256": _sha256(out / n), "bytes": (out / n).stat().st_size}
+             for n in ("bars.csv.gz", "fx.csv.gz")]
+    meta = {"dataset_id": "crypto-" + hashlib.sha256(files[0]["sha256"].encode()).hexdigest()[:8],
+            "market": "CRYPTO", "tier": "examined", "boundary": "2026-11-25", "first_date": start.isoformat(),
+            "last_date": end.isoformat(), "rows": len(rows), "files": files}
+    (out / "DATASET.json").write_text(json.dumps(meta))
+    return out
+
+
+def test_crypto_market_rules_are_an_rc2_extension_and_rc1_is_unchanged() -> None:
+    from app.markets import profiles as rc1
+    from app.markets.rc2_profiles import CRYPTO, profile_for_exchange, sessions_per_year
+    from app.rc2.settlement import settlement_days
+    from app.rc2.v3.market import calendar_for
+    assert "CRYPTO" not in rc1.PROFILES and rc1.profile_for_exchange("CRYPTO") is None
+    p = profile_for_exchange("crypto")
+    assert p is CRYPTO and p.currency == "USD" and p.daily_price_limit is None and p.settlement_days == 0
+    assert profile_for_exchange("NYSE").code == "US" and profile_for_exchange("NGX").code == "NGX"
+    assert sessions_per_year("CRYPTO") == 365 and sessions_per_year("US") == 252
+    assert settlement_days("CRYPTO", date(2026, 12, 6)) == 0
+    sat = date(2026, 12, 5)
+    assert sat in calendar_for("CRYPTO", sat, sat + timedelta(days=6)).sessions(sat, sat + timedelta(days=6))
+    assert len(calendar_for("CRYPTO", sat, sat).sessions(date(2026, 1, 1), date(2026, 12, 31))) == 365
+    assert sat not in calendar_for("US", sat, sat).sessions(sat, sat)
+
+
+def test_alpaca_crypto_bars_parse_and_the_dataset_is_cut_at_the_boundary(tmp_path: Path, monkeypatch: Any) -> None:
+    from app.historical_data import alpaca_crypto as AC
+    from app.learning import datasets as DS
+    raw = [{"t": f"2026-11-{d:02d}T00:00:00Z", "o": 100 + d, "h": 102 + d, "l": 99 + d, "c": 101 + d, "v": 3.5,
+            "n": 10, "vw": 100.5} for d in range(20, 30)]
+    bars = AC.parse("btc", raw)
+    assert len(bars) == 10 and bars[0].instrument_identity.asset_type == AssetType.CRYPTO
+    assert bars[0].instrument_identity.stable_key == "CRYPTO:BTC:USD:CRYPTO" and bars[0].currency == "USD"
+    from app.historical_data.models import HistoricalSeries
+
+    def fake_fetch(symbols: Any, start: date, end: date, provider: Any = None) -> dict[str, Any]:
+        return {s: HistoricalSeries(s, AC.parse(s, raw) if s == "BTC" else [], "alpaca_crypto", None, start, end)
+                for s in symbols}
+    monkeypatch.setattr(AC, "fetch_daily", fake_fetch)
+    meta = DS.build_crypto_dataset(tmp_path / "ds", symbols=("BTC", "NOPE"))
+    assert meta["market"] == "CRYPTO" and meta["last_date"] == "2026-11-25"
+    assert meta["rows_removed_after_boundary"] == 4 and meta["excluded_other_market_symbols"] == ["NOPE"]
+    ds = DS.load_research_dataset(tmp_path / "ds")
+    assert list(ds.bars) == ["BTC"] and len(ds.bars["BTC"]) == 6
+
+
+def test_crypto_scope_is_usd_only() -> None:
+    from app.product import scope
+    assert scope.check("CRYPTO", [{"symbol": "BTC"}], {"BTC": 1e6}, {"currency": "USD"}) == []
+    bad = scope.check("CRYPTO", [{"symbol": "BTC"}], {"BTC": 1e6}, {"currency": "NGN"})
+    assert any("cross-currency" in r for r in bad)
+    assert scope.describe()["markets"]["CRYPTO"] == {"currency": "USD", "asset_types": ["crypto"]}
+
+
+@pytest.fixture(scope="module")
+def crypto_model(tmp_path_factory: Any) -> Any:
+    import app.lab.data as labdata
+    from app.rc2.assess import LenderPolicy
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as E
+    from app.rc2.v3.config import CENTRAL_METHOD, with_method
+    d = tmp_path_factory.mktemp("cry")
+    _write_crypto_dataset(d / "CRYPTO")
+    old = os.environ.get("CRI_LAB_DATASET_DIR")
+    os.environ["CRI_LAB_DATASET_DIR"] = str(d)
+    labdata._CACHE.clear()
+    try:
+        pos = labdata.build_position("CRYPTO", [{"symbol": "BTC", "market_value": 2e5},
+                                                {"symbol": "ETH", "market_value": 1e5}], date(2026, 11, 25))
+        return pos, E.build(pos, ContractTerms(annual_rate=0.10, tenor_days=30, margin_call_grace_sessions=5),
+                            LenderPolicy(), paths=50, cfg=with_method(E.rc_config(n_paths=50), **CENTRAL_METHOD),
+                            process={"carry_fraction": 0.25}, build_surfaces=False)
+    finally:
+        if old is None:
+            os.environ.pop("CRI_LAB_DATASET_DIR", None)
+        else:
+            os.environ["CRI_LAB_DATASET_DIR"] = old
+        labdata._CACHE.clear()
+
+
+def test_time_to_cash_runs_on_crypto_with_calendar_day_sessions(crypto_model: Any) -> None:
+    from app.rc2.v3 import ttc as T
+    pos, m = crypto_model
+    assert all(h.asset_type == AssetType.CRYPTO and h.currency == "USD" for h in pos.holdings)
+    p = T.prepare(m)
+    assert p.spy == 365 and p.tenor_sessions == 30 and p.settle <= 1     # contract default T+1; market T+0
+    assert all(h.limit is None for h in p.holdings)
+    t = T.assess(m)
+    assert 0 < t["starting_ltv"] < t["call_ltv"] < 1 and t["independent_rerun"]["confirmed"]
+    h = t["holdings"][0]
+    assert h["annual_volatility_now"] == pytest.approx(h["daily_volatility_now"] * 365 ** 0.5)
+
+
+def test_the_institutional_crypto_ceiling_is_the_lenders_setting() -> None:
+    from app.lab.service import parse_policy
+    from app.rc2.assess import LenderPolicy
+    assert LenderPolicy().to_policy().base_ltv[AssetType.CRYPTO] == 0.20
+    lp = parse_policy({"crypto_ltv": 0.5})
+    assert lp.crypto_ltv == 0.5 and lp.to_policy().base_ltv[AssetType.CRYPTO] == 0.5

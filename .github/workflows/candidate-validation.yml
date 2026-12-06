@@ -37,7 +37,9 @@ jobs:
         # mmv-US (corrected run 46798890403 stands) yields its slot to the methodology
         # diagnostics (layers, loan term, volatility calibration); re-addable.
         - layers-US
-        - mmv-NGX
+        # mmv-NGX yields its slot to crypto (time-to-cash backtest and volatility calibration on
+        # Alpaca crypto history, 6 Dec); re-addable.
+        - layers-CRYPTO
         - cert-US
         - cert-NGX
         # Retired from the matrix to stay within 256 jobs with 19 shards (code kept, re-addable): hist-*, sim-*,
@@ -98,6 +100,9 @@ jobs:
         '
       if: steps.req.outputs.run == 'true'
     - name: Run
+      env:
+        ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+        ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
       run: 'set -o pipefail
 
         manifest=$(find data/simulation_results -name ''*.manifest.json'' | head -n 1)

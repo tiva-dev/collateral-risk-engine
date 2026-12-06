@@ -44,6 +44,9 @@ PRESETS = {
             "portfolios": {"banks": {"GTCO": .25, "ZENITHBANK": .25, "ACCESSCORP": .25, "UBA": .25},
                            "mixed": {"MTNN": .25, "DANGCEM": .25, "GTCO": .25, "SEPLAT": .25},
                            "telco": {"MTNN": .6, "AIRTELAFRI": .4}}},
+    "CRYPTO": {"single": ["BTC", "ETH", "SOL", "XRP", "LTC"],
+               "portfolios": {"majors": {"BTC": .6, "ETH": .4}, "basket": {"BTC": .4, "ETH": .3, "SOL": .15,
+                                                                          "XRP": .15}}},
 }
 CONTRACT_TEMPLATES = {
     "one_year_capitalised": {"tenor_days": 365, "interest_treatment": "capitalised"},
@@ -124,7 +127,7 @@ def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
 def parse_policy(d: dict[str, Any] | None) -> LenderPolicy:
     d = dict(d or {})
     lp = LenderPolicy()
-    for k in ("listed_equity_ltv", "etf_ltv", "portfolio_cap", "capacity_utilisation", "lifetime_el_budget",
+    for k in ("listed_equity_ltv", "etf_ltv", "crypto_ltv", "portfolio_cap", "capacity_utilisation", "lifetime_el_budget",
               "max_intervention_probability_term"):
         if d.get(k) not in (None, ""):
             lp = replace(lp, **{k: _num(d[k], k, 0, 1)})
@@ -413,6 +416,12 @@ def _ttc_policy(req: dict[str, Any]) -> Any:
                                                    "time_to_cash.first_month_call_share", 0.01, 0.5))
 
 
+# Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
+# backtest and calibration on real history have passed; until then decisions say so.
+MARKET_QUALIFICATION = {"CRYPTO": "pending: the crypto backtest and calibration on real history are in progress; "
+                                  "treat crypto amounts as provisional"}
+
+
 def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     """CRI's lending decision by time-to-cash (adopted 6 Dec 2026): the starting amount and
     the margin-call level from the time the collateral takes to turn into cash, the bad-case
@@ -464,7 +473,8 @@ def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = Non
         "explanation_lines": T.explain(t, CCY.get(market, "")),
         "low_ltv_explanation": T.explain(t, CCY.get(market, "")) if start / max(m.mv, 1e-12) < 0.3 else None,
         "eligibility": getattr(m, "eligibility", None), "excluded_collateral": getattr(m, "excluded", None),
-        "position": pos.data_notes, "advisory": "advisory research only: no lending, no liquidation"}
+        "position": pos.data_notes, "advisory": "advisory research only: no lending, no liquidation",
+        "qualification": MARKET_QUALIFICATION.get(market, "qualified")}
     if requested not in (None, ""):
         out["requested_amount"] = _num(requested, "requested_amount", 0, 1e13)
     # The lender's view of margin calls over the term: at the approved amount, at the requested
@@ -589,7 +599,7 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
                                                        float(out["call_threshold"]), int(out.get("stage", 0)), pol=tp)
         rem = int(req.get("remaining_days") or c.tenor_days)
         out["call_outlook"] = T.call_outlook(prep, float(out.get("obligation_used", debt)), ttc_now["call_ltv"],
-                                             sessions=max(1, round(rem * 252 / 365)))
+                                             sessions=max(1, round(rem * prep.spy / 365)))
     out["status"] = "MONITORED"
     out["position"] = pos.data_notes
     out["advisory"] = "advisory research only: no orders are placed"

@@ -103,6 +103,10 @@ class VolumeModel:
 
 
 def calendar_for(market: str, start: date, end: date) -> Any:
+    if market == "CRYPTO":
+        # Crypto trades every calendar day (one daily bar per UTC day).
+        from app.historical_data.calendars import SessionCalendar
+        return SessionCalendar("CRYPTO-24x7", {}, weekends=True)
     return ngx_calendar(start, end) if market == "NGX" else nyse_calendar(start, end)
 
 

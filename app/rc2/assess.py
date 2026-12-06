@@ -66,6 +66,7 @@ Bars = dict[str, list[dict[str, Any]]]
 class LenderPolicy:
     listed_equity_ltv: float = 0.65
     etf_ltv: float = 0.70
+    crypto_ltv: float = 0.20              # institutional maximum on crypto collateral (lender's own policy)
     portfolio_cap: float = 1.0
     max_participation_rate: float = 0.10
     capacity_utilisation: float = 0.925      # RC1's P-class buffer on risk capacity
@@ -81,6 +82,7 @@ class LenderPolicy:
         base = dict(p.base_ltv)
         base[AssetType.LISTED_EQUITY] = self.listed_equity_ltv
         base[AssetType.ETF] = self.etf_ltv
+        base[AssetType.CRYPTO] = self.crypto_ltv
         return replace(p, base_ltv=base, portfolio_ltv_cap=self.portfolio_cap,
                        max_participation_rate=self.max_participation_rate)
 

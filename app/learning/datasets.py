@@ -41,6 +41,8 @@ LICENCE = {
           "not for redistribution; stored privately.",
     "NGX": "NGX end-of-day data obtained under the provider's terms for Tiva's internal research; "
            "not for redistribution; stored privately.",
+    "CRYPTO": "Alpaca crypto market data (USD pairs, Alpaca's own venue volume) obtained under the provider's "
+              "terms for Tiva's internal research; not for redistribution; stored privately.",
 }
 BAR_FIELDS = ["symbol", "date", "open", "high", "low", "close", "adj_close", "volume", "value_traded",
               "currency", "trade_status", "range_reported", "volume_reported", "quality"]
@@ -136,6 +138,62 @@ def build_research_dataset(evidence_manifest: Path, market: str, out: Path, *, s
     return meta
 
 
+def _write_dataset(market: str, out: Path, rows: list[list[Any]], cut_rows: int, source: dict[str, Any],
+                   boundary: date, excluded: list[str] | None = None) -> dict[str, Any]:
+    if not rows:
+        raise DatasetError("no bars on or before the boundary")
+    out.mkdir(parents=True, exist_ok=True)
+    _gz_csv(out / "bars.csv.gz", BAR_FIELDS, rows)
+    _gz_csv(out / "fx.csv.gz", ["from", "to", "date", "rate"], [])
+    files = [{"name": n, "sha256": _sha256(out / n), "bytes": (out / n).stat().st_size}
+             for n in ("bars.csv.gz", "fx.csv.gz")]
+    ds_id = hashlib.sha256("".join(str(f["sha256"]) for f in files).encode()).hexdigest()[:16]
+    dates = [r[1] for r in rows]
+    meta = {"dataset_id": f"{market.lower()}-{ds_id}", "market": market, "evidence_class": "public_historical",
+            "tier": "examined", "boundary": boundary.isoformat(), "first_date": min(dates), "last_date": max(dates),
+            "rows": len(rows), "fx_rows": 0, "instruments": len({r[0] for r in rows}),
+            "rows_removed_after_boundary": cut_rows, "excluded_other_market_symbols": excluded or [],
+            "source": source, "licence": LICENCE.get(market, "provider terms; internal research only"),
+            "files": files, "created_at": datetime.now(UTC).isoformat()}
+    (out / "DATASET.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
+    return meta
+
+
+def crypto_rows(series: dict[str, Any], boundary: date) -> tuple[list[list[Any]], int]:
+    """Dataset rows from Alpaca crypto series (one bar per UTC day), cut at the boundary."""
+    rows: list[list[Any]] = []
+    cut = 0
+    for sym in sorted(series):
+        seen: set[date] = set()
+        for b in sorted(series[sym].bars, key=lambda x: _d(x.timestamp)):
+            d = _d(b.timestamp)
+            if d > boundary:
+                cut += 1
+                continue
+            if d in seen:
+                continue
+            seen.add(d)
+            prov = b.field_provenance or {}
+            rows.append([sym, d.isoformat(), b.open, b.high, b.low, b.close, "", b.volume, "", "USD", b.trade_status,
+                         int(prov.get("high", "reported") == "reported" and prov.get("low", "reported") == "reported"),
+                         int(prov.get("volume", "reported") == "reported"), b.data_quality_score])
+    return rows, cut
+
+
+def build_crypto_dataset(out: Path, *, start: date = date(2021, 1, 1), boundary: date = EXAMINED_THROUGH,
+                         symbols: tuple[str, ...] | None = None) -> dict[str, Any]:
+    """The crypto research dataset, fetched from Alpaca (daily USD-pair bars) and cut at the
+    examined-through boundary like the US and NGX datasets."""
+    from app.historical_data import alpaca_crypto as AC
+    syms = tuple(symbols or AC.UNIVERSE)
+    series = AC.fetch_daily(syms, start, boundary)
+    rows, cut = crypto_rows(series, boundary)
+    return _write_dataset("CRYPTO", out, rows, cut, {"provider": "alpaca crypto v1beta3 daily bars",
+                                                     "requested_symbols": list(syms), "start": start.isoformat(),
+                                                     "volume_scope": "Alpaca crypto venue only"}, boundary,
+                          sorted(s for s in syms if not series.get(s) or not series[s].bars))
+
+
 @dataclass
 class ResearchDataset:
     meta: dict[str, Any]
@@ -185,6 +243,8 @@ def main() -> None:
     b = sub.add_parser("build")
     b.add_argument("manifest")
     b.add_argument("--market", required=True, choices=["US", "NGX"])
+    c = sub.add_parser("build-crypto")
+    c.add_argument("--out", required=True)
     b.add_argument("--source-run", required=True)
     b.add_argument("--snapshot-id", required=True)
     b.add_argument("--out", required=True)
@@ -194,6 +254,8 @@ def main() -> None:
     if a.cmd == "build":
         meta = build_research_dataset(Path(a.manifest), a.market, Path(a.out), source_run=a.source_run,
                                       snapshot_id=a.snapshot_id)
+    elif a.cmd == "build-crypto":
+        meta = build_crypto_dataset(Path(a.out))
     else:
         meta = load_research_dataset(Path(a.dir)).meta
     print(json.dumps({k: meta[k] for k in ("dataset_id", "market", "rows", "instruments", "first_date",

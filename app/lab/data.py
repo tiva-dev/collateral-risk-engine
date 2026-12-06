@@ -31,16 +31,19 @@ from app.core.models import Holding
 from app.rc2.assess import Position
 from app.rc2.bars import engine_bars, volume_evidence
 
-DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-4715f9503c941403"}
-CCY = {"US": "USD", "NGX": "NGN"}
-EXCH = {"US": "NYSE", "NGX": "NGX"}
+DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-4715f9503c941403",
+            # Crypto (USD pairs, Alpaca): published by the research-dataset-publish workflow.
+            "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-pending")}
+CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD"}
+EXCH = {"US": "NYSE", "NGX": "NGX", "CRYPTO": "CRYPTO"}
 US_ETF = {"SPY", "QQQ", "IWM", "TLT", "HYG"}
 NGX_VOLUME_FROM = date(2025, 8, 1)
 PRIOR_CFG = CandidateConfig(n_paths=400)       # as the validation runs (prior estimation only)
 # The validation runner pools its volatility prior over its own instruments; the Lab does
 # the same so that its numbers reproduce the evidence runs.
 PRIOR_UNIVERSE = {"US": ("AAPL", "JPM", "MSFT", "NVDA", "QQQ", "SPY", "TLT", "TSLA", "XOM"),
-                  "NGX": ("ACCESSCORP", "AIRTELAFRI", "DANGCEM", "GTCO", "MTNN", "SEPLAT", "UBA", "ZENITHBANK")}
+                  "NGX": ("ACCESSCORP", "AIRTELAFRI", "DANGCEM", "GTCO", "MTNN", "SEPLAT", "UBA", "ZENITHBANK"),
+                  "CRYPTO": ("BTC", "ETH", "SOL", "XRP", "DOGE", "LTC", "BCH", "LINK", "AVAX", "DOT", "UNI", "AAVE")}
 _LOCK = threading.Lock()
 _CACHE: dict[str, Any] = {}
 
@@ -94,8 +97,14 @@ def instruments(market: str) -> list[dict[str, Any]]:
         vol = [r for r in rows if r["volume"] > 0 and not (market == "NGX" and r["date"] < NGX_VOLUME_FROM)]
         out.append({"symbol": s, "first": rows[0]["date"].isoformat(), "last": rows[-1]["date"].isoformat(),
                     "sessions": len(rows), "volume_reported_sessions": len(vol),
-                    "last_close": rows[-1]["close"] or rows[-1]["adj_close"], "asset_type": "etf" if s in US_ETF else "listed_equity"})
+                    "last_close": rows[-1]["close"] or rows[-1]["adj_close"], "asset_type": asset_type(market, s).value})
     return out
+
+
+def asset_type(market: str, symbol: str) -> AssetType:
+    if market == "CRYPTO":
+        return AssetType.CRYPTO
+    return AssetType.ETF if symbol in US_ETF else AssetType.LISTED_EQUITY
 
 
 def _priors(market: str, all_rows: dict[str, list[dict[str, Any]]], d: date) -> dict[str, Any]:
@@ -222,8 +231,7 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
         qty[s] = q * value_scale
     assume = None if volume_assumption == "observed_only" else int(volume_assumption.removeprefix("assume_")
                                                                          .removesuffix("d"))
-    holdings = [Holding(s, AssetType.ETF if s in US_ETF else AssetType.LISTED_EQUITY, qty[s], CCY[market], EXCH[market])
-                for s in syms]
+    holdings = [Holding(s, asset_type(market, s), qty[s], CCY[market], EXCH[market]) for s in syms]
     bars: dict[str, list[dict[str, Any]]] = {}
     notes: dict[str, Any] = {"source": f"examined dataset {ds['meta'].get('dataset_id')}",
                              "price_overlay": ({k: [[d0.isoformat(), m] for d0, m in

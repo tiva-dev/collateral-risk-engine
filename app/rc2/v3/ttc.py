@@ -84,6 +84,7 @@ class Prepared:
     action_delay: int
     joint: str                # "common dates", "single holding" or "comonotonic (conservative)"
     common: np.ndarray | None  # (T, n) shocks on common dates
+    spy: int = 252            # sessions per year (365 for crypto: every calendar day)
 
 
 def _std(x: np.ndarray) -> np.ndarray:
@@ -129,8 +130,19 @@ def prepare(m: Any, action_delay: int | None = None) -> Prepared:
             joint = f"common dates ({len(cd)} sessions)"
         else:
             joint = "comonotonic (conservative: fewer than 60 common dates)"
-    tenor = max(1, round(int(c.tenor_days) * 252 / 365))
-    return Prepared(hs, float(m.cash), rate, int(m.settle), tenor, int(action_delay), joint, common)
+    spy = market_sessions_per_year(m)
+    tenor = max(1, round(int(c.tenor_days) * spy / 365))
+    return Prepared(hs, float(m.cash), rate, int(m.settle), tenor, int(action_delay), joint, common, spy)
+
+
+def market_sessions_per_year(m: Any) -> int:
+    """Sessions per year of the model's market (365 for crypto, 252 for exchanges)."""
+    from app.markets.rc2_profiles import profile_for_exchange, sessions_per_year
+    for ins in getattr(m, "ins", []):
+        prof = profile_for_exchange(str(ins.key).split(":")[0])
+        if prof is not None:
+            return sessions_per_year(prof.code)
+    return 252
 
 
 def _vol_path(h: Holding, n: int) -> np.ndarray:
@@ -190,7 +202,7 @@ def recoverable(p: Prepared, delays: list[int], pol: TTCPolicy = DEFAULT, seed: 
             hj = _risk_horizon(h, d)
             val += h.value * h.sellable * np.exp(cum[:, hj - 1, j]) * (1 - h.cost)
         q = float(np.quantile(val, 1 - pol.confidence))
-        interest = p.rate * (d + math.ceil(sell_max) + p.settle) / 252
+        interest = p.rate * (d + math.ceil(sell_max) + p.settle) / p.spy
         out[d] = {"recoverable": q / (1 + interest) + p.cash, "bad_case_fall": 1 - q / max(
             sum(h.value * h.sellable * (1 - h.cost) for h in p.holdings), 1e-12), "interest": interest,
                   "bad_case_value_share": q / max(v0, 1e-12)}
@@ -205,20 +217,20 @@ def decide(p: Prepared, pol: TTCPolicy = DEFAULT, seed: int | None = None) -> di
         return {"starting_amount": 0.0, "call_amount": 0.0, "value": 0.0}
     rec = recoverable(p, [p.action_delay], pol, seed=s)[p.action_delay]
     call = rec["recoverable"]
-    mo = min(pol.month, p.tenor_sessions)
+    mo = min(round(pol.month * p.spy / 252), p.tenor_sessions)   # a calendar month of sessions
     if p.holdings:
         cm = _paths(p, pol.paths, mo, rng)
         port = np.asarray(sum(h.value * np.exp(cm[:, :, j]) for j, h in enumerate(p.holdings)) + p.cash)
         g = 1.0 - float(np.quantile(port.min(axis=1), pol.first_month_call_share)) / v0
     else:
         g = 0.0
-    start = max(0.0, call * (1 - g) / (1 + p.rate * mo / 252))
+    start = max(0.0, call * (1 - g) / (1 + p.rate * mo / p.spy))
     p_call = 0.0
     if p.holdings and call > 0:
-        tn = min(p.tenor_sessions, 252)
+        tn = min(p.tenor_sessions, p.spy)
         ct = _paths(p, 4000, tn, rng)
         port = np.asarray(sum(h.value * np.exp(ct[:, :, j]) for j, h in enumerate(p.holdings)) + p.cash)
-        debt = start * (1 + p.rate * np.arange(1, tn + 1) / 252)
+        debt = start * (1 + p.rate * np.arange(1, tn + 1) / p.spy)
         p_call = float((debt[None, :] > (call / v0) * port).any(axis=1).mean())
     return {"value": v0, "starting_amount": start, "starting_ltv": start / v0, "call_amount": call,
             "call_ltv": call / v0, "first_month_cushion_fall": g, "p_call_during_term": p_call,
@@ -247,7 +259,7 @@ def advance_warning(p: Prepared, debt: float, call_threshold: float, stage: int,
     the bad week is taken at the method's confidence rather than a typical bad week (staging,
     6 Dec: with a 1-in-10 week the notice came only 2 sessions ahead of a 4%-a-session fall)."""
     g = bad_week_fall(p, sessions, quantile, pol)
-    owed = float(debt) * (1 + p.rate * sessions / 252)
+    owed = float(debt) * (1 + p.rate * sessions / p.spy)
     projected = float(call_threshold) * (1 - g)
     active = stage < 3 and owed > projected
     return {"active": bool(active), "horizon_sessions": sessions, "bad_week_quantile": quantile,
@@ -266,7 +278,7 @@ def notice_clear_level(p: Prepared, call_threshold: float, sessions: int = 5, qu
     ``sessions``) would still leave the obligation, with its interest, within the formal-call
     threshold. Recovery restores a loan to this level (6 Dec, approved)."""
     g = bad_week_fall(p, sessions, quantile, pol)
-    return float(call_threshold) * (1 - g) / (1 + p.rate * sessions / 252)
+    return float(call_threshold) * (1 - g) / (1 + p.rate * sessions / p.spy)
 
 
 def call_outlook(p: Prepared, debt: float, call_ltv: float, sessions: int | None = None, paths: int = 8000,
@@ -276,14 +288,14 @@ def call_outlook(p: Prepared, debt: float, call_ltv: float, sessions: int | None
     growing with interest, a call on the first session the debt exceeds ``call_ltv`` of the
     collateral's value. Optionally the same chance for other starting LTVs (``ltv_grid``)."""
     v0 = sum(h.value for h in p.holdings) + p.cash
-    n = max(1, min(int(sessions or p.tenor_sessions), 252))
+    n = max(1, min(int(sessions or p.tenor_sessions), p.spy))
     out: dict[str, Any] = {"sessions": n, "debt": float(debt), "ltv_now": float(debt) / max(v0, 1e-12),
                            "call_ltv": float(call_ltv)}
     if not p.holdings or v0 <= 0:
         return {**out, "p_call_during_term": 0.0}
     cm = _paths(p, paths, n, np.random.default_rng(seed))
     port = np.asarray(sum(h.value * np.exp(cm[:, :, j]) for j, h in enumerate(p.holdings)) + p.cash)
-    grow = 1 + p.rate * np.arange(1, n + 1) / 252
+    grow = 1 + p.rate * np.arange(1, n + 1) / p.spy
 
     def first_call(d: float) -> np.ndarray:
         hit = (d * grow)[None, :] > call_ltv * port
@@ -344,8 +356,8 @@ def assess(m: Any, pol: TTCPolicy = DEFAULT, action_delay: int | None = None) ->
                                                                               else h.sessions_to_sell),
              "sellable_share": h.sellable, "time_at_risk_sessions": _risk_horizon(h, p.action_delay),
              "selling_cost": h.cost, "daily_volatility_now": h.sigma_start, "daily_volatility_long_run": h.sigma_anchor,
-             "annual_volatility_now": h.sigma_start * math.sqrt(252),
-             "annual_volatility_long_run": h.sigma_anchor * math.sqrt(252)} for h in p.holdings]
+             "annual_volatility_now": h.sigma_start * math.sqrt(p.spy),
+             "annual_volatility_long_run": h.sigma_anchor * math.sqrt(p.spy)} for h in p.holdings]
     return {**a, "method": METHOD, "confidence": pol.confidence, "first_month_call_share": pol.first_month_call_share,
             "joint_movement": p.joint, "cash": p.cash, "holdings": held,
             "independent_rerun": {"runs_starting_ltv": [r.get("starting_ltv") for r in runs], "difference": diff,

@@ -509,7 +509,7 @@ const LAB_CONTRACT = [
   ["amortisation", "Principal repayment"], ["margin_call_grace_sessions", "Margin-call grace (sessions)"],
   ["liquidation_delay_sessions", "Execution delay (sessions)"], ["settlement_days", "Settlement (sessions)"],
   ["cure_probability", "Borrower cure probability (lifecycle only)"], ["refinancing_allowed", "Refinancing allowed (lifecycle only)"]];
-const LAB_POLICY = [["listed_equity_ltv", "Institutional ceiling, listed equity"], ["etf_ltv", "Institutional ceiling, ETFs"],
+const LAB_POLICY = [["listed_equity_ltv", "Institutional ceiling, listed equity"], ["etf_ltv", "Institutional ceiling, ETFs"], ["crypto_ltv", "Institutional ceiling, crypto"],
   ["portfolio_cap", "Portfolio LTV cap"], ["max_participation_rate", "Max participation in daily volume"],
   ["capacity_utilisation", "Capacity utilisation buffer"],
   ["lifetime_el_budget", "Lifetime expected-loss budget (share of obligation)"],
@@ -976,6 +976,7 @@ async function renderLoanDetail(id) {
       ["Profile at CRI amount", prof(a.profile_at_cri_capacity)], ["Profile at approved", prof(a.profile_at_approved)],
       ["Profile at requested", (a.profile_at_requested && a.profile_at_requested.hypothetical ? "HYPOTHETICAL (outside approved limits): " : "") + prof(a.profile_at_requested)],
       ["Profile at institutional maximum", (a.profile_at_institutional_maximum && a.profile_at_institutional_maximum.hypothetical ? "HYPOTHETICAL: " : "") + prof(a.profile_at_institutional_maximum)]]) : h("div", { class: "muted" }, `No assessment yet (job ${v.evaluation_job_id || "—"}).`),
+    a.qualification && a.qualification !== "qualified" ? h("div", { class: "notice", "data-field": "qualification" }, `Provisional: ${a.qualification}`) : null,
     a.time_to_cash ? ttcPanel(a.time_to_cash) : null,
     a.call_outlook ? outlookPanel(a.call_outlook) : null,
     whatIfBox(id),
@@ -1060,7 +1061,7 @@ async function renderRecs() {
 
 async function renderSandbox() {
   const who = await api("/product/whoami");
-  const market = h("select", {}, ["NGX", "US"].map((m) => h("option", { value: m, selected: m === (S.market || "NGX") }, m)));
+  const market = h("select", {}, ["NGX", "US", "CRYPTO"].map((m) => h("option", { value: m, selected: m === (S.market || "NGX") }, m)));
   market.onchange = () => { S.market = market.value; go("sandbox"); };
   const mk = S.market || "NGX";
   const [clk, ovs, pfs] = await Promise.all([api(`/product/sandbox/clock?market=${mk}`), api("/product/sandbox/market-overlays"), api("/product/portfolios")]);

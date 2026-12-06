@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-SCOPE_VERSION = "rc2-v0.5.0-scope-1"
+SCOPE_VERSION = "rc2-v0.6.1-scope-2"
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,9 @@ class MarketScope:
 SCOPE: dict[str, MarketScope] = {
     "NGX": MarketScope(currency="NGN", asset_types=("listed_equity",)),
     "US": MarketScope(currency="USD", asset_types=("listed_equity", "etf")),
+    # Crypto assets priced in US dollars (Alpaca data; 24/7 trading, no price limit, T+0).
+    # USD loans only: cross-currency lending stays unsupported until independently validated.
+    "CRYPTO": MarketScope(currency="USD", asset_types=("crypto",)),
 }
 
 # Contract structures the successor's single accounting and lifecycle model implements

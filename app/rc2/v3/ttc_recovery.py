@@ -79,7 +79,7 @@ class Planner:
     def owed_after(self, q: np.ndarray) -> float:
         days = float(np.max(np.where(self.per > 0, np.ceil(q / np.maximum(self.per, 1e-12) - 1e-12), 0.0))) if q.size \
             else 0.0
-        interest = self.ob * self.p.rate * (days + self.p.settle) / 252
+        interest = self.ob * self.p.rate * (days + self.p.settle) / self.p.spy
         return self.ob + interest - float((q * self.unit_net).sum())
 
     def restoration_level(self, q: np.ndarray, pol: T.TTCPolicy) -> float:

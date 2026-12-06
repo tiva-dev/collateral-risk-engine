@@ -41,7 +41,7 @@ from app.candidate.engine import data_key
 from app.candidate.rc import rc_config
 from app.core.enums import AssetType
 from app.liquidation.policy import LiquidationExecutionPolicy
-from app.markets.profiles import profile_for_exchange
+from app.markets.rc2_profiles import profile_for_exchange
 from app.rc2.assess import LenderPolicy, Position
 from app.rc2.contract import ContractTerms, obligation_path
 from app.rc2.v3 import lifecycle as lc
@@ -370,7 +370,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
     excluded: list[Any] = []
     for h in p.holdings:
         prof = profile_for_exchange(h.exchange)
-        mk = "NGX" if (prof and prof.code == "NGX") else ("US" if prof else str(h.exchange))
+        mk = prof.code if prof else str(h.exchange)
         e = check_instrument(h.asset_id, mk, p.bars.get(data_key(h), []), p.decision_date, h.currency, p.currency)
         elig.append(e)
         (keep if (e.eligible or mode != "admissible") else excluded).append(h)
@@ -385,7 +385,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
         prof = profile_for_exchange(h.exchange)
         if prof is None:
             raise ValueError(f"{h.asset_id}: exchange {h.exchange} has no market profile")
-        mk = "NGX" if prof.code == "NGX" else "US"
+        mk = prof.code
         bars = p.bars.get(data_key(h), [])
         kept, audit, cls = classify(mk, bars, prof.daily_price_limit)
         est_all = _estimate_shared(data_key(h), kept, p.decision_date, p.priors.get(prof.code), prof.spread_floor,

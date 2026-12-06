@@ -109,9 +109,10 @@ FSTRESS_SCALES: tuple[float, ...] = (1.0, 1.1, 1.25, 1.5)
 FSTRESS_KINDS = ("base", "combined", "correlated_drawdown", "prolonged_suspension", "execution_failure",
                  "settlement_delay")
 SETTLEMENT_DELAY_STRESS = 5          # extra sessions before proceeds settle
-EXCH = {"US": "NYSE", "NGX": "NGX"}
-CCY = {"US": "USD", "NGX": "NGN"}
-RATE = {"US": 0.10, "NGX": 0.25}
+EXCH = {"US": "NYSE", "NGX": "NGX", "CRYPTO": "CRYPTO"}
+CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD"}
+RATE = {"US": 0.10, "NGX": 0.25, "CRYPTO": 0.10}
+SPY_ = {"US": 252, "NGX": 252, "CRYPTO": 365}      # sessions per year (crypto trades every day)
 POSITION = {"US": {"retail": 250e3, "institutional": 25e6}, "NGX": {"retail": 50e6, "institutional": 2e9}}
 NGX_VOLUME_FROM = date(2025, 8, 1)
 US_ETF = {"SPY", "QQQ", "IWM", "TLT", "HYG"}
@@ -122,6 +123,7 @@ PORTFOLIOS = {
     "NGX": {"banks": {"GTCO": .25, "ZENITHBANK": .25, "ACCESSCORP": .25, "UBA": .25},
             "mixed": {"MTNN": .25, "DANGCEM": .25, "GTCO": .25, "SEPLAT": .25},
             "telco": {"MTNN": .6, "AIRTELAFRI": .4}},
+    "CRYPTO": {"majors": {"BTC": .6, "ETH": .4}, "basket": {"BTC": .4, "ETH": .3, "SOL": .15, "XRP": .15}},
 }
 STRESS = ("base", "overnight_gap", "consecutive_adverse", "suspension", "liquidity_collapse", "combined",
           "correlated_drawdown", "short_history")
@@ -1290,14 +1292,30 @@ TENORS = (30, 90, 180, 365)
 TENOR_VARIANTS = (("central", 0.25), ("stacked", 1.0))
 TENOR_CASES = {"NGX": (("AIRTELAFRI", 5e6, date(2026, 7, 7), TENORS), ("AIRTELAFRI", 5e6, date(2026, 11, 25), TENORS),
                        ("AIRTELAFRI", 2e9, date(2026, 7, 7), (30, 365)), ("DANGCEM", 5e6, date(2026, 7, 7), (30, 365)),
-                       ("GTCO", 5e6, date(2026, 7, 7), (30, 365))), "US": ()}
+                       ("GTCO", 5e6, date(2026, 7, 7), (30, 365))), "US": (), "CRYPTO": ()}
 # Calibration of the volatility methods against what happened (5 Dec): for each instrument and
 # date, the simulated distribution of the h-session return and of the lowest price within h
 # sessions, against the realised outcome (outcomes before the lock date only).
-VOLCAL_SYMBOLS = {"NGX": PROC_SYMBOLS["NGX"] + ("AIRTELAFRI", "SEPLAT"), "US": PROC_SYMBOLS["US"] + ("NVDA", "JPM")}
+VOLCAL_SYMBOLS = {"NGX": PROC_SYMBOLS["NGX"] + ("AIRTELAFRI", "SEPLAT"), "US": PROC_SYMBOLS["US"] + ("NVDA", "JPM"),
+                  "CRYPTO": ("BTC", "ETH", "SOL", "XRP", "DOGE", "LTC")}
 VOLCAL_H = (5, 10, 21)
 VOLCAL_PATHS = 2000
 VOLCAL_METHODS = ("stacked", "central|carry0.33", "central|carry0.25")
+
+
+def market_universe(market: str) -> list[str]:
+    if market == "CRYPTO":
+        from app.historical_data.alpaca_crypto import UNIVERSE
+        return list(UNIVERSE)
+    from research.methodology_lab.real_data import NGX as NGX_ALL
+    from research.methodology_lab.real_data import US as US_ALL
+    return list(NGX_ALL if market == "NGX" else US_ALL)
+
+
+def _asset_type(market: str, sym: str) -> AssetType:
+    if market == "CRYPTO":
+        return AssetType.CRYPTO
+    return AssetType.ETF if sym in US_ETF else AssetType.LISTED_EQUITY
 
 
 def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -1329,7 +1347,7 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
     if "recovery_bt" in kinds:
         from research.methodology_lab.real_data import NGX as NGX_ALL
         from research.methodology_lab.real_data import US as US_ALL
-        uni = [x for x in (NGX_ALL if market == "NGX" else US_ALL) if bars_by_symbol.get(x)]
+        uni = [x for x in market_universe(market) if bars_by_symbol.get(x)]
         all_r = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0) for x in
                  sorted(set(uni) | {s for p in PORTFOLIOS[market].values() for s in p}) if bars_by_symbol.get(x)}
         cases = {x: {x: 1.0} for x in uni}
@@ -1347,7 +1365,7 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
     if "compare" in kinds or "backtest" in kinds:
         from research.methodology_lab.real_data import NGX as NGX_ALL
         from research.methodology_lab.real_data import US as US_ALL
-        uni = [x for x in (NGX_ALL if market == "NGX" else US_ALL) if bars_by_symbol.get(x)]
+        uni = [x for x in market_universe(market) if bars_by_symbol.get(x)]
         all_c = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0) for x in
                  sorted(set(uni) | {s for p in PORTFOLIOS[market].values() for s in p}) if bars_by_symbol.get(x)}
         for x in uni:
@@ -1417,8 +1435,7 @@ def run_volcal(t: dict[str, Any]) -> dict[str, Any]:
         real_ret = {h: math.log(fut[h - 1] / p0) for h in VOLCAL_H}
         real_low = {h: math.log(float(fut[:h].min()) / p0) for h in VOLCAL_H}
         bars = full[:k0 + 1]
-        h_ = Holding(sym, AssetType.ETF if sym in US_ETF else AssetType.LISTED_EQUITY, 1e6 / p0, CCY[market],
-                     EXCH[market])
+        h_ = Holding(sym, _asset_type(market, sym), 1e6 / p0, CCY[market], EXCH[market])
         pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, t["priors"][d.isoformat()], CCY[market])
         row: dict[str, Any] = {"date": d.isoformat(), "ret": real_ret, "low": real_low, "methods": {}}
         for method in VOLCAL_METHODS:
@@ -1569,16 +1586,17 @@ def run_limits(t: dict[str, Any]) -> dict[str, Any]:
 # fall carried, the market's record of trading on full -10% sessions) against the time-to-cash
 # method (research/methodology_lab/ttc.py) on every single stock, and both against what
 # happened next. Fixed-LTV baselines in the backtest. 30-day loans, 5-session cure.
-COMPARE_SIZE = {"NGX": 5e6, "US": 2.5e5}
+COMPARE_SIZE = {"NGX": 5e6, "US": 2.5e5, "CRYPTO": 2.5e5}
 COMPARE_DATES = (date(2026, 7, 7), date(2026, 11, 25))
-BACKTEST_SIZES = {"NGX": (5e6, 5e8), "US": (2.5e5, 2.5e7)}
+BACKTEST_SIZES = {"NGX": (5e6, 5e8), "US": (2.5e5, 2.5e7), "CRYPTO": (2.5e4, 2.5e5, 2.5e6)}
 BACKTEST_TENOR = 21
 FIXED_BASELINES = ((0.50, 0.65), (0.70, 0.80))   # (starting LTV, call LTV)
 CURE = 5
 
 
 def _realised(fut: list[dict[str, Any]], shares: float, p0: float, ltv0: float, call: float, rate: float,
-              cost: float, per_session_fallback: float, participation: float, tenor: int) -> dict[str, Any]:
+              cost: float, per_session_fallback: float, participation: float, tenor: int,
+              spy: int = 252) -> dict[str, Any]:
     """What would have happened: daily checks for `tenor` sessions; at a call the borrower is
     assumed not to top up (the stress case); after the cure the shares are sold at the allowed
     share of each session's reported volume (the typical session's where none is reported) at
@@ -1588,17 +1606,17 @@ def _realised(fut: list[dict[str, Any]], shares: float, p0: float, ltv0: float, 
     if debt0 <= 0:
         return {"called": False, "loss": 0.0}
     for k, b in enumerate(fut[:tenor]):
-        debt = debt0 * (1 + rate * (k + 1) / 252)
+        debt = debt0 * (1 + rate * (k + 1) / spy)
         if debt > call * shares * float(b["close"]):
             rem, cash = shares, 0.0
             j = k + 1 + CURE
-            while rem > 1e-9 and j < len(fut) and cash < debt * (1 + rate * (j - k) / 252):
+            while rem > 1e-9 and j < len(fut) and cash < debt * (1 + rate * (j - k) / spy):
                 v = float(fut[j].get("volume") or 0.0) if fut[j].get("volume_source") == "observed" else per_session_fallback
                 q = min(rem, participation * v)
                 cash += q * float(fut[j]["close"]) * (1 - cost)
                 rem -= q
                 j += 1
-            owed = debt * (1 + rate * (j - k) / 252)
+            owed = debt * (1 + rate * (j - k) / spy)
             left = rem * float(fut[min(j, len(fut) - 1)]["close"]) * (1 - cost) if rem > 1e-9 else 0.0
             return {"called": True, "call_session": k + 1, "loss": max(0.0, owed - cash - left) / debt0,
                     "sale_sessions": j - (k + 1 + CURE), "history_ended": j >= len(fut) and rem > 1e-9}
@@ -1613,7 +1631,7 @@ def _light_model(t: dict[str, Any], d: date, size: float, bars: list[dict[str, A
     from app.rc2.v3.config import CENTRAL_METHOD, with_method
     market, sym = t["market"], t["symbol"]
     p0 = float(bars[-1]["close"])
-    h_ = Holding(sym, AssetType.ETF if sym in US_ETF else AssetType.LISTED_EQUITY, size / p0, CCY[market], EXCH[market])
+    h_ = Holding(sym, _asset_type(market, sym), size / p0, CCY[market], EXCH[market])
     pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, priors, CCY[market])
     cfg = with_method(V3.rc_config(n_paths=10), **CENTRAL_METHOD)
     return V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30, margin_call_grace_sessions=CURE),
@@ -1651,6 +1669,8 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
 
     from research.methodology_lab.ttc import inputs_from_model, ttc
     t0 = time.perf_counter()
+    if t["market"] == "CRYPTO":
+        return run_backtest_product(t)
     full = t["full"]
     idx = {b["bar_date"]: k for k, b in enumerate(full)}
     rows = []
@@ -1678,6 +1698,49 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
 
+def run_backtest_product(t: dict[str, Any]) -> dict[str, Any]:
+    """The product's time-to-cash (app.rc2.v3.ttc, as deployed) on real history: loans at its
+    starting amount and call level, walked forward on the real prices and volumes (the borrower
+    assumed not to top up), against fixed-LTV lenders. Sessions are the market's own (every
+    calendar day for crypto); a month is 30 days and the term 30 days."""
+    import time
+
+    from app.rc2.v3 import ttc as T
+    t0 = time.perf_counter()
+    market = t["market"]
+    spy = SPY_[market]
+    tenor = round(30 * spy / 365)
+    full = t["full"]
+    idx = {b["bar_date"]: k for k, b in enumerate(full)}
+    rows = []
+    pol = T.TTCPolicy(paths=4000)
+    for d in t["dates"]:
+        k0 = idx[d]
+        bars, fut = full[:k0 + 1], full[k0 + 1:]
+        for size in BACKTEST_SIZES[market]:
+            try:
+                m = _light_model(t, d, size, bars, t["priors"][d.isoformat()])
+                p = T.prepare(m)
+                tt = T.decide(p, pol)
+            except Exception as exc:  # noqa: BLE001 - ineligible dates recorded
+                rows.append({"date": d.isoformat(), "size": size, "error": str(exc)[:120]})
+                continue
+            h = p.holdings[0]
+            p0 = float(bars[-1]["close"])
+            row = {"date": d.isoformat(), "size": size, "ttc_ltv": tt["starting_ltv"], "ttc_call": tt["call_ltv"],
+                   "p_call_term_model": tt["p_call_during_term"], "sessions_to_sell": h.sessions_to_sell,
+                   "bad_case_fall": tt["bad_case_fall"], "daily_vol": h.sigma_start,
+                   "ttc": _realised(fut, h.shares, p0, tt["starting_ltv"], tt["call_ltv"], RATE[market], h.cost,
+                                    h.per_session / max(1e-12, float(m.ins[0].participation)), m.ins[0].participation,
+                                    tenor, spy)}
+            for l0, lc in FIXED_BASELINES + ((0.20, 0.35),):
+                row[f"fixed_{l0:.2f}"] = _realised(fut, h.shares, p0, l0, lc, RATE[market], h.cost,
+                                                   h.per_session / max(1e-12, float(m.ins[0].participation)),
+                                                   m.ins[0].participation, tenor, spy)
+            rows.append(row)
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
+
+
 # Recovery on real crashes (6 Dec): loans at the time-to-cash starting amount (30-day terms,
 # 5-session cure) walked forward on real prices; at the first session the obligation passes the
 # call level (the borrower assumed not to cure), the old and the new recovery rules size an
@@ -1687,7 +1750,7 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
 # (app/rc2/v3/ttc_recovery.py): chosen holdings, one session's cushion, restore to the level
 # where the 5-day notice clears. Outcomes: collateral sold, proceeds, collateral kept, loss, and
 # whether the restored loan was called again within 21 sessions.
-RECOVERY_BT_SIZES = {"NGX": 5e6, "US": 2.5e5}
+RECOVERY_BT_SIZES = {"NGX": 5e6, "US": 2.5e5, "CRYPTO": 2.5e5}
 RECOVERY_BT_WALK = 63
 
 
@@ -2189,7 +2252,7 @@ def main() -> None:
                                                                           "rc2orig", "rc2matrix", "rc2v3",
                                                                           "rc2v31", "rc2adm", "procdiag", "src1q",
                                                                           "src1c", "fin", "mmv", "cert", "rvdiag", "layers")
-                                                       for k in ("US", "NGX")])
+                                                       for k in ("US", "NGX", "CRYPTO")])
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
     ap.add_argument("--limit", type=int, default=0)
@@ -2201,8 +2264,16 @@ def main() -> None:
     if a.scales:
         global FRONTIER_SCALES
         FRONTIER_SCALES = tuple(float(x) for x in a.scales.split(","))
-    manifest = json.loads(Path(a.manifest).read_text())
-    bars, _fx = _load_replay_inputs(manifest)
+    if a.part.endswith("-CRYPTO"):
+        # Crypto is not in the RC1 provider snapshot: daily USD-pair bars straight from Alpaca,
+        # outcomes before the lock date only (as for US and NGX).
+        from app.historical_data import alpaca_crypto as AC
+        ser = AC.fetch_daily(AC.UNIVERSE, date(2021, 1, 1), LOCK_DATE - timedelta(days=1))
+        bars = {k: v.bars for k, v in ser.items() if v.bars}
+        print("CRYPTO_COVERAGE " + json.dumps(coverage(bars, "CRYPTO")), flush=True)
+    else:
+        manifest = json.loads(Path(a.manifest).read_text())
+        bars, _fx = _load_replay_inputs(manifest)
     tasks, info = build_tasks(a.part, bars)
     if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3", "rc2adm",
                                                           "procdiag", "mmv", "cert", "rvdiag", "layers")):   # own variants

@@ -13,9 +13,11 @@ from datetime import date
 SCHEDULES: dict[str, tuple[tuple[date, int], ...]] = {
     "US": ((date(1900, 1, 1), 2), (date(2024, 5, 28), 1)),
     "NGX": ((date(1900, 1, 1), 3), (date(2025, 11, 28), 2), (date(2026, 6, 1), 1)),
+    "CRYPTO": ((date(1900, 1, 1), 0),),
 }
 _EXCHANGE_MARKET = {"NYSE": "US", "NASDAQ": "US", "ARCA": "US", "NYSEARCA": "US", "BATS": "US", "AMEX": "US",
-                    "IEX": "US", "US": "US", "NGX": "NGX", "NGSE": "NGX", "NSE": "NGX"}
+                    "IEX": "US", "US": "US", "NGX": "NGX", "NGSE": "NGX", "NSE": "NGX", "CRYPTO": "CRYPTO",
+                    "ALPACA_CRYPTO": "CRYPTO"}
 
 
 def settlement_days(exchange_or_market: str, trade_date: date) -> int:

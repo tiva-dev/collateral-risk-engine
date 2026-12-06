@@ -74,7 +74,8 @@ def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, 
 
 
 def calendar(market: str) -> list[date]:
-    """Exchange sessions (F13): the authoritative calendar (XNSA for NGX, XNYS for US) over
+    """Exchange sessions (F13): the authoritative calendar (XNSA for NGX, XNYS for US, every
+    calendar day for crypto) over
     the span of the recorded data, plus any recorded session it does not list (observed
     trading is evidence of a session). A session without data stays a session (missing
     observations never compress notice periods, grace or settlement); valuation then uses
@@ -88,7 +89,9 @@ def calendar(market: str) -> list[date]:
     key = (market, lo, hi, len(data))
     hit = _CAL_CACHE.get(key)
     if hit is None:
-        cal = (ngx_calendar if market == "NGX" else nyse_calendar)(lo, hi)
+        from app.rc2.v3.market import calendar_for
+        cal = (calendar_for("CRYPTO", lo, hi) if market == "CRYPTO"
+               else (ngx_calendar if market == "NGX" else nyse_calendar)(lo, hi))
         hit = sorted(set(cal.sessions(lo, hi)) | data)
         if len(_CAL_CACHE) > 16:
             _CAL_CACHE.clear()
@@ -187,6 +190,7 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
                                            "reason": out.get("message", "unsupported data")}}
         return {"outcome": "EVALUATED", **summarise(out, req.get("requested_amount")), "seconds": secs,
                 "method": "time_to_cash", "time_to_cash": out.get("time_to_cash"),
+                "qualification": out.get("qualification", "qualified"),
                 "call_outlook": out.get("call_outlook"), "full": _trim(out)}
     sim = pol.get("simulation") or {}
     lr["options"] = {"frontier": False, "compare": False, "comparators": bool(sim.get("comparators", False)),
@@ -516,7 +520,7 @@ def what_if(req: dict[str, Any]) -> dict[str, Any]:
     p = T.prepare(m, delay)
     v = a["value"]
     days = int(req.get("remaining_days") or c.tenor_days)
-    sessions = max(1, round(days * 252 / 365))
+    sessions = max(1, round(days * p.spy / 365))
     rows = []
     for ltv in req["ltvs"]:
         debt = float(ltv) * v

@@ -24,15 +24,16 @@ from app.platform.db import Database
 
 US_EXCHANGES = {"NASDAQ", "NYSE", "ARCA", "NYSEARCA", "BATS", "AMEX", "US", "IEX"}
 NGX_EXCHANGES = {"NGX", "NGSE", "NSE"}
+CRYPTO_EXCHANGES = {"CRYPTO", "ALPACA_CRYPTO"}
 
 
-def _annualised_vol(returns: list[float], window: int) -> float | None:
+def _annualised_vol(returns: list[float], window: int, per_year: int = 252) -> float | None:
     vals = [r for r in returns[-window:] if r is not None]
     if len(vals) < max(5, window // 3):
         return None
     mean = sum(vals) / len(vals)
     var = sum((v - mean) ** 2 for v in vals) / (len(vals) - 1)
-    return math.sqrt(var) * math.sqrt(252)
+    return math.sqrt(var) * math.sqrt(per_year)
 
 
 def parse_stable_key(key: str) -> InstrumentIdentity | None:
@@ -87,6 +88,7 @@ def quote_from_bars(identity: InstrumentIdentity, bars: list[Any], provider: str
     price = latest_price if latest_price and latest_price > 0 else closes[-1]
     ts = latest_time if latest_price and latest_time else bar_ts
     warnings = ["bid_ask_not_observed"]
+    spy = 365 if identity.exchange.upper() in CRYPTO_EXCHANGES else 252
     if adv is None:
         warnings.append("volume_not_observed")
     age_days = (now - ts).total_seconds() / 86400
@@ -98,8 +100,8 @@ def quote_from_bars(identity: InstrumentIdentity, bars: list[Any], provider: str
         local_price=price,
         average_daily_volume=adv,
         average_dollar_volume=adv * price if adv else None,
-        volatility_30d=_annualised_vol(returns, 30),
-        volatility_90d=_annualised_vol(returns, 90),
+        volatility_30d=_annualised_vol(returns, 30, spy),
+        volatility_90d=_annualised_vol(returns, 90, spy),
         recent_return_1d=(math.exp(returns[-1]) - 1) if returns else None,
         timestamp=ts,
         source="provided_by_us",
@@ -138,8 +140,9 @@ def fetch_quotes(instruments: list[InstrumentIdentity], today: date | None = Non
     errors: list[dict[str, str]] = []
     us = [i for i in instruments if i.exchange.upper() in US_EXCHANGES]
     ngx = [i for i in instruments if i.exchange.upper() in NGX_EXCHANGES]
+    cry = [i for i in instruments if i.exchange.upper() in CRYPTO_EXCHANGES]
     for i in instruments:
-        if i not in us and i not in ngx:
+        if i not in us and i not in ngx and i not in cry:
             errors.append({"instrument": i.stable_key, "error": "no live provider for exchange"})
     if us:
         from app.historical_data.alpaca import AlpacaTradingHistoricalProvider
@@ -172,6 +175,22 @@ def fetch_quotes(instruments: list[InstrumentIdentity], today: date | None = Non
                     bars_out[ident.stable_key] = list(series.bars)
             except Exception as exc:  # noqa: BLE001
                 errors.append({"instrument": ident.stable_key, "error": str(exc)[:300]})
+    if cry:
+        from app.historical_data import alpaca_crypto as AC
+        cseries: dict[str, Any] = {}
+        try:
+            cseries = AC.fetch_daily([i.symbol for i in cry], start, today)
+        except Exception as exc:  # noqa: BLE001 - recorded per run
+            errors.append({"instrument": "alpaca:crypto_bars", "error": str(exc)[:300]})
+        for ident in cry:
+            ser = cseries.get(ident.symbol.upper())
+            if ser is None or not ser.bars:
+                if cseries:
+                    errors.append({"instrument": ident.stable_key, "error": "no crypto bars returned"})
+                continue
+            quotes[ident.stable_key] = quote_from_bars(ident, ser.bars, "alpaca_crypto")
+            if bars_out is not None:
+                bars_out[ident.stable_key] = list(ser.bars)
     return quotes, errors
 
 
