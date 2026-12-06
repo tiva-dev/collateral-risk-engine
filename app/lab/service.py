@@ -551,8 +551,15 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
             r = T.recoverable(prep, list(ds), tp)
             return {d: r[d]["recoverable"] for d in ds}
 
+        target = str(req.get("recovery_target") or "notice")
+
         def restore_fn(call_threshold: float) -> float:
-            return T.notice_clear_level(prep, call_threshold, pol=tp)
+            # The restoration level of the institution's recovery target (policy recovery_target).
+            if target == "escalation":
+                d_esc = int(policy.delays(c)["escalation"])
+                return float(T.recoverable(prep, [d_esc], tp)[d_esc]["recoverable"])
+            return T.notice_clear_level(prep, call_threshold, quantile=0.10 if target == "notice_1in10" else 0.01,
+                                        pol=tp)
         # New draws are restricted above the starting amount recomputed now (no stale capacity).
         ccap = ttc_now["starting_amount"]
         req = {**req, "current_capacity_as_of": f"{pos.decision_date} (time-to-cash, this pass)"}

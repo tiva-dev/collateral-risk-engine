@@ -305,6 +305,7 @@ def monitor(req: dict[str, Any]) -> dict[str, Any]:
                "conditional": bool(req.get("conditional", False)),
                "initial_state": req.get("initial_state"),
                "method": str(req.get("method_override") or pol.get("decision_method", "time_to_cash")),
+               "recovery_target": str(pol.get("recovery_target") or "notice"),
                "time_to_cash": pol.get("time_to_cash") or {}})
     lr["n_paths"] = min(int(lr["n_paths"]), 1000)
     out = lab.v3_monitor(lr, price_overlay=overlay or None)
@@ -339,7 +340,8 @@ def recovery_plan(req: dict[str, Any]) -> dict[str, Any]:
         from app.rc2.v3 import ttc_recovery as TR
         out = TR.plan(m, float(req["debt"]), policy.delays(c), str(req.get("kind", "restore")),
                       float(req.get("pending_proceeds", 0.0)), lab._ttc_policy({"time_to_cash": pol.get("time_to_cash")
-                                                                                or {}}))
+                                                                                or {}}),
+                      target=str(pol.get("recovery_target") or "notice"))
     else:
         out = V3.recovery_plan(m, float(req["debt"]), policy, str(req.get("kind", "restore")),
                                float(req.get("pending_proceeds", 0.0)))

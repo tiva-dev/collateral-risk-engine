@@ -93,6 +93,38 @@ LTV; sampling noise at 50,000 paths is about 0.3 points.
   Records under simulated sandbox prices are excluded, and nothing changes the method
   automatically.
 
+## Recovery (6 Dec, `app/rc2/v3/ttc_recovery.py`)
+
+- **Restoration.** Used for urgent recovery, or for a call not cured by the end of the grace
+  period. It sells the least collateral, by market value, after which the remaining loan is back
+  at its restoration level. The level is evaluated on the remaining holdings. The policy's
+  `recovery_target` sets the level:
+  - `notice` (default): the 5-day notice clears at a 1-in-100 bad week;
+  - `notice_1in10`: the notice clears at a 1-in-10 bad week;
+  - `escalation`: the escalated advisory clears (the previous target).
+- **What to sell is chosen, not pro rata.** The planner sizes four strategies (pro rata, each
+  holding alone, fastest to sell first, riskiest first) and keeps the one that sells least.
+- **Proceeds** are expected net of costs, less one session's 1-in-20 move. The order is
+  re-planned every session while it executes. Only what sells within 10 sessions counts.
+- **Full recovery** sells the fastest-to-sell holdings first until the obligation is repaid.
+- **Unchanged:** the two-approver rule, the no-chasing rule (an order that settles without
+  restoring moves to full recovery) and unsold reporting.
+
+**On real crashes.** Loans were opened at the time-to-cash starting amount, and the first call was
+not cured. Results are medians over the recovery events (NGX: 50 events, US: 555 events):
+
+| Restoration target | Collateral sold: NGX | Called again within 21 sessions: NGX | Collateral sold: US | Called again within 21 sessions: US | US events with a loss |
+|---|---|---|---|---|---|
+| Previous rule (pro rata, 1.645σ√days buffer, escalation) | 53% | 18% | 54% | 27% | 2.0% |
+| New planner, escalation target | 53% | 10% | 49% | 33% | 1.8% |
+| New planner, notice at 1-in-10 | 61% | 2% | 59% | 16% | 1.1% |
+| New planner, notice at 1-in-100 (default) | 69% | 0% | 68% | 7% | 0.7% |
+
+A stricter target sells more now and much less often leads to another forced sale soon after.
+The shares sold are large because recoveries start near the call level: bringing an 85% LTV
+down to about 72% requires selling about half the collateral, since each sale reduces both the
+debt and the collateral.
+
 ## Policy settings
 
 | Setting | Default |
@@ -102,6 +134,7 @@ LTV; sampling noise at 50,000 paths is about 0.3 points.
 | `time_to_cash.first_month_call_share` | 0.10 (allowed 0.01 to 0.5) |
 | `stress_test.loans_in_trouble` | off (true runs the paid stress test daily at warning stage or above) |
 | `stress_test.rotation_sessions` | off (1 to 63: every N sessions) |
+| `recovery_target` | `notice` (`notice_1in10`, `escalation`) |
 
 The borrower's cure period is the contract's `margin_call_grace_sessions`.
 

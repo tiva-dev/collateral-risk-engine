@@ -304,7 +304,8 @@ def _symbols(market: str) -> set[str]:
 
 _POLICY_KEYS = {"label", "market", "lender_policy", "contract", "monitoring", "borrower", "economics", "appetite",
                 "simulation", "recovery", "allow_partial_collateral", "institutional_restrictions",
-                "monitoring_cadence", "decision_method", "time_to_cash", "book_appetite", "stress_test"}
+                "monitoring_cadence", "decision_method", "time_to_cash", "book_appetite", "stress_test",
+                "recovery_target"}
 
 
 def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
@@ -337,6 +338,9 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
             v_ = tt.get(k_)
             if v_ is not None and (isinstance(v_, bool) or not isinstance(v_, (int, float)) or not lo_ <= v_ <= hi_):
                 raise ProductError(f"time_to_cash.{k_} must be a number between {lo_} and {hi_}")
+    if body.get("recovery_target") not in (None, "notice", "notice_1in10", "escalation"):
+        raise ProductError("recovery_target must be notice (the 5-day notice clears at a 1-in-100 bad week; default), "
+                           "notice_1in10 (a 1-in-10 bad week) or escalation (the escalated advisory clears)")
     stt = body.get("stress_test")
     if stt is not None:
         if not isinstance(stt, dict) or set(stt) - {"loans_in_trouble", "rotation_sessions"}:
