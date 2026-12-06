@@ -92,6 +92,16 @@ jobs:
         github-token: ${{ github.token }}
         path: snapshots
       if: steps.req.outputs.run == 'true'
+    - id: cry
+      if: steps.req.outputs.run == 'true' && contains(matrix.part, 'CRYPTO')
+      run: echo "run_id=$(jq -r '.crypto_dataset_run // ""' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
+    - uses: actions/download-artifact@v4
+      if: steps.req.outputs.run == 'true' && contains(matrix.part, 'CRYPTO') && steps.cry.outputs.run_id != ''
+      with:
+        name: crypto-research-dataset
+        run-id: ${{ steps.cry.outputs.run_id }}
+        github-token: ${{ github.token }}
+        path: crypto_ds
     - name: Verify inputs against snapshot
       run: 'snap=$(dirname "$(find snapshots -name SNAPSHOT.json | head -n 1)")
 
@@ -103,6 +113,7 @@ jobs:
       env:
         ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
         ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+        CRI_CRYPTO_DATASET_DIR: ${{ steps.cry.outputs.run_id != '' && 'crypto_ds' || '' }}
       run: 'set -o pipefail
 
         manifest=$(find data/simulation_results -name ''*.manifest.json'' | head -n 1)

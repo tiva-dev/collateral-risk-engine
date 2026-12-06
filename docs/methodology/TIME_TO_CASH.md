@@ -176,12 +176,18 @@ is the same; only the market's rules differ:
 | Loan currency | US dollars only | `app/product/scope.py` |
 | Institutional maximum | `crypto_ltv`, default 20% (the lender's own setting) | `app/rc2/assess.LenderPolicy` |
 
-Data: Alpaca crypto daily bars for USD pairs from January 2021 (BTC, ETH, SOL, XRP, DOGE, LTC,
-BCH, LINK, AVAX, DOT, UNI, AAVE in the research set; any listed pair is accepted). The volume is
-Alpaca's own venue only, a small part of worldwide trading, so the time to sell, and with it the
-LTV, is conservative for large positions. The research dataset is built by the
-`research-dataset-publish` workflow (market `CRYPTO`) and cut at the same examined-through
-boundary as the other markets; new days arrive through the platform's ingestion.
+Data: daily USD bars (prices and the market's daily volume) from Alpha Vantage, for BTC, ETH,
+SOL, XRP, DOGE, LTC, BCH, LINK, AVAX, DOT, UNI and AAVE in the research set (any pair it lists
+is accepted); the live price is Alpaca's latest crypto trade. Alpaca's own crypto volume is not
+used for liquidity: it covers Alpaca's venue only, and over September to November 2026 Alpha
+Vantage reported about 3,200 to 5,500 times as much (ETH, SOL, DOGE). On Alpaca's volume a $2.5m
+BTC position appeared to need 188 days to sell, which is a data artefact. Alpha Vantage does not
+document which venues it covers; it is still a fraction of worldwide trading, so selling times
+remain conservative. Its key allows 25 requests a day, so daily bars are fetched once a day
+(an hourly crypto schedule otherwise refreshes the live price only); a universe of more than
+about 20 crypto assets would need a paid Alpha Vantage plan. The research dataset is built by
+the `research-dataset-publish` workflow (market `CRYPTO`) and cut at the same examined-through
+boundary as the other markets.
 
 RC1's frozen market profiles are unchanged: crypto lives in `app/markets/rc2_profiles.py`.
 

@@ -92,3 +92,18 @@ def fetch_daily(symbols: list[str] | tuple[str, ...], start: date, end: date,
                                                           "volume_scope": "Alpaca crypto venue only"},
                                     instrument_identity=identity(sym))
     return out
+
+
+def latest_trades(symbols: list[str] | tuple[str, ...],
+                  provider: AlpacaTradingHistoricalProvider | None = None) -> dict[str, tuple[float, datetime]]:
+    """Latest trade price and time per base symbol (USD pair)."""
+    prov = provider or AlpacaTradingHistoricalProvider()
+    q = urllib.parse.urlencode({"symbols": ",".join(f"{s.upper()}/{QUOTE_CCY}" for s in symbols)})
+    payload = prov._request_json(prov.config.alpaca_base_url.rstrip("/") + "/v1beta3/crypto/us/latest/trades?" + q)
+    out = {}
+    for pair, t in (payload.get("trades") or {}).items():
+        try:
+            out[pair.split("/")[0]] = (float(t["p"]), datetime.fromisoformat(str(t["t"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out

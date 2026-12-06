@@ -1031,15 +1031,23 @@ def build_internal_router(p: Platform) -> APIRouter:
             return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
     @r.post("/market-data/ingest")
-    def ingest() -> dict[str, Any]:
+    def ingest(markets: str | None = None) -> dict[str, Any]:
+        """Exchange markets by default; ``markets=CRYPTO`` (its own every-day schedule) for
+        crypto, whose daily bars are fetched at most once a day."""
         from app.platform import ingestion
 
         if not _controls()["ingestion_enabled"]:
             return {"skipped": "ingestion_enabled is false"}
         started = datetime.now(UTC)
-        instruments = ingestion.universe(p.db)
+        want_crypto = (markets or "").upper() == "CRYPTO"
+        instruments = [i for i in ingestion.universe(p.db)
+                       if (i.exchange.upper() in ingestion.CRYPTO_EXCHANGES) == want_crypto]
         bars: dict[str, list[Any]] = {}
-        quotes, errors = ingestion.fetch_quotes(instruments, bars_out=bars)
+        ckeys = [i.stable_key for i in instruments if i.exchange.upper() in ingestion.CRYPTO_EXCHANGES]
+        daily = ingestion.crypto_needs_daily(p.db, ckeys)
+        quotes, errors = ingestion.fetch_quotes(instruments, bars_out=bars, crypto_daily=daily,
+                                                stored=None if daily or not ckeys else
+                                                ingestion.stored_series(p.db, ckeys))
         if bars:
             try:
                 ingestion.store_bars(p.db, bars, {k: q.provider_name or "unknown" for k, q in quotes.items()})

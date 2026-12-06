@@ -71,7 +71,7 @@ def test_alpaca_crypto_bars_parse_and_the_dataset_is_cut_at_the_boundary(tmp_pat
         return {s: HistoricalSeries(s, AC.parse(s, raw) if s == "BTC" else [], "alpaca_crypto", None, start, end)
                 for s in symbols}
     monkeypatch.setattr(AC, "fetch_daily", fake_fetch)
-    meta = DS.build_crypto_dataset(tmp_path / "ds", symbols=("BTC", "NOPE"))
+    meta = DS.build_crypto_dataset(tmp_path / "ds", symbols=("BTC", "NOPE"), source="alpaca")
     assert meta["market"] == "CRYPTO" and meta["last_date"] == "2026-11-25"
     assert meta["rows_removed_after_boundary"] == 4 and meta["excluded_other_market_symbols"] == ["NOPE"]
     ds = DS.load_research_dataset(tmp_path / "ds")
@@ -131,3 +131,44 @@ def test_the_institutional_crypto_ceiling_is_the_lenders_setting() -> None:
     assert LenderPolicy().to_policy().base_ltv[AssetType.CRYPTO] == 0.20
     lp = parse_policy({"crypto_ltv": 0.5})
     assert lp.crypto_ltv == 0.5 and lp.to_policy().base_ltv[AssetType.CRYPTO] == 0.5
+
+
+def test_alpha_vantage_crypto_bars_carry_the_markets_volume(tmp_path: Path, monkeypatch: Any) -> None:
+    from app.historical_data import av_crypto as AV
+    from app.learning import datasets as DS
+    ts = {f"2026-11-{d:02d}": {"1. open": str(100 + d), "2. high": str(103 + d), "3. low": str(98 + d),
+                               "4. close": str(101 + d), "5. volume": "97687.8"} for d in range(20, 30)}
+    payload = {"Meta Data": {"5. Market Name": "United States Dollar"}, AV.SERIES_KEY: ts}
+    bars = AV.parse("eth", payload, date(2026, 11, 21), date(2026, 12, 6))
+    assert len(bars) == 9 and bars[0].volume == pytest.approx(97687.8) and bars[0].currency == "USD"
+    assert bars[0].instrument_identity.stable_key == "CRYPTO:ETH:USD:CRYPTO"
+    monkeypatch.setattr(AV, "_get", lambda s: payload if s == "ETH" else {"Information": "rate limited"})
+    monkeypatch.setattr(AV, "SPACING_SECONDS", 0.0)
+    meta = DS.build_crypto_dataset(tmp_path / "av", symbols=("ETH", "BTC"))
+    assert meta["excluded_other_market_symbols"] == ["BTC"] and "Alpha Vantage" in meta["source"]["provider"]
+    assert meta["rows"] == 6 and meta["source"]["warnings"]["BTC"]
+
+
+def test_crypto_ingestion_uses_daily_market_bars_and_the_live_price(monkeypatch: Any) -> None:
+    from datetime import UTC, datetime
+
+    from app.historical_data import alpaca_crypto as AC
+    from app.historical_data import av_crypto as AV
+    from app.platform import ingestion
+    ts = {(date(2026, 9, 1) + timedelta(days=k)).isoformat(): {"1. open": "100", "2. high": "102", "3. low": "99",
+                                                               "4. close": str(100 + k % 3), "5. volume": "5000"}
+          for k in range(90)}
+    monkeypatch.setattr(AV, "_get", lambda s: {AV.SERIES_KEY: ts})
+    monkeypatch.setattr(AV, "SPACING_SECONDS", 0.0)
+    monkeypatch.setattr(AC, "latest_trades", lambda syms: {"ETH": (123.0, datetime(2026, 12, 6, 12, tzinfo=UTC))})
+    ident = AC.identity("ETH")
+    bars: dict[str, Any] = {}
+    q, err = ingestion.fetch_quotes([ident], today=date(2026, 12, 6), bars_out=bars)
+    assert not err and q[ident.stable_key].local_price == 123.0 and q[ident.stable_key].average_daily_volume == 5000
+    assert len(bars[ident.stable_key]) == 90
+    called: list[str] = []
+    monkeypatch.setattr(AV, "_get", lambda s: called.append(s) or {})
+    bars2: dict[str, Any] = {}
+    q2, _ = ingestion.fetch_quotes([ident], today=date(2026, 12, 6), bars_out=bars2, crypto_daily=False,
+                                   stored={ident.stable_key: bars[ident.stable_key]})
+    assert not called and ident.stable_key in q2 and not bars2      # no Alpha Vantage request between daily fetches

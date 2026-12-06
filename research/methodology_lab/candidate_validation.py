@@ -1346,7 +1346,6 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                                            "cure_sessions": 5}})
     if "recovery_bt" in kinds:
         from research.methodology_lab.real_data import NGX as NGX_ALL
-        from research.methodology_lab.real_data import US as US_ALL
         uni = [x for x in market_universe(market) if bars_by_symbol.get(x)]
         all_r = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0) for x in
                  sorted(set(uni) | {s for p in PORTFOLIOS[market].values() for s in p}) if bars_by_symbol.get(x)}
@@ -1364,7 +1363,6 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                         "priors": pri, "group": f"recovery_bt|{name}", "labels": {"market": market, "case": name}})
     if "compare" in kinds or "backtest" in kinds:
         from research.methodology_lab.real_data import NGX as NGX_ALL
-        from research.methodology_lab.real_data import US as US_ALL
         uni = [x for x in market_universe(market) if bars_by_symbol.get(x)]
         all_c = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0) for x in
                  sorted(set(uni) | {s for p in PORTFOLIOS[market].values() for s in p}) if bars_by_symbol.get(x)}
@@ -2241,6 +2239,32 @@ def build_tasks(part: str, bars_by_symbol: dict[str, list[Any]]) -> tuple[list[d
     return tasks, info
 
 
+def crypto_bars(end: date) -> dict[str, list[Any]]:
+    """Crypto bars as provider bars: from the research dataset in CRI_CRYPTO_DATASET_DIR (the
+    publish run's artifact, checksum-verified on load) or, without one, from Alpaca."""
+    from datetime import UTC, datetime
+
+    from app.historical_data import alpaca_crypto as AC
+    from app.historical_data.models import HistoricalBar
+    d = os.environ.get("CRI_CRYPTO_DATASET_DIR")
+    if not d:
+        ser = AC.fetch_daily(AC.UNIVERSE, date(2021, 1, 1), end)
+        return {k: v.bars for k, v in ser.items() if v.bars}
+    from app.learning.datasets import load_research_dataset
+    ds = load_research_dataset(Path(d))
+    print("CRYPTO_DATASET " + json.dumps({k: ds.meta.get(k) for k in ("dataset_id", "rows", "first_date",
+                                                                       "last_date", "source")}), flush=True)
+    out: dict[str, list[Any]] = {}
+    for sym, rows in ds.bars.items():
+        ident = AC.identity(sym)
+        out[sym] = [HistoricalBar(instrument=sym, timestamp=datetime(r["date"].year, r["date"].month, r["date"].day,
+                                                                     tzinfo=UTC),
+                                  open=r["open"], high=r["high"], low=r["low"], close=r["close"], volume=r["volume"],
+                                  currency="USD", provider_name="crypto_dataset", instrument_identity=ident)
+                    for r in rows if r["date"] <= end]
+    return out
+
+
 def main() -> None:
     from app.simulations.run_official_validation import _load_replay_inputs
 
@@ -2265,11 +2289,10 @@ def main() -> None:
         global FRONTIER_SCALES
         FRONTIER_SCALES = tuple(float(x) for x in a.scales.split(","))
     if a.part.endswith("-CRYPTO"):
-        # Crypto is not in the RC1 provider snapshot: daily USD-pair bars straight from Alpaca,
-        # outcomes before the lock date only (as for US and NGX).
-        from app.historical_data import alpaca_crypto as AC
-        ser = AC.fetch_daily(AC.UNIVERSE, date(2021, 1, 1), LOCK_DATE - timedelta(days=1))
-        bars = {k: v.bars for k, v in ser.items() if v.bars}
+        # Crypto is not in the RC1 provider snapshot: the published crypto research dataset (Alpha
+        # Vantage prices and market volume; the publish run's artifact), or Alpaca when none is
+        # given; outcomes before the lock date only (as for US and NGX).
+        bars = crypto_bars(LOCK_DATE - timedelta(days=1))
         print("CRYPTO_COVERAGE " + json.dumps(coverage(bars, "CRYPTO")), flush=True)
     else:
         manifest = json.loads(Path(a.manifest).read_text())

@@ -133,7 +133,8 @@ HISTORY_DAYS = 460  # about 300 sessions: enough for 260-session shadow-model es
 
 
 def fetch_quotes(instruments: list[InstrumentIdentity], today: date | None = None,
-                 bars_out: dict[str, list[Any]] | None = None) -> tuple[dict[str, RawQuote], list[dict[str, str]]]:
+                 bars_out: dict[str, list[Any]] | None = None, crypto_daily: bool = True,
+                 stored: dict[str, list[Any]] | None = None) -> tuple[dict[str, RawQuote], list[dict[str, str]]]:
     today = today or datetime.now(UTC).date()
     start = today - timedelta(days=HISTORY_DAYS)
     quotes: dict[str, RawQuote] = {}
@@ -176,21 +177,34 @@ def fetch_quotes(instruments: list[InstrumentIdentity], today: date | None = Non
             except Exception as exc:  # noqa: BLE001
                 errors.append({"instrument": ident.stable_key, "error": str(exc)[:300]})
     if cry:
+        # Crypto: daily bars (prices and the market's volume) from Alpha Vantage at most once a
+        # day (its key allows 25 requests a day); otherwise the stored bars. The live price is
+        # Alpaca's latest crypto trade.
         from app.historical_data import alpaca_crypto as AC
-        cseries: dict[str, Any] = {}
+        from app.historical_data import av_crypto as AV
+        cbars: dict[str, list[Any]] = {}
+        if crypto_daily:
+            for sym, ser in AV.fetch_daily([i.symbol for i in cry], start, today).items():
+                if ser.bars:
+                    cbars[sym] = list(ser.bars)
+                else:
+                    errors.append({"instrument": f"CRYPTO:{sym}:USD", "error": "; ".join(ser.warnings)[:300]})
+        for k, srows in (stored or {}).items():
+            cbars.setdefault(k.split(":")[1], srows)
         try:
-            cseries = AC.fetch_daily([i.symbol for i in cry], start, today)
-        except Exception as exc:  # noqa: BLE001 - recorded per run
-            errors.append({"instrument": "alpaca:crypto_bars", "error": str(exc)[:300]})
+            latest = AC.latest_trades([i.symbol for i in cry])
+        except Exception as exc:  # noqa: BLE001 - the daily close is used, flagged
+            latest = {}
+            errors.append({"instrument": "alpaca:crypto_latest_trades", "error": str(exc)[:300]})
         for ident in cry:
-            ser = cseries.get(ident.symbol.upper())
-            if ser is None or not ser.bars:
-                if cseries:
-                    errors.append({"instrument": ident.stable_key, "error": "no crypto bars returned"})
+            crow = cbars.get(ident.symbol.upper())
+            if not crow:
                 continue
-            quotes[ident.stable_key] = quote_from_bars(ident, ser.bars, "alpaca_crypto")
-            if bars_out is not None:
-                bars_out[ident.stable_key] = list(ser.bars)
+            lp = latest.get(ident.symbol.upper())
+            quotes[ident.stable_key] = quote_from_bars(ident, crow, "alpha_vantage_crypto",
+                                                       lp[0] if lp else None, lp[1] if lp else None)
+            if bars_out is not None and crypto_daily:
+                bars_out[ident.stable_key] = crow
     return quotes, errors
 
 
@@ -236,6 +250,33 @@ def store_bars(db: Database, bars: dict[str, list[Any]], provider_by_key: dict[s
                      provider_by_key.get(key, "unknown"), now))
                 n += 1
     return n
+
+
+def stored_series(db: Database, keys: list[str], limit: int = 320) -> dict[str, list[Any]]:
+    """Stored daily bars as provider-like bars (for quotes between daily fetches)."""
+    from types import SimpleNamespace
+    out: dict[str, list[Any]] = {}
+    with db.transaction("*") as conn:
+        for k in keys:
+            rows = conn.fetchall("SELECT bar_date, open, high, low, close, volume FROM market_bars WHERE stable_key=%s "
+                                 "ORDER BY bar_date DESC LIMIT %s", (k, limit))
+            out[k] = [SimpleNamespace(timestamp=date.fromisoformat(str(r["bar_date"])[:10]), open=r["open"],
+                                      high=r["high"], low=r["low"], close=r["close"], adjusted_close=None,
+                                      volume=r["volume"] or 0.0) for r in reversed(rows)]
+    return out
+
+
+def crypto_needs_daily(db: Database, keys: list[str], today: date | None = None) -> bool:
+    """True when a crypto key lacks yesterday's (UTC) daily bar."""
+    if not keys:
+        return False
+    y = (today or datetime.now(UTC).date()) - timedelta(days=1)
+    with db.transaction("*") as conn:
+        for k in keys:
+            r = conn.fetchone("SELECT MAX(bar_date) AS d FROM market_bars WHERE stable_key=%s", (k,))
+            if not r or not r["d"] or str(r["d"])[:10] < y.isoformat():
+                return True
+    return False
 
 
 def load_bars(stable_key: str, limit: int = 320) -> list[dict[str, Any]]:

@@ -142,9 +142,10 @@ jobs:
           echo "### ${{ matrix.market }} research dataset" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat build.json >> "$GITHUB_STEP_SUMMARY"; echo "$dest" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-  # Crypto (6 Dec 2026): fetched directly from Alpaca's crypto data (daily USD-pair bars from
-  # January 2021), cut at the same examined-through boundary, and published the same way.
-  # Crypto is not part of RC1, so no RC1 snapshot applies.
+  # Crypto (6 Dec 2026): daily USD bars from Alpha Vantage (prices and the market's daily
+  # volume; Alpaca's venue-only volume understates liquidity thousands of times), cut at the
+  # same examined-through boundary and published the same way. Crypto is not part of RC1, so no
+  # RC1 snapshot applies. The dataset is also kept as a run artifact for the validation runs.
   publish-crypto:
     if: ${{ inputs.market == 'CRYPTO' }}
     runs-on: ubuntu-latest
@@ -152,6 +153,7 @@ jobs:
     env:
       ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
       ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -168,6 +170,11 @@ jobs:
           python -m app.learning.datasets verify ds
           echo "id=$(python -c 'import json;print(json.load(open("ds/DATASET.json"))["dataset_id"])')" >> "$GITHUB_OUTPUT"
           python -c 'import json;m=json.load(open("ds/DATASET.json"));print("excluded:", m["excluded_other_market_symbols"])'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crypto-research-dataset
+          path: ds/
+          retention-days: 90
       - id: cfg
         run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
       - uses: google-github-actions/auth@v2

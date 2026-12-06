@@ -1051,8 +1051,10 @@ resource "google_cloud_run_v2_job" "jobs" {
 
 locals {
   schedules = var.schedules_enabled ? {
-    # NGX trades 10:00–14:30 WAT; US 15:30–22:00 WAT (14:30–21:00 in US winter time).
+    # NGX trades 10:00–14:30 WAT; US 15:30–22:00 WAT (14:30–21:00 in US winter time). Crypto trades
+    # every day: hourly live prices, with daily bars from Alpha Vantage once a day.
     "cri-ingest-market-data" = { schedule = "*/15 9-22 * * 1-5", path = "/internal/market-data/ingest", deadline = "600s" }
+    "cri-ingest-crypto"      = { schedule = "23 * * * *", path = "/internal/market-data/ingest?markets=CRYPTO", deadline = "600s" }
     "cri-monitoring-tick"    = { schedule = var.monitoring_tick_schedule, path = "/internal/monitoring/tick-all", deadline = "300s" }
     "cri-webhook-sweep"      = { schedule = "* * * * *", path = "/internal/webhooks/dispatch", deadline = "120s" }
     "cri-shadow-models"      = { schedule = "7,37 * * * *", path = "/internal/shadow/run-all", deadline = "900s" }

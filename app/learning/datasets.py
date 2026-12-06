@@ -180,18 +180,25 @@ def crypto_rows(series: dict[str, Any], boundary: date) -> tuple[list[list[Any]]
     return rows, cut
 
 
-def build_crypto_dataset(out: Path, *, start: date = date(2021, 1, 1), boundary: date = EXAMINED_THROUGH,
-                         symbols: tuple[str, ...] | None = None) -> dict[str, Any]:
-    """The crypto research dataset, fetched from Alpaca (daily USD-pair bars) and cut at the
-    examined-through boundary like the US and NGX datasets."""
+def build_crypto_dataset(out: Path, *, start: date = date(2018, 1, 1), boundary: date = EXAMINED_THROUGH,
+                         symbols: tuple[str, ...] | None = None, source: str = "alpha_vantage") -> dict[str, Any]:
+    """The crypto research dataset (daily USD bars), cut at the examined-through boundary like
+    the US and NGX datasets. Source ``alpha_vantage`` (default): prices and the market's daily
+    volume; ``alpaca``: Alpaca's own venue (its volume understates the market thousands of
+    times, so it is not used for liquidity)."""
     from app.historical_data import alpaca_crypto as AC
+    from app.historical_data import av_crypto as AV
     syms = tuple(symbols or AC.UNIVERSE)
-    series = AC.fetch_daily(syms, start, boundary)
+    series = (AV if source == "alpha_vantage" else AC).fetch_daily(syms, start, boundary)
     rows, cut = crypto_rows(series, boundary)
-    return _write_dataset("CRYPTO", out, rows, cut, {"provider": "alpaca crypto v1beta3 daily bars",
-                                                     "requested_symbols": list(syms), "start": start.isoformat(),
-                                                     "volume_scope": "Alpaca crypto venue only"}, boundary,
-                          sorted(s for s in syms if not series.get(s) or not series[s].bars))
+    label = ("Alpha Vantage DIGITAL_CURRENCY_DAILY (USD)" if source == "alpha_vantage"
+             else "Alpaca crypto v1beta3 daily bars")
+    return _write_dataset("CRYPTO", out, rows, cut, {
+        "provider": label, "requested_symbols": list(syms), "start": start.isoformat(),
+        "volume_scope": ("Alpha Vantage reported daily volume (venues not documented; a fraction of worldwide "
+                         "trading)" if source == "alpha_vantage" else "Alpaca crypto venue only"),
+        "warnings": {k: v.warnings for k, v in series.items() if v.warnings}}, boundary,
+        sorted(s for s in syms if not series.get(s) or not series[s].bars))
 
 
 @dataclass
@@ -245,6 +252,7 @@ def main() -> None:
     b.add_argument("--market", required=True, choices=["US", "NGX"])
     c = sub.add_parser("build-crypto")
     c.add_argument("--out", required=True)
+    c.add_argument("--source", default="alpha_vantage", choices=["alpha_vantage", "alpaca"])
     b.add_argument("--source-run", required=True)
     b.add_argument("--snapshot-id", required=True)
     b.add_argument("--out", required=True)
@@ -255,7 +263,7 @@ def main() -> None:
         meta = build_research_dataset(Path(a.manifest), a.market, Path(a.out), source_run=a.source_run,
                                       snapshot_id=a.snapshot_id)
     elif a.cmd == "build-crypto":
-        meta = build_crypto_dataset(Path(a.out))
+        meta = build_crypto_dataset(Path(a.out), source=a.source)
     else:
         meta = load_research_dataset(Path(a.dir)).meta
     print(json.dumps({k: meta[k] for k in ("dataset_id", "market", "rows", "instruments", "first_date",
