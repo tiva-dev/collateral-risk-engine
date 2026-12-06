@@ -1810,12 +1810,16 @@ def run_recovery_bt(t: dict[str, Any]) -> dict[str, Any]:
         params = {h.key: {"participation": float(me.ins[j].participation), "selling_cost": h.cost,
                           "typical": float(me.ins[j].vol.median_volume)} for j, h in enumerate(pe.holdings)}
         val_e = sum(h.value for h in pe.holdings)
-        new = TR.plan(me, debt_e, delays, "restore")
-        q_new = np.array([new["order_quantity"].get(k_, 0.0) for k_ in keys]) if new.get("order_needed") else \
-            np.zeros(len(keys))
-        q_old = _old_rule(me, debt_e, delays)
+        variants = {}
+        plans = {}
+        for name, target in (("new", "notice"), ("new_1in10", "notice_1in10"), ("new_escalation", "escalation")):
+            pl_ = TR.plan(me, debt_e, delays, "restore", target=target)
+            plans[name] = pl_
+            variants[name] = (np.array([pl_["order_quantity"].get(k_, 0.0) for k_ in keys])
+                              if pl_.get("order_needed") else np.zeros(len(keys)))
+        variants["old"] = _old_rule(me, debt_e, delays)
         out = {}
-        for name, q in (("new", q_new), ("old", q_old)):
+        for name, q in variants.items():
             ex = _execute_real(fulls, keys, [ksym[k_] for k_ in keys], q, de, params, RATE[market], debt_e)
             left = {ksym[k_]: me.qty[j] - q[j] + ex["unsold"][ksym[k_]] for j, k_ in enumerate(keys)}
             # Called again within 21 sessions after the sale, at the same call LTV.
@@ -1833,7 +1837,7 @@ def run_recovery_bt(t: dict[str, Any]) -> dict[str, Any]:
                                                             ).sum()) / max(val_e, 1e-12),
                          "proceeds": ex["proceeds"], "debt_after": ex["debt_after"],
                          "called_again_21": recall, "loss": max(0.0, ex["debt_after"] - end_v) / max(debt_e, 1e-12),
-                         "strategy": new.get("strategy") if name == "new" else "pro rata"}
+                         "strategy": plans[name].get("strategy") if name in plans else "pro rata"}
         rows.append({**row, "event_date": de.isoformat(), "debt_at_event": debt_e, "collateral_at_event": val_e,
                      **out})
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}

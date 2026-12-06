@@ -57,8 +57,15 @@ def _residual(p: T.Prepared, sold: np.ndarray) -> T.Prepared:
     return replace(p, holdings=hs, common=common if len(hs) > 1 else None, joint=joint)
 
 
+TARGETS = ("notice", "notice_1in10", "escalation")
+
+
 class Planner:
-    def __init__(self, p: T.Prepared, debt: float, next_obs_delay: int, pol: T.TTCPolicy = T.DEFAULT) -> None:
+    def __init__(self, p: T.Prepared, debt: float, next_obs_delay: int, pol: T.TTCPolicy = T.DEFAULT,
+                 target: str = "notice", escalation_delay: int | None = None) -> None:
+        if target not in TARGETS:
+            raise ValueError(f"target must be one of {TARGETS}")
+        self.target, self.d_esc = target, escalation_delay
         self.p, self.ob, self.d_next = p, float(debt), int(next_obs_delay)
         self.pol = pol
         self.search = replace(pol, paths=SEARCH_PATHS)
@@ -79,8 +86,11 @@ class Planner:
         r = _residual(self.p, q)
         if not r.holdings:
             return r.cash
+        if self.target == "escalation":
+            d = int(self.d_esc or self.d_next)
+            return T.recoverable(r, [d], pol)[d]["recoverable"]
         call = T.recoverable(r, [self.d_next], pol)[self.d_next]["recoverable"]
-        return T.notice_clear_level(r, call, pol=pol)
+        return T.notice_clear_level(r, call, quantile=0.10 if self.target == "notice_1in10" else 0.01, pol=pol)
 
     def restored(self, q: np.ndarray, pol: T.TTCPolicy) -> bool:
         return self.owed_after(q) <= self.restoration_level(q, pol) + 1e-6
@@ -198,13 +208,13 @@ def _exec_params(m: Any, key: str) -> dict[str, Any]:
 
 
 def plan(m: Any, debt: float, delays: dict[str, int], kind: str = "restore", pending_proceeds: float = 0.0,
-         pol: T.TTCPolicy = T.DEFAULT) -> dict[str, Any]:
+         pol: T.TTCPolicy = T.DEFAULT, target: str = "notice") -> dict[str, Any]:
     """The recovery order for a loan at its current state (advisory)."""
     if kind not in ("restore", "full"):
         raise ValueError("kind must be restore or full")
     ob = max(0.0, float(debt) - float(pending_proceeds))
     p = T.prepare(m, int(delays["call_and_grace"]))
-    pl = Planner(p, ob, int(delays["next_observation"]), pol)
+    pl = Planner(p, ob, int(delays["next_observation"]), pol, target, delays.get("escalation"))
     keys = [h.key for h in p.holdings]
     if not p.holdings:
         return {"order_needed": False, "kind": kind, "obligation_used": ob, "reason": "no holdings to sell",
