@@ -266,9 +266,49 @@ def stored_series(db: Database, keys: list[str], limit: int = 320) -> dict[str, 
     return out
 
 
-def crypto_needs_daily(db: Database, keys: list[str], today: date | None = None) -> bool:
-    """True when a crypto key lacks yesterday's (UTC) daily bar."""
+def product_crypto_symbols(db: Database) -> list[str]:
+    """Crypto held by active product loans (all institutions; operations read)."""
+    try:
+        with db.transaction("*") as conn:
+            rows = conn.fetchall("SELECT p.holdings AS h FROM product_loans l JOIN product_portfolios p ON "
+                                 "p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id WHERE l.market='CRYPTO' "
+                                 "AND l.state IN ('active','in_recovery','settling')")
+    except Exception:  # noqa: BLE001 - no product tables in this deployment
+        return []
+    syms: set[str] = set()
+    for r in rows:
+        try:
+            syms |= {str(h["symbol"]).upper() for h in json.loads(r["h"] or "[]")}
+        except (ValueError, TypeError, KeyError):
+            continue
+    return sorted(syms)
+
+
+def push_crypto_quotes(db: Database, symbols: list[str]) -> dict[str, Any]:
+    """Alpaca's latest crypto bid/ask into the product's live-quote store."""
+    if not symbols:
+        return {"added": 0}
+    from app.historical_data import alpaca_crypto as AC
+    from app.product import marketfeed
+    qs = AC.latest_quotes(symbols)
+    if not qs:
+        return {"added": 0}
+    with db.transaction("*") as conn:
+        return marketfeed.ingest_quotes(conn, qs, "alpaca_crypto", "cri_ingestion")
+
+
+CRYPTO_DAILY_WINDOWS_UTC = (1, 7)   # hours: the daily Alpha Vantage fetch is tried at most twice a day
+
+
+def crypto_needs_daily(db: Database, keys: list[str], today: date | None = None,
+                       now: datetime | None = None) -> bool:
+    """True when a crypto key lacks yesterday's (UTC) daily bar and this run falls in one of the
+    two daily fetch windows (the first run of 01:00 or 07:00 UTC), so the 25-request daily
+    Alpha Vantage quota is never exceeded by the 5-minute schedule."""
     if not keys:
+        return False
+    t = now or datetime.now(UTC)
+    if t.hour not in CRYPTO_DAILY_WINDOWS_UTC or t.minute >= 5:
         return False
     y = (today or datetime.now(UTC).date()) - timedelta(days=1)
     with db.transaction("*") as conn:

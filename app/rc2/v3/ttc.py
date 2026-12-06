@@ -85,6 +85,8 @@ class Prepared:
     joint: str                # "common dates", "single holding" or "comonotonic (conservative)"
     common: np.ndarray | None  # (T, n) shocks on common dates
     spy: int = 252            # sessions per year (365 for crypto: every calendar day)
+    sampling: str = "iid"     # "iid": shocks drawn independently; "block": runs of consecutive
+                              # historical shocks, so a bad week keeps the clustering of real crashes
 
 
 def _std(x: np.ndarray) -> np.ndarray:
@@ -95,7 +97,7 @@ def _std(x: np.ndarray) -> np.ndarray:
     return (x - x.mean()) / max(float(x.std()), 1e-9)
 
 
-def prepare(m: Any, action_delay: int | None = None) -> Prepared:
+def prepare(m: Any, action_delay: int | None = None, sampling: str | None = None) -> Prepared:
     """The time-to-cash inputs for a model built by ``engine.build``."""
     c = m.contract
     rate = float(c.annual_rate)
@@ -132,7 +134,20 @@ def prepare(m: Any, action_delay: int | None = None) -> Prepared:
             joint = "comonotonic (conservative: fewer than 60 common dates)"
     spy = market_sessions_per_year(m)
     tenor = max(1, round(int(c.tenor_days) * spy / 365))
-    return Prepared(hs, float(m.cash), rate, int(m.settle), tenor, int(action_delay), joint, common, spy)
+    return Prepared(hs, float(m.cash), rate, int(m.settle), tenor, int(action_delay), joint, common, spy,
+                    sampling or market_sampling(m))
+
+
+SAMPLING_BY_MARKET: dict[str, str] = {}   # market -> "block" once its calibration supports it
+
+
+def market_sampling(m: Any) -> str:
+    from app.markets.rc2_profiles import profile_for_exchange
+    for ins in getattr(m, "ins", []):
+        prof = profile_for_exchange(str(ins.key).split(":")[0])
+        if prof is not None:
+            return SAMPLING_BY_MARKET.get(prof.code, "iid")
+    return "iid"
 
 
 def market_sessions_per_year(m: Any) -> int:
@@ -151,14 +166,20 @@ def _vol_path(h: Holding, n: int) -> np.ndarray:
     return np.sqrt(np.maximum(var, 1e-16))
 
 
+def _idx(size: int, m: int, n: int, rng: np.random.Generator, sampling: str) -> np.ndarray:
+    if sampling == "block":
+        # Consecutive historical sessions (wrapping at the end), one run per path.
+        return (rng.integers(0, size, size=m)[:, None] + np.arange(n)[None, :]) % size
+    return rng.integers(0, size, size=(m, n))
+
+
 def _shocks(p: Prepared, m: int, n: int, rng: np.random.Generator) -> np.ndarray:
     k = len(p.holdings)
     if p.common is not None:
-        idx = rng.integers(0, p.common.shape[0], size=(m, n))
-        return p.common[idx]
+        return p.common[_idx(p.common.shape[0], m, n, rng, p.sampling)]
     if k == 1:
         r = _std(p.holdings[0].residuals)
-        return r[rng.integers(0, r.size, size=(m, n))][:, :, None]
+        return r[_idx(r.size, m, n, rng, p.sampling)][:, :, None]
     u = rng.random((m, n))
     return np.stack([np.quantile(_std(h.residuals), u) for h in p.holdings], axis=2)
 

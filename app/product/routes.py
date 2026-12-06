@@ -108,6 +108,11 @@ class BarsIn(BaseModel):
     bars: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
 
 
+class QuotesIn(BaseModel):
+    source: str = Field(min_length=1, max_length=64)
+    quotes: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
+
+
 class RoleIn(BaseModel):
     product_role: str = "approver"
 
@@ -457,6 +462,12 @@ def build_product_admin_router() -> APIRouter:
     def ingest_bars(req: BarsIn) -> dict[str, Any]:
         """Provider-independent ingestion of market bars (F11)."""
         return _call(S.ingest_market_bars, req.bars, req.source)
+
+    @r.post("/market-data/quotes", status_code=201)
+    def ingest_quotes(req: QuotesIn) -> dict[str, Any]:
+        """Live quotes (bid, ask, last; time-zoned quote times). A fresh quote is used for the
+        valuation (mid) and the sale price (bid, quoted spread)."""
+        return _call(S.ingest_market_quotes, req.quotes, req.source)
 
     return r
 

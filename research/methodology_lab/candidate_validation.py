@@ -1382,6 +1382,19 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                 out.append({"kind": "backtest", "symbol": x, "market": market, "full": full, "dates": cand,
                             "priors": {d.isoformat(): priors_at(market, all_c, d) for d in cand},
                             "group": f"backtest|{x}", "labels": {"market": market, "symbol": x}})
+    if "ttccal" in kinds:
+        # Calibration of time-to-cash's own bad case (7 Dec): its 1-in-100 and 1-in-20 falls over
+        # 1, 5 and 10 sessions against what followed, for independent and block sampling.
+        for x in [y for y in market_universe(market) if bars_by_symbol.get(y)]:
+            full = [b for b in _full_rc2_bars(market, bars_by_symbol, x) if b["bar_date"] < LOCK_DATE]
+            dts = [b["bar_date"] for b in full]
+            cand = [dts[k] for k in range(300, len(dts) - 12, 5)]
+            all_x = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0)}
+            for j in range(0, len(cand), 80):
+                cj = cand[j:j + 80]
+                out.append({"kind": "ttccal", "symbol": x, "market": market, "full": full, "dates": cj,
+                            "priors": {d.isoformat(): priors_at(market, all_x, d) for d in cj},
+                            "group": f"ttccal|{x}|{j // 80}", "labels": {"market": market, "symbol": x}})
     if "replay" in kinds:
         # The CRI's own monitoring replayed on real history (research/methodology_lab/replay.py):
         # a loan every 10 sessions per asset, 40 loans per task.
@@ -1710,6 +1723,42 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
 
 
 REPLAY_SIZE = {"US": 2.5e5, "NGX": 5e6, "CRYPTO": 2.5e5}
+TTCCAL_H = (1, 5, 10)
+
+
+def run_ttccal(t: dict[str, Any]) -> dict[str, Any]:
+    import math
+    import time
+
+    from app.rc2.v3 import ttc as T
+    t0 = time.perf_counter()
+    full = t["full"]
+    idx = {b["bar_date"]: k for k, b in enumerate(full)}
+    rows = []
+    for d in t["dates"]:
+        k0 = idx[d]
+        bars, fut = full[:k0 + 1], full[k0 + 1:k0 + 1 + max(TTCCAL_H)]
+        if len(fut) < max(TTCCAL_H):
+            continue
+        try:
+            m = _light_model(t, d, REPLAY_SIZE[t["market"]], bars, t["priors"][d.isoformat()])
+        except Exception as exc:  # noqa: BLE001 - ineligible dates recorded
+            rows.append({"date": d.isoformat(), "error": str(exc)[:120]})
+            continue
+        p0 = float(bars[-1]["close"])
+        lr = [math.log(float(b["close"]) / p0) for b in fut]
+        real = {str(h): {"ret": lr[h - 1], "low": min(lr[:h])} for h in TTCCAL_H}
+        row: dict[str, Any] = {"date": d.isoformat(), "real": real}
+        for smp in ("iid", "block"):
+            prep = T.prepare(m, sampling=smp)
+            cum = T._paths(prep, 20000, max(TTCCAL_H), np.random.default_rng(11))[:, :, 0]
+            low = np.minimum.accumulate(cum, axis=1)
+            row[smp] = {str(h): {"ret_q01": float(np.quantile(cum[:, h - 1], 0.01)),
+                                 "ret_q05": float(np.quantile(cum[:, h - 1], 0.05)),
+                                 "low_q01": float(np.quantile(low[:, h - 1], 0.01)),
+                                 "low_q05": float(np.quantile(low[:, h - 1], 0.05))} for h in TTCCAL_H}
+        rows.append(row)
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
 
 def run_replay(t: dict[str, Any]) -> dict[str, Any]:
@@ -1948,6 +1997,8 @@ def run_method(t: dict[str, Any]) -> dict[str, Any]:
         return run_compare(t)
     if t["kind"] == "replay":
         return run_replay(t)
+    if t["kind"] == "ttccal":
+        return run_ttccal(t)
     if t["kind"] == "backtest":
         return run_backtest(t)
     if t["kind"] == "limits":

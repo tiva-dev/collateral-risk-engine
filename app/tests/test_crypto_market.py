@@ -172,3 +172,55 @@ def test_crypto_ingestion_uses_daily_market_bars_and_the_live_price(monkeypatch:
     q2, _ = ingestion.fetch_quotes([ident], today=date(2026, 12, 6), bars_out=bars2, crypto_daily=False,
                                    stored={ident.stable_key: bars[ident.stable_key]})
     assert not called and ident.stable_key in q2 and not bars2      # no Alpha Vantage request between daily fetches
+
+
+def test_live_quotes_are_stored_checked_for_freshness_and_rejected_when_inconsistent(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from app.platform.db import Database
+    from app.platform.schema import migrate
+    from app.product import marketfeed as MF
+    db = Database(f"sqlite:///{tmp_path / 'q.sqlite3'}")
+    migrate(db)
+    good = {"market": "CRYPTO", "symbol": "btc", "quoted_at": "2026-12-07T10:00:00+00:00", "bid": 99.9, "ask": 100.1}
+    with db.transaction("*") as conn:
+        out = MF.ingest_quotes(conn, [good, good | {"bid": 101.0},
+                                      good | {"quoted_at": "2026-12-07T10:00:00"}], "alpaca", "ops")
+        assert out["added"] == 1 and len(out["rejected"]) == 2
+        assert MF.ingest_quotes(conn, [good], "alpaca", "ops")["duplicates"] == 1
+        q = MF.latest_quote(conn, "CRYPTO", "BTC", now=datetime(2026, 12, 7, 10, 2, tzinfo=UTC))
+        assert q is not None and q["mid"] == pytest.approx(100.0) and q["spread"] == pytest.approx(0.002)
+        assert MF.latest_quote(conn, "CRYPTO", "BTC", now=datetime(2026, 12, 7, 10, 10, tzinfo=UTC)) is None  # stale
+    db.close()
+
+
+def test_the_engine_sells_at_the_live_bid_with_the_quoted_spread(tmp_path: Path) -> None:
+    import app.lab.data as labdata
+    from app.rc2.assess import LenderPolicy
+    from app.rc2.contract import ContractTerms
+    from app.rc2.v3 import engine as E
+    from app.rc2.v3.config import CENTRAL_METHOD, with_method
+    _write_crypto_dataset(tmp_path / "CRYPTO")
+    old = os.environ.get("CRI_LAB_DATASET_DIR")
+    os.environ["CRI_LAB_DATASET_DIR"] = str(tmp_path)
+    labdata._CACHE.clear()
+    try:
+        legs = [{"symbol": "BTC", "quantity": 2.0}]
+        last = labdata.build_position("CRYPTO", legs, None).prices["BTC"]
+        q = {"BTC": {"bid": last * 1.049, "ask": last * 1.051, "quoted_at": "2026-11-26T09:00:00+00:00",
+                     "source": "alpaca"}}
+        pos = labdata.build_position("CRYPTO", legs, None, quotes=q)
+        assert pos.prices["BTC"] == pytest.approx(last * 1.05) and pos.data_notes["live_quotes"]["BTC"]["bid"]
+        cfg = with_method(E.rc_config(n_paths=50), **CENTRAL_METHOD)
+        m = E.build(pos, ContractTerms(tenor_days=30), LenderPolicy(), paths=50, cfg=cfg, build_surfaces=False)
+        assert m.ins[0].price == pytest.approx(last * 1.049) and m.ins[0].spread == pytest.approx(0.002 / 1.05, rel=1e-3)
+        ev = m.evidence["BTC"]["return_model"]
+        assert ev["spread_source"].startswith("live quote alpaca")
+        stale = labdata.build_position("CRYPTO", legs, None, quotes={"BTC": {**q["BTC"], "quoted_at": "2026-01-01T00:00Z"}})
+        assert stale.prices["BTC"] == pytest.approx(last) and not stale.quotes
+    finally:
+        if old is None:
+            os.environ.pop("CRI_LAB_DATASET_DIR", None)
+        else:
+            os.environ["CRI_LAB_DATASET_DIR"] = old
+        labdata._CACHE.clear()

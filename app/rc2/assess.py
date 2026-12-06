@@ -96,6 +96,7 @@ class Position:
     priors: dict[str, Any] = field(default_factory=dict)
     currency: str = "USD"
     data_notes: dict[str, Any] = field(default_factory=dict)
+    quotes: dict[str, dict[str, Any]] = field(default_factory=dict)   # live bid/ask by asset (7 Dec)
 
 
 def _hash(x: Any) -> str:

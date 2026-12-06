@@ -1043,6 +1043,13 @@ def build_internal_router(p: Platform) -> APIRouter:
         instruments = [i for i in ingestion.universe(p.db)
                        if (i.exchange.upper() in ingestion.CRYPTO_EXCHANGES) == want_crypto]
         bars: dict[str, list[Any]] = {}
+        if want_crypto:
+            # Crypto held by product loans is ingested too, and their live bid/ask (Alpaca) is stored
+            # for real-time valuation and the quoted spread.
+            from app.historical_data.alpaca_crypto import identity as crypto_identity
+            held = ingestion.product_crypto_symbols(p.db)
+            have = {i.symbol.upper() for i in instruments}
+            instruments += [crypto_identity(s) for s in held if s not in have]
         ckeys = [i.stable_key for i in instruments if i.exchange.upper() in ingestion.CRYPTO_EXCHANGES]
         daily = ingestion.crypto_needs_daily(p.db, ckeys)
         quotes, errors = ingestion.fetch_quotes(instruments, bars_out=bars, crypto_daily=daily,
@@ -1056,6 +1063,11 @@ def build_internal_router(p: Platform) -> APIRouter:
         if quotes:
             with p.db.transaction("*"):
                 p.services.market_data_cache.merge(quotes, {}, "cri_ingestion", started)
+        if want_crypto:
+            try:
+                ingestion.push_crypto_quotes(p.db, sorted({i.symbol.upper() for i in instruments}))
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "alpaca:crypto_latest_quotes", "error": str(exc)[:300]})
         run_id = ingestion.record_run(p.db, started, len(instruments), len(quotes), errors)
         for err in errors:
             logger.error("market_data_ingestion_error %s", json.dumps({"run_id": run_id, **err}))

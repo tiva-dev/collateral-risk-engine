@@ -115,3 +115,21 @@ def test_call_outlook_rises_with_the_ltv_and_says_when(models: dict[str, Any]) -
     assert 0 < o["p_call_during_term"] < 1
     assert o["p_call_within"]["5"] <= o["p_call_within"]["21"] <= o["p_call_within"]["63"] <= o["p_call_during_term"]
     assert o["when_called"]["earliest_likely_sessions"] <= o["when_called"]["median_sessions"]
+
+
+def test_block_sampling_keeps_the_clustering_of_real_crashes() -> None:
+    import numpy as np
+
+    from app.rc2.v3 import ttc as T
+    # Calm shocks with one five-session crash run: drawn independently the run is broken up;
+    # drawn in blocks a bad week can repeat it.
+    res = np.full(500, 0.0)
+    res[::2], res[1::2] = 1.0, -1.0
+    res[200:205] = -4.0
+    h = T.Holding("X", 1e6, 1e4, 0.02, 0.02, res, [], 1e9, 0.0, 1.0, 0.0, None)
+    base = T.Prepared([h], 0.0, 0.1, 1, 21, 2, "single holding", None)
+    blk = T.Prepared([h], 0.0, 0.1, 1, 21, 2, "single holding", None, sampling="block")
+    q_iid = np.quantile(T._paths(base, 20000, 5, np.random.default_rng(1))[:, 4, 0], 0.01)
+    q_blk = np.quantile(T._paths(blk, 20000, 5, np.random.default_rng(1))[:, 4, 0], 0.01)
+    assert q_blk < q_iid - 0.05          # the block bad week is much worse
+    assert T.Prepared([h], 0.0, 0.1, 1, 21, 2, "x", None).sampling == "iid"   # default unchanged

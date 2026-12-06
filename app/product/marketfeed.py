@@ -189,3 +189,88 @@ def status(conn: Any, market: str, sessions: list[date], as_of: date) -> dict[st
     return {"market": market, "as_of": as_of.isoformat(), "symbols": out,
             "source": "successor ingestion store (provider-independent)",
             "reading": "a symbol is fresh when its latest session is the current exchange session"}
+
+
+# ------------------------------------------------------------------ live quotes (7 Dec 2026)
+# Real-time bid and ask from a quote feed (a paid exchange or broker feed, Alpaca's crypto
+# quotes). When a fresh quote exists the engine values the position at the mid and sells at
+# the bid with the quoted spread; otherwise it uses the last close and the spread estimated
+# from daily price ranges, and says so.
+
+QUOTE_MAX_AGE_SECONDS = {"CRYPTO": 300, "US": 900, "NGX": 900}
+
+M18 = """
+CREATE TABLE IF NOT EXISTS product_market_quotes (
+  market TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  quoted_at TEXT NOT NULL,
+  source TEXT NOT NULL,
+  bid DOUBLE PRECISION NOT NULL,
+  ask DOUBLE PRECISION NOT NULL,
+  last DOUBLE PRECISION,
+  ingested_at {TS} NOT NULL,
+  ingested_by TEXT NOT NULL,
+  PRIMARY KEY (market, symbol, quoted_at, source)
+);
+CREATE INDEX IF NOT EXISTS product_market_quotes_latest ON product_market_quotes(market, symbol, quoted_at);
+"""
+
+
+def validate_quote(q: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(q, dict):
+        raise ValueError("each quote must be an object")  # noqa: TRY004 (input validation)
+    m = str(q.get("market", "")).upper()
+    if m not in QUOTE_MAX_AGE_SECONDS:
+        raise ValueError("market must be NGX, US or CRYPTO")
+    sym = str(q.get("symbol", "")).upper().strip()
+    if not sym:
+        raise ValueError("symbol is required")
+    at = _ts(q.get("quoted_at"), "quoted_at")
+    if datetime.fromisoformat(at).tzinfo is None:
+        raise ValueError("quoted_at must carry a time zone")
+    bid, ask = _num(q.get("bid"), "bid"), _num(q.get("ask"), "ask")
+    last = _num(q.get("last"), "last", allow_none=True)
+    if not (bid and ask and bid > 0 and ask >= bid):
+        raise ValueError("a quote needs 0 < bid <= ask")
+    if (ask - bid) / ((ask + bid) / 2) > 0.5:
+        raise ValueError("bid-ask spread above 50% of the mid: rejected as inconsistent")
+    return {"market": m, "symbol": sym, "quoted_at": at, "bid": bid, "ask": ask, "last": last}
+
+
+def ingest_quotes(conn: Any, quotes: list[dict[str, Any]], source: str, actor: str) -> dict[str, Any]:
+    if not isinstance(quotes, list) or not quotes:
+        raise ValueError("quotes must be a non-empty list")
+    if len(quotes) > 5000:
+        raise ValueError("at most 5000 quotes per request")
+    added, dup, rejected = 0, 0, []
+    for k, raw in enumerate(quotes):
+        try:
+            q = validate_quote(raw)
+        except ValueError as exc:
+            rejected.append({"index": k, "reason": str(exc)})
+            continue
+        if conn.fetchone("SELECT 1 AS x FROM product_market_quotes WHERE market=%s AND symbol=%s AND quoted_at=%s "
+                         "AND source=%s", (q["market"], q["symbol"], q["quoted_at"], source)):
+            dup += 1
+            continue
+        conn.execute("INSERT INTO product_market_quotes (market, symbol, quoted_at, source, bid, ask, last, "
+                     "ingested_at, ingested_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                     (q["market"], q["symbol"], q["quoted_at"], source, q["bid"], q["ask"], q["last"], _now(), actor))
+        added += 1
+    return {"added": added, "duplicates": dup, "rejected": rejected}
+
+
+def latest_quote(conn: Any, market: str, symbol: str, now: datetime | None = None) -> dict[str, Any] | None:
+    """The latest quote if it is fresh enough to act on (QUOTE_MAX_AGE_SECONDS), else None."""
+    r = conn.fetchone("SELECT quoted_at, source, bid, ask, last FROM product_market_quotes WHERE market=%s AND "
+                      "symbol=%s ORDER BY quoted_at DESC LIMIT 1", (market.upper(), symbol.upper()))
+    if not r:
+        return None
+    t = datetime.fromisoformat(str(r["quoted_at"]))
+    age = ((now or datetime.now(UTC)) - t).total_seconds()
+    if age > QUOTE_MAX_AGE_SECONDS.get(market.upper(), 900) or age < -60:
+        return None
+    bid, ask = float(r["bid"]), float(r["ask"])
+    mid = (bid + ask) / 2
+    return {"bid": bid, "ask": ask, "mid": mid, "spread": (ask - bid) / mid, "last": r["last"],
+            "quoted_at": str(r["quoted_at"]), "source": r["source"], "age_seconds": round(age, 1)}

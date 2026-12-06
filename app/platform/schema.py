@@ -410,6 +410,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (17, "stress-test credits: append-only per-institution ledger of grants, purchases, consumption and refunds",
      {"postgres": _credits.M17 + _credits.rls() + _grants() + _intel.revoke() + _credits.revoke(),
       "sqlite": _credits.M17}),
+    (18, "live quotes (bid, ask, last) for real-time valuation and the quoted spread",
+     {"postgres": _feed.M18 + _grants() + _intel.revoke(), "sqlite": _feed.M18}),
 ]
 
 

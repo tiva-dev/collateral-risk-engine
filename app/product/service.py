@@ -857,6 +857,9 @@ def create_job(kind: str, loan_id: str | None, req: dict[str, Any]) -> dict[str,
         # F11: the ingested sessions are part of the request (and of its hash), so the
         # result is bound to the exact market-data revisions it used.
         req = {**req, "feed_supplement": sup}
+    fq = _feed_quotes(req)
+    if fq:
+        req = {**req, "feed_quotes": fq}
     text = _dump(req)
     current_connection().execute(
         "INSERT INTO product_jobs (tenant_id, job_id, kind, loan_id, status, request, request_sha256, engine, "
@@ -2094,7 +2097,8 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
            "current_capacity_as_of": cap.get("as_of") if fresh else None,
            "overlay": _ov_json(ov, [h["symbol"] for h in held])}
     try:
-        res = compute.with_supplement({**req, "feed_supplement": _feed_supplement(req)}, compute.monitor)
+        res = compute.with_supplement({**req, "feed_supplement": _feed_supplement(req), "feed_quotes": _feed_quotes(req)},
+                                     compute.monitor)
     except Exception as exc:  # noqa: BLE001 - recorded; a failed pass is a data review, never a sale
         res = {"status": "ERROR", "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
     secs = time.perf_counter() - t0
@@ -2530,7 +2534,8 @@ def hypothetical_stress(loan_id: str, price_change: float, volume_multiplier: fl
            "as_of": as_of.isoformat(), "debt": debt(loan), "remaining_days": max(1, remaining),
            "open_call": bool(loan["call_open"]), "call_age_sessions": 0, "pending_proceeds": _pending(loan_id),
            "overlay": _ov_json(ov, [h["symbol"] for h in held])}
-    res = compute.with_supplement({**req, "feed_supplement": _feed_supplement(req)}, compute.monitor)
+    res = compute.with_supplement({**req, "feed_supplement": _feed_supplement(req), "feed_quotes": _feed_quotes(req)},
+                                     compute.monitor)
     return {"loan_id": loan_id, "label": "HYPOTHETICAL stress (not a recorded assessment)", "as_of": as_of.isoformat(),
             "price_change": float(price_change), "stage": res.get("stage"), "stage_label": res.get("stage_label"),
             "recommended_action": res.get("recommended_action"), "current_ltv": res.get("current_ltv"),
@@ -2927,6 +2932,49 @@ def ingest_market_bars(bars: list[dict[str, Any]], source: str) -> dict[str, Any
         marked += max(0, int(getattr(cur, "rowcount", 0) or 0))
     out["loans_marked_for_reassessment"] = marked
     return out
+
+
+def ingest_market_quotes(quotes: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    """Operations ingestion of live quotes (admin credentials; provider adapters call this).
+    Loans holding a quoted instrument are marked for the next monitoring tick."""
+    from app.product import marketfeed
+    p = require_principal()
+    if p.role != "admin":
+        raise Forbidden("market-data ingestion needs operations (admin) credentials")
+    try:
+        out = marketfeed.ingest_quotes(current_connection(), quotes, source, p.actor)
+    except ValueError as exc:
+        raise ProductError(str(exc)) from exc
+    append_audit("market_quotes_ingested", {"source": source, "added": out["added"], "duplicates": out["duplicates"],
+                                            "rejected": len(out["rejected"])})
+    conn = current_connection()
+    marked = 0
+    for mk, sym in sorted({(str(q.get("market", "")).upper(), str(q.get("symbol", "")).upper()) for q in quotes
+                           if isinstance(q, dict)}):
+        cur = conn.execute(
+            "UPDATE product_loans SET last_monitored_on=NULL WHERE market=%s AND state IN ('active','in_recovery',"
+            "'settling') AND portfolio_id IN (SELECT portfolio_id FROM product_portfolios p WHERE "
+            "p.tenant_id=product_loans.tenant_id AND p.holdings LIKE %s)", (mk, f'%"{sym}"%'))
+        marked += max(0, int(getattr(cur, "rowcount", 0) or 0))
+    out["loans_marked_for_reassessment"] = marked
+    return out
+
+
+def _feed_quotes(req: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Fresh live quotes for the request's instruments (none for a past date)."""
+    syms = sorted({str(h["symbol"]).upper() for h in (req.get("holdings") or req.get("holdings_after") or [])})
+    if not syms or not req.get("market"):
+        return {}
+    from app.product import marketfeed
+    try:
+        out = {}
+        for sym in syms:
+            q = marketfeed.latest_quote(current_connection(), str(req["market"]), sym)
+            if q is not None and (not req.get("as_of") or q["quoted_at"][:10] >= str(req["as_of"])[:10]):
+                out[sym] = q
+        return out
+    except Exception:  # noqa: BLE001 - no quotes table (older schema): closes and estimated spreads apply
+        return {}
 
 
 def market_data_status(market: str) -> dict[str, Any]:

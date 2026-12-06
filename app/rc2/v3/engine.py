@@ -441,15 +441,24 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
                if getattr(cfg, "suspension_inference", True) else 0.0)
         s_mean = a.suspected_suspension_sessions / a.suspected_suspension_spells if a.suspected_suspension_spells else 5.0
         part = min(prof.max_participation_rate, lp.max_participation_rate)
-        px = p.prices[h.asset_id] * (1 - est.spread / 2)
-        extra = est.spread / 2 * (cfg.spread_stress_multiplier - 1) + EXECUTION_FEE
-        ins.append(Instrument(data_key(h), est, vm, prof.daily_price_limit, p_s, s_mean, px, est.spread, extra, part))
+        # Live quote (7 Dec): sell at the quoted bid with the quoted spread; otherwise the bid is
+        # estimated from the close and the spread from daily price ranges.
+        q = (getattr(p, "quotes", None) or {}).get(h.asset_id)
+        if q and float(q.get("bid") or 0) > 0 and float(q.get("ask") or 0) >= float(q["bid"]):
+            spread = (float(q["ask"]) - float(q["bid"])) / ((float(q["ask"]) + float(q["bid"])) / 2)
+            px, spread_source = float(q["bid"]), f"live quote {q.get('source') or ''} {q.get('quoted_at') or ''}".strip()
+        else:
+            spread = est.spread
+            px, spread_source = p.prices[h.asset_id] * (1 - spread / 2), est.spread_source
+        extra = spread / 2 * (cfg.spread_stress_multiplier - 1) + EXECUTION_FEE
+        ins.append(Instrument(data_key(h), est, vm, prof.daily_price_limit, p_s, s_mean, px, spread, extra, part))
         evidence[h.asset_id] = {"volume_model": vm.summary(), "sessions": a.as_dict(),
                                 "return_model": {"basis": return_basis, **_sigma_parts(est),
                                                  "all_sessions_estimator": _sigma_parts(est_all),
                                                  "sigma_daily_used": est.sigma_used, "residuals": int(est.residuals.size),
-                                                 "tail_weight": est.tail_weight, "spread": est.spread,
-                                                 "spread_source": est.spread_source},
+                                                 "tail_weight": est.tail_weight, "spread": spread,
+                                                 "spread_source": spread_source,
+                                                 "spread_estimated_from_ranges": est.spread},
                                 "suspension": {"p_start_per_session": p_s, "mean_sessions": s_mean,
                                                "basis": "suspected (runs of 3-60 missing calendar sessions; longer "
                                                         "runs are data gaps)"},

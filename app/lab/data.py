@@ -188,7 +188,8 @@ def merge_supplement(bars_all: dict[str, list[dict[str, Any]]], supplement: dict
 def build_position(market: str, legs: list[dict[str, Any]], decision_date: date | None,
                    volume_assumption: str = "observed_only", volume_multiplier: float = 1.0,
                    value_scale: float = 1.0, price_overlay: dict[str, Any] | None = None,
-                   supplement: dict[str, list[dict[str, Any]]] | None = None) -> Position:
+                   supplement: dict[str, list[dict[str, Any]]] | None = None,
+                   quotes: dict[str, dict[str, Any]] | None = None) -> Position:
     """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}]. decision_date None:
     the latest session common to every leg. ``price_overlay``: sandbox price multipliers by
     symbol (see ``apply_overlay``). ``supplement``: ingested sessions (``merge_supplement``)."""
@@ -218,6 +219,15 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
     # share counts); adjusted closes serve only the return series (app.rc2.bars).
     prices = {s: next(float(r["close"] or r["adj_close"]) for r in reversed(bars_all[s]) if r["date"] <= d)
               for s in syms}
+    # Live quotes (7 Dec): a fresh quote on or after the decision session values the position at
+    # the mid; the engine sells at the bid with the quoted spread.
+    live: dict[str, dict[str, Any]] = {}
+    for s in syms:
+        lq = (quotes or {}).get(s)
+        if (lq and float(lq.get("bid") or 0) > 0 and float(lq.get("ask") or 0) >= float(lq["bid"])
+                and str(lq.get("quoted_at", ""))[:10] >= d.isoformat()):
+            live[s] = lq
+            prices[s] = (float(lq["bid"]) + float(lq["ask"])) / 2
     qty = {}
     for s, x in zip(syms, legs, strict=True):
         if x.get("quantity") not in (None, ""):
@@ -274,7 +284,10 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
     return Position(holdings=holdings, bars=bars, prices=prices, decision_date=elig_date,
                     priors=_priors(market, {s: bars_all[s] for s in PRIOR_UNIVERSE[market] if s in bars_all}, d),
                     currency=CCY[market],
-                    data_notes=notes)
+                    data_notes={**notes, "live_quotes": {s: {k: lq.get(k) for k in ("bid", "ask", "quoted_at", "source")}
+                                                         for s, lq in live.items()} or None},
+                    quotes={s: {"bid": float(lq["bid"]), "ask": float(lq["ask"]), "quoted_at": lq.get("quoted_at"),
+                                "source": lq.get("source")} for s, lq in live.items()})
 
 
 def now_utc() -> datetime:

@@ -156,7 +156,8 @@ def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
         raise LabDataError("volume_assumption must be observed_only or assume_<N>d (N sessions at 10%)")
     pos = build_position(market, list(req.get("positions") or []), _date(req.get("as_of")), va,
                          _num(req.get("volume_multiplier", 1.0), "volume_multiplier", 0.01, 100),
-                         price_overlay=price_overlay, supplement=req.get("feed_supplement"))
+                         price_overlay=price_overlay, supplement=req.get("feed_supplement"),
+                         quotes=req.get("quotes"))
     n_paths = int(_num(req.get("n_paths", 1000), "n_paths", 200, MAX_PATHS))
     seed = None if req.get("seed") in (None, "") else int(_num(req["seed"], "seed", 0, 2**62))
     return market, pos, parse_contract(req.get("contract"), market), parse_policy(req.get("policy")), n_paths, seed

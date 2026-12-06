@@ -107,3 +107,19 @@ def latest_trades(symbols: list[str] | tuple[str, ...],
         except (KeyError, TypeError, ValueError):
             continue
     return out
+
+
+def latest_quotes(symbols: list[str] | tuple[str, ...],
+                  provider: AlpacaTradingHistoricalProvider | None = None) -> list[dict[str, Any]]:
+    """Latest bid and ask per base symbol (USD pair), as product quote records."""
+    prov = provider or AlpacaTradingHistoricalProvider()
+    q = urllib.parse.urlencode({"symbols": ",".join(f"{s.upper()}/{QUOTE_CCY}" for s in symbols)})
+    payload = prov._request_json(prov.config.alpaca_base_url.rstrip("/") + "/v1beta3/crypto/us/latest/quotes?" + q)
+    out = []
+    for pair, t in (payload.get("quotes") or {}).items():
+        try:
+            out.append({"market": MARKET, "symbol": pair.split("/")[0], "bid": float(t["bp"]), "ask": float(t["ap"]),
+                        "quoted_at": datetime.fromisoformat(str(t["t"])).isoformat()})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out

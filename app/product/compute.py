@@ -146,14 +146,17 @@ def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
 # The ingested market-data sessions of the request being computed (F11), set by
 # ``with_supplement`` around a job's computation.
 _SUPPLEMENT: ContextVar[dict[str, Any] | None] = ContextVar("cri_feed_supplement", default=None)
+_QUOTES: ContextVar[dict[str, Any] | None] = ContextVar("cri_feed_quotes", default=None)
 
 
 def with_supplement(req: dict[str, Any], fn: Any) -> Any:
     tok = _SUPPLEMENT.set(req.get("feed_supplement") or None)
+    tq = _QUOTES.set(req.get("feed_quotes") or None)
     try:
         return fn(req)
     finally:
         _SUPPLEMENT.reset(tok)
+        _QUOTES.reset(tq)
 
 
 def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, Any]], cash: float, as_of: date,
@@ -166,7 +169,7 @@ def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, A
             "appetite": dict(policy.get("appetite") or {}), "n_paths": int(sim.get("paths", 1000)),
             "seed": int(sim.get("seed", 20261129)), "cash": cash, "mode": mode,
             "allow_partial_collateral": bool(policy.get("allow_partial_collateral", False)),
-            "feed_supplement": _SUPPLEMENT.get()}
+            "feed_supplement": _SUPPLEMENT.get(), "quotes": _QUOTES.get()}
 
 
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:
