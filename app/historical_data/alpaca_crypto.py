@@ -9,6 +9,8 @@ derives from it is understated: selling times are conservative. Prices are not a
 
 from __future__ import annotations
 
+import random
+import time
 import urllib.parse
 from datetime import UTC, date, datetime
 from typing import Any
@@ -140,8 +142,15 @@ def fetch_intraday(symbols: list[str] | tuple[str, ...], start: date, end: date,
                                  "end": end.isoformat(), "limit": 10000}
             if token:
                 q["page_token"] = token
-            payload = prov._request_json(prov.config.alpaca_base_url.rstrip("/") + PATH + "?" +
-                                         urllib.parse.urlencode(q))
+            url = prov.config.alpaca_base_url.rstrip("/") + PATH + "?" + urllib.parse.urlencode(q)
+            for attempt in range(8):
+                try:
+                    payload = prov._request_json(url)
+                    break
+                except Exception as exc:  # noqa: BLE001 - rate limits are retried with backoff
+                    if "429" not in f"{exc} {exc.__cause__}" or attempt == 7:
+                        raise
+                    time.sleep(min(60.0, 2.0 ** attempt) * (1 + random.random()))
             for b in (payload.get("bars") or {}).get(pair) or []:
                 try:
                     rows.append((datetime.fromisoformat(str(b["t"])), float(b["c"])))

@@ -1774,11 +1774,15 @@ def run_replay(t: dict[str, Any]) -> dict[str, Any]:
         lo = max(min(t["dates"]), date(2021, 1, 1))
         hi = min(max(t["dates"]) + timedelta(days=40), LOCK_DATE - timedelta(days=1))
         if lo < hi:
-            intraday = AC.fetch_intraday([t["symbol"]], lo, hi).get(t["symbol"].upper()) or None
+            try:
+                intraday = AC.fetch_intraday([t["symbol"]], lo, hi).get(t["symbol"].upper()) or None
+            except Exception as exc:  # noqa: BLE001 - recorded; the task then runs on daily data
+                intraday = None
+                print(f"INTRADAY_UNAVAILABLE {t['group']} {type(exc).__name__}", flush=True)
     rows = RP.replay_symbol(m, t["symbol"], t["dates"], REPLAY_SIZE[m], os.environ.get("CRI_REPLAY_DS_DIR"),
                             spy=SPY_[m], rate=RATE[m], intraday=intraday)
-    return {"group": t["group"], "labels": t["labels"], "rows": rows, "summary": RP.summarise(rows),
-            "seconds": time.perf_counter() - t0}
+    return {"group": t["group"], "labels": {**t["labels"], "intraday_observations": bool(intraday)}, "rows": rows,
+            "summary": RP.summarise(rows), "seconds": time.perf_counter() - t0}
 
 
 def run_backtest_product(t: dict[str, Any]) -> dict[str, Any]:
