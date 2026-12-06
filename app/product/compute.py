@@ -174,6 +174,19 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     lr = _lab_request(pol, req["market"], req["holdings"], float(req.get("cash", 0.0)),
                       date.fromisoformat(req["as_of"]), "hypothetical_stress" if overlay else "admissible")
     lr["requested_amount"] = req.get("requested_amount")
+    if str(pol.get("decision_method", "time_to_cash")) == "time_to_cash":
+        lr["time_to_cash"] = pol.get("time_to_cash") or {}
+        out = lab.ttc_decision(lr, price_overlay=overlay or None)
+        secs = time.perf_counter() - t0
+        if out.get("status") == "UNSUPPORTED_DATA":
+            return {"outcome": "UNSUPPORTED_DATA", "decision_status": "UNSUPPORTED_DATA", "recommended_amount": 0.0,
+                    "data": out, "seconds": secs, "explanation": [out.get("message", "unsupported data")],
+                    "assessment_outcome": {"code": "INSUFFICIENT_EVIDENCE",
+                                           "meaning": "the data contract is not met (history, prices or volumes "
+                                                      "insufficient to assess)",
+                                           "reason": out.get("message", "unsupported data")}}
+        return {"outcome": "EVALUATED", **summarise(out, req.get("requested_amount")), "seconds": secs,
+                "method": "time_to_cash", "time_to_cash": out.get("time_to_cash"), "full": _trim(out)}
     sim = pol.get("simulation") or {}
     lr["options"] = {"frontier": False, "compare": False, "comparators": bool(sim.get("comparators", False)),
                      "recovery_validation": False, "independent_verification": True, "precision_escalation": True,
@@ -212,7 +225,8 @@ def summarise(out: dict[str, Any], requested: float | None) -> dict[str, Any]:
                 "label": e.get("label"), "provenance": e.get("provenance"), **{k: p.get(k) for k in PROFILE_FIELDS},
                 "uncertainty": p.get("uncertainty"),
                 "incidence": p.get("incidence")}
-    why = [f"independent CRI amount {cri:,.0f} ({cri / max(value, 1e-12):.2%} of market value {value:,.0f})",
+    why = list(out.get("explanation_lines") or [])
+    why += [f"independent CRI amount {cri:,.0f} ({cri / max(value, 1e-12):.2%} of market value {value:,.0f})",
            f"institutional maximum {ceiling:,.0f} ({ceiling / max(value, 1e-12):.2%})",
            (f"approved = MIN(CRI, institutional maximum) = {final:,.0f} ({final / max(value, 1e-12):.2%}); "
             f"binding: {out.get('binding')}")]
@@ -289,7 +303,9 @@ def monitor(req: dict[str, Any]) -> dict[str, Any]:
                "current_capacity": req.get("current_capacity"),
                "current_capacity_as_of": req.get("current_capacity_as_of"),
                "conditional": bool(req.get("conditional", False)),
-               "initial_state": req.get("initial_state")})
+               "initial_state": req.get("initial_state"),
+               "method": str(pol.get("decision_method", "time_to_cash")),
+               "time_to_cash": pol.get("time_to_cash") or {}})
     lr["n_paths"] = min(int(lr["n_paths"]), 1000)
     out = lab.v3_monitor(lr, price_overlay=overlay or None)
     out["seconds"] = time.perf_counter() - t0
@@ -377,6 +393,8 @@ def assess_transaction(req: dict[str, Any]) -> dict[str, Any]:
                                                                                                     overlay or None)
     if req.get("remaining_days"):
         c = replace(c, tenor_days=max(1, int(req["remaining_days"])))
+    if str(pol.get("decision_method", "time_to_cash")) == "time_to_cash":
+        return _ttc_transaction(base, kind, ob, pos, c, lp, seed, cash, liq, mode, partial, policy, pol, t0)
     appetite = SCH.appetite(pol.get("appetite"))
     sim = pol.get("simulation") or {}
     try:
@@ -414,3 +432,49 @@ def assess_transaction(req: dict[str, Any]) -> dict[str, Any]:
                                   "carried in the obligation (the conditional lifecycle restarts contract "
                                   "accrual at the resulting state)"),
             "seconds": time.perf_counter() - t0}
+
+
+def _ttc_transaction(base: dict[str, Any], kind: str, ob: float, pos: Any, c: Any, lp: Any, seed: Any, cash: float,
+                     liq: Any, mode: str, partial: bool, policy: Any, pol: dict[str, Any], t0: float) -> dict[str, Any]:
+    """A risk-increasing transaction is authorised when the resulting obligation is within the
+    time-to-cash starting amount of the resulting collateral over the remaining term (confirmed
+    by the independent resampling) and the resulting state is performing (monitoring stage 0)."""
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import ttc as T
+    risk_up = kind in RISK_INCREASING
+    try:
+        m = lab._v3_model(pos, c, lp, 200, seed, cash, liq, mode, partial, policy, surfaces=False)
+    except UnsupportedData as exc:
+        return {**base, "authorized": False, "risk_increasing": risk_up,
+                "assessment_outcome": {"code": "INSUFFICIENT_EVIDENCE", "reason": str(exc)[:300]},
+                "reason": "the resulting collateral fails the data contract", "seconds": time.perf_counter() - t0}
+    tp = lab._ttc_policy({"time_to_cash": pol.get("time_to_cash") or {}})
+    delay = int(policy.delays(c)["call_and_grace"])
+    t = T.assess(m, tp, action_delay=delay)
+    prep = T.prepare(m, delay)
+
+    def rec_fn(ds: list[int]) -> dict[int, float]:
+        r = T.recoverable(prep, list(ds), tp)
+        return {d: r[d]["recoverable"] for d in ds}
+    mon = V3.monitor(m, ob, policy, conditional=False, current_capacity=t["starting_amount"],
+                     current_capacity_as_of="resulting state (time-to-cash)", recoverable_fn=rec_fn)
+    within = ob <= t["starting_amount"] + 1e-6
+    confirmed = bool(t["independent_rerun"]["confirmed"])
+    stage = int(mon.get("stage", 9))
+    authorized = (within and confirmed and stage == 0) if risk_up else True
+    why = []
+    if not within:
+        why.append(f"the resulting obligation {ob:,.0f} exceeds the time-to-cash starting amount "
+                   f"{t['starting_amount']:,.0f} of the resulting collateral")
+    if not confirmed:
+        why.append("the independent resampling did not confirm the starting amount")
+    if stage != 0:
+        why.append(f"the resulting state would be at monitoring stage {stage} ({mon.get('stage_label')})")
+    return {**base, "authorized": authorized, "risk_increasing": risk_up, "method": T.METHOD,
+            "reason": ("within the time-to-cash starting amount of the resulting collateral; performing"
+                       if authorized and risk_up else
+                       "risk-reducing transaction: processed; resulting state reported" if not risk_up else
+                       "; ".join(why)),
+            "time_to_cash": t, "monitoring_stage": stage, "monitoring_stage_label": mon.get("stage_label"),
+            "explanation_lines": T.explain(t), "seconds": time.perf_counter() - t0}

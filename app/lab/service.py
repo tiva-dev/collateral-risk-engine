@@ -400,6 +400,75 @@ def v3_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
     return _sanitize(out)
 
 
+def _ttc_policy(req: dict[str, Any]) -> Any:
+    from app.rc2.v3 import ttc as T
+    js = dict(req.get("time_to_cash") or {})
+    bad = sorted(set(js) - {"confidence", "first_month_call_share"})
+    if bad:
+        raise LabDataError(f"unknown time_to_cash fields: {bad}")
+    return T.TTCPolicy(confidence=_num(js.get("confidence", 0.99), "time_to_cash.confidence", 0.9, 0.999),
+                       first_month_call_share=_num(js.get("first_month_call_share", 0.10),
+                                                   "time_to_cash.first_month_call_share", 0.01, 0.5))
+
+
+def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
+    """CRI's lending decision by time-to-cash (adopted 6 Dec 2026): the starting amount and
+    the margin-call level from the time the collateral takes to turn into cash, the bad-case
+    fall over that time, selling costs and interest; the approved amount is the lower of that
+    and the institution's maximum. Unsupported data returns UNSUPPORTED_DATA (no numbers)."""
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import ttc as T
+    (market, pos, c, lp, n_paths, seed, mode, _borrower, policy, _econ, liquidity, cash,
+     partial) = _v3_inputs(req, price_overlay)
+    tp = _ttc_policy(req)
+    requested = req.get("requested_amount")
+    try:
+        m = _v3_model(pos, c, lp, min(n_paths, 200), seed, cash, liquidity, mode, partial, policy, surfaces=False)
+    except UnsupportedData as exc:
+        return _sanitize({**exc.payload(), "position": pos.data_notes,
+                          "advisory": "advisory research only: no lending, no liquidation"})
+    except ValueError as exc:
+        raise LabDataError(str(exc)) from exc
+    delay = int(policy.delays(c)["call_and_grace"])
+    t = T.assess(m, tp, action_delay=delay)
+    # Amounts are rounded down to the lending unit (as the simulation's search: 1,000 by default).
+    unit = 1000.0 if req.get("rounding") in (None, "") else _num(req["rounding"], "rounding", 1, 1e9)
+    start = math.floor(float(t["starting_amount"]) / unit) * unit
+    ceiling = math.floor(float(m.ceiling) / unit) * unit
+    approved = min(start, ceiling)
+    binding = "time-to-cash starting amount" if start <= ceiling else "institutional maximum"
+    confirmed = bool(t["independent_rerun"]["confirmed"])
+    out: dict[str, Any] = {
+        "method": T.METHOD, "engine": V3.ENGINE, "mode": mode, "market": market,
+        "decision_status": "CONFIRMED" if confirmed else "UNCONFIRMED",
+        "status": ("time-to-cash decision; confirmed by an independent resampling" if confirmed else
+                   "time-to-cash decision: the independent resampling disagreed beyond the tolerance"),
+        "collateral_value": m.mv, "cri_amount": start, "cri_ltv": start / max(m.mv, 1e-12),
+        "cri_capacity_verified_amount": start if confirmed else None,
+        "cri_capacity_verification": {"method": "independent resampling", **t["independent_rerun"]},
+        "institutional_maximum": ceiling, "approved_amount": approved, "final_amount": approved,
+        "binding": binding, "time_to_cash": t,
+        "monitoring_reference": {"origination_capacity": start, "origination_recoverable": t["call_amount"],
+                                 "call_amount": t["call_amount"], "call_ltv": t["call_ltv"],
+                                 "use": "margin call when the obligation exceeds the time-to-cash call amount "
+                                        "recomputed at the current state; new draws restricted above the starting "
+                                        "amount recomputed at the current state"},
+        "constraint_satisfaction": {"constraints": {
+            "first_month_call_share": {"value": tp.first_month_call_share, "limit": tp.first_month_call_share,
+                                       "ok": True},
+            "independent_resampling": {"value": t["independent_rerun"]["difference"],
+                                       "limit": t["independent_rerun"]["tolerance"], "ok": confirmed}}},
+        "explanation_lines": T.explain(t, CCY.get(market, "")),
+        "low_ltv_explanation": T.explain(t, CCY.get(market, "")) if start / max(m.mv, 1e-12) < 0.3 else None,
+        "eligibility": getattr(m, "eligibility", None), "excluded_collateral": getattr(m, "excluded", None),
+        "position": pos.data_notes, "advisory": "advisory research only: no lending, no liquidation"}
+    if requested not in (None, ""):
+        out["requested_amount"] = _num(requested, "requested_amount", 0, 1e13)
+    out["assessment_outcome"] = V3.assessment_outcome(out)
+    return _sanitize(out)
+
+
 def _initial_state(js: Any, _unused: Any, m: Any) -> dict[str, Any] | None:
     """Validate an existing loan's state (F19) and map per-symbol order quantities onto the
     model's instrument order. Strict types; unknown keys are refused."""
@@ -469,6 +538,20 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
                           "advisory": "advisory research only: no lending, no liquidation"})
     except ValueError as exc:
         raise LabDataError(str(exc)) from exc
+    rec_fn = None
+    ttc_now = None
+    if str(req.get("method", "time_to_cash")) == "time_to_cash":
+        from app.rc2.v3 import ttc as T
+        tp = _ttc_policy(req)
+        ttc_now = T.assess(m, tp, action_delay=int(policy.delays(c)["call_and_grace"]))
+        prep = T.prepare(m, int(policy.delays(c)["call_and_grace"]))
+
+        def rec_fn(ds: list[int]) -> dict[int, float]:
+            r = T.recoverable(prep, list(ds), tp)
+            return {d: r[d]["recoverable"] for d in ds}
+        # New draws are restricted above the starting amount recomputed now (no stale capacity).
+        ccap = ttc_now["starting_amount"]
+        req = {**req, "current_capacity_as_of": f"{pos.decision_date} (time-to-cash, this pass)"}
     out = V3.monitor(m, debt, policy, borrower, econ,
                      None if cap in (None, "") else _num(cap, "origination_capacity", 0, 1e13),
                      None if rec0 in (None, "") else _num(rec0, "origination_recoverable", 0, 1e13),
@@ -477,7 +560,10 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
                      pending_proceeds=pending,
                      current_capacity=None if ccap in (None, "") else _num(ccap, "current_capacity", 0, 1e13),
                      current_capacity_as_of=req.get("current_capacity_as_of"), conditional=conditional,
-                     initial_state=_initial_state(req.get("initial_state"), None, m))
+                     initial_state=_initial_state(req.get("initial_state"), None, m), recoverable_fn=rec_fn)
+    if ttc_now is not None:
+        out["time_to_cash"] = ttc_now
+        out["explanation_lines"] = T.explain(ttc_now)
     out["status"] = "MONITORED"
     out["position"] = pos.data_notes
     out["advisory"] = "advisory research only: no orders are placed"

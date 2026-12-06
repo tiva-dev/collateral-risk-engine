@@ -780,6 +780,29 @@ function v3MonitorPanel() {
           Object.entries(inc).map(([k, v]) => ({ k, ...v }))))) : null);
 }
 
+// Time-to-cash (CRI's LTV method since 6 Dec 2026): the five numbers behind each decision.
+function ttcPanel(t) {
+  const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, v)))));
+  const rr = t.independent_rerun || {};
+  return h("div", { "data-panel": "time-to-cash" },
+    h("h3", {}, "Why this LTV (time-to-cash)"),
+    kv([["Starting LTV", h("span", { "data-field": "ttc_starting_ltv" }, `${fmt(t.starting_amount)} (${pct(t.starting_ltv, 1)})`)],
+      ["Margin call at", h("span", { "data-field": "ttc_call_ltv" }, `${fmt(t.call_amount)} (${pct(t.call_ltv, 1)})`)],
+      [`Bad-case fall before the cash arrives (${pct(t.confidence, 0)} confidence)`, pct(t.bad_case_fall, 1)],
+      ["Interest until the cash arrives", pct(t.interest_to_cash, 2)],
+      [`Room before a first-month margin call (about ${pct(t.first_month_call_share, 0)} of borrowers)`, pct(t.first_month_cushion_fall, 1)],
+      ["Chance of a margin call during the term", pct(t.p_call_during_term, 0)],
+      ["Holdings move together on", t.joint_movement || "—"],
+      ["Independent resampling", h("span", {}, pill(rr.confirmed ? "ok" : "bad"), ` difference ${pct(rr.difference, 2)} (tolerance ${pct(rr.tolerance, 1)})`)]]),
+    table([{ t: "Holding", k: "holding" },
+      { t: "Days to sell", n: 1, f: (r) => (r.sessions_to_sell == null ? "cannot be sold" : r.sessions_to_sell < 1 ? "under 1" : Math.round(r.sessions_to_sell).toLocaleString()) },
+      { t: "Sellable in 120 days", n: 1, f: (r) => pct(r.sellable_share, 0) },
+      { t: "Days at risk", n: 1, f: (r) => r.time_at_risk_sessions },
+      { t: "Selling cost", n: 1, f: (r) => pct(r.selling_cost, 2) },
+      { t: "Volatility now / long run (a year)", n: 1, f: (r) => `${pct(r.annual_volatility_now, 0)} / ${pct(r.annual_volatility_long_run, 0)}` }],
+      t.holdings || []));
+}
+
 function v3Results(o) {
   const a = o.at_final || {}, cs = o.constraint_satisfaction || {};
   const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, v)))));
@@ -912,6 +935,7 @@ async function renderLoanDetail(id) {
       ["Profile at CRI amount", prof(a.profile_at_cri_capacity)], ["Profile at approved", prof(a.profile_at_approved)],
       ["Profile at requested", (a.profile_at_requested && a.profile_at_requested.hypothetical ? "HYPOTHETICAL (outside approved limits): " : "") + prof(a.profile_at_requested)],
       ["Profile at institutional maximum", (a.profile_at_institutional_maximum && a.profile_at_institutional_maximum.hypothetical ? "HYPOTHETICAL: " : "") + prof(a.profile_at_institutional_maximum)]]) : h("div", { class: "muted" }, `No assessment yet (job ${v.evaluation_job_id || "—"}).`),
+    a.time_to_cash ? ttcPanel(a.time_to_cash) : null,
     (a.explanation || []).length ? h("ul", { class: "small" }, a.explanation.map((x) => h("li", {}, x))) : null,
     h("h3", {}, "Monitoring"),
     mon.as_of ? kv([["As of", mon.as_of + (mon.simulated_prices ? " (simulated prices)" : "")], ["Stage", stagePill(mon.stage)],

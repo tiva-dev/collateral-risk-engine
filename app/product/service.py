@@ -25,7 +25,7 @@ from app.platform.db import current_connection
 from app.product import compute, scope
 
 PRODUCT_VERSION = "src-1"
-ENGINE_VERSION = "rc2-v0.5.12"
+ENGINE_VERSION = "rc2-v0.6.0"
 POLICY_SCHEMA = "rc2-v0.4.0-product-1"   # backward-compatible: v0.5.0 adds optional fields only
 JOB_LEASE = timedelta(minutes=45)
 MAX_JOB_ATTEMPTS = 3
@@ -304,7 +304,7 @@ def _symbols(market: str) -> set[str]:
 
 _POLICY_KEYS = {"label", "market", "lender_policy", "contract", "monitoring", "borrower", "economics", "appetite",
                 "simulation", "recovery", "allow_partial_collateral", "institutional_restrictions",
-                "monitoring_cadence"}
+                "monitoring_cadence", "decision_method", "time_to_cash", "book_appetite"}
 
 
 def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
@@ -326,8 +326,19 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
         SCH.appetite(body.get("appetite"))
     except (LabDataError, SCH.InputError, ValueError, TypeError) as exc:
         raise ProductError(str(exc)) from exc
+    method = body.get("decision_method", "time_to_cash")
+    if method not in ("time_to_cash", "simulation"):
+        raise ProductError("decision_method must be time_to_cash (CRI's method) or simulation (research reference)")
+    tt = body.get("time_to_cash")
+    if tt is not None:
+        if not isinstance(tt, dict) or set(tt) - {"confidence", "first_month_call_share"}:
+            raise ProductError("time_to_cash takes confidence and/or first_month_call_share")
+        for k_, lo_, hi_ in (("confidence", 0.9, 0.999), ("first_month_call_share", 0.01, 0.5)):
+            v_ = tt.get(k_)
+            if v_ is not None and (isinstance(v_, bool) or not isinstance(v_, (int, float)) or not lo_ <= v_ <= hi_):
+                raise ProductError(f"time_to_cash.{k_} must be a number between {lo_} and {hi_}")
     ap_in = dict(body.get("appetite") or {})
-    if "expected_loss_lifetime" not in ap_in or "p_first_call_5_sessions" not in ap_in:
+    if method == "simulation" and ("expected_loss_lifetime" not in ap_in or "p_first_call_5_sessions" not in ap_in):
         # The research references (10 bp lifetime expected loss, 5% five-session first-call
         # probability) are not universal appetites: an institution states its own, explicitly
         # (null switches a constraint off).
@@ -1597,11 +1608,19 @@ def execute_transaction(loan_id: str, tx_id: str, reason: str) -> dict[str, Any]
     if tx["as_of"] != as_of.isoformat():
         raise Conflict("the assessment is for another date: assess the transaction again")
     kind = tx["kind"]
+    if kind == "initial_drawdown":
+        # Booking verifies the authorised transaction itself (F17), so it is marked executed
+        # only after the booking succeeds.
+        book_loan(loan_id, float(tx["params"]["amount"]), reason)
+        loan = _loan(loan_id, lock=True)
+        done = loan["body"]["transactions"][tx_id]
+        done["status"] = "executed"
+        done["executed_at"] = _now()
+        _save(loan)
+        return loan_view(loan_id)
     tx["status"] = "executed"
     tx["executed_at"] = _now()
     _save(loan)
-    if kind == "initial_drawdown":
-        return book_loan(loan_id, float(tx["params"]["amount"]), reason)
     if kind == "repayment":
         return borrower_payment(loan_id, float(tx["params"]["amount"]), reason)
     if kind == "drawdown":

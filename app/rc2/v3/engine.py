@@ -45,6 +45,7 @@ from app.markets.profiles import profile_for_exchange
 from app.rc2.assess import LenderPolicy, Position
 from app.rc2.contract import ContractTerms, obligation_path
 from app.rc2.v3 import lifecycle as lc
+from app.rc2.v3.config import CENTRAL_METHOD, with_method
 from app.rc2.v3.estimation import estimate_instrument
 from app.rc2.v3.market import (
     SessionAudit,
@@ -65,7 +66,7 @@ from app.rc2.v3.recovery import (
 )
 from app.rc2.v3.scenarios import Instrument, Scenarios, simulate
 
-ENGINE = "rc2-v0.5.12"
+ENGINE = "rc2-v0.6.0"
 MAX_HORIZON = 520
 EXECUTION_FEE = LiquidationExecutionPolicy().execution_cost_rate
 APPETITE_GRID = (0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025)
@@ -361,7 +362,9 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
         raise ValueError("liquidity overrides are hypothetical stress inputs: use mode='hypothetical_stress' "
                          "(results are never lending decisions)")
     t0 = time.perf_counter()
-    cfg = cfg or rc_config(n_paths=paths)
+    # RC2's approved methodology (6 Dec): the central estimates (app.rc2.v3.config). Pass an
+    # RC1-style configuration explicitly to reproduce the earlier stacked estimates.
+    cfg = cfg or with_method(rc_config(n_paths=paths), **CENTRAL_METHOD)
     elig = []
     keep: list[Any] = []
     excluded: list[Any] = []
@@ -466,7 +469,9 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
                          "recovery that may follow it)")
     H = int(c.tenor_sessions + c.margin_call_grace_sessions + c.liquidation_delay_sessions + 120 + settle + 8)
     rng = np.random.default_rng(seed)
-    proc = {"limit_volume": "empirical", "carry": True, **(process or {})}
+    # A quarter of an over-limit move is carried to the next session (calibrated on NGX
+    # history, 5 Dec: the next session closed at the limit again 13% of the time).
+    proc = {"limit_volume": "empirical", "carry": True, "carry_fraction": 0.25, **(process or {})}
     sc = simulate(ins, paths, H, rng, lam=cfg.ewma_lambda, **proc)
     t1 = time.perf_counter()
     gdist = obligation_path(c, H + 400, "distress")
@@ -763,7 +768,8 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
             call_age_sessions: int = 0, pending_proceeds: float = 0.0, current_capacity: float | None = None,
             current_capacity_as_of: str | None = None, estimator: str = "direct",
             m_direct: int = 4000, conditional: bool = True,
-            initial_state: dict[str, Any] | None = None) -> dict[str, Any]:
+            initial_state: dict[str, Any] | None = None,
+            recoverable_fn: Any = None) -> dict[str, Any]:
     """Advisory monitoring of an existing loan, using the same decision rule as the lifecycle
     (``lifecycle.cri_decision`` and ``lifecycle.safe_wait``).
 
@@ -802,7 +808,17 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
     surf_val: dict[int, float | None] = {dd: (float(m.cash + V[0] * surfs[dd](s_, dx, qs, sus, car)[0])
                                               if need_surfaces else None) for dd in delays}
     in_dom = bool(m.surf_mc.in_domain(s_, dx, qs, qmin, sus, car)[0]) if need_surfaces else None
-    if estimator == "direct":
+    if recoverable_fn is not None:
+        # Time-to-cash (6 Dec): the recoverable obligation after each action delay comes from
+        # the same calculation as the origination decision.
+        estimator = "time_to_cash"
+        rec_all = {dd: float(v) for dd, v in recoverable_fn(delays_all).items()}
+        prev = np.inf
+        for dd in delays_all:
+            rec_all[dd] = min(rec_all[dd], prev)
+            prev = rec_all[dd]
+        rec_val = {dd: rec_all[dd] for dd in delays}
+    elif estimator == "direct":
         a = m.surface_args
         dm = recoverable_direct_multi(m.ins, m.qty, np.ones(len(m.ins)), np.array([i.vol.x_last for i in m.ins]),
                                       np.zeros(len(m.ins), dtype=bool), delays_all, m.settle, a["gdist"],
@@ -854,7 +870,7 @@ def monitor(m: Model, debt: float, policy: lc.Policy | None = None, borrower: lc
     sw = int(lc.safe_wait(np.array([ob]), Rd, d, pol.wait_grid)[0])
     sw_exact: int | None = None
     sw_lower_bound = False
-    if estimator == "direct":
+    if estimator in ("direct", "time_to_cash"):
         sw_exact = -1
         for w in range(w_max + 1):
             if ob <= rec_all[cg + w]:

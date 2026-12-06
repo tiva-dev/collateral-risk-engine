@@ -16,3 +16,10 @@ def test_assessment_panel_separates_verified_capacity_from_the_in_sample_estimat
 def test_unconfirmed_decisions_and_assessment_outcomes_are_labelled() -> None:
     assert "not a lending recommendation" in APP
     assert "assessment_outcome" in APP
+
+
+def test_time_to_cash_decisions_show_their_five_numbers() -> None:
+    for label in ("Why this LTV (time-to-cash)", "Days to sell", "Bad-case fall before the cash arrives",
+                  "Interest until the cash arrives", "Room before a first-month margin call", "Margin call at",
+                  "Independent resampling"):
+        assert label in APP, label
