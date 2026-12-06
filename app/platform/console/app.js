@@ -939,7 +939,11 @@ async function renderLoanDetail(id) {
     (a.explanation || []).length ? h("ul", { class: "small" }, a.explanation.map((x) => h("li", {}, x))) : null,
     h("h3", {}, "Monitoring"),
     mon.as_of ? kv([["As of", mon.as_of + (mon.simulated_prices ? " (simulated prices)" : "")], ["Stage", stagePill(mon.stage)],
-      ["Recommended action", mon.recommended_action || "—"], ["Obligation", fmt(mon.debt)], ["Pending sale proceeds", fmt(mon.pending_proceeds)],
+      ["Recommended action", mon.recommended_action || "—"],
+      ["Margin call possible within 5 trading days", h("span", { "data-field": "margin_call_warning" }, mon.margin_call_warning
+        ? h("span", {}, pill(mon.margin_call_warning.active ? "warning" : "ok"), " ", mon.margin_call_warning.reading) : "—")],
+      ["Chance of a margin call during the term", mon.term_outlook ? pct(mon.term_outlook.p_margin_call_during_term, 0) : "—"],
+      ["Obligation", fmt(mon.debt)], ["Pending sale proceeds", fmt(mon.pending_proceeds)],
       ["Collateral value", fmt(mon.collateral_value)], ["Safe waiting (sessions)", mon.safe_waiting_sessions ?? "—"],
       ["Warning level", `${fmt(mon.warning_level)} — ${mon.warning_basis || ""}`], ["Restoration level", fmt(mon.restoration_level)],
       ["Capacity used for Stage 1", h("span", { "data-field": "capacity_freshness" }, mon.capacity_freshness ? (mon.capacity_freshness.fresh

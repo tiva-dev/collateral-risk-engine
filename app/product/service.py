@@ -2093,6 +2093,20 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
         "reading": ("calculation frequency and data freshness are distinct: with daily data a shorter interval "
                     "re-evaluates the same close; it reacts within the interval to state changes (payments, "
                     "collateral transactions, executions) and to new data when a live feed is connected")}
+    # Advance notice (6 Dec): "margin call possible within 5 trading days" is a notice, not a
+    # call. It is sent once when it becomes active (not on every pass) and cleared when the risk
+    # passes or a formal call is issued.
+    mcw = res.get("margin_call_warning")
+    if mcw is not None:
+        summary["margin_call_warning"] = mcw
+        was = bool(((loan["body"].get("latest_monitoring") or {}).get("margin_call_warning") or {}).get("active"))
+        if mcw.get("active") and not was:
+            emit("loan.margin_call_warning", loan_id,
+                 {"horizon_sessions": mcw["horizon_sessions"], "bad_week_fall": mcw["bad_week_fall"],
+                  "obligation": mcw["obligation_with_interest"], "call_threshold": mcw["call_threshold_now"],
+                  "notice": mcw["reading"]}, "warning", as_of.isoformat())
+        elif was and not mcw.get("active") and (stage or 0) < 3:
+            emit("loan.margin_call_warning_cleared", loan_id, {"notice": mcw["reading"]}, "info", as_of.isoformat())
     loan["body"]["latest_monitoring"] = summary
     # The full conditional lifecycle simulation is heavy (recovery surfaces per loan): under
     # time-to-cash it runs on request (request_conditional_risk), not after every pass.

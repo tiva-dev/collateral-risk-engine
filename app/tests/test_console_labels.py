@@ -23,3 +23,8 @@ def test_time_to_cash_decisions_show_their_five_numbers() -> None:
                   "Interest until the cash arrives", "Room before a first-month margin call", "Margin call at",
                   "Independent resampling"):
         assert label in APP, label
+
+
+def test_monitoring_shows_the_advance_margin_call_notice() -> None:
+    assert "Margin call possible within 5 trading days" in APP
+    assert "margin_call_warning" in APP

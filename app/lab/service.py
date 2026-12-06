@@ -564,6 +564,8 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
     if ttc_now is not None:
         out["time_to_cash"] = ttc_now
         out["explanation_lines"] = T.explain(ttc_now)
+        out["margin_call_warning"] = T.advance_warning(prep, float(out.get("obligation_used", debt)),
+                                                       float(out["call_threshold"]), int(out.get("stage", 0)), pol=tp)
     out["status"] = "MONITORED"
     out["position"] = pos.data_notes
     out["advisory"] = "advisory research only: no orders are placed"

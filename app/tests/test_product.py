@@ -817,3 +817,32 @@ def test_withdrawn_proposal_releases_its_reservation_f28(env) -> None:
         S.propose_loan("loan-wd2", "pf-wd2", "margin", None)            # the shares are free again
         with pytest.raises(S.Conflict, match="unbooked"):
             S.withdraw_loan("loan-wd1", "a declined proposal cannot be withdrawn twice")
+
+
+def test_advance_margin_call_notice_precedes_a_call_in_a_steady_decline(env) -> None:
+    """6 Dec: 'margin call possible within 5 trading days' is a notice, not a call. In a steady
+    decline it is sent once, sessions before the formal call or recovery stage."""
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 4, 6))
+        S.create_portfolio("pf-mcw", "borrower-mcw", "NGX", [{"symbol": "S0", "quantity": 300_000.0}])
+        S.propose_loan("loan-mcw", "pf-mcw", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        S.book_loan("loan-mcw", S.loan_view("loan-mcw")["recommended_amount"], "booking for the notice test")
+        warned_at = called_at = None
+        for k in range(1, 40):
+            nxt = S.session_after("NGX", S.clock("NGX"), 1)
+            S.create_overlay("NGX", "S0", nxt, 0.97, "steady decline for the advance-notice test")
+            S.advance_clock("NGX", 1)
+            m = S.monitor_loan("loan-mcw", force=True)
+            if m.get("status") != "MONITORED":
+                break
+            if warned_at is None and (m.get("margin_call_warning") or {}).get("active"):
+                warned_at = k
+            if (m.get("stage") or 0) >= 3:
+                called_at = k
+                break
+        ev = [e for e in S.list_events("loan-mcw") if e["type"] == "loan.margin_call_warning"]
+    assert called_at is not None, "the decline did not reach the call stage"
+    assert warned_at is not None and called_at - warned_at >= 2, (warned_at, called_at)
+    assert len(ev) == 1

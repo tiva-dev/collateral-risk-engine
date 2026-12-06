@@ -226,6 +226,37 @@ def decide(p: Prepared, pol: TTCPolicy = DEFAULT, seed: int | None = None) -> di
             "action_delay_sessions": p.action_delay}
 
 
+def bad_week_fall(p: Prepared, sessions: int = 5, quantile: float = 0.10, pol: TTCPolicy = DEFAULT,
+                  seed: int | None = None) -> float:
+    """The portfolio's plausible bad-week fall: its lowest value over the next ``sessions``
+    sessions at the given quantile (1 in 10 by default), as a share of today's value."""
+    if not p.holdings:
+        return 0.0
+    v0 = sum(h.value for h in p.holdings) + p.cash
+    cm = _paths(p, pol.paths, sessions, np.random.default_rng((pol.seed if seed is None else seed) + 55))
+    port = np.asarray(sum(h.value * np.exp(cm[:, :, j]) for j, h in enumerate(p.holdings)) + p.cash)
+    return max(0.0, 1.0 - float(np.quantile(port.min(axis=1), quantile)) / max(v0, 1e-12))
+
+
+def advance_warning(p: Prepared, debt: float, call_threshold: float, stage: int, sessions: int = 5,
+                    quantile: float = 0.10, pol: TTCPolicy = DEFAULT) -> dict[str, Any]:
+    """'Margin call possible within ``sessions`` trading days': a notice, not a call. Active when
+    a plausible bad week (a 1-in-10 fall over the horizon) would take the obligation, with its
+    interest, past the formal-call threshold. Only before a call (stages 0-2)."""
+    g = bad_week_fall(p, sessions, quantile, pol)
+    owed = float(debt) * (1 + p.rate * sessions / 252)
+    projected = float(call_threshold) * (1 - g)
+    active = stage < 3 and owed > projected
+    return {"active": bool(active), "horizon_sessions": sessions, "bad_week_quantile": quantile,
+            "bad_week_fall": g, "obligation_with_interest": owed, "call_threshold_now": float(call_threshold),
+            "call_threshold_after_bad_week": projected,
+            "reading": (f"a margin call is possible within {sessions} trading days: a plausible bad week "
+                        f"(a {g:.1%} fall) would take the obligation past the margin-call level; this is a notice, "
+                        "not a call" if active else
+                        f"no margin call expected within {sessions} trading days even after a plausible bad week "
+                        f"(a {g:.1%} fall)")}
+
+
 def assess(m: Any, pol: TTCPolicy = DEFAULT, action_delay: int | None = None) -> dict[str, Any]:
     """The time-to-cash decision for a model, with its components and an independent re-run."""
     p = prepare(m, action_delay)
