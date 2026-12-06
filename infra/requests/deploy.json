@@ -1,1 +1,1 @@
-{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": true, "report_only": false, "note": "RC2 v0.6.0 to staging: recovery by time-to-cash (restore to where the 5-day notice clears, chosen holdings, one session's cushion; policy recovery_target notice | notice_1in10 | escalation)."}
+{"environment": "staging", "seed_sandbox": false, "run_jobs": [], "src1_e2e": true, "report_only": false, "note": "RC2 v0.6.0 to staging: plain margin-call outlook, 'what if the LTV were different?' box and endpoint, policy guide (recovery choice in plain words)."}
