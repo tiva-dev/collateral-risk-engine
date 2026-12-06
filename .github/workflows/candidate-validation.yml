@@ -130,8 +130,9 @@ jobs:
           '
         retention-days: 90
   crypto-coverage-probe:
-    # 6 Dec: is crypto market data available on the existing provider accounts? Counts only;
-    # no credential or response body is printed.
+    # 6 Dec: Alpaca's crypto volume covers its own venue only. Does Alpha Vantage (existing
+    # account) report a wider daily volume? Median daily volume (base units), 1 Sep to 25 Nov
+    # 2026, side by side. Counts only; no credential or response body is printed.
     runs-on: ubuntu-latest
     steps:
     - env:
@@ -140,17 +141,16 @@ jobs:
         AV: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
       run: |
         set +e
-        for sym in BTC/USD ETH/USD SOL/USD USDT/USD; do
-          r=$(curl -s -H "APCA-API-KEY-ID: $AK" -H "APCA-API-SECRET-KEY: $AS" \
-            "https://data.alpaca.markets/v1beta3/crypto/us/bars?symbols=$sym&timeframe=1Day&start=2018-01-01&limit=10000")
-          echo "alpaca crypto $sym: $(echo "$r" | jq -c --arg s "$sym" '{n: ((.bars[$s] // [])|length), first: (.bars[$s][0].t), last: (.bars[$s][-1].t), has_volume: ((.bars[$s][0].v // null) != null), next: (.next_page_token != null), message}')"
+        for s in BTC ETH SOL DOGE; do
+          a=$(curl -s -H "APCA-API-KEY-ID: $AK" -H "APCA-API-SECRET-KEY: $AS" \
+            "https://data.alpaca.markets/v1beta3/crypto/us/bars?symbols=$s/USD&timeframe=1Day&start=2026-09-01&end=2026-11-25&limit=1000" \
+            | jq -c --arg p "$s/USD" '[.bars[$p][]?.v] | sort | {n: length, median: (if length > 0 then .[length/2|floor] else null end)}')
+          raw=$(curl -s "https://www.alphavantage.co/query?function=DIGITAL_CURRENCY_DAILY&symbol=$s&market=USD&apikey=$AV")
+          v=$(echo "$raw" | jq -c '(.["Time Series (Digital Currency Daily)"] // {}) as $t | [$t | to_entries[] | select(.key >= "2026-09-01" and .key <= "2026-11-25") | .value["5. volume"] | tonumber] | sort | {n: length, median: (if length > 0 then .[length/2|floor] else null end)}')
+          info=$(echo "$raw" | jq -c '{meta: ."Meta Data", info: (.Information // .Note // ."Error Message")}' | cut -c1-300)
+          echo "VOLCMP $s alpaca=$a alphavantage=$v $info"
+          sleep 2
         done
-        r=$(curl -s -H "APCA-API-KEY-ID: $AK" -H "APCA-API-SECRET-KEY: $AS" "https://data.alpaca.markets/v1beta3/crypto/us/latest/quotes?symbols=BTC/USD")
-        echo "alpaca crypto latest quote: $(echo "$r" | jq -c '{has_quote: (.quotes["BTC/USD"].bp != null), t: .quotes["BTC/USD"].t, message}')"
-        r=$(curl -s "https://www.alphavantage.co/query?function=DIGITAL_CURRENCY_DAILY&symbol=BTC&market=USD&apikey=$AV")
-        echo "alphavantage crypto BTC/USD: $(echo "$r" | jq -c '{n: ((.["Time Series (Digital Currency Daily)"] // {})|length), oldest: ((.["Time Series (Digital Currency Daily)"] // {})|keys|min), info: (.Information // .Note // ."Error Message")}')"
-        r=$(curl -s "https://www.alphavantage.co/query?function=CURRENCY_EXCHANGE_RATE&from_currency=BTC&to_currency=NGN&apikey=$AV")
-        echo "alphavantage BTC/NGN rate: $(echo "$r" | jq -c '{has_rate: (.["Realtime Currency Exchange Rate"]["5. Exchange Rate"] != null), info: (.Information // .Note // ."Error Message")}')"
   us-coverage-probe:
     runs-on: ubuntu-latest
     steps:
