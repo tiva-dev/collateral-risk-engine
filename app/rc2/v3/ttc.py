@@ -292,6 +292,9 @@ def call_outlook(p: Prepared, debt: float, call_ltv: float, sessions: int | None
 
     fc = first_call(float(debt))
     called = fc > 0
+    # The fall in the collateral's value from today that would trigger a margin call now.
+    out["fall_to_call"] = max(0.0, 1.0 - (float(debt) - p.cash) / max(call_ltv * v0 - p.cash, 1e-12)) \
+        if call_ltv > 0 else 0.0
     out["p_call_during_term"] = float(called.mean())
     out["p_call_within"] = {str(k): float((called & (fc <= k)).mean()) for k in (5, 21, 63) if k <= n}
     if called.any():
@@ -303,7 +306,26 @@ def call_outlook(p: Prepared, debt: float, call_ltv: float, sessions: int | None
     if ltv_grid:
         out["by_starting_ltv"] = [{"ltv": float(x), "p_call_during_term": float((first_call(x * v0) > 0).mean())}
                                   for x in ltv_grid if 0 < x]
+    out["plain"] = plain_outlook(out)
     return out
+
+
+def plain_outlook(o: dict[str, Any]) -> list[str]:
+    """The outlook in plain sentences (no quantiles)."""
+    days = int(o.get("sessions") or 0)
+    first = (f"At an LTV of {o['ltv_now']:.0%}, a margin call happens if the collateral falls "
+             f"{o.get('fall_to_call', 0.0):.0%} from today's value.")
+    lines = [first]
+    w = o.get("p_call_within") or {}
+    parts = [f"{w[k]:.0%} within {lbl}" for k, lbl in (("5", "a week"), ("21", "a month"), ("63", "three months"))
+             if k in w]
+    whole = f"{o['p_call_during_term']:.0%} over the {days} trading days of the loan"
+    lines.append("Chance of a margin call: " + ", ".join([*parts, whole]) + ".")
+    wc = o.get("when_called")
+    if wc:
+        lines.append(f"If a margin call comes, it is most likely around trading day {wc['median_sessions']}; it could come "
+                     f"as early as day {wc['earliest_likely_sessions']}.")
+    return lines
 
 
 def assess(m: Any, pol: TTCPolicy = DEFAULT, action_delay: int | None = None) -> dict[str, Any]:

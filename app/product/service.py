@@ -786,6 +786,26 @@ def _queue_evaluation(loan: dict[str, Any], purpose: str) -> dict[str, Any]:
     return job
 
 
+def what_if(loan_id: str, ltvs: list[float]) -> dict[str, Any]:
+    """What changes with the LTV, for this loan's collateral and policy (nothing is stored)."""
+    p = require_principal()
+    loan = _loan(loan_id)
+    if not ltvs or len(ltvs) > 12 or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not 0 < x < 1.5
+                                         for x in ltvs):
+        raise ProductError("ltvs: 1 to 12 LTVs, each between 0 and 1.5 (e.g. 0.45 for 45%)")
+    pf = get_portfolio(loan["portfolio_id"])
+    as_of = clock(loan["market"], p)
+    held = [h for h in pf["holdings"] if float(h["quantity"]) > 1e-9]
+    c = loan["body"]["policy"]["contract"]
+    remaining = int(c["tenor_days"])
+    if loan.get("opened_on"):
+        remaining = max(1, remaining - (as_of - date.fromisoformat(loan["opened_on"])).days)
+    req = {"policy": loan["body"]["policy"], "market": loan["market"], "holdings": held, "cash": float(pf["cash"]),
+           "as_of": as_of.isoformat(), "ltvs": [float(x) for x in ltvs], "remaining_days": remaining,
+           "overlay": _ov_json(overlays(loan["market"]), [h["symbol"] for h in held])}
+    return {"loan_id": loan_id, "as_of": as_of.isoformat(), **compute.what_if(req)}
+
+
 def _open_job(loan_id: str, kind: str, purpose: str | None = None) -> bool:
     p = require_principal()
     rows = current_connection().fetchall(

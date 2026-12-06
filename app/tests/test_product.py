@@ -914,3 +914,24 @@ def test_nightly_method_check_counts_falls_beyond_the_bad_case(env) -> None:
         assert out["records"] >= 1 and out["exceedances"] <= out["records"]
         assert out["expected_rate"] == pytest.approx(0.01)
         assert any(e["type"] == "model.method_check" for e in S.list_events(None, 50))
+
+
+def test_what_if_shows_what_changes_with_the_ltv(env) -> None:
+    """6 Dec: the lender types LTVs and sees the fall that triggers a call, the chance of a call
+    (in plain words), interest, and room for new borrowing; nothing is stored."""
+    with as_(env, "op"):
+        S.create_portfolio("pf-wi", "borrower-wi", "NGX", [{"symbol": "S2", "quantity": 1000.0}])
+        S.propose_loan("loan-wi", "pf-wi", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        r = S.what_if("loan-wi", [0.3, 0.5, 0.7])
+        rows = r["rows"]
+        assert [x["ltv"] for x in rows] == [0.3, 0.5, 0.7]
+        assert rows[0]["fall_to_call"] > rows[1]["fall_to_call"] > rows[2]["fall_to_call"]
+        assert rows[0]["p_call_during_term"] <= rows[1]["p_call_during_term"] <= rows[2]["p_call_during_term"]
+        assert rows[0]["room_for_new_borrowing"] >= rows[1]["room_for_new_borrowing"]
+        assert all(x["plain"][0].startswith("At an LTV of") for x in rows)
+        with pytest.raises(S.ProductError):
+            S.what_if("loan-wi", [2.0])
+        guide = __import__("app.product.policy_guide", fromlist=["guide"]).guide()
+        assert {o["value"] for o in guide["recovery_target"]["options"]} == {"notice", "notice_1in10", "escalation"}

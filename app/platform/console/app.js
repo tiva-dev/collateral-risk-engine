@@ -408,8 +408,17 @@ async function renderPolicies() {
     try { await api(`/admin/policies/${encodeURIComponent(S.tenant || S.who.tenant_id)}/${encodeURIComponent(r.policy_id)}/${r.version}/approve`, { method: "POST", body: { value: true, reason } }); go("policies"); }
     catch (e) { window.alert(e.message); }
   };
+  let guide = null; try { guide = await api("/product/policy-guide"); } catch { guide = null; }
+  const rec = guide && guide.recovery_target;
+  const recBox = rec ? h("div", { "data-panel": "recovery-choice" }, h("h3", {}, rec.question),
+    ...rec.options.map((o) => h("label", { class: "card small" },
+      h("input", { type: "radio", name: "recovery_target", value: o.value, checked: o.value === rec.default,
+        onchange: () => { try { const b = JSON.parse(body.value); b.recovery_target = o.value; body.value = JSON.stringify(b, null, 2); } catch { /* keep text */ } } }),
+      h("b", {}, " " + o.label), h("div", {}, o.meaning), h("div", { class: "muted" }, "On real crashes: " + o.on_real_crashes),
+      h("div", { class: "muted" }, "Choose this if: " + o.choose_if)))) : null;
   return h("div", {}, h("h2", {}, "Lending policy versions"),
     h("div", { class: "notice" }, "Policies are client ceilings and controls. Versions are immutable; approval requires a Tiva administrator who did not author the version."),
+    recBox,
     table([{ t: "Policy", k: "policy_id" }, { t: "Version", n: 1, k: "version" }, { t: "Status", f: (r) => pill(r.status) },
       { t: "Created by", f: (r) => h("span", { class: "small mono" }, r.created_by) }, { t: "Approved by", f: (r) => r.approved_by || "—" },
       { t: "Body", f: (r) => h("span", { class: "mono" }, JSON.stringify(r.body)) },
@@ -782,21 +791,34 @@ function v3MonitorPanel() {
 
 // Margin calls over the term (6 Dec): the chance at the approved (and requested) amount, when
 // a call is likely, and the chance at other starting LTVs.
-function outlookOne(o, label) {
-  const w = o.p_call_within || {};
-  const when = o.when_called;
-  return [[`${label}: chance of a margin call during the loan (LTV ${pct(o.ltv_now, 1)})`, pct(o.p_call_during_term, 0)],
-    [`${label}: within 1 week / 1 month / 3 months`, ["5", "21", "63"].map((k) => (w[k] == null ? "—" : pct(w[k], 0))).join(" / ")],
-    [`${label}: when a call is likely`, when ? `1 in 10 by session ${when.earliest_likely_sessions}; half by session ${when.median_sessions}` : "no call in the simulated paths"]];
-}
 function outlookPanel(co) {
-  const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, v)))));
-  const rows = [...outlookOne(co.at_approved, "At the approved amount"), ...(co.at_requested ? outlookOne(co.at_requested, "At the requested amount") : [])];
+  const block = (o, label) => o ? h("div", {}, h("b", {}, label), h("ul", {}, (o.plain || []).map((x) => h("li", {}, x)))) : null;
   const grid = (co.at_approved && co.at_approved.by_starting_ltv) || [];
   return h("div", { "data-panel": "call-outlook" },
     h("h3", {}, "Margin calls over the loan"),
-    kv(rows),
+    block(co.at_approved, "At the approved amount"), block(co.at_requested, "At the requested amount"),
     grid.length ? table([{ t: "Starting LTV", n: 1, f: (r) => pct(r.ltv, 0) }, { t: "Chance of a margin call during the loan", n: 1, f: (r) => pct(r.p_call_during_term, 0) }], grid) : null);
+}
+
+// What if the LTV were different? (6 Dec): the lender types LTVs and sees what changes.
+function whatIfBox(loanId) {
+  const inp = h("input", { placeholder: "LTVs in %, e.g. 40, 50, 60", value: "40, 50, 60" });
+  const out = h("div", {});
+  const run = async () => {
+    out.textContent = "Calculating…";
+    try {
+      const ltvs = inp.value.split(/[,\s]+/).filter(Boolean).map((x) => Number(x) / 100);
+      const r = await api(`/product/loans/${encodeURIComponent(loanId)}/what-if`, { method: "POST", body: { ltvs } });
+      out.replaceChildren(table([{ t: "LTV", n: 1, f: (x) => pct(x.ltv, 0) }, { t: "Loan amount", n: 1, f: (x) => fmt(x.amount) },
+        { t: "Fall that triggers a margin call", n: 1, f: (x) => pct(x.fall_to_call, 0) },
+        { t: "Chance of a call: 1 week / 1 month / whole loan", n: 1, f: (x) => `${pct((x.p_call_within || {})["5"], 0)} / ${pct((x.p_call_within || {})["21"], 0)} / ${pct(x.p_call_during_term, 0)}` },
+        { t: "Interest over the loan", n: 1, f: (x) => fmt(x.interest_over_term) },
+        { t: "Room for new borrowing", n: 1, f: (x) => fmt(x.room_for_new_borrowing) },
+        { t: "Starts", f: (x) => x.above_margin_call_level ? pill("bad") : x.starts_with_warning ? pill("warning") : pill("ok") }], r.rows),
+      h("div", { class: "small muted" }, `CRI's starting LTV for this collateral: ${pct(r.cri_starting_ltv, 1)}; margin call at ${pct(r.call_ltv, 1)}.`));
+    } catch (e) { out.textContent = e.message; }
+  };
+  return h("div", { "data-panel": "what-if" }, h("h3", {}, "What if the LTV were different?"), h("div", { class: "row" }, inp, h("button", { onclick: run }, "Show")), out);
 }
 
 // Time-to-cash (CRI's LTV method since 6 Dec 2026): the five numbers behind each decision.
@@ -956,6 +978,7 @@ async function renderLoanDetail(id) {
       ["Profile at institutional maximum", (a.profile_at_institutional_maximum && a.profile_at_institutional_maximum.hypothetical ? "HYPOTHETICAL: " : "") + prof(a.profile_at_institutional_maximum)]]) : h("div", { class: "muted" }, `No assessment yet (job ${v.evaluation_job_id || "—"}).`),
     a.time_to_cash ? ttcPanel(a.time_to_cash) : null,
     a.call_outlook ? outlookPanel(a.call_outlook) : null,
+    whatIfBox(id),
     (a.explanation || []).length ? h("ul", { class: "small" }, a.explanation.map((x) => h("li", {}, x))) : null,
     h("h3", {}, "Monitoring"),
     mon.as_of ? kv([["As of", mon.as_of + (mon.simulated_prices ? " (simulated prices)" : "")], ["Stage", stagePill(mon.stage)],
@@ -963,8 +986,7 @@ async function renderLoanDetail(id) {
       ["Margin call possible within 5 trading days", h("span", { "data-field": "margin_call_warning" }, mon.margin_call_warning
         ? h("span", {}, pill(mon.margin_call_warning.active ? "warning" : "ok"), " ", mon.margin_call_warning.reading) : "—")],
       ["Chance of a margin call during the rest of the loan", mon.term_outlook ? pct(mon.term_outlook.p_margin_call_during_term, 0) : "—"],
-      ["When a margin call is likely (current data)", mon.call_outlook && mon.call_outlook.when_called
-        ? `1 in 10 within ${mon.call_outlook.when_called.earliest_likely_sessions} sessions; half within ${mon.call_outlook.when_called.median_sessions}` : "—"],
+      ["Margin calls (current data)", mon.call_outlook ? h("ul", {}, (mon.call_outlook.plain || []).map((x) => h("li", {}, x))) : "—"],
       ["Latest stress test (add-on, credits)", h("span", { "data-field": "stress_test" }, v.stress_test
         ? h("span", {}, pill(v.stress_test.disagreement ? "warning" : "ok"), ` ${v.stress_test.as_of}: ${v.stress_test.comparison || ""}`)
         : (v.stress_test_last_queued ? `queued ${v.stress_test_last_queued.as_of} (${v.stress_test_last_queued.trigger}, ${v.stress_test_last_queued.credits} credits)` : "none"))],

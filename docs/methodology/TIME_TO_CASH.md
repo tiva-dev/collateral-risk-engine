@@ -93,6 +93,23 @@ LTV; sampling noise at 50,000 paths is about 0.3 points.
   Records under simulated sandbox prices are excluded, and nothing changes the method
   automatically.
 
+## Margin calls over the loan, and "what if" (6 Dec)
+
+- **At origination.** The decision shows, in plain sentences:
+  - the fall in the collateral that would trigger a margin call;
+  - the chance of a call within a week, a month, three months and over the loan;
+  - when a call is most likely, and how early it could come.
+
+  These are given at the approved amount, at the requested amount, and for starting LTVs from
+  10% up to the call level.
+- **Every monitoring pass** gives the same figures at the current debt, for the rest of the loan.
+- **What if.** `POST /product/loans/{id}/what-if` with up to 12 LTVs returns, for each, the
+  fall that triggers a call, the chance of a call, the interest over the loan, the room for new
+  borrowing, and whether the loan would start with a warning or above the call level. Nothing
+  is stored. The console has a "What if the LTV were different?" box.
+- **Policy guide.** `GET /product/policy-guide` describes each choice in plain words, with what
+  it meant on real prices. The console's policy screen shows it.
+
 ## Recovery (6 Dec, `app/rc2/v3/ttc_recovery.py`)
 
 - **Restoration.** Used for urgent recovery, or for a call not cured by the end of the grace

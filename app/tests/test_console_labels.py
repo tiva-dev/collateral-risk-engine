@@ -35,6 +35,7 @@ def test_stress_test_add_on_is_shown_with_its_credits() -> None:
 
 
 def test_margin_call_outlook_is_shown_at_any_ltv() -> None:
-    for label in ("Margin calls over the loan", "Chance of a margin call during the loan", "when a call is likely",
-                  "When a margin call is likely (current data)"):
+    for label in ("Margin calls over the loan", "Chance of a margin call during the loan",
+                  "Margin calls (current data)", "What if the LTV were different?", "Fall that triggers a margin call",
+                  "recovery-choice"):
         assert label in APP, label

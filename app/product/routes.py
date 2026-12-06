@@ -112,6 +112,10 @@ class RoleIn(BaseModel):
     product_role: str = "approver"
 
 
+class WhatIfIn(BaseModel):
+    ltvs: list[float] = Field(min_length=1, max_length=12)
+
+
 class CreditsIn(BaseModel):
     credits: float
     kind: str = Field(pattern="^(grant|purchase|adjustment)$")
@@ -243,6 +247,12 @@ def build_product_router(platform: Any) -> APIRouter:
         out["job"] = _start(out.get("job"))
         return out
 
+    @r.post("/loans/{loan_id}/what-if")
+    def what_if(loan_id: str, req: WhatIfIn) -> dict[str, Any]:
+        """What changes with the LTV (fall that triggers a call, chance of a call, interest, room
+        for new borrowing), for this loan's collateral; nothing is stored."""
+        return _call(S.what_if, loan_id, req.ltvs)
+
     @r.post("/loans/{loan_id}/conditional-risk", status_code=202)
     def conditional_risk(loan_id: str) -> dict[str, Any]:
         """The full conditional lifecycle simulation for one loan, on request (under time-to-cash
@@ -331,6 +341,12 @@ def build_product_router(platform: Any) -> APIRouter:
         """Institution-wide risk (F30): shared liquidity, simultaneous recoveries, connected
         borrowers, concentrations, book loss distribution, incremental risk of a proposal."""
         return _call(S.book_risk, market.upper(), proposed_loan_id)
+
+    @r.get("/policy-guide")
+    def policy_guide() -> dict[str, Any]:
+        """Plain-language meaning and real-price evidence of each lending-policy choice."""
+        from app.product.policy_guide import guide
+        return guide()
 
     @r.get("/credits")
     def credits() -> dict[str, Any]:

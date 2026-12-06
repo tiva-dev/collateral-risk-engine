@@ -490,3 +490,43 @@ def _ttc_transaction(base: dict[str, Any], kind: str, ob: float, pos: Any, c: An
                        "; ".join(why)),
             "time_to_cash": t, "monitoring_stage": stage, "monitoring_stage_label": mon.get("stage_label"),
             "explanation_lines": T.explain(t), "seconds": time.perf_counter() - t0}
+
+
+def what_if(req: dict[str, Any]) -> dict[str, Any]:
+    """What changes with the LTV (6 Dec): for each LTV the lender types, the fall in the
+    collateral that would trigger a margin call, the chance of a call within a week, a month,
+    three months and over the term (with when it is likely), the interest over the term, the room
+    for new borrowing and whether the loan would start with a warning. Time-to-cash on the
+    collateral as it stands; seconds; nothing is stored."""
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import ttc as T
+    t0 = time.perf_counter()
+    pol = req["policy"]
+    overlay = parse_overlay(req.get("overlay"))
+    lr = _lab_request(pol, req["market"], req["holdings"], float(req.get("cash", 0.0)),
+                      date.fromisoformat(req["as_of"]), "hypothetical_stress" if overlay else "admissible")
+    (_mk, pos, c, lp, _n_paths, seed, mode, _b, policy, _e, liq, cash, partial) = lab._v3_inputs(lr, overlay or None)
+    try:
+        m = lab._v3_model(pos, c, lp, 200, seed, cash, liq, mode, partial, policy, surfaces=False)
+    except UnsupportedData as exc:
+        return {"status": "UNSUPPORTED_DATA", "data": exc.payload()}
+    tp = lab._ttc_policy({"time_to_cash": pol.get("time_to_cash") or {}})
+    delay = int(policy.delays(c)["call_and_grace"])
+    a = T.assess(m, tp, action_delay=delay)
+    p = T.prepare(m, delay)
+    v = a["value"]
+    days = int(req.get("remaining_days") or c.tenor_days)
+    sessions = max(1, round(days * 252 / 365))
+    rows = []
+    for ltv in req["ltvs"]:
+        debt = float(ltv) * v
+        o = T.call_outlook(p, debt, a["call_ltv"], sessions=sessions)
+        rows.append({"ltv": float(ltv), "amount": debt, "fall_to_call": o["fall_to_call"],
+                     "p_call_within": o.get("p_call_within"), "p_call_during_term": o["p_call_during_term"],
+                     "when_called": o.get("when_called"), "interest_over_term": debt * c.annual_rate * days / 365,
+                     "room_for_new_borrowing": max(0.0, a["starting_amount"] - debt),
+                     "starts_with_warning": debt > a["starting_amount"] + 1e-6,
+                     "above_margin_call_level": debt > a["call_amount"] + 1e-6, "plain": o["plain"]})
+    return lab._sanitize({"collateral_value": v, "cri_starting_ltv": a["starting_ltv"], "call_ltv": a["call_ltv"],
+                          "term_days": days, "rows": rows, "method": T.METHOD,
+                          "seconds": time.perf_counter() - t0})
