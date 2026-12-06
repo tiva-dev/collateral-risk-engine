@@ -2107,8 +2107,11 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
     if tt:
         summary["capacity_freshness"].update({"current_capacity": tt.get("starting_amount"), "as_of": as_of.isoformat(),
                                               "age_sessions": 0, "fresh": True})
+        co = res.get("call_outlook") or {}
+        summary["call_outlook"] = co or None
         summary["term_outlook"] = {
-            "p_margin_call_during_term": tt.get("p_call_during_term"), "call_amount": tt.get("call_amount"),
+            "p_margin_call_during_term": co.get("p_call_during_term", tt.get("p_call_during_term")),
+            "call_amount": tt.get("call_amount"),
             "starting_amount": tt.get("starting_amount"),
             "basis": "time-to-cash at this pass; the full lifecycle simulation is available on request"}
     cad = (pol.get("monitoring_cadence") or {})

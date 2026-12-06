@@ -32,3 +32,9 @@ def test_monitoring_shows_the_advance_margin_call_notice() -> None:
 
 def test_stress_test_add_on_is_shown_with_its_credits() -> None:
     assert "Latest stress test (add-on, credits)" in APP
+
+
+def test_margin_call_outlook_is_shown_at_any_ltv() -> None:
+    for label in ("Margin calls over the loan", "Chance of a margin call during the loan", "when a call is likely",
+                  "When a margin call is likely (current data)"):
+        assert label in APP, label

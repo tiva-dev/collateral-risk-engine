@@ -780,6 +780,25 @@ function v3MonitorPanel() {
           Object.entries(inc).map(([k, v]) => ({ k, ...v }))))) : null);
 }
 
+// Margin calls over the term (6 Dec): the chance at the approved (and requested) amount, when
+// a call is likely, and the chance at other starting LTVs.
+function outlookOne(o, label) {
+  const w = o.p_call_within || {};
+  const when = o.when_called;
+  return [[`${label}: chance of a margin call during the loan (LTV ${pct(o.ltv_now, 1)})`, pct(o.p_call_during_term, 0)],
+    [`${label}: within 1 week / 1 month / 3 months`, ["5", "21", "63"].map((k) => (w[k] == null ? "—" : pct(w[k], 0))).join(" / ")],
+    [`${label}: when a call is likely`, when ? `1 in 10 by session ${when.earliest_likely_sessions}; half by session ${when.median_sessions}` : "no call in the simulated paths"]];
+}
+function outlookPanel(co) {
+  const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, v)))));
+  const rows = [...outlookOne(co.at_approved, "At the approved amount"), ...(co.at_requested ? outlookOne(co.at_requested, "At the requested amount") : [])];
+  const grid = (co.at_approved && co.at_approved.by_starting_ltv) || [];
+  return h("div", { "data-panel": "call-outlook" },
+    h("h3", {}, "Margin calls over the loan"),
+    kv(rows),
+    grid.length ? table([{ t: "Starting LTV", n: 1, f: (r) => pct(r.ltv, 0) }, { t: "Chance of a margin call during the loan", n: 1, f: (r) => pct(r.p_call_during_term, 0) }], grid) : null);
+}
+
 // Time-to-cash (CRI's LTV method since 6 Dec 2026): the five numbers behind each decision.
 function ttcPanel(t) {
   const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, v)))));
@@ -936,13 +955,16 @@ async function renderLoanDetail(id) {
       ["Profile at requested", (a.profile_at_requested && a.profile_at_requested.hypothetical ? "HYPOTHETICAL (outside approved limits): " : "") + prof(a.profile_at_requested)],
       ["Profile at institutional maximum", (a.profile_at_institutional_maximum && a.profile_at_institutional_maximum.hypothetical ? "HYPOTHETICAL: " : "") + prof(a.profile_at_institutional_maximum)]]) : h("div", { class: "muted" }, `No assessment yet (job ${v.evaluation_job_id || "—"}).`),
     a.time_to_cash ? ttcPanel(a.time_to_cash) : null,
+    a.call_outlook ? outlookPanel(a.call_outlook) : null,
     (a.explanation || []).length ? h("ul", { class: "small" }, a.explanation.map((x) => h("li", {}, x))) : null,
     h("h3", {}, "Monitoring"),
     mon.as_of ? kv([["As of", mon.as_of + (mon.simulated_prices ? " (simulated prices)" : "")], ["Stage", stagePill(mon.stage)],
       ["Recommended action", mon.recommended_action || "—"],
       ["Margin call possible within 5 trading days", h("span", { "data-field": "margin_call_warning" }, mon.margin_call_warning
         ? h("span", {}, pill(mon.margin_call_warning.active ? "warning" : "ok"), " ", mon.margin_call_warning.reading) : "—")],
-      ["Chance of a margin call during the term", mon.term_outlook ? pct(mon.term_outlook.p_margin_call_during_term, 0) : "—"],
+      ["Chance of a margin call during the rest of the loan", mon.term_outlook ? pct(mon.term_outlook.p_margin_call_during_term, 0) : "—"],
+      ["When a margin call is likely (current data)", mon.call_outlook && mon.call_outlook.when_called
+        ? `1 in 10 within ${mon.call_outlook.when_called.earliest_likely_sessions} sessions; half within ${mon.call_outlook.when_called.median_sessions}` : "—"],
       ["Latest stress test (add-on, credits)", h("span", { "data-field": "stress_test" }, v.stress_test
         ? h("span", {}, pill(v.stress_test.disagreement ? "warning" : "ok"), ` ${v.stress_test.as_of}: ${v.stress_test.comparison || ""}`)
         : (v.stress_test_last_queued ? `queued ${v.stress_test_last_queued.as_of} (${v.stress_test_last_queued.trigger}, ${v.stress_test_last_queued.credits} credits)` : "none"))],

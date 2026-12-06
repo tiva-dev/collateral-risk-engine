@@ -103,3 +103,15 @@ def test_no_sale_within_the_restoration_level_and_full_recovery_repays(models: d
     full = TR.plan(m, t["call_amount"], DELAYS, "full")
     assert full["order_needed"] and full["order_mode"] == "repay in full"
     assert full["expected_obligation_after"] <= 1e-6
+
+
+def test_call_outlook_rises_with_the_ltv_and_says_when(models: dict[str, Any]) -> None:
+    m = models["small"]
+    t = T.assess(m, action_delay=6)
+    p = T.prepare(m, 6)
+    o = T.call_outlook(p, t["starting_amount"], t["call_ltv"], sessions=63, ltv_grid=[0.2, 0.4, 0.6, 0.8])
+    probs = [x["p_call_during_term"] for x in o["by_starting_ltv"]]
+    assert all(a <= b + 1e-9 for a, b in itertools.pairwise(probs))
+    assert 0 < o["p_call_during_term"] < 1
+    assert o["p_call_within"]["5"] <= o["p_call_within"]["21"] <= o["p_call_within"]["63"] <= o["p_call_during_term"]
+    assert o["when_called"]["earliest_likely_sessions"] <= o["when_called"]["median_sessions"]

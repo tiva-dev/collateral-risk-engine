@@ -186,7 +186,8 @@ def evaluate(req: dict[str, Any]) -> dict[str, Any]:
                                                       "insufficient to assess)",
                                            "reason": out.get("message", "unsupported data")}}
         return {"outcome": "EVALUATED", **summarise(out, req.get("requested_amount")), "seconds": secs,
-                "method": "time_to_cash", "time_to_cash": out.get("time_to_cash"), "full": _trim(out)}
+                "method": "time_to_cash", "time_to_cash": out.get("time_to_cash"),
+                "call_outlook": out.get("call_outlook"), "full": _trim(out)}
     sim = pol.get("simulation") or {}
     lr["options"] = {"frontier": False, "compare": False, "comparators": bool(sim.get("comparators", False)),
                      "recovery_validation": False, "independent_verification": True, "precision_escalation": True,

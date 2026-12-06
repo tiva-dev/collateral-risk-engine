@@ -269,6 +269,43 @@ def notice_clear_level(p: Prepared, call_threshold: float, sessions: int = 5, qu
     return float(call_threshold) * (1 - g) / (1 + p.rate * sessions / 252)
 
 
+def call_outlook(p: Prepared, debt: float, call_ltv: float, sessions: int | None = None, paths: int = 8000,
+                 seed: int = 101, ltv_grid: list[float] | None = None) -> dict[str, Any]:
+    """The chance of a margin call during the rest of the loan for an obligation ``debt``, and
+    when it is likely: the collateral's resampled paths (same model as the decision), the debt
+    growing with interest, a call on the first session the debt exceeds ``call_ltv`` of the
+    collateral's value. Optionally the same chance for other starting LTVs (``ltv_grid``)."""
+    v0 = sum(h.value for h in p.holdings) + p.cash
+    n = max(1, min(int(sessions or p.tenor_sessions), 252))
+    out: dict[str, Any] = {"sessions": n, "debt": float(debt), "ltv_now": float(debt) / max(v0, 1e-12),
+                           "call_ltv": float(call_ltv)}
+    if not p.holdings or v0 <= 0:
+        return {**out, "p_call_during_term": 0.0}
+    cm = _paths(p, paths, n, np.random.default_rng(seed))
+    port = np.asarray(sum(h.value * np.exp(cm[:, :, j]) for j, h in enumerate(p.holdings)) + p.cash)
+    grow = 1 + p.rate * np.arange(1, n + 1) / 252
+
+    def first_call(d: float) -> np.ndarray:
+        hit = (d * grow)[None, :] > call_ltv * port
+        any_ = hit.any(axis=1)
+        return np.where(any_, hit.argmax(axis=1) + 1, 0)
+
+    fc = first_call(float(debt))
+    called = fc > 0
+    out["p_call_during_term"] = float(called.mean())
+    out["p_call_within"] = {str(k): float((called & (fc <= k)).mean()) for k in (5, 21, 63) if k <= n}
+    if called.any():
+        t = fc[called]
+        out["when_called"] = {"earliest_likely_sessions": int(np.quantile(t, 0.10)),
+                              "median_sessions": int(np.median(t)),
+                              "reading": "among the paths where a call happens: 1 in 10 come by the first figure, "
+                                         "half by the second"}
+    if ltv_grid:
+        out["by_starting_ltv"] = [{"ltv": float(x), "p_call_during_term": float((first_call(x * v0) > 0).mean())}
+                                  for x in ltv_grid if 0 < x]
+    return out
+
+
 def assess(m: Any, pol: TTCPolicy = DEFAULT, action_delay: int | None = None) -> dict[str, Any]:
     """The time-to-cash decision for a model, with its components and an independent re-run."""
     p = prepare(m, action_delay)

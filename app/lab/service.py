@@ -11,6 +11,8 @@ from dataclasses import fields, replace
 from datetime import date
 from typing import Any
 
+import numpy as np
+
 from app.lab.data import (
     CCY,
     DATASETS,
@@ -465,6 +467,13 @@ def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = Non
         "position": pos.data_notes, "advisory": "advisory research only: no lending, no liquidation"}
     if requested not in (None, ""):
         out["requested_amount"] = _num(requested, "requested_amount", 0, 1e13)
+    # The lender's view of margin calls over the term: at the approved amount, at the requested
+    # amount when one is given, and across starting LTVs.
+    prep = T.prepare(m, delay)
+    grid = [round(x, 2) for x in np.arange(0.10, min(0.95, t["call_ltv"]) + 1e-9, 0.05)]
+    out["call_outlook"] = {"at_approved": T.call_outlook(prep, approved, t["call_ltv"], ltv_grid=grid)}
+    if out.get("requested_amount"):
+        out["call_outlook"]["at_requested"] = T.call_outlook(prep, float(out["requested_amount"]), t["call_ltv"])
     out["assessment_outcome"] = V3.assessment_outcome(out)
     return _sanitize(out)
 
@@ -578,6 +587,9 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
         out["explanation_lines"] = T.explain(ttc_now)
         out["margin_call_warning"] = T.advance_warning(prep, float(out.get("obligation_used", debt)),
                                                        float(out["call_threshold"]), int(out.get("stage", 0)), pol=tp)
+        rem = int(req.get("remaining_days") or c.tenor_days)
+        out["call_outlook"] = T.call_outlook(prep, float(out.get("obligation_used", debt)), ttc_now["call_ltv"],
+                                             sessions=max(1, round(rem * 252 / 365)))
     out["status"] = "MONITORED"
     out["position"] = pos.data_notes
     out["advisory"] = "advisory research only: no orders are placed"
