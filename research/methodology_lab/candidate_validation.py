@@ -1594,20 +1594,21 @@ CURE = 5
 
 def _realised(fut: list[dict[str, Any]], shares: float, p0: float, ltv0: float, call: float, rate: float,
               cost: float, per_session_fallback: float, participation: float, tenor: int,
-              spy: int = 252) -> dict[str, Any]:
+              spy: int = 252, cure: int | None = None) -> dict[str, Any]:
     """What would have happened: daily checks for `tenor` sessions; at a call the borrower is
     assumed not to top up (the stress case); after the cure the shares are sold at the allowed
     share of each session's reported volume (the typical session's where none is reported) at
     the close less costs, until the debt is repaid. A loss is debt not covered when the shares
     run out or the history ends (remaining shares then valued at the last close)."""
     debt0 = ltv0 * shares * p0
+    cure_ = CURE if cure is None else int(cure)
     if debt0 <= 0:
         return {"called": False, "loss": 0.0}
     for k, b in enumerate(fut[:tenor]):
         debt = debt0 * (1 + rate * (k + 1) / spy)
         if debt > call * shares * float(b["close"]):
             rem, cash = shares, 0.0
-            j = k + 1 + CURE
+            j = k + 1 + cure_
             while rem > 1e-9 and j < len(fut) and cash < debt * (1 + rate * (j - k) / spy):
                 v = float(fut[j].get("volume") or 0.0) if fut[j].get("volume_source") == "observed" else per_session_fallback
                 q = min(rem, participation * v)
@@ -1617,7 +1618,8 @@ def _realised(fut: list[dict[str, Any]], shares: float, p0: float, ltv0: float, 
             owed = debt * (1 + rate * (j - k) / spy)
             left = rem * float(fut[min(j, len(fut) - 1)]["close"]) * (1 - cost) if rem > 1e-9 else 0.0
             return {"called": True, "call_session": k + 1, "loss": max(0.0, owed - cash - left) / debt0,
-                    "sale_sessions": j - (k + 1 + CURE), "history_ended": j >= len(fut) and rem > 1e-9}
+                    "sale_sessions": j - (k + 1 + cure_), "history_ended": j >= len(fut) and rem > 1e-9,
+                    "fall_to_sale_start": 1 - float(fut[min(k + 1 + cure_, len(fut) - 1)]["close"]) / float(b["close"])}
     return {"called": False, "loss": 0.0}
 
 
@@ -1735,6 +1737,15 @@ def run_backtest_product(t: dict[str, Any]) -> dict[str, Any]:
                 row[f"fixed_{l0:.2f}"] = _realised(fut, h.shares, p0, l0, lc, RATE[market], h.cost,
                                                    h.per_session / max(1e-12, float(m.ins[0].participation)),
                                                    m.ins[0].participation, tenor, spy)
+            # The same loans if the lender acts sooner after the call (0, 1 or 2 days instead of
+            # 5): isolates how much of any loss comes from waiting.
+            for c in (0, 1, 2):
+                row[f"ttc_cure{c}"] = _realised(fut, h.shares, p0, tt["starting_ltv"], tt["call_ltv"], RATE[market],
+                                                h.cost, h.per_session / max(1e-12, float(m.ins[0].participation)),
+                                                m.ins[0].participation, tenor, spy, cure=c)
+                row[f"fixed_0.50_cure{c}"] = _realised(fut, h.shares, p0, 0.50, 0.65, RATE[market], h.cost,
+                                                       h.per_session / max(1e-12, float(m.ins[0].participation)),
+                                                       m.ins[0].participation, tenor, spy, cure=c)
             rows.append(row)
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
