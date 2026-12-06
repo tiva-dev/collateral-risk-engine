@@ -1006,13 +1006,14 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
         tx["status"] = ("failed" if error else "authorized" if (result or {}).get("authorized") else "declined")
         tx["assessment"] = result if not error else {"error": error[:300]}
         lim = new_money_limit(loan)
-        if (tx["status"] == "authorized" and lim is not None and (result or {}).get("risk_increasing")
-                and float((result or {}).get("obligation_after") or 0.0) > lim + 1e-6):
+        res_ = result or {}
+        ob_after = float(res_.get("obligation_after") or 0.0)
+        if tx["status"] == "authorized" and lim is not None and res_.get("risk_increasing") and ob_after > lim + 1e-6:
             # The stress test came in below time-to-cash: new money is held to its figure.
             tx["status"] = "declined"
-            tx["assessment"] = {**(result or {}), "authorized": False,
+            tx["assessment"] = {**res_, "authorized": False,
                                 "reason": (f"the latest stress test holds new money to {lim:,.0f}; the resulting "
-                                           f"obligation would be {float(result['obligation_after']):,.0f}")}
+                                           f"obligation would be {ob_after:,.0f}")}
         tx["assessed_at"] = _now()
         _save(loan)
         emit("loan.transaction_assessed", loan["loan_id"], {"tx_id": req.get("tx_id"), "kind": tx["kind"],
