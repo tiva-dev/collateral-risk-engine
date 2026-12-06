@@ -38,7 +38,6 @@ import numpy as np
 
 from app.candidate.config import CandidateConfig
 from app.candidate.engine import data_key
-from app.candidate.estimation import estimate_instrument
 from app.candidate.rc import rc_config
 from app.core.enums import AssetType
 from app.liquidation.policy import LiquidationExecutionPolicy
@@ -46,6 +45,7 @@ from app.markets.profiles import profile_for_exchange
 from app.rc2.assess import LenderPolicy, Position
 from app.rc2.contract import ContractTerms, obligation_path
 from app.rc2.v3 import lifecycle as lc
+from app.rc2.v3.estimation import estimate_instrument
 from app.rc2.v3.market import (
     SessionAudit,
     VolumeModel,
@@ -435,7 +435,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
                                  "dynamics (not evidence)", 0, float(liq), 0.0, 0.0, 0.0, 0.8)
         a: SessionAudit = audit
         p_s = (max(1e-4, a.suspected_suspension_spells / max(1, a.calendar_sessions - a.data_gap_sessions))
-               if cfg.suspension_inference else 0.0)
+               if getattr(cfg, "suspension_inference", True) else 0.0)
         s_mean = a.suspected_suspension_sessions / a.suspected_suspension_spells if a.suspected_suspension_spells else 5.0
         part = min(prof.max_participation_rate, lp.max_participation_rate)
         px = p.prices[h.asset_id] * (1 - est.spread / 2)

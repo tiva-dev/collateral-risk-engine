@@ -5,7 +5,6 @@ confidence level, not in the inputs."""
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import os
 import tempfile
@@ -14,8 +13,9 @@ from pathlib import Path
 
 import numpy as np
 
-from app.candidate.config import CENTRAL_METHOD, CandidateConfig
-from app.candidate.estimation import (
+from app.candidate.config import CandidateConfig
+from app.rc2.v3.config import CENTRAL_METHOD, with_method
+from app.rc2.v3.estimation import (
     estimate_instrument,
     variance_ratio,
     variance_ratio_central,
@@ -58,7 +58,7 @@ def test_returns_across_missing_sessions_are_scaled_to_one_session() -> None:
     bars = _bars(closes[keep], [days[k] for k in keep])
     stacked = estimate_instrument("k", bars, days[-1], None, 0.001, 0.01, CandidateConfig())
     central = estimate_instrument("k", bars, days[-1], None, 0.001, 0.01,
-                                  dataclasses.replace(CandidateConfig(), **CENTRAL_METHOD))
+                                  with_method(CandidateConfig(), **CENTRAL_METHOD))
     # Each observed return spans two sessions: the stacked estimate reads it as one session.
     assert stacked.sigma_raw > 0.0125
     assert abs(central.sigma_anchor / 0.01 - 1.0) < 0.15
@@ -72,7 +72,7 @@ def test_central_estimate_is_not_raised_to_the_larger_level_or_a_credible_bound(
     bars = _bars(100 * np.exp(np.concatenate([[0.0], np.cumsum(r)])), days)
     stacked = estimate_instrument("k", bars, days[-1], None, 0.001, 0.01, CandidateConfig())
     central = estimate_instrument("k", bars, days[-1], None, 0.001, 0.01,
-                                  dataclasses.replace(CandidateConfig(), **CENTRAL_METHOD))
+                                  with_method(CandidateConfig(), **CENTRAL_METHOD))
     # Stacked: max(current, long-run) and then the credible bound; central: starts at the calm
     # current level and reverts toward the long-run level in the simulation.
     assert central.sigma_start < 0.6 * central.sigma_anchor
@@ -94,7 +94,7 @@ def test_simulated_volatility_reverts_from_the_current_level_toward_the_long_run
     labdata._CACHE.clear()
     try:
         pos = build_position("NGX", [{"symbol": "S0", "market_value": 5e6}], date(2026, 7, 7), "observed_only")
-        cfg = dataclasses.replace(E.rc_config(n_paths=400), **CENTRAL_METHOD)
+        cfg = with_method(E.rc_config(n_paths=400), **CENTRAL_METHOD)
         m = E.build(pos, ContractTerms(annual_rate=0.25, tenor_days=90), LenderPolicy(), paths=400, cfg=cfg,
                     build_surfaces=False)
     finally:
@@ -121,7 +121,7 @@ def test_sessions_without_trades_do_not_make_a_stock_look_calm() -> None:
     for b in bars[-80:]:
         b["volume"] = 0.0
     central = estimate_instrument("k", bars, days[-1], None, 0.001, 0.01,
-                                  dataclasses.replace(CandidateConfig(), **CENTRAL_METHOD))
+                                  with_method(CandidateConfig(), **CENTRAL_METHOD))
     # Counted as zero moves, 80 quiet sessions would pull the current (EWMA) level to ~0.2%.
     assert central.sigma_start > 0.012
 
@@ -149,7 +149,7 @@ def test_ngx_closes_pinned_by_the_price_movement_minimum_are_not_read_as_calm() 
     bars = _bars(closes, days)
     for b in bars[-80:]:
         b["volume"] = 1300.0                            # ~AIRTELAFRI's typical NGX session
-    cfg = dataclasses.replace(CandidateConfig(), **CENTRAL_METHOD)
+    cfg = with_method(CandidateConfig(), **CENTRAL_METHOD)
     ngx = estimate_instrument("NGX:X:NGN", bars, days[-1], None, 0.001, 0.01, cfg)
     other = estimate_instrument("XNYS:X:USD", bars, days[-1], None, 0.001, 0.01, cfg)
     assert ngx.sigma_start > 0.012

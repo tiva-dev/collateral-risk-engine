@@ -39,19 +39,6 @@ class CandidateConfig:
     min_data_quality: float = 0.5
     uncertainty_z: float = 1.0      # one-sided credible bound on log volatility
     multi_session_lag: int = 10     # variance-ratio horizon for stale-price correction
-    # Layer switches for attribution of the volatility and suspension assumptions (defaults are
-    # the current methodology): the long-run volatility floor (max of EWMA and 252-session
-    # volatility), the variance-ratio multiplier, and suspensions inferred from missing data.
-    longrun_vol_floor: bool = True
-    variance_ratio_correction: bool = True
-    suspension_inference: bool = True
-    # "stacked" (current methodology) or "central" (5 Dec, approved): one central volatility
-    # estimate. Returns spanning missing sessions are scaled to one session; the stale-price
-    # variance ratio is estimated without the 1-6 clip and shrunk toward 1 by its sampling
-    # noise; the simulation starts at the current (EWMA) level and reverts toward the long-run
-    # level instead of using the larger of the two throughout; residuals are centred. Use with
-    # uncertainty_z = 0 (see CENTRAL_METHOD).
-    volatility_method: str = "stacked"
     max_exit_sessions: int = 60     # lending value only for what can be sold in this many sessions
     # Execution cost model.
     impact_coefficient: float = 0.7
@@ -102,9 +89,3 @@ class CandidateConfig:
         out = asdict(self)
         out["status"] = "research default, not approved by Tiva"
         return out
-
-
-# The approved central-estimate methodology (5 Dec): caution is placed only in the decision's
-# stated confidence level, not in the inputs.
-CENTRAL_METHOD: dict[str, object] = {"volatility_method": "central", "uncertainty_z": 0.0,
-                                     "suspension_inference": False}

@@ -8,7 +8,7 @@
 
 Why:
 
-- **The two methods now agree.** After the fixes in section 5, they land within 5 percentage points of each other for 83% of stocks and dates, and within 10 points for 96%. The one large gap (AIRTEL in July, section 6) is explained.
+- **The two methods now agree.** After the fixes in section 5, they land within 5 percentage points of each other for 82% of stocks and dates, and within 10 points for 96%. The one large gap (AIRTEL in July, section 6) is explained.
 - **Time-to-cash can be explained line by line.** Every LTV comes from five numbers a credit committee can read: days to sell, the bad-case fall over that time, selling costs, interest, and room before the first margin call. The simulation engine reaches a similar answer through thousands of simulated loan lives, which nobody can audit by eye.
 - **It is cheap.** It takes seconds per loan. The simulation engine takes about 20 minutes per decision and most of the computing we have been spending.
 - **It holds up on real prices** (section 4). It lends more than a fixed 50% lender everywhere. On US stocks it lends more than a fixed 70% lender, with the same tiny losses. On the NGX it lends a little less than a fixed 70% lender, with about a third of the margin calls.
@@ -41,6 +41,7 @@ The loan term and rate enter through interest and through the chance of a margin
 | NGX | ACCESSCORP | 07-07 | 72% | 73% | under 1 | 12% | 35% / 42% |
 | NGX | ACCESSCORP | 11-25 | 72% | 72% | under 1 | 12% | 39% / 42% |
 | NGX | AIRTELAFRI | 07-07 | 62% | 44% | 63 | 39% | 57% / 64% |
+| NGX | AIRTELAFRI | 11-25 | 77% | 71% | 11 | 14% | 26% / 58% |
 | NGX | BUACEMENT | 07-07 | 65% | 63% | under 1 | 18% | 58% / 61% |
 | NGX | BUACEMENT | 11-25 | 78% | 81% | under 1 | 8% | 16% / 45% |
 | NGX | BUAFOODS | 07-07 | 70% | 75% | under 1 | 12% | 24% / 56% |
@@ -88,7 +89,7 @@ The loan term and rate enter through interest and through the chance of a margin
 | US | XOM | 07-07 | 78% | 78% | under 1 | 10% | 28% / 25% |
 | US | XOM | 11-25 | 76% | 77% | under 1 | 11% | 29% / 27% |
 
-AIRTEL on 25 November: the corrected re-run had not finished when this was written. Before the NGX price rule was taken into account (section 5, item 5), both methods gave 86–89%, a misleading result.
+AIRTEL on 25 November: 77% (engine) and 71% (time-to-cash). Selling ₦5m takes about 11 trading days. Before the NGX price rule was taken into account (section 5, item 5), both methods gave a misleading 86–89%, because the stock's pinned price looked calm.
 
 ## 4. Backtest on real prices: what would have happened
 

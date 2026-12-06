@@ -169,11 +169,10 @@ def priors_at(market: str, all_bars: dict[str, list[dict[str, Any]]], d: date) -
             lv.append(math.log(x))
     p = group_prior(lv, f"{market} dataset instruments with >= 250 sessions to {d}")
     if p:
-        import dataclasses
 
-        from app.rc2.v3.market import pooled_limit_down_ratios
+        from app.rc2.v3.market import pooled_limit_down_ratios, with_limit_down
         lim = 0.10 if market == "NGX" else None
-        p = dataclasses.replace(p, limit_down_ratios=pooled_limit_down_ratios(
+        p = with_limit_down(p, pooled_limit_down_ratios(
             {k: [b for b in v if b["bar_date"] <= d] for k, v in all_bars.items()}, lim))
     return {market: p} if p else {}
 
@@ -1378,13 +1377,12 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
 
 
 def run_volcal(t: dict[str, Any]) -> dict[str, Any]:
-    import dataclasses
     import time
 
-    from app.candidate.config import CENTRAL_METHOD
     from app.rc2.assess import LenderPolicy, Position
     from app.rc2.contract import ContractTerms
     from app.rc2.v3 import engine as V3
+    from app.rc2.v3.config import CENTRAL_METHOD, with_method
     from app.rc2.v3.scenarios import simulate
     t0 = time.perf_counter()
     market, sym = t["market"], t["symbol"]
@@ -1406,7 +1404,7 @@ def run_volcal(t: dict[str, Any]) -> dict[str, Any]:
         pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, t["priors"][d.isoformat()], CCY[market])
         row: dict[str, Any] = {"date": d.isoformat(), "ret": real_ret, "low": real_low, "methods": {}}
         for method in VOLCAL_METHODS:
-            cfg = dataclasses.replace(V3.rc_config(n_paths=10),
+            cfg = with_method(V3.rc_config(n_paths=10),
                                       **(CENTRAL_METHOD if method.startswith("central") else {}))
             try:
                 m = V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30), LenderPolicy(), paths=10,
@@ -1520,10 +1518,9 @@ def run_limits(t: dict[str, Any]) -> dict[str, Any]:
         p0 = float(bars[-1]["close"])
         h_ = Holding(sym, AssetType.LISTED_EQUITY, 1e6 / p0, CCY[market], EXCH[market])
         pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, t["priors"][d.isoformat()], CCY[market])
-        import dataclasses
 
-        from app.candidate.config import CENTRAL_METHOD
-        cfg_l = dataclasses.replace(V3.rc_config(n_paths=10),
+        from app.rc2.v3.config import CENTRAL_METHOD, with_method
+        cfg_l = with_method(V3.rc_config(n_paths=10),
                                     **(CENTRAL_METHOD if t.get("method", "central") == "central" else {}))
         try:
             m = V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30), LenderPolicy(), paths=10,
@@ -1591,17 +1588,16 @@ def _realised(fut: list[dict[str, Any]], shares: float, p0: float, ltv0: float, 
 
 
 def _light_model(t: dict[str, Any], d: date, size: float, bars: list[dict[str, Any]], priors: Any) -> Any:
-    import dataclasses
 
-    from app.candidate.config import CENTRAL_METHOD
     from app.rc2.assess import LenderPolicy, Position
     from app.rc2.contract import ContractTerms
     from app.rc2.v3 import engine as V3
+    from app.rc2.v3.config import CENTRAL_METHOD, with_method
     market, sym = t["market"], t["symbol"]
     p0 = float(bars[-1]["close"])
     h_ = Holding(sym, AssetType.ETF if sym in US_ETF else AssetType.LISTED_EQUITY, size / p0, CCY[market], EXCH[market])
     pos = Position([h_], {data_key(h_): bars}, {sym: p0}, d, priors, CCY[market])
-    cfg = dataclasses.replace(V3.rc_config(n_paths=10), **CENTRAL_METHOD)
+    cfg = with_method(V3.rc_config(n_paths=10), **CENTRAL_METHOD)
     return V3.build(pos, ContractTerms(annual_rate=RATE[market], tenor_days=30, margin_call_grace_sessions=CURE),
                     LenderPolicy(), paths=10, cfg=cfg, process={"carry_fraction": 0.25}, build_surfaces=False)
 
@@ -1675,7 +1671,6 @@ def run_method(t: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_layers(t: dict[str, Any]) -> dict[str, Any]:
-    import dataclasses
     import time
 
     from app.rc2.assess import LenderPolicy, Position
@@ -1688,7 +1683,7 @@ def run_layers(t: dict[str, Any]) -> dict[str, Any]:
     px = float(bars[-1]["close"])
     h = Holding(sym, AssetType.LISTED_EQUITY, t["size"] / px, CCY[market], EXCH[market])
     pos = Position([h], {data_key(h): bars}, {sym: px}, t["date"], t["priors"], CCY[market])
-    from app.candidate.config import CENTRAL_METHOD
+    from app.rc2.v3.config import CENTRAL_METHOD, with_method
     cfg_kw: dict[str, Any] = dict(CENTRAL_METHOD) if t.get("method") == "central" else {}
     proc: dict[str, Any] = {}
     for k in t.get("layers", ()):
@@ -1696,7 +1691,7 @@ def run_layers(t: dict[str, Any]) -> dict[str, Any]:
         proc.update(LAYERS[k][2])
     if t.get("carry_fraction") is not None:
         proc["carry_fraction"] = float(t["carry_fraction"])
-    cfg = dataclasses.replace(V3.rc_config(n_paths=V31_PATHS), **cfg_kw)
+    cfg = with_method(V3.rc_config(n_paths=V31_PATHS), **cfg_kw)
     base = {"group": t["group"], "labels": t["labels"]}
     try:
         m = V3.build(pos, ContractTerms(annual_rate=RATE[market], **t.get("contract", {})), LenderPolicy(),

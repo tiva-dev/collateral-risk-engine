@@ -37,13 +37,14 @@ from __future__ import annotations
 
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any
 
 import numpy as np
 
 from app.historical_data.calendars import ngx_calendar, nyse_calendar
+from app.markets.hierarchical import Prior
 from app.rc2.bars import NGX_VOLUME_FROM
 
 MIN_VOLUME_EVIDENCE = 60            # traded or zero-volume sessions needed for an evidence-based model
@@ -196,6 +197,18 @@ def limit_down_evidence(bars: list[dict[str, Any]], cls: dict[date, str], limit:
             "zero_share": (sum(1 for x in ratios if x <= 0) / len(ratios)) if ratios else None,
             "median_ratio": float(np.median(ratios)) if ratios else None,
             "basis": "observed limit-down sessions with reported volume"}
+
+
+@dataclass(frozen=True)
+class MarketPrior(Prior):
+    """RC1's group prior plus the market's record of trading on sessions that closed at the
+    lower price limit (reported volume relative to each instrument's median), used for an
+    instrument with no such session of its own (5 Dec). RC2 only; RC1's Prior is frozen."""
+    limit_down_ratios: tuple[float, ...] = ()
+
+
+def with_limit_down(p: Prior, ratios: tuple[float, ...]) -> MarketPrior:
+    return MarketPrior(**{**asdict(p), "limit_down_ratios": tuple(ratios)})
 
 
 def pooled_limit_down_ratios(bars_by_key: dict[str, list[dict[str, Any]]], limit: float | None,
