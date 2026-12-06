@@ -239,10 +239,13 @@ def bad_week_fall(p: Prepared, sessions: int = 5, quantile: float = 0.10, pol: T
 
 
 def advance_warning(p: Prepared, debt: float, call_threshold: float, stage: int, sessions: int = 5,
-                    quantile: float = 0.10, pol: TTCPolicy = DEFAULT) -> dict[str, Any]:
+                    quantile: float = 0.01, pol: TTCPolicy = DEFAULT) -> dict[str, Any]:
     """'Margin call possible within ``sessions`` trading days': a notice, not a call. Active when
-    a plausible bad week (a 1-in-10 fall over the horizon) would take the obligation, with its
-    interest, past the formal-call threshold. Only before a call (stages 0-2)."""
+    a bad week (by default the 1-in-100 fall over the horizon, the method's own confidence)
+    would take the obligation, with its interest, past the formal-call threshold. Only before a
+    call (stages 0-2). A notice that is not followed by a call costs the borrower nothing, so
+    the bad week is taken at the method's confidence rather than a typical bad week (staging,
+    6 Dec: with a 1-in-10 week the notice came only 2 sessions ahead of a 4%-a-session fall)."""
     g = bad_week_fall(p, sessions, quantile, pol)
     owed = float(debt) * (1 + p.rate * sessions / 252)
     projected = float(call_threshold) * (1 - g)
@@ -250,10 +253,10 @@ def advance_warning(p: Prepared, debt: float, call_threshold: float, stage: int,
     return {"active": bool(active), "horizon_sessions": sessions, "bad_week_quantile": quantile,
             "bad_week_fall": g, "obligation_with_interest": owed, "call_threshold_now": float(call_threshold),
             "call_threshold_after_bad_week": projected,
-            "reading": (f"a margin call is possible within {sessions} trading days: a plausible bad week "
+            "reading": (f"a margin call is possible within {sessions} trading days: a bad week "
                         f"(a {g:.1%} fall) would take the obligation past the margin-call level; this is a notice, "
                         "not a call" if active else
-                        f"no margin call expected within {sessions} trading days even after a plausible bad week "
+                        f"no margin call expected within {sessions} trading days even after a bad week "
                         f"(a {g:.1%} fall)")}
 
 

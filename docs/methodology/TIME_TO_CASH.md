@@ -67,7 +67,7 @@ LTV; sampling noise at 50,000 paths is about 0.3 points.
   (0.1 to 0.4 seconds per loan). Real time in practice needs an intraday price feed; the
   ingestion path exists, but no live provider is connected yet.
 - **Advance notice.** "Margin call possible within 5 trading days" is a notice, not a call. It
-  is active when a plausible bad week (a 1-in-10 fall over 5 sessions) would take the
+  is active when a bad week (the 1-in-100 fall over 5 sessions, the method's own confidence) would take the
   obligation, with its interest, past the formal-call level. It is sent once (event
   `loan.margin_call_warning`) and cleared when the risk passes.
 - **Stress test add-on.** The full simulation from the loan's current state is paid in credits

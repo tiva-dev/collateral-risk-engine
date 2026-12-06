@@ -821,7 +821,7 @@ def test_withdrawn_proposal_releases_its_reservation_f28(env) -> None:
 
 def test_advance_margin_call_notice_precedes_a_call_in_a_steady_decline(env) -> None:
     """6 Dec: 'margin call possible within 5 trading days' is a notice, not a call. In a steady
-    decline it is sent once, sessions before the formal call or recovery stage."""
+    decline it is sent once, at least 5 sessions before the formal call or recovery stage."""
     with as_(env, "op"):
         S.set_clock("NGX", date(2026, 4, 6))
         S.create_portfolio("pf-mcw", "borrower-mcw", "NGX", [{"symbol": "S0", "quantity": 300_000.0}])
@@ -844,7 +844,7 @@ def test_advance_margin_call_notice_precedes_a_call_in_a_steady_decline(env) -> 
                 break
         ev = [e for e in S.list_events("loan-mcw") if e["type"] == "loan.margin_call_warning"]
     assert called_at is not None, "the decline did not reach the call stage"
-    assert warned_at is not None and called_at - warned_at >= 2, (warned_at, called_at)
+    assert warned_at is not None and called_at - warned_at >= 5, (warned_at, called_at)
     assert len(ev) == 1
 
 
