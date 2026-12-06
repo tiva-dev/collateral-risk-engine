@@ -1767,8 +1767,16 @@ def run_replay(t: dict[str, Any]) -> dict[str, Any]:
     from research.methodology_lab import replay as RP
     t0 = time.perf_counter()
     m = t["market"]
+    intraday = None
+    if m == "CRYPTO" and os.environ.get("CRI_REPLAY_INTRADAY") and t["dates"]:
+        # Live monitoring inside the day (15-minute prices, Alpaca, from January 2021).
+        from app.historical_data import alpaca_crypto as AC
+        lo = max(min(t["dates"]), date(2021, 1, 1))
+        hi = min(max(t["dates"]) + timedelta(days=40), LOCK_DATE - timedelta(days=1))
+        if lo < hi:
+            intraday = AC.fetch_intraday([t["symbol"]], lo, hi).get(t["symbol"].upper()) or None
     rows = RP.replay_symbol(m, t["symbol"], t["dates"], REPLAY_SIZE[m], os.environ.get("CRI_REPLAY_DS_DIR"),
-                            spy=SPY_[m], rate=RATE[m])
+                            spy=SPY_[m], rate=RATE[m], intraday=intraday)
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "summary": RP.summarise(rows),
             "seconds": time.perf_counter() - t0}
 

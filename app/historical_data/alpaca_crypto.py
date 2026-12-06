@@ -123,3 +123,32 @@ def latest_quotes(symbols: list[str] | tuple[str, ...],
         except (KeyError, TypeError, ValueError):
             continue
     return out
+
+
+def fetch_intraday(symbols: list[str] | tuple[str, ...], start: date, end: date, timeframe: str = "15Min",
+                   provider: AlpacaTradingHistoricalProvider | None = None) -> dict[str, list[tuple[datetime, float]]]:
+    """Intraday closes (UTC times) per base symbol, for replaying monitoring inside a day.
+    Alpaca's crypto history starts in January 2021."""
+    prov = provider or AlpacaTradingHistoricalProvider()
+    out: dict[str, list[tuple[datetime, float]]] = {}
+    for s in symbols:
+        pair = f"{s.upper()}/{QUOTE_CCY}"
+        rows: list[tuple[datetime, float]] = []
+        token = None
+        while True:
+            q: dict[str, Any] = {"symbols": pair, "timeframe": timeframe, "start": start.isoformat(),
+                                 "end": end.isoformat(), "limit": 10000}
+            if token:
+                q["page_token"] = token
+            payload = prov._request_json(prov.config.alpaca_base_url.rstrip("/") + PATH + "?" +
+                                         urllib.parse.urlencode(q))
+            for b in (payload.get("bars") or {}).get(pair) or []:
+                try:
+                    rows.append((datetime.fromisoformat(str(b["t"])), float(b["c"])))
+                except (KeyError, TypeError, ValueError):
+                    continue
+            token = payload.get("next_page_token")
+            if not token:
+                break
+        out[s.upper()] = sorted(rows)
+    return out

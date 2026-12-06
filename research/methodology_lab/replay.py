@@ -60,7 +60,8 @@ def _lab_with_dataset(market: str, ds_dir: str | None) -> Any:
 def replay_loan(lab: Any, market: str, sym: str, d0: date, sessions: list[date], closes: dict[date, float],
                 volumes: dict[date, float], size: float, tenor_days: int = 30, grace: int = 1,
                 participation: float = 0.10, rate: float = 0.10, spy: int = 252,
-                ratio: dict[date, float] | None = None) -> dict[str, Any]:
+                ratio: dict[date, float] | None = None,
+                intraday: dict[date, list[tuple[Any, float]]] | None = None) -> dict[str, Any]:
     ceil = {"listed_equity_ltv": 0.95, "etf_ltv": 0.95, "crypto_ltv": 0.95}
     contract = {"tenor_days": tenor_days, "margin_call_grace_sessions": grace, "annual_rate": rate}
     pos = [{"symbol": sym, "market_value": size}]
@@ -84,49 +85,41 @@ def replay_loan(lab: Any, market: str, sym: str, d0: date, sessions: list[date],
     notice_on: str | None = None
     prev_ok = True
     prev_t = d0
+    spread_q = 2 * cost if cost > 0 else 0.002
+    call_ltv = float(dec["time_to_cash"]["call_ltv"])
     for k, t in enumerate(future):
         debt *= 1 + rate / spy
-        p = closes[t]
         if ratio and ratio.get(t) and ratio.get(prev_t):
             qty *= ratio[t] / ratio[prev_t]     # splits (and reinvested dividends) on unadjusted prices
+        prev_day = prev_t
         prev_t = t
         if qty <= 1e-12:
             break
-        # A gap: at the previous observation the loan was within its call level and now the
-        # collateral is already worth less than the debt.
-        gap = prev_ok and qty * p * (1 - cost) < debt
-        if selling_to is None:
-            mon = lab.v3_monitor({"market": market, "positions": [{"symbol": sym, "quantity": qty}],
-                                  "as_of": t.isoformat(), "debt": debt, "contract": contract, "policy": ceil,
-                                  "remaining_days": max(1, tenor_days - round((k + 1) * 365 / spy)),
-                                  "open_call": open_call, "call_age_sessions": age, "conditional": False,
-                                  "recovery_target": "notice", "n_paths": 200})
-            st = int(mon.get("stage", 0))
-            w = mon.get("margin_call_warning") or {}
-            if notice_on is None and (w.get("issue") or w.get("active")):
-                notice_on = t.isoformat()
-                out["events"].append({"on": t.isoformat(), "event": "advance notice"})
-            if st == 4 or (open_call and age >= grace and st >= 3):
-                selling_to = float(mon["restoration_level"]) / max(1e-12, qty * p)   # restore-to LTV
-                out["events"].append({"on": t.isoformat(), "event": "sale ordered", "stage": st,
-                                      "ltv": debt / (qty * p), "gap": gap})
-            elif st >= 3 and not open_call:
-                open_call, age = True, 0
-                out["events"].append({"on": t.isoformat(), "event": "margin call", "ltv": debt / (qty * p)})
-            elif open_call and st < 3:
-                open_call, age = False, 0
-            if open_call:
-                age += 1
-        if selling_to is not None:
-            # Sell only what brings the loan back to the restoration level, within today's volume.
-            need = max(0.0, (debt - selling_to * qty * p) / (p * ((1 - cost) - selling_to)))
-            q = min(qty, need, participation * float(volumes.get(t) or 0.0))
-            debt -= q * p * (1 - cost)
-            qty -= q
-            if need - q <= 1e-9 or debt <= 0:
-                selling_to, open_call, age = None, False, 0
-                out["events"].append({"on": t.isoformat(), "event": "restored", "ltv": debt / max(1e-12, qty * p)})
-        prev_ok = debt <= float(dec["time_to_cash"]["call_ltv"]) * qty * p
+        # Observations: the daily close; with intraday prices, every intraday price on a day when
+        # the loan comes within 90% of its call level (live monitoring), valued with a quote at
+        # that price on top of the history to the previous session (no look-ahead).
+        obs: list[tuple[Any, float, str | None]] = [(t, closes[t], None)]
+        day = (intraday or {}).get(t) or []
+        if day and max(debt / max(1e-12, qty * px) for _, px in day) >= 0.9 * call_ltv:
+            obs = [(ts, px, ts.isoformat()) for ts, px in day] + [(t, closes[t], None)]
+        n_obs = len(obs)
+        for ts, p, qt in obs:
+            if qty <= 1e-12 or debt <= 0:
+                break
+            res = _observe(lab, market, sym, t, prev_day, p, qt, qty, debt, contract, ceil, tenor_days, k, spy,
+                           open_call, age, grace, selling_to, notice_on, out, prev_ok, cost, spread_q)
+            open_call, age, selling_to, notice_on = res
+            if selling_to is not None:
+                # Sell only what brings the loan back to the restoration level, within this
+                # observation's share of the session's volume.
+                need = max(0.0, (debt - selling_to * qty * p) / (p * ((1 - cost) - selling_to)))
+                q = min(qty, need, participation * float(volumes.get(t) or 0.0) / n_obs)
+                debt -= q * p * (1 - cost)
+                qty -= q
+                if need - q <= 1e-9 or debt <= 0:
+                    selling_to, open_call, age = None, False, 0
+                    out["events"].append({"on": str(ts), "event": "restored", "ltv": debt / max(1e-12, qty * p)})
+            prev_ok = debt <= call_ltv * qty * p
         if debt <= 0:
             break
     last = future[-1] if future else d0
@@ -139,8 +132,45 @@ def replay_loan(lab: Any, market: str, sym: str, d0: date, sessions: list[date],
     return out
 
 
+def _observe(lab: Any, market: str, sym: str, t: date, prev_day: date, p: float, qt: str | None, qty: float,
+             debt: float, contract: dict[str, Any], ceil: dict[str, float], tenor_days: int, k: int, spy: int,
+             open_call: bool, age: int, grace: int, selling_to: float | None, notice_on: str | None,
+             out: dict[str, Any], prev_ok: bool, cost: float, spread_q: float) -> tuple[Any, ...]:
+    """One monitoring observation with the product's v3_monitor."""
+    if selling_to is not None:
+        return open_call, age, selling_to, notice_on
+    gap = prev_ok and qty * p * (1 - cost) < debt
+    req: dict[str, Any] = {"market": market, "positions": [{"symbol": sym, "quantity": qty}],
+                           "as_of": (prev_day if qt else t).isoformat(), "debt": debt, "contract": contract,
+                           "policy": ceil, "remaining_days": max(1, tenor_days - round((k + 1) * 365 / spy)),
+                           "open_call": open_call, "call_age_sessions": age, "conditional": False,
+                           "recovery_target": "notice", "n_paths": 200}
+    if qt:
+        req["quotes"] = {sym: {"bid": p * (1 - spread_q / 2), "ask": p * (1 + spread_q / 2), "quoted_at": qt,
+                               "source": "replay intraday"}}
+    mon = lab.v3_monitor(req)
+    st = int(mon.get("stage", 0))
+    w = mon.get("margin_call_warning") or {}
+    on = qt or t.isoformat()
+    if notice_on is None and w.get("active"):
+        notice_on = on
+        out["events"].append({"on": on, "event": "advance notice"})
+    if st == 4 or (open_call and age >= grace and st >= 3):
+        selling_to = float(mon["restoration_level"]) / max(1e-12, qty * p)
+        out["events"].append({"on": on, "event": "sale ordered", "stage": st, "ltv": debt / (qty * p), "gap": gap})
+    elif st >= 3 and not open_call:
+        open_call, age = True, 0
+        out["events"].append({"on": on, "event": "margin call", "ltv": debt / (qty * p)})
+    elif open_call and st < 3:
+        open_call, age = False, 0
+    if open_call and qt is None:
+        age += 1               # grace counts sessions (daily closes)
+    return open_call, age, selling_to, notice_on
+
+
 def replay_symbol(market: str, sym: str, dates: list[date], size: float, ds_dir: str | None = None,
-                  spy: int = 252, rate: float = 0.10) -> list[dict[str, Any]]:
+                  spy: int = 252, rate: float = 0.10,
+                  intraday: list[tuple[Any, float]] | None = None) -> list[dict[str, Any]]:
     """Prices and volumes from the same dataset the Lab values the position with."""
     import app.lab.data as labdata
     lab = _lab_with_dataset(market, ds_dir)
@@ -150,13 +180,16 @@ def replay_symbol(market: str, sym: str, dates: list[date], size: float, ds_dir:
     ratio = {r["date"]: float(r["adj_close"]) / float(r["close"]) for r in rows_
              if r.get("adj_close") and r.get("close")}
     sessions = sorted(closes)
+    by_day: dict[date, list[tuple[Any, float]]] = {}
+    for ts, px in intraday or []:
+        by_day.setdefault(ts.date(), []).append((ts, px))
     rows = []
     for d in dates:
         if d not in closes:
             continue
         try:
             rows.append(replay_loan(lab, market, sym, d, sessions, closes, vols, size, spy=spy, rate=rate,
-                                    ratio=ratio or None))
+                                    ratio=ratio or None, intraday=by_day or None))
         except Exception as exc:  # noqa: BLE001 - recorded per loan
             rows.append({"date": d.isoformat(), "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
     return rows

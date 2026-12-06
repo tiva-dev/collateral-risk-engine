@@ -94,7 +94,9 @@ jobs:
       if: steps.req.outputs.run == 'true'
     - id: cry
       if: steps.req.outputs.run == 'true' && contains(matrix.part, 'CRYPTO')
-      run: echo "run_id=$(jq -r '.crypto_dataset_run // ""' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
+      run: |
+        echo "run_id=$(jq -r '.crypto_dataset_run // ""' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
+        echo "intraday=$(jq -r 'if .replay_intraday then "1" else "" end' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
     - uses: actions/download-artifact@v4
       if: steps.req.outputs.run == 'true' && contains(matrix.part, 'CRYPTO') && steps.cry.outputs.run_id != ''
       with:
@@ -114,6 +116,7 @@ jobs:
         ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
         ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
         CRI_CRYPTO_DATASET_DIR: ${{ steps.cry.outputs.run_id != '' && 'crypto_ds' || '' }}
+        CRI_REPLAY_INTRADAY: ${{ steps.cry.outputs.intraday }}
       run: 'set -o pipefail
 
         manifest=$(find data/simulation_results -name ''*.manifest.json'' | head -n 1)
