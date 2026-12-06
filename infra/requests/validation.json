@@ -1,1 +1,1 @@
-{"source_run_id": "45681534542", "variant_set": "ablation", "shards": 19, "paths": 0, "parts": ["layers-NGX", "layers-US"], "tasks": ["recovery_bt"], "note": "Recovery on real crashes, with restoration-target variants: notice at 1-in-100 (approved), notice at 1-in-10, escalation-clear (all with the new planner) and the old rule. Diagnostic only."}
+{"source_run_id": "45681534542", "variant_set": "ablation", "shards": 19, "paths": 0, "parts": [], "tasks": [], "note": "Crypto data availability probe on the existing provider accounts (counts only). No validation parts."}
