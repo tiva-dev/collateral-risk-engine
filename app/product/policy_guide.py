@@ -9,7 +9,7 @@ from typing import Any
 
 GUIDE: dict[str, Any] = {
     "recovery_target": {
-        "question": "When a borrower cannot top up and shares must be sold, when should the selling stop?",
+        "question": "When a borrower cannot top up and collateral must be sold, when should the selling stop?",
         "default": "notice",
         "options": [
             {"value": "notice", "label": "Sell until the loan is safe for a very bad week (recommended)",
@@ -23,7 +23,7 @@ GUIDE: dict[str, Any] = {
                         "once in 10 weeks.",
              "on_real_crashes": "Sold about 60% of the collateral. Afterwards about 1 loan in 6 (US) and 1 in 50 (NGX) "
                                 "needed another sale within a month.",
-             "choose_if": "You want borrowers to keep more of their shares and accept more follow-up sales."},
+             "choose_if": "You want borrowers to keep more of their collateral and accept more follow-up sales."},
             {"value": "escalation", "label": "Sell only until the loan is just below the warning level",
              "meaning": "Stop selling as soon as the loan is back just under the level where warnings stop.",
              "on_real_crashes": "Sold about 50% of the collateral. Afterwards about 1 loan in 3 (US) and 1 in 10 (NGX) "

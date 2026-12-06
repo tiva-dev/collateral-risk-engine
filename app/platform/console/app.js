@@ -738,7 +738,7 @@ async function v3Run() {
 function v3Panel() {
   const grid = (obj, spec) => h("div", { class: "lab-grid" }, spec.map(([k, t]) => field(t, numIn(obj, k))));
   const sel = (obj, k, opts) => h("select", { onchange: (e) => { obj[k] = e.target.value; } }, opts.map((o) => h("option", { value: o, selected: obj[k] === o }, o)));
-  const liq = h("input", { type: "text", size: 50, placeholder: "e.g. DANGCEM=350000 (median executable shares per session)",
+  const liq = h("input", { type: "text", size: 50, placeholder: "e.g. DANGCEM=350000 (median executable units per session)",
     value: Object.entries(V3.liquidity).map(([k, v]) => `${k}=${v}`).join(", "),
     onchange: (e) => { V3.liquidity = Object.fromEntries(e.target.value.split(",").map((x) => x.split("=").map((y) => y.trim())).filter((p) => p[0] && p[1]).map(([k, v]) => [k.toUpperCase(), Number(v)])); } });
   return card(h("h3", {}, "Lending decision: RC2 v0.3 (recoverability and full lifecycle)"),

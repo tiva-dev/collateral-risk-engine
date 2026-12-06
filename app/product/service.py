@@ -2847,7 +2847,7 @@ def _apply_external(p: Principal, source: str, typ: str, loan_id: Any, data: dic
         det = {"custody_account": acct, "symbol": sym, "confirmed_quantity": float(qty),
                "previous_quantity": None if pos is None else float(pos["quantity"]), "encumbered": encumbered}
         if float(qty) + 1e-9 < encumbered:
-            return "discrepancy", {**det, "reason": "the custodian confirms fewer shares than CRI's liens encumber"}
+            return "discrepancy", {**det, "reason": "the custodian confirms fewer units than CRI's liens encumber"}
         return "applied", det
     if loan_id is None:
         return "rejected", {"reason": f"a {typ} event names its loan"}
@@ -2892,7 +2892,7 @@ def _apply_external(p: Principal, source: str, typ: str, loan_id: Any, data: dic
     back = [{"symbol": str(row["instrument"]), "quantity": float(row["quantity"] or 0.0)}]
     cur = [{"symbol": h["symbol"], "quantity": float(h["quantity"])} for h in pf["holdings"]]
     _set_holdings(loan["portfolio_id"], _apply_holdings(cur, back, []), float(pf["cash"]), sold=True)
-    return "discrepancy", {"reason": "settlement failed: the proceeds are no longer pending and the shares are back in "
+    return "discrepancy", {"reason": "settlement failed: the proceeds are no longer pending and the units are back in "
                                      "the pledged account; recovery is re-planned at the next monitoring pass",
                            "entry_id": ent, "instrument": row["instrument"], "quantity": float(row["quantity"] or 0)}
 
