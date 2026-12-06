@@ -359,6 +359,14 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
         st["load_loans_repaid"] = _repay_open(run)
 
 
+def _notice_lead(passes: list[dict[str, Any]]) -> dict[str, Any]:
+    first_notice = next((i for i, p_ in enumerate(passes) if (p_.get("margin_call_warning") or {}).get("active")), None)
+    first_call = next((i for i, p_ in enumerate(passes) if (p_.get("stage") or 0) >= 3), None)
+    return {"first_notice_on": passes[first_notice]["as_of"] if first_notice is not None else None,
+            "first_call_or_recovery_on": passes[first_call]["as_of"] if first_call is not None else None,
+            "lead_sessions": (first_call - first_notice) if None not in (first_notice, first_call) else None}
+
+
 def _partial(run: Run, policy_id: str) -> dict[str, Any]:
     sym = "ZENITHBANK"
     pf = _portfolio(run, f"pfb-{run.tag}", f"borrower-B-{run.tag}", sym, 60e6)
@@ -425,7 +433,10 @@ def _partial(run: Run, policy_id: str) -> dict[str, Any]:
                 "collateral_retained": pfv["valuation"]["total"], "sales": sum(1 for e in led if e["kind"] == "sale"),
                 "all_stages_seen": sorted({p_.get("stage") for p_ in passes if p_.get("stage") is not None}),
                 "passes": [{k: p_.get(k) for k in ("as_of", "stage", "recommended_action", "safe_waiting_sessions",
-                                                   "capacity_freshness", "conditional_risk")} for p_ in passes]})
+                                                   "capacity_freshness", "conditional_risk", "margin_call_warning",
+                                                   "term_outlook")} for p_ in passes],
+                # 6 Dec: the advance notice must come before the call / recovery stage.
+                "margin_call_notice": _notice_lead(passes)})
     out["partial"] = v["state"] == "active" and out["collateral_retained"] > 0 and out["sales"] > 0
     return out
 

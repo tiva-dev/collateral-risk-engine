@@ -304,7 +304,7 @@ def monitor(req: dict[str, Any]) -> dict[str, Any]:
                "current_capacity_as_of": req.get("current_capacity_as_of"),
                "conditional": bool(req.get("conditional", False)),
                "initial_state": req.get("initial_state"),
-               "method": str(pol.get("decision_method", "time_to_cash")),
+               "method": str(req.get("method_override") or pol.get("decision_method", "time_to_cash")),
                "time_to_cash": pol.get("time_to_cash") or {}})
     lr["n_paths"] = min(int(lr["n_paths"]), 1000)
     out = lab.v3_monitor(lr, price_overlay=overlay or None)

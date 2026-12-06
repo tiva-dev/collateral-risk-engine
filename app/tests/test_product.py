@@ -846,3 +846,71 @@ def test_advance_margin_call_notice_precedes_a_call_in_a_steady_decline(env) -> 
     assert called_at is not None, "the decline did not reach the call stage"
     assert warned_at is not None and called_at - warned_at >= 2, (warned_at, called_at)
     assert len(ev) == 1
+
+
+def test_stress_test_add_on_runs_on_credits_and_compares_with_time_to_cash(env) -> None:
+    """6 Dec: the full simulation stress test is an add-on paid in credits, scheduled by the
+    institution's policy (here: loans in trouble). Without credits it is skipped and reported;
+    with credits it runs, is charged by the published price and is compared with time-to-cash."""
+    db = env["db"]
+    with as_(env, "op"):
+        S.create_policy("margin-st", {**POLICY, "stress_test": {"loans_in_trouble": True}})
+    with as_(env, "ap1"):
+        S.approve_policy("margin-st", 1, "approve the stress-test policy")
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 5, 4))
+        S.create_portfolio("pf-st", "borrower-st", "NGX", [{"symbol": "S0", "quantity": 300_000.0}])
+        S.propose_loan("loan-st", "pf-st", "margin-st", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        S.book_loan("loan-st", S.loan_view("loan-st")["recommended_amount"], "booking for the stress test")
+        nxt = S.session_after("NGX", S.clock("NGX"), 1)
+        S.create_overlay("NGX", "S0", nxt, 0.7, "a fall that puts the loan in trouble")
+        S.advance_clock("NGX", 1)
+        m = S.monitor_loan("loan-st", force=True)
+        assert (m.get("stage") or 0) >= 1, m
+        assert m.get("stress_test_skipped"), m
+        assert any(e["type"] == "credits.insufficient" for e in S.list_events("loan-st"))
+        with pytest.raises(S.InsufficientCredits):
+            S.request_conditional_risk("loan-st")
+    with db.transaction("*"):
+        token = set_principal(Principal("tiva", "admin", "admin", "internal"))
+        try:
+            with pytest.raises(S.ProductError):
+                S.grant_credits("sbx", 20, "purchase", "a purchase needs its payment reference", None, "admin:test")
+            S.grant_credits("sbx", 20, "purchase", "credits bought for the sandbox test", "INV-0001", "admin:test")
+        finally:
+            reset_principal(token)
+    with as_(env, "op"):
+        S.advance_clock("NGX", 1)
+        m = S.monitor_loan("loan-st", force=True)
+        q = m.get("stress_test_queued")
+        assert q and q["credits"] >= 1, m
+        assert S.credit_balance()["balance"] == 20 - q["credits"]
+    _run_jobs(env)
+    with as_(env, "op"):
+        st = S.loan_view("loan-st")["stress_test"]
+        assert st and st["simulation_call_amount"] is not None and st["comparison"], st
+        kinds = {e["type"] for e in S.list_events("loan-st")}
+        assert kinds & {"loan.stress_test_completed", "loan.stress_test_disagreement"}
+        if st["disagreement"]:
+            assert S.new_money_limit(S._loan("loan-st")) is not None
+
+
+def test_nightly_method_check_counts_falls_beyond_the_bad_case(env) -> None:
+    """6 Dec: the method itself is checked against what prices actually did; simulated
+    (sandbox overlay) prices are excluded; the result is an event, never an automatic change."""
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 6, 1))
+        S.create_portfolio("pf-mc", "borrower-mc", "NGX", [{"symbol": "S1", "quantity": 1000.0}])
+        S.propose_loan("loan-mc", "pf-mc", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        S.book_loan("loan-mc", S.loan_view("loan-mc")["recommended_amount"], "booking for the method check test")
+        for _ in range(12):
+            S.advance_clock("NGX", 1)
+            S.monitor_loan("loan-mc", force=True)
+        out = S.method_check("NGX")
+        assert out["records"] >= 1 and out["exceedances"] <= out["records"]
+        assert out["expected_rate"] == pytest.approx(0.01)
+        assert any(e["type"] == "model.method_check" for e in S.list_events(None, 50))

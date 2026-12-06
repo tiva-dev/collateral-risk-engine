@@ -112,6 +112,13 @@ class RoleIn(BaseModel):
     product_role: str = "approver"
 
 
+class CreditsIn(BaseModel):
+    credits: float
+    kind: str = Field(pattern="^(grant|purchase|adjustment)$")
+    reason: str = Field(min_length=10, max_length=1000)
+    reference: str | None = Field(default=None, max_length=200)
+
+
 def _is_integration() -> bool:
     try:
         p = require_principal()
@@ -325,6 +332,11 @@ def build_product_router(platform: Any) -> APIRouter:
         borrowers, concentrations, book loss distribution, incremental risk of a proposal."""
         return _call(S.book_risk, market.upper(), proposed_loan_id)
 
+    @r.get("/credits")
+    def credits() -> dict[str, Any]:
+        """The institution's stress-test credit balance, recent ledger and pricing."""
+        return _call(S.credit_balance)
+
     @r.get("/events")
     def events(limit: int = 200) -> dict[str, Any]:
         return {"events": _call(S.list_events, None, limit)}
@@ -417,6 +429,13 @@ def build_product_admin_router() -> APIRouter:
     @r.post("/tenants/{tenant_id}/keys/{key_id}/roles", status_code=201)
     def grant(tenant_id: str, key_id: str, req: RoleIn) -> dict[str, Any]:
         return _call(S.grant_role, tenant_id, key_id, req.product_role, require_principal().actor)
+
+    @r.post("/tenants/{tenant_id}/credits", status_code=201)
+    def add_credits(tenant_id: str, req: CreditsIn) -> dict[str, Any]:
+        """Stress-test credits for an institution: a grant, a recorded purchase (with its payment
+        reference; no payment is processed here) or an adjustment."""
+        return _call(S.grant_credits, tenant_id, req.credits, req.kind, req.reason, req.reference,
+                     require_principal().actor)
 
     @r.post("/market-data/bars", status_code=201)
     def ingest_bars(req: BarsIn) -> dict[str, Any]:

@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from app.learning import store as _intel
 from app.platform import console_auth as _console
 from app.platform.db import Database
+from app.product import credits as _credits
 from app.product import marketfeed as _feed
 from app.product import store as _product
 
@@ -406,6 +407,9 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
      {"postgres": _feed.M15 + _grants() + _intel.revoke(), "sqlite": _feed.M15}),
     (16, "second application login (cri_app_b) with identical privileges, for zero-downtime credential rotation",
      {"postgres": _grants() + _intel.revoke(), "sqlite": ""}),
+    (17, "stress-test credits: append-only per-institution ledger of grants, purchases, consumption and refunds",
+     {"postgres": _credits.M17 + _credits.rls() + _grants() + _intel.revoke() + _credits.revoke(),
+      "sqlite": _credits.M17}),
 ]
 
 

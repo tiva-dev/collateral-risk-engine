@@ -304,7 +304,7 @@ def _symbols(market: str) -> set[str]:
 
 _POLICY_KEYS = {"label", "market", "lender_policy", "contract", "monitoring", "borrower", "economics", "appetite",
                 "simulation", "recovery", "allow_partial_collateral", "institutional_restrictions",
-                "monitoring_cadence", "decision_method", "time_to_cash", "book_appetite"}
+                "monitoring_cadence", "decision_method", "time_to_cash", "book_appetite", "stress_test"}
 
 
 def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
@@ -337,6 +337,16 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
             v_ = tt.get(k_)
             if v_ is not None and (isinstance(v_, bool) or not isinstance(v_, (int, float)) or not lo_ <= v_ <= hi_):
                 raise ProductError(f"time_to_cash.{k_} must be a number between {lo_} and {hi_}")
+    stt = body.get("stress_test")
+    if stt is not None:
+        if not isinstance(stt, dict) or set(stt) - {"loans_in_trouble", "rotation_sessions"}:
+            raise ProductError("stress_test takes loans_in_trouble (true/false) and/or rotation_sessions")
+        if "loans_in_trouble" in stt and not isinstance(stt["loans_in_trouble"], bool):
+            raise ProductError("stress_test.loans_in_trouble must be true or false")
+        rs = stt.get("rotation_sessions")
+        if rs is not None and (isinstance(rs, bool) or not isinstance(rs, int) or not 1 <= rs <= 63):
+            raise ProductError("stress_test.rotation_sessions must be a whole number of sessions from 1 (daily) to 63, "
+                               "or null")
     ap_in = dict(body.get("appetite") or {})
     if method == "simulation" and ("expected_loss_lifetime" not in ap_in or "p_first_call_5_sessions" not in ap_in):
         # The research references (10 bp lifetime expected loss, 5% five-session first-call
@@ -979,6 +989,8 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
             "conditional_from_now": (result or {}).get("conditional_from_now"),
             "expected_loss_from_now": (result or {}).get("expected_loss_from_now"),
             "conditional_on": (result or {}).get("conditional_on"), "stage_at_compute": (result or {}).get("stage")}
+        if req.get("stress_test"):
+            _stress_test_outcome(loan, job, req, result, error)
         lm = loan["body"].get("latest_monitoring")
         if lm and lm.get("as_of"):
             # Publish the completed result into the monitoring snapshot the views expose.
@@ -993,6 +1005,14 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
             return status
         tx["status"] = ("failed" if error else "authorized" if (result or {}).get("authorized") else "declined")
         tx["assessment"] = result if not error else {"error": error[:300]}
+        lim = new_money_limit(loan)
+        if (tx["status"] == "authorized" and lim is not None and (result or {}).get("risk_increasing")
+                and float((result or {}).get("obligation_after") or 0.0) > lim + 1e-6):
+            # The stress test came in below time-to-cash: new money is held to its figure.
+            tx["status"] = "declined"
+            tx["assessment"] = {**(result or {}), "authorized": False,
+                                "reason": (f"the latest stress test holds new money to {lim:,.0f}; the resulting "
+                                           f"obligation would be {float(result['obligation_after']):,.0f}")}
         tx["assessed_at"] = _now()
         _save(loan)
         emit("loan.transaction_assessed", loan["loan_id"], {"tx_id": req.get("tx_id"), "kind": tx["kind"],
@@ -1333,6 +1353,7 @@ def loan_view(loan_id: str) -> dict[str, Any]:
             "last_monitored_on": loan["last_monitored_on"], "debt": debt(loan) if b.get("balance") else None,
             "balance": b.get("balance"), "assessment": b.get("assessment"), "order": b.get("order"),
             "current_capacity": b.get("current_capacity"), "conditional_risk": b.get("conditional_risk"),
+            "stress_test": b.get("stress_test"), "stress_test_last_queued": b.get("stress_test_last_queued"),
             "latest_monitoring": b.get("latest_monitoring"), "transactions": list((b.get("transactions") or {}).values()),
             "liens": _liens(loan_id),
             "evaluation_job_id": loan["evaluation_job_id"], "monitoring_history": mon, "recommendations": recs,
@@ -2060,7 +2081,8 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
         "INSERT INTO product_monitoring (tenant_id, run_id, loan_id, as_of, stage, status, recommended_action, body, "
         "seconds, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (p.tenant_id, run_id, loan_id, as_of.isoformat(), stage, status, action,
-         _dump({k: v for k, v in res.items() if k not in ("eligibility", "position")} | {"execution": ex}), secs,
+         _dump({k: v for k, v in res.items() if k not in ("eligibility", "position")}
+               | {"execution": ex, "simulated_prices": bool(req["overlay"])}), secs,
          _now()))
     prev = loan["stage"]
     summary = {"run_id": run_id, "as_of": as_of.isoformat(), "status": status, "stage": stage,
@@ -2108,6 +2130,19 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
         elif was and not mcw.get("active") and (stage or 0) < 3:
             emit("loan.margin_call_warning_cleared", loan_id, {"notice": mcw["reading"]}, "info", as_of.isoformat())
     loan["body"]["latest_monitoring"] = summary
+    # Stress-test add-on (6 Dec): scheduled by the institution's policy, paid in credits.
+    if ttc_method and status == "MONITORED" and not _open_job(loan_id, "conditional_risk"):
+        due = _stress_test_due(loan, stage, as_of)
+        if due:
+            try:
+                q = _queue_stress_test(loan, due, save=False)
+                summary["stress_test_queued"] = {"job_id": q["job_id"], "trigger": due, "credits": q["credits"]}
+            except InsufficientCredits as exc:
+                summary["stress_test_skipped"] = {"trigger": due, "reason": str(exc)}
+                if loan["body"].get("stress_test_skipped_on") != as_of.isoformat():
+                    loan["body"]["stress_test_skipped_on"] = as_of.isoformat()
+                    emit("credits.insufficient", loan_id, {"trigger": due, "reason": str(exc)}, "warning",
+                         as_of.isoformat())
     # The full conditional lifecycle simulation is heavy (recovery surfaces per loan): under
     # time-to-cash it runs on request (request_conditional_risk), not after every pass.
     if (not ttc_method and not _open_job(loan_id, "conditional_risk")
@@ -2238,6 +2273,80 @@ def _apply_replan(loan: dict[str, Any], req: dict[str, Any], result: dict[str, A
          "warning" if increase else "info", req["as_of"])
 
 
+def method_check(market: str = "NGX", lookback: int = 250) -> dict[str, Any]:
+    """The nightly check of the method itself (6 Dec): across the institution's monitoring
+    records, how often did the collateral actually fall further, over each record's time at
+    risk, than time-to-cash's bad case? At 99% confidence that should happen about 1% of the
+    time. Records under sandbox price overlays are excluded (their prices are hypothetical). An
+    excess that is statistically clear is reported for a human model review; nothing changes
+    the method automatically."""
+    import math as _m
+    p = require_principal()
+    as_of = clock(market, p)
+    rows = current_connection().fetchall(
+        "SELECT as_of, body FROM product_monitoring WHERE tenant_id=%s AND status='MONITORED' ORDER BY as_of DESC "
+        "LIMIT %s", (p.tenant_id, int(lookback) * 20))
+    seen: set[tuple[str, str]] = set()
+    n = hits = 0
+    worst: list[dict[str, Any]] = []
+    for r in rows:
+        b = _load(r["body"])
+        tt = b.get("time_to_cash") or {}
+        if b.get("simulated_prices") or not tt.get("holdings") or tt.get("bad_case_fall") is None:
+            continue
+        d0 = date.fromisoformat(r["as_of"])
+        key = (r["as_of"], ",".join(sorted(h["holding"] for h in tt["holdings"])))
+        if key in seen:
+            continue
+        seen.add(key)
+        num = den = 0.0
+        complete = True
+        for h in tt["holdings"]:
+            sym = str(h["holding"]).split(":")[1] if ":" in str(h["holding"]) else str(h["holding"])
+            k = int(h.get("time_at_risk_sessions") or 1)
+            try:
+                d1 = session_after(market, d0, k)
+            except Exception:  # noqa: BLE001 - beyond the calendar
+                complete = False
+                break
+            if d1 > as_of:
+                complete = False
+                break
+            b0, b1 = compute.bar(market, sym, d0, None), compute.bar(market, sym, d1, None)
+            if not b0 or not b1:
+                complete = False
+                break
+            w = float(h.get("market_value") or 0.0)
+            num += w * float(b1["close"]) / float(b0["close"])
+            den += w
+        if not complete or den <= 0:
+            continue
+        fall = 1 - num / den
+        n += 1
+        if fall > float(tt["bad_case_fall"]):
+            hits += 1
+            worst.append({"as_of": r["as_of"], "realised_fall": fall, "bad_case_fall": tt["bad_case_fall"]})
+        if n >= lookback:
+            break
+    expected = 1 - float((rows and _load(rows[0]["body"]).get("time_to_cash", {}).get("confidence")) or 0.99)
+    # One-sided binomial tail P(X >= hits | n, expected).
+    pval = 1.0
+    if n and hits:
+        pval = sum(_m.comb(n, i) * expected ** i * (1 - expected) ** (n - i) for i in range(hits, n + 1))
+    alert = bool(n and hits / n > expected and pval < 0.01)
+    out = {"market": market, "as_of": as_of.isoformat(), "records": n, "exceedances": hits,
+           "rate": (hits / n if n else None), "expected_rate": expected, "p_value": pval, "alert": alert,
+           "examples": worst[:5],
+           "reading": ("too many actual falls beyond the bad case: human model review recommended" if alert else
+                       "actual falls beyond the bad case are within what the confidence level implies")}
+    emit("model.method_check", None, out, "warning" if alert else "info", as_of.isoformat())
+    if alert:
+        emit("model.review_recommended", None, {"reason": out["reading"], "method_check": out,
+                                                "decision": "human model review; no automatic change to the method"},
+             "warning", as_of.isoformat())
+    return out
+
+
 def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
     """Recurring advisory pass over the tenant's active loans (behind the
     ``rc2_advisory_monitoring`` kill switch). Stops at the time budget; the next pass resumes
@@ -2262,7 +2371,13 @@ def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
             skipped.append(r["loan_id"])
             continue
         done.append(monitor_loan(r["loan_id"]))       # skips itself when nothing changed (F20)
-    return {"monitored": done, "already_current": skipped, "deferred": remaining,
+    checks = []
+    for mk in sorted({r["market"] for r in loans}):
+        today = clock(mk, p).isoformat()
+        if not any(e["type"] == "model.method_check" and e.get("as_of") == today and (e.get("data") or {}).get(
+                "market") == mk for e in list_events(None, 50)):
+            checks.append(method_check(mk))
+    return {"monitored": done, "already_current": skipped, "deferred": remaining, "method_checks": checks,
             "seconds": time.perf_counter() - t0}
 
 
@@ -2396,29 +2511,175 @@ def hypothetical_stress(loan_id: str, price_change: float, volume_multiplier: fl
 
 
 def request_conditional_risk(loan_id: str) -> dict[str, Any]:
-    """Queue the asynchronous forward-looking conditional assessment of a loan (an expensive
-    computation; it changes no financial state). One open job per loan."""
-    require_principal()
-    loan = _loan(loan_id)
+    """The full simulation stress test of a loan on request (an add-on paid in credits; it
+    changes no financial state). One open run per loan."""
+    require("operator")
+    loan = _loan(loan_id, lock=True)
     if loan["state"] not in ("active", "in_recovery"):
         raise Conflict("a conditional assessment applies to an active loan")
     if _open_job(loan_id, "conditional_risk"):
         return {"loan_id": loan_id, "status": "already queued or running"}
-    lm = loan["body"].get("latest_monitoring") or {}
-    if not lm:
+    if not loan["body"].get("latest_monitoring"):
         raise Conflict("no monitoring pass yet: the conditional assessment starts from the latest monitored state")
-    as_of = clock(loan["market"])
+    job = _queue_stress_test(loan, "on request")
+    return {"loan_id": loan_id, "status": "queued", "job_id": job["job_id"], "credits": job["credits"],
+            "credit_balance": credit_balance()["balance"]}
+
+
+STRESS_TOLERANCE = 0.05            # the simulation's call amount may be up to 5% below time-to-cash's
+STRESS_REVIEW_AFTER = 3            # consecutive disagreements on a loan before a model review is recommended
+
+
+def _stress_test_outcome(loan: dict[str, Any], job: dict[str, Any], req: dict[str, Any],
+                         result: dict[str, Any] | None, error: str | None) -> None:
+    """Compare the stress test with time-to-cash (6 Dec, agreed): when the simulation's
+    recoverable obligation at the formal-call delay is lower than time-to-cash's call amount
+    beyond the tolerance, new money is held to the lower figure (new draws, limit increases),
+    the institution is warned with the reason, existing borrowers are not called on the
+    disagreement alone, and repeated disagreement recommends a human model review. A failed
+    run is refunded."""
+    from app.product import credits as CR
+    p = require_principal()
+    conn = current_connection()
+    if error or not result:
+        CR.record(conn, p.tenant_id, _id("crd"), "refund", float(req.get("credits") or 0.0), _now(),
+                  loan_id=loan["loan_id"], job_id=job["job_id"], reason="stress test failed: refunded")
+        return
+    secs = float(result.get("seconds") or 0.0)
+    ref = req.get("ttc_reference") or {}
+    ttc_call, ttc_start = ref.get("call_amount"), ref.get("starting_amount")
+    rec = ((result.get("recoverable_by_action_delay") or {}).get("call_and_grace") or {}).get("recoverable_obligation")
+    out: dict[str, Any] = {"as_of": req["as_of"], "job_id": job["job_id"], "trigger": req.get("trigger"),
+                           "credits": req.get("credits"), "compute_seconds": secs,
+                           "simulation_call_amount": rec, "time_to_cash_call_amount": ttc_call,
+                           "expected_loss_from_now": result.get("expected_loss_from_now"),
+                           "tolerance": STRESS_TOLERANCE}
+    prev = loan["body"].get("stress_test") or {}
+    if rec is None or not ttc_call:
+        out.update({"comparison": "not compared: no time-to-cash reference at the monitored state",
+                    "disagreement": False})
+    else:
+        lower = float(rec) < float(ttc_call) * (1 - STRESS_TOLERANCE)
+        out["disagreement"] = lower
+        out["ratio"] = float(rec) / float(ttc_call)
+        if lower:
+            limit = float(ttc_start or 0.0) * float(rec) / float(ttc_call)
+            out["new_money_limit"] = limit
+            out["consecutive_disagreements"] = int(prev.get("consecutive_disagreements") or 0) + 1
+            out["comparison"] = (f"the stress test recovers {float(rec):,.0f} at the formal-call delay, "
+                                 f"{1 - out['ratio']:.1%} below time-to-cash's call amount {float(ttc_call):,.0f}: "
+                                 f"new money is held to {limit:,.0f}; existing terms unchanged (no call on the "
+                                 "disagreement alone)")
+            emit("loan.stress_test_disagreement", loan["loan_id"],
+                 {k: out[k] for k in ("simulation_call_amount", "time_to_cash_call_amount", "ratio", "new_money_limit",
+                                      "consecutive_disagreements", "comparison")}, "warning", req["as_of"])
+            if out["consecutive_disagreements"] >= STRESS_REVIEW_AFTER:
+                emit("model.review_recommended", loan["loan_id"],
+                     {"reason": f"{out['consecutive_disagreements']} consecutive stress tests below time-to-cash",
+                      "decision": "human model review; no automatic change to the method"}, "warning", req["as_of"])
+        else:
+            out["consecutive_disagreements"] = 0
+            out["comparison"] = "the stress test confirms time-to-cash within the tolerance"
+            emit("loan.stress_test_completed", loan["loan_id"],
+                 {k: out[k] for k in ("simulation_call_amount", "time_to_cash_call_amount", "ratio", "comparison")},
+                 "info", req["as_of"])
+    loan["body"]["stress_test"] = out
+
+
+def new_money_limit(loan: dict[str, Any]) -> float | None:
+    """The stress test's lower figure for new money while its result is current."""
+    st = loan["body"].get("stress_test") or {}
+    return float(st["new_money_limit"]) if st.get("disagreement") and st.get("new_money_limit") is not None else None
+
+
+class InsufficientCredits(Conflict):
+    pass
+
+
+def credit_balance() -> dict[str, Any]:
+    """The institution's stress-test credit balance and its recent ledger."""
+    from app.product import credits as CR
+    p = require_principal()
+    conn = current_connection()
+    return {"tenant_id": p.tenant_id, "balance": CR.balance(conn, p.tenant_id),
+            "entries": CR.entries(conn, p.tenant_id, 50),
+            "pricing": "credits per run = ceil((1 + 0.5 x (holdings - 1)) x ceil(remaining sessions / 63))"}
+
+
+def grant_credits(tenant_id: str, credits: float, kind: str, reason: str, reference: str | None,
+                  actor: str) -> dict[str, Any]:
+    """Administrator: add credits to an institution (a grant, a recorded purchase with its
+    payment reference, or an adjustment). No payment is processed here."""
+    from app.product import credits as CR
+    if kind not in ("grant", "purchase", "adjustment"):
+        raise ProductError("kind must be grant, purchase or adjustment")
+    if isinstance(credits, bool) or not isinstance(credits, (int, float)) or credits == 0 or abs(credits) > 1e6:
+        raise ProductError("credits must be a non-zero number")
+    if kind != "adjustment" and credits < 0:
+        raise ProductError("grants and purchases add credits")
+    if kind == "purchase" and not (reference or "").strip():
+        raise ProductError("a purchase needs its payment reference")
+    if len(reason.strip()) < 10:
+        raise ProductError("a reason of at least 10 characters is required")
+    conn = current_connection()
+    if conn.fetchone("SELECT tenant_id FROM tenants WHERE tenant_id=%s", (tenant_id,)) is None:
+        raise NotFound("tenant not found")
+    CR.record(conn, tenant_id, _id("crd"), kind, float(credits), _now(), reason=reason, reference=reference,
+              actor=actor)
+    append_audit("product_credits_" + kind, {"tenant_id": tenant_id, "credits": credits, "reference": reference},
+                 tenant_id=tenant_id)
+    return {"tenant_id": tenant_id, "balance": CR.balance(conn, tenant_id)}
+
+
+def _stress_request(loan: dict[str, Any], as_of: date) -> dict[str, Any]:
     pf = get_portfolio(loan["portfolio_id"])
     held = [h for h in pf["holdings"] if h["quantity"] > 1e-9]
     c = loan["body"]["policy"]["contract"]
-    req = {"policy": loan["body"]["policy"], "market": loan["market"], "holdings": held, "cash": float(pf["cash"]),
-           "as_of": as_of.isoformat(), "debt": debt(loan),
-           "remaining_days": max(1, int(c["tenor_days"]) - (as_of - date.fromisoformat(loan["opened_on"])).days),
-           "open_call": bool(loan["call_open"]), "call_age_sessions": 0, "pending_proceeds": _pending(loan_id),
-           "overlay": _ov_json(overlays(loan["market"]), [h["symbol"] for h in held]), "conditional": True,
-           "initial_state": _initial_state(loan, as_of)}
-    job = create_job("conditional_risk", loan_id, req)
-    return {"loan_id": loan_id, "status": "queued", "job_id": job["job_id"]}
+    lm = loan["body"].get("latest_monitoring") or {}
+    return {"policy": loan["body"]["policy"], "market": loan["market"], "holdings": held, "cash": float(pf["cash"]),
+            "as_of": as_of.isoformat(), "debt": debt(loan),
+            "remaining_days": max(1, int(c["tenor_days"]) - (as_of - date.fromisoformat(loan["opened_on"])).days),
+            "open_call": bool(loan["call_open"]), "call_age_sessions": 0, "pending_proceeds": _pending(loan["loan_id"]),
+            "overlay": _ov_json(overlays(loan["market"]), [h["symbol"] for h in held]), "conditional": True,
+            "initial_state": _initial_state(loan, as_of), "method_override": "simulation",
+            "ttc_reference": lm.get("term_outlook"), "trigger_run_id": lm.get("run_id")}
+
+
+def _queue_stress_test(loan: dict[str, Any], trigger: str, save: bool = True) -> dict[str, Any]:
+    """Charge the run's credits and queue it; refused (InsufficientCredits) when the balance is
+    short. A failed run is refunded on completion."""
+    from app.product import credits as CR
+    p = require_principal()
+    as_of = clock(loan["market"])
+    req = _stress_request(loan, as_of)
+    remaining = max(1, round(int(req["remaining_days"]) * 252 / 365))
+    cost = CR.price(len(req["holdings"]), remaining)
+    conn = current_connection()
+    bal = CR.balance(conn, p.tenant_id)
+    if bal < cost:
+        raise InsufficientCredits(f"the stress test needs {cost} credits; the balance is {bal:g}")
+    job = create_job("conditional_risk", loan["loan_id"], {**req, "stress_test": True, "trigger": trigger,
+                                                           "credits": cost})
+    CR.record(conn, p.tenant_id, _id("crd"), "consume", -float(cost), _now(), loan_id=loan["loan_id"],
+              job_id=job["job_id"], reason=f"stress test ({trigger})", actor=p.actor)
+    loan["body"]["stress_test_last_queued"] = {"as_of": as_of.isoformat(), "job_id": job["job_id"],
+                                               "trigger": trigger, "credits": cost}
+    if save:
+        _save(loan)
+    return {**job, "credits": cost}
+
+
+def _stress_test_due(loan: dict[str, Any], stage: int | None, as_of: date) -> str | None:
+    st = (loan["body"]["policy"].get("stress_test") or {})
+    last = (loan["body"].get("stress_test_last_queued") or {}).get("as_of")
+    if last == as_of.isoformat():
+        return None
+    if st.get("loans_in_trouble") and (stage or 0) >= 1:
+        return f"loan in trouble (stage {stage})"
+    rs = st.get("rotation_sessions")
+    if rs and (last is None or sessions_between(loan["market"], date.fromisoformat(last), as_of) >= int(rs)):
+        return "daily" if int(rs) == 1 else f"rotation (every {rs} sessions)"
+    return None
 
 
 def governance_drift(market: str) -> dict[str, Any]:

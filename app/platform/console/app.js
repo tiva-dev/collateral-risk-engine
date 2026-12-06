@@ -943,6 +943,9 @@ async function renderLoanDetail(id) {
       ["Margin call possible within 5 trading days", h("span", { "data-field": "margin_call_warning" }, mon.margin_call_warning
         ? h("span", {}, pill(mon.margin_call_warning.active ? "warning" : "ok"), " ", mon.margin_call_warning.reading) : "—")],
       ["Chance of a margin call during the term", mon.term_outlook ? pct(mon.term_outlook.p_margin_call_during_term, 0) : "—"],
+      ["Latest stress test (add-on, credits)", h("span", { "data-field": "stress_test" }, v.stress_test
+        ? h("span", {}, pill(v.stress_test.disagreement ? "warning" : "ok"), ` ${v.stress_test.as_of}: ${v.stress_test.comparison || ""}`)
+        : (v.stress_test_last_queued ? `queued ${v.stress_test_last_queued.as_of} (${v.stress_test_last_queued.trigger}, ${v.stress_test_last_queued.credits} credits)` : "none"))],
       ["Obligation", fmt(mon.debt)], ["Pending sale proceeds", fmt(mon.pending_proceeds)],
       ["Collateral value", fmt(mon.collateral_value)], ["Safe waiting (sessions)", mon.safe_waiting_sessions ?? "—"],
       ["Warning level", `${fmt(mon.warning_level)} — ${mon.warning_basis || ""}`], ["Restoration level", fmt(mon.restoration_level)],

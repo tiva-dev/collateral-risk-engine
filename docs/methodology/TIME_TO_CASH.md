@@ -60,6 +60,39 @@ LTV; sampling noise at 50,000 paths is about 0.3 points.
 | Monitoring (`lab.v3_monitor`) | The recoverable obligation after each action delay comes from the same calculation, so the stage logic (warning, escalation, formal call, urgent recovery) uses it. New draws are restricted above the starting amount recomputed in each pass. |
 | Transactions (`compute.assess_transaction`) | A risk-increasing transaction is authorised when the resulting obligation is within the starting amount of the resulting collateral, the independent resampling confirms it, and the resulting state is performing (stage 0). |
 
+## Monitoring (6 Dec)
+
+- **Real-time checks.** A loan's LTV is compared with its levels on every price update; the
+  comparison takes about 0.1 microseconds. The levels are recomputed in every monitoring pass
+  (0.1 to 0.4 seconds per loan). Real time in practice needs an intraday price feed; the
+  ingestion path exists, but no live provider is connected yet.
+- **Advance notice.** "Margin call possible within 5 trading days" is a notice, not a call. It
+  is active when a plausible bad week (a 1-in-10 fall over 5 sessions) would take the
+  obligation, with its interest, past the formal-call level. It is sent once (event
+  `loan.margin_call_warning`) and cleared when the risk passes.
+- **Stress test add-on.** The full simulation from the loan's current state is paid in credits
+  (`app/product/credits.py`):
+
+  > credits = ceil((1 + 0.5 × (holdings − 1)) × ceil(remaining sessions / 63))
+
+  The policy's `stress_test` setting schedules it: `loans_in_trouble` runs it daily at
+  warning stage or above, and `rotation_sessions` runs it every N sessions (1 = daily). It can
+  also be requested at any time. Runs that cannot be paid for are skipped, with the event
+  `credits.insufficient`, and failed runs are refunded. Administrators add credits as a grant,
+  as a recorded purchase with its payment reference, or as an adjustment. No payment is
+  processed by CRI.
+- **When the stress test is lower.** If the simulation's recoverable obligation at the
+  formal-call delay is more than 5% below time-to-cash's call amount:
+  - new money (draws, limit increases) is held to the lower figure;
+  - the institution is warned with the reason (`loan.stress_test_disagreement`);
+  - existing borrowers are not called on the disagreement alone;
+  - three consecutive disagreements on a loan recommend a human model review.
+- **Nightly method check.** Across the institution's monitoring records, the check counts how
+  often the collateral actually fell further over its time at risk than the 99% bad case;
+  about 1% is expected. A statistically clear excess raises `model.review_recommended`.
+  Records under simulated sandbox prices are excluded, and nothing changes the method
+  automatically.
+
 ## Policy settings
 
 | Setting | Default |
@@ -67,6 +100,8 @@ LTV; sampling noise at 50,000 paths is about 0.3 points.
 | `decision_method` | `time_to_cash` (`simulation` keeps the earlier lifecycle search as a research reference) |
 | `time_to_cash.confidence` | 0.99 (allowed 0.9 to 0.999) |
 | `time_to_cash.first_month_call_share` | 0.10 (allowed 0.01 to 0.5) |
+| `stress_test.loans_in_trouble` | off (true runs the paid stress test daily at warning stage or above) |
+| `stress_test.rotation_sessions` | off (1 to 63: every N sessions) |
 
 The borrower's cure period is the contract's `margin_call_grace_sessions`.
 

@@ -28,3 +28,7 @@ def test_time_to_cash_decisions_show_their_five_numbers() -> None:
 def test_monitoring_shows_the_advance_margin_call_notice() -> None:
     assert "Margin call possible within 5 trading days" in APP
     assert "margin_call_warning" in APP
+
+
+def test_stress_test_add_on_is_shown_with_its_credits() -> None:
+    assert "Latest stress test (add-on, credits)" in APP
