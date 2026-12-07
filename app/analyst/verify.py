@@ -35,14 +35,15 @@ FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "limit": (("approved limit", "credit limit", "approved credit", "capacity"),
               ("limit", "capacity")),
     "cure": (("cure",), ("cure",)),
-    "balance": (("loan balance", "outstanding", "balance", "debt"), ("balance",)),
+    "balance": (("loan balance", "outstanding", "balance", "debt"), ("balance", "debt", "outstanding", "obligation")),
     "probability": (("probability", "likelihood", "chance"), ("p_", "probability")),
     "risk_score": (("risk score",), ("risk_score",)),
     "exposure": (("exposure",), ("exposure", "market_value")),
     "slippage": (("slippage", "execution cost"), ("slippage",)),
     # A money figure in a sentence that also names a ratio ("LTV 58% on a loan of N42.5m").
     "amount": (("amount", "principal", "loan of", "lent", "lend", "borrow", "₦", "$", "ngn", "usd"),
-               ("amount", "principal", "debt", "balance", "value", "collateral", "capacity", "limit", "maximum")),
+               ("amount", "principal", "debt", "balance", "value", "collateral", "capacity", "limit", "maximum",
+                "level", "threshold", "obligation", "proceeds", "total", "recoverable")),
 }
 # Capacity classification (Report 17 review, section 6): experimental (research) capacity must
 # never pass verification under an approved-credit label.
@@ -52,9 +53,10 @@ EXPERIMENTAL_WORDS = re.compile(r"\b(experimental|research|not approved|illustra
                                 re.IGNORECASE)
 RATIO_FAMILIES = {"ltv", "probability", "risk_score", "slippage"}
 AMOUNT_FAMILIES = {"collateral", "available", "limit", "cure", "balance", "exposure", "amount"}
-RATIO_FIELDS = ("ltv", "rate", "p_", "probability", "share", "risk_score", "slippage", "change")
+RATIO_FIELDS = ("ltv", "rate", "p_", "probability", "share", "risk_score", "slippage", "change", "fall")
 AMOUNT_FIELDS = ("value", "balance", "credit", "amount", "limit", "capacity", "exposure", "cure", "collateral",
-                 "available", "income", "cost", "loss")
+                 "available", "income", "cost", "loss", "debt", "level", "threshold", "obligation", "proceeds",
+                 "total", "principal", "maximum", "recoverable")
 UP = re.compile(r"\b(rise|rises|rising|rose|increase|increases|increased|up|higher|grow|grows|jump|jumps)\b", re.IGNORECASE)
 DOWN = re.compile(r"\b(fall|falls|falling|fell|decline|declines|declined|drop|drops|dropped|lower|decrease|"
                   r"decreases|decreased|down|shrink|shrinks)\b", re.IGNORECASE)
@@ -194,6 +196,11 @@ def verify_answer(answer: str, results: list[dict[str, Any]], question: str,
                 else:
                     issues.append(f"{tok}: value belongs to a different account than {', '.join(sorted(named))}")
                     continue
+            # "22 sessions": a count of sessions or days is checked against session/day fields only.
+            if unit == "" and dec == 0 and re.match(r"\s*(?:trading\s+)?(?:sessions?|days?)\b", seg[m.end():], re.IGNORECASE):
+                if not any(("session" in c.field.lower() or "day" in c.field.lower()) for c in cands):
+                    issues.append(f"{tok}: value is not a session count")
+                continue
             # A sentence can name a ratio (LTV) and state an amount, or the reverse: the metric
             # check applies only to the families of the same kind as the figure.
             kinds = (RATIO_FAMILIES if unit in ("%", "pp") else AMOUNT_FAMILIES

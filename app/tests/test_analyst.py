@@ -444,3 +444,20 @@ def test_verifier_accepts_amounts_beside_ratios_and_record_aggregates() -> None:
                        "outstanding balance is ₦60,506,000.", env, "Which loan is riskiest?", calls, ["LN-1", "LN-2"])
     assert ok == []
     assert verify_answer("LN-1's LTV is 42,506,000.", env, "q", calls, ["LN-1", "LN-2"])
+
+
+def test_verifier_accepts_monitoring_levels_debt_and_fall_to_call() -> None:
+    from app.analyst.verify import verify_answer
+    env = [{"data": {"loans": [{"loan_id": "LN-1", "ltv_now": 0.5923, "fall_to_call": 0.3031}]}},
+           {"data": {"loan_id": "LN-1", "debt": 5685140.24, "restoration_level": 6608502.2,
+                     "safe_waiting_sessions": 22}}]
+    calls = [{"tool": "list_loans", "ok": True, "args": {}}, {"tool": "loan_monitoring", "ok": True, "args": {}}]
+    ans = ("LN-1 is closest to a margin call: prices would need to fall 30.3% to reach it. Its debt is "
+           "₦5,685,140.24 and the restoration level is ₦6,608,502.2; you can safely wait 22 sessions.")
+    assert verify_answer(ans, env, "Which loan is closest to a call?", calls, ["LN-1"]) == []
+    # Still strict: a money figure stated as a ratio, and a ratio stated as money, are rejected.
+    assert verify_answer("LN-1's LTV is 6,608,502.2.", env, "q", calls, ["LN-1"])
+    assert verify_answer("LN-1 needs a fall of ₦30.3m.", env, "q", calls, ["LN-1"])
+    assert verify_answer("LN-1's debt is ₦5,685,140.24; you can wait 30 sessions.", [
+        {"data": {"loan_id": "LN-1", "debt": 5685140.24, "safe_waiting_sessions": 22, "stage": 30}}],
+        "q", calls, ["LN-1"])
