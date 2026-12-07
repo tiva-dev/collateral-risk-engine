@@ -244,6 +244,40 @@ tr:hover .rowgo { transform: rotate(45deg); background: var(--glass-2); color: v
 .outlook-bars i.peak { background: var(--call); }
 .outlook-bars i:hover { filter: brightness(1.35); }
 
+.flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.flow-step { padding: 16px; border-radius: var(--r-md); border: 1px solid var(--hair); background: rgba(0,0,0,.14); animation: rise .6s var(--ease) both; }
+.flow-n { width: 22px; height: 22px; border-radius: 50%; border: 1.3px solid; display: grid; place-items: center; font: 500 11px var(--mono); }
+@media (max-width: 1240px) { .flow { grid-template-columns: 1fr 1fr; } }
+
+.fchip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: var(--r-pill); border: 1px solid var(--hair-strong); background: transparent; color: var(--t2); cursor: pointer; font-size: 13px; transition: background .2s, color .2s, border-color .2s; }
+.fchip:hover { color: var(--t1); background: var(--glass-1); }
+.fchip.on { color: var(--t1); background: var(--glass-2); border-color: rgba(255,255,255,.22); }
+.fchip i { width: 6px; height: 6px; border-radius: 50%; }
+.fchip .n { font: 400 11px var(--mono); color: var(--t3); }
+.ltvcell { min-width: 150px; padding-left: 18px; }
+.ltvbar { position: relative; height: 3px; border-radius: 2px; background: var(--glass-2); margin-top: 7px; }
+.ltvbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; transform-origin: left; animation: grow-x .9s var(--ease) both; }
+.ltvbar b { position: absolute; top: -4px; width: 1.5px; height: 11px; background: var(--t1); border-radius: 1px; }
+.pager { display: flex; gap: 6px; align-items: center; }
+.pager button { min-width: 32px; height: 32px; border-radius: 50%; border: 1px solid transparent; background: none; color: var(--t2); cursor: pointer; font: 400 12px var(--mono); }
+.pager button:hover { color: var(--t1); background: var(--glass-1); }
+.pager button.on { color: var(--t1); border-color: var(--hair-strong); background: var(--glass-2); }
+.ladder .tick { position: absolute; top: 9px; width: 1.5px; height: 14px; background: var(--t2); transform: translateX(-50%); }
+.optcard { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 18px; border-radius: var(--r-md); border: 1px solid var(--hair-strong); background: rgba(0,0,0,.18); }
+.prow { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--hair); font-size: 14px; }
+.prow:last-child { border-bottom: 0; }
+.fixedtag { display: inline-flex; align-items: center; gap: 6px; font: 400 11.5px var(--mono); color: var(--t2); padding: 6px 10px; border-radius: var(--r-pill); border: 1px dashed var(--hair-strong); white-space: nowrap; flex: none; }
+.radios { display: grid; gap: 10px; }
+.radio { display: grid; grid-template-columns: 20px 1fr; gap: 14px; text-align: left; padding: 16px 18px; border-radius: var(--r-md); border: 1px solid var(--hair); background: rgba(0,0,0,.14); color: var(--t1); font-size: 14px; transition: border-color .25s, background .25s; }
+.radio i { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--t3); margin-top: 1px; }
+.radio.on { border-color: rgba(216,196,156,.6); background: linear-gradient(180deg, rgba(216,196,156,.07), rgba(216,196,156,.02)); }
+.radio.on i { border: 5px solid var(--champ); background: var(--t1); }
+.evchip { font: 400 11.5px var(--mono); color: var(--t2); padding: 6px 10px; border-radius: var(--r-pill); border: 1px solid var(--hair-strong); white-space: nowrap; }
+.logo { width: 40px; height: 40px; border-radius: 12px; border: 1px solid var(--hair-strong); background: var(--glass-1); display: grid; place-items: center; color: var(--champ); flex: none; }
+.invites { margin-bottom: 18px; padding: 14px 16px; border-radius: var(--r-md); border: 1px solid rgba(227,184,98,.28); background: rgba(227,184,98,.06); }
+.invite { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.bars i.now { background: var(--champ); }
+
 /* lists */
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; font-size: 13.5px; }
 .kv dt { color: var(--t2); } .kv dd { margin: 0; text-align: right; }
