@@ -94,7 +94,7 @@ function drawDetail(r, l, detail, ctx, refresh) {
       h("tbody", null, orders.map((o) => h("tr", null, h("td", null, o.sym), h("td", { class: "c-sale" }, "Sell"), h("td", { class: "r mono" }, int(o.qty)), h("td", { class: "r mono" }, price(o.price, ccy)),
         h("td", { class: "r mono" }, money(o.proceeds, ccy)), h("td", { class: "r mono c-ok" }, o.sessions != null ? `≈ ${o.sessions.toFixed(1)} sessions` : "—")))))
       : h("div", { class: "banner mt20" }, icon("clock", 18), body.plan_status === "pending" ? "The sale plan is being computed; approval opens when it's ready." : "No order is needed on the current plan."),
-    plan?.strategy ? h("div", { class: "row small muted mt16", style: "gap:8px" }, icon("info", 15), `${cap(plan.strategy)}. ${plan.basis ? cap(plan.basis.split(";")[0]) + "." : ""}`) : null);
+    orders.length ? h("div", { class: "row small muted mt16", style: "gap:8px" }, icon("info", 15), "The least collateral that brings the loan back to safety, easiest-to-sell holdings first.") : null);
   }
 
   // approvals

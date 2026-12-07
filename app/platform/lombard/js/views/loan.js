@@ -1,7 +1,7 @@
 import { h, icon, money, price, pct, int, odds, ccyOf, SYM, counter, ladder, toast, chip, tone, stagger, emptyState, dateFmt, ago, sk, modal } from "../ui.js";
 import { api } from "../api.js";
 import { withData, go } from "../main.js";
-import { pageHead, panelHead, stat, btn, busy, levels, eventInfo, recKind } from "./common.js";
+import { pageHead, panelHead, stat, btn, busy, levels, eventInfo, recKind, runStress, stressResult, STRESS_WHAT } from "./common.js";
 
 export async function mount(root, [loanId], ctx) {
   const id = encodeURIComponent(loanId);
@@ -54,11 +54,9 @@ function render(loan, events, ledger, ctx, refresh) {
       h("div", { class: "xs mt16", style: "line-height:1.7" }, `${mon.freshness?.data_frequency || ""}${mon.freshness?.calculation_interval_minutes ? ` · recalculated every ${mon.freshness.calculation_interval_minutes} min` : ""}`))
       : emptyState("clock", "Waiting for the first check", "Monitoring runs on a schedule after booking."));
 
-  const st = loan.stress_test, cr = loan.conditional_risk;
   const stressPanel = h("div", { class: "panel" }, panelHead("Stress test", stressBtn),
-    st || cr ? h("div", null, st?.comparison ? h("div", { class: "banner " + (st.disagreement ? "notice" : "brand") }, icon(st.disagreement ? "alert" : "check", 18), cap(st.comparison)) : null,
-      h("div", { class: "stats mt16", style: "grid-template-columns:repeat(2,1fr)" }, stat("Expected loss from now", money(cr?.expected_loss_from_now, ccy)), stat("Run", dateFmt(cr?.as_of || st?.as_of))))
-      : h("div", { class: "muted small" }, "The full lifecycle simulation, on request. Costs credits; it never changes the loan's terms."));
+    stressResult(loan, ccy) || h("div", null, h("p", { class: "muted small", style: "margin:0;line-height:1.6" }, STRESS_WHAT),
+      h("div", { class: "small mt12" }, "Tells you the chance of a loss, the expected loss, and the chance of a margin call or forced sale before maturity. It never changes the loan.")));
 
   const ledgerPanel = h("div", { class: "panel" }, panelHead("Ledger", h("span", { class: "xs" }, loan.simulated ? "simulated" : "")),
     ledger.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, h("th", null, "Date"), h("th", null, "Entry"), h("th", { class: "r" }, "Amount"))),
@@ -75,16 +73,7 @@ function render(loan, events, ledger, ctx, refresh) {
       h("div", { class: "actions" }, monBtn)),
     h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, position, h("div", { class: "panel" }, panelHead("Collateral"), holdings), ledgerPanel)), stagger(h("div", { class: "col" }, outlook, stressPanel, activity))));
 
-  async function stress() {
-    const n = (cr || st) ? "Run it again?" : "Run a stress test?";
-    modal({ title: n, body: h("p", { class: "muted", style: "margin:0;line-height:1.6" }, "The full lifecycle simulation from today's position, compared with time-to-cash. It costs credits (more holdings and longer remaining terms cost more) and doesn't change the loan."),
-      actions: [{ label: "Cancel", kind: "ghost" }, { label: "Run stress test", kind: "primary", run: async () => {
-        const r = await api.post(`/loans/${encodeURIComponent(loan.loan_id)}/conditional-risk`, {});
-        toast(r.status === "queued" ? `Stress test running · ${r.credits ?? "?"} credits` : cap(r.status), "info", r.credit_balance != null ? `${int(r.credit_balance)} credits left` : undefined);
-        const jid = r.job?.job_id || r.job_id;
-        if (jid) api.job(jid).then(() => { toast("Stress test complete", "ok", loan.loan_id); if (ctx.alive()) refresh(); }).catch(() => {});
-      } }] });
-  }
+  function stress() { runStress(loan.loan_id, title.textContent || loan.loan_id, () => ctx.alive() && refresh()); }
   return el;
 }
 const actionText = (s) => cap((s || "").replace(/^none;\s*/i, "No action needed — ").replace(/\(s\)/g, "s"));

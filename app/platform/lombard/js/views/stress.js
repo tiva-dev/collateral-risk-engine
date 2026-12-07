@@ -1,7 +1,7 @@
 import { h, icon, int, pct, counter, toast, chip, stagger, emptyState, dateFmt, ago, modal } from "../ui.js";
 import { api } from "../api.js";
 import { withData, go } from "../main.js";
-import { pageHead, panelHead, stat, loanRow, isLive, btn } from "./common.js";
+import { pageHead, panelHead, stat, loanRow, isLive, btn, runStress, STRESS_WHAT, STRESS_GIVES, STRESS_WHEN } from "./common.js";
 
 export async function mount(root, params, ctx) {
   const w = await withData(root, ctx, ["/credits", "/loans", "/policies"], (c, l, p) => render(c, l.loans || [], p.policies || [], ctx, () => w && w.refresh()), { layout: "main", poll: 30000 });
@@ -21,7 +21,11 @@ function render(credits, loans, policies, ctx, refresh) {
     h("div", { class: "muted mt12", style: "font-size:14px" }, weeks != null ? `About ${Math.max(1, Math.round(weeks))} weeks at the last 30 days' use.` : "No credits used in the last 30 days."),
     h("div", { class: "divider" }),
     h("div", { class: "stats", style: "grid-template-columns:repeat(3,1fr)" }, stat("Used · 30 days", int(used)), stat("Runs · 30 days", int(runs)), stat("Average per run", runs ? (used / runs).toFixed(1) : "—")),
-    h("div", { class: "banner brand mt20" }, icon("info", 18), h("div", null, h("div", null, "How runs are priced"), h("div", { class: "small muted mt8 mono" }, credits.pricing || ""))));
+    h("div", { class: "xs mt16" }, "Each run's cost is shown before you confirm it. A failed run is refunded."));
+  const explainer = h("div", { class: "panel" }, panelHead("What a stress test tells you"),
+    h("p", { style: "margin:0;line-height:1.65;font-size:14px" }, STRESS_WHAT),
+    h("ul", { class: "bullets mt16" }, STRESS_GIVES.map((t) => h("li", null, t))),
+    h("div", { class: "divider" }), h("div", { class: "overline", style: "margin-bottom:8px" }, "When to run one"), h("div", { class: "small muted", style: "line-height:1.6" }, STRESS_WHEN));
 
   const schedule = h("div", { class: "panel" }, panelHead("Schedule", h("button", { class: "link", onclick: () => go("#/policies") }, "Change in policies")),
     approved.length ? h("div", { class: "feed" }, approved.map((p) => {
@@ -34,7 +38,7 @@ function render(credits, loans, policies, ctx, refresh) {
     live.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, h("th", null, "Borrower · Loan"), h("th", null, "Stage"), h("th", { class: "r" }, "LTV now"), h("th", { class: "r" }, "Matures"), h("th", { class: "r" }, ""))),
       h("tbody", null, live.slice(0, 12).map((l) => {
         const b = btn("Run", { size: "s", icon: "flask" });
-        b.addEventListener("click", (e) => { e.stopPropagation(); run(l, b); });
+        b.addEventListener("click", (e) => { e.stopPropagation(); run(l); });
         return h("tr", { class: "click", onclick: () => go(`#/loans/${encodeURIComponent(l.id)}`) }, h("td", null, h("div", null, l.borrower), h("div", { class: "sub" }, `${l.id} · ${l.market}`)), h("td", null, chip(l.tone.t, l.tone.label)),
           h("td", { class: "r mono" }, pct(l.ltv)), h("td", { class: "r mono small" }, dateFmt(l.maturity)), h("td", { class: "r" }, b));
       }))) : emptyState("flask", "No active loans", "Stress tests run on booked loans."));
@@ -46,17 +50,8 @@ function render(credits, loans, policies, ctx, refresh) {
       : h("div", { class: "muted small" }, "No entries yet."),
     h("div", { class: "xs mt16" }, "Credits are added by your Lombard administrator. A failed run is refunded."));
 
-  function run(l, b) {
-    modal({ title: `Stress test ${l.borrower}?`, body: h("p", { class: "muted", style: "margin:0;line-height:1.6" }, "The cost depends on the number of holdings and the remaining term, and is shown when the run starts. It doesn't change the loan."),
-      actions: [{ label: "Cancel", kind: "ghost" }, { label: "Run stress test", kind: "primary", run: async () => {
-        const r = await api.post(`/loans/${encodeURIComponent(l.id)}/conditional-risk`, {});
-        toast(r.status === "queued" ? `Running · ${r.credits} credits` : r.status, "info", `${l.borrower} · ${l.id}`);
-        refresh();
-        const jid = r.job?.job_id || r.job_id;
-        if (jid) api.job(jid).then(() => { toast("Stress test complete", "ok", l.id); if (ctx.alive()) refresh(); }).catch(() => {});
-      } }] });
-  }
+  function run(l) { runStress(l.id, l.borrower, () => ctx.alive() && refresh()); }
 
   return h("div", null, pageHead("Stress tests & credits", [`${int(credits.balance)} credits`, `${runs} runs in 30 days`]),
-    h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, balance, runTable)), stagger(h("div", { class: "col" }, schedule, ledger))));
+    h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, explainer, runTable)), stagger(h("div", { class: "col" }, balance, schedule, ledger))));
 }

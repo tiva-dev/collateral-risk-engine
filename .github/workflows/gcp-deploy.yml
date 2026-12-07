@@ -215,6 +215,14 @@ jobs:
           KEY=$(gcloud secrets versions access latest --secret cri-sandbox-api-key --project ${{ steps.cfg.outputs.project }})
           ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }})
           python infra/scripts/seed_sandbox.py --url "$URL" --key "$KEY" --admin-key "$ADMIN"
+      - name: Lombard institutions and members (Google sign-in)
+        if: needs.request.outputs.report_only != 'true' && github.event_name == 'push'
+        run: |
+          if [ "$(jq -r '(.lombard_members // []) | length' infra/requests/deploy.json)" = "0" ]; then echo "none requested"; exit 0; fi
+          pip install -q httpx
+          URL=$(gcloud run services describe cri-api --project ${{ steps.cfg.outputs.project }} --region $REGION --format='value(status.url)')
+          ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }})
+          python infra/scripts/lombard_members.py --url "$URL" --admin-key "$ADMIN"
       - name: Run platform jobs (shadow models, pending backtests) on the migrate job image
         if: needs.request.outputs.jobs != '[]' && needs.request.outputs.jobs != ''
         run: |

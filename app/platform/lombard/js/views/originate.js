@@ -159,8 +159,7 @@ export async function mount(root, params, ctx) {
         check(true, `Valued ${val.simulated ? "at sandbox prices" : "at current market prices"} · ${val.as_of || "today"}`),
         check(true, `Same-currency loan (${ccy()})`),
         check(largest <= 0.6, `Largest holding ${pct(largest, 0)} of value`, largest > 0.6 ? "notice" : null),
-        req && maxPol && req > maxPol ? check(false, "Requested amount is above the policy ceiling", "sale") : null,
-        check(null, "The decision checks how fast each holding can be sold, and the bad-case fall until the cash arrives.")),
+        req && maxPol && req > maxPol ? check(false, "Requested amount is above the policy ceiling", "sale") : null),
       h("div", { class: "row mt24" }, btn("Save draft", { onclick: () => toast("Draft kept for this session", "ok", "Come back to New assessment to continue.") }), submit));
     submit.disabled = !draft.policy || (req && maxPol && req > maxPol);
   }

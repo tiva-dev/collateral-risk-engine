@@ -300,7 +300,7 @@ export function ladder({ now, notice, call, sell, start, max = 1 }) {
   const el = h("div", { class: "ladder" },
     h("div", { class: "track" }, seg(0, n, "rgba(134,191,160,.65)", 0), seg(n, call, "rgba(227,184,98,.75)", 120), seg(call, s, "rgba(236,138,94,.8)", 220), seg(s, max, "rgba(238,90,82,.75)", 320)),
     h("div", { class: "pin", style: { left: "0%" } }),
-    h("div", { class: "lbl faint", style: { left: pos(now), top: "36px" } }, `${start ? "Start" : "Now"} ${pct(now)}`),
+    h("div", { class: "lbl now", style: { left: pos(now), top: "-22px" } }, `${start ? "Start" : "Now"} ${pct(now)}`),
     h("div", { class: "lbl c-notice", style: { left: pos(n), top: "36px" } }, `Notice ${pct(n, 0)}`),
     h("div", { class: "lbl c-call", style: { left: pos(call), top: "52px" } }, `Call ${pct(call)}`),
     s < max ? h("div", { class: "lbl c-sale", style: { left: pos(s), top: "36px" } }, `Sell ${pct(s, 0)}`) : null);

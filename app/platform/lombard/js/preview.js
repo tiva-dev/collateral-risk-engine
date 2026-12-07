@@ -29,7 +29,7 @@ const INSTR = {
 const MKT = { NGX: { ccy: "NGN", call: 0.776, notice: 0.74, sell: 0.85, cap: 0.6 }, US: { ccy: "USD", call: 0.77, notice: 0.735, sell: 0.84, cap: 0.6 }, CRYPTO: { ccy: "USD", call: 0.70, notice: 0.66, sell: 0.78, cap: 0.4 } };
 const SPY = { NGX: 252, US: 252, CRYPTO: 365 };
 
-// ---------------------------------------------------------------- tiny risk model (illustrative)
+// ---------------------------------------------------------------- sample figures (illustrative only; not Lombard's method)
 const erf = (x) => { const t = 1 / (1 + 0.3275911 * Math.abs(x)); const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x >= 0 ? y : -y; };
 const Phi = (x) => 0.5 * (1 + erf(x / Math.SQRT2));
 function pHit(fall, sigma, n) { if (fall <= 0) return 1; if (n <= 0) return 0; const z = Math.log(1 - Math.min(fall, 0.999)) / (sigma * Math.sqrt(n)); return Math.min(1, 2 * Phi(z)); }
@@ -43,8 +43,7 @@ function holdingsView(hs, market) {
     const i = INSTR[market][sym]; const mv = q * i[0];
     const sessions = Math.max(0.1, q / (i[3] * 0.10));
     return { holding: `${market}:${sym}:${MKT[market].ccy}:${market === "CRYPTO" ? "CRYPTO" : "LISTED_EQUITY"}`, market_value: mv, sessions_to_sell: +sessions.toFixed(1),
-      time_at_risk_sessions: Math.ceil(sessions) + 2, selling_cost: 0.0025 + 0.002 * Math.min(3, sessions), annual_volatility_now: i[2] * Math.sqrt(SPY[market]),
-      annual_volatility_long_run: i[2] * Math.sqrt(SPY[market]) * 1.25, daily_volatility_now: i[2], sellable_share: 1.0 };
+      _days: Math.ceil(sessions) + 2, _cost: 0.0025 + 0.002 * Math.min(3, sessions) };
   });
 }
 const value = (hs, market) => hs.reduce((s, [sym, q]) => s + q * INSTR[market][sym][0], 0);
@@ -60,8 +59,8 @@ function outlook(ltv, call, sigma, sessions) {
 function assess(pf, policy, requested) {
   const m = pf.market, hs = pf.holdings.map((h) => [h.symbol, h.quantity]);
   const v = value(hs, m), sigma = portfolioSigma(hs, m), H = holdingsView(hs, m);
-  const tar = Math.max(...H.map((x) => x.time_at_risk_sessions));
-  const bad = 2.33 * sigma * Math.sqrt(tar), cost = H.reduce((s, x) => s + x.selling_cost * x.market_value, 0) / v;
+  const tar = Math.max(...H.map((x) => x._days));
+  const bad = 2.33 * sigma * Math.sqrt(tar), cost = H.reduce((s, x) => s + x._cost * x.market_value, 0) / v;
   const call = Math.min(0.95, 1 / (1 + bad + cost + 0.008));
   const cushion = 1.28 * sigma * Math.sqrt(21);
   const cri_ltv = call * (1 - cushion);
@@ -83,17 +82,8 @@ function assess(pf, policy, requested) {
     cri_capacity_verification: { confirmed: true, method: "independent resampling", difference: 0.0011, tolerance: 0.01 },
     monitoring_reference: { call_ltv: call, call_amount: v * call },
     call_outlook: { at_approved: { ...outlook(rec / v, call, sigma, sessions), by_starting_ltv: by }, at_requested: at_req },
-    time_to_cash: { method: "time_to_cash", action_delay_sessions: 2, confidence: 0.99, bad_case_fall: bad, call_ltv: call, holdings: H,
-      interest_to_cash: 0.008, first_month_call_share: 0.1, first_month_cushion_fall: cushion, p_call_during_term: pHit(1 - (rec / v) / call, sigma, sessions),
-      bad_case_basis: { simulation: m === "CRYPTO" ? "feedback" : "iid" }, joint_movement: "common dates (preview sample)" },
-    explanation: [
-      `Starting LTV ${(cri_ltv * 100).toFixed(1)}%; margin call at ${(call * 100).toFixed(1)}%.`,
-      ...H.map((x) => `${x.holding}: sells in ${x.sessions_to_sell} sessions at 10% of a typical session's volume; selling cost ${(x.selling_cost * 100).toFixed(2)}%.`),
-      `Bad-case fall before the cash arrives (99% confidence): ${(bad * 100).toFixed(1)}%.`,
-      `institutional maximum ${Math.round(inst).toLocaleString()} (${(cap * 100).toFixed(0)}%)`,
-      `approved = MIN(CRI, institutional maximum) = ${Math.round(rec).toLocaleString()}; binding: ${binding}`,
-      requested ? (ok ? "requested amount: within the approved amount" : "requested amount: above the approved amount") : "no amount requested",
-    ],
+    time_to_cash: { call_ltv: call, holdings: H },
+    explanation: ["Sample assessment for preview mode."],
     seconds: 2.4,
   };
 }
@@ -126,7 +116,7 @@ function seed() {
   S = { portfolios: {}, loans: {}, recs: {}, events: [], jobs: {}, credits: 1240, creditEntries: [], policies: [], seq: 20520,
     hooks: [{ endpoint_id: "whe_preview01", url: "https://risk.meridian.example/lombard/events", event_types: ["*"], active: true, created_at: at(60 * 24 * 60) }] };
   const pol = (id, v, status, market, label, ltvKey, ltv, extra = {}) => S.policies.push({ policy_id: id, version: v, status, created_by: "Tunde Bakare", created_at: at(60 * 24 * (status === "approved" ? 40 : 1)),
-    approved_by: status === "approved" ? "Amaka Obi" : null, approved_at: status === "approved" ? at(60 * 24 * 39) : null,
+    approved_by: status === "approved" ? "Gilchrist Emeremgini" : null, approved_at: status === "approved" ? at(60 * 24 * 39) : null,
     body: { label, market, lender_policy: { [ltvKey]: ltv }, contract: { tenor_days: 91, annual_rate: market === "NGX" ? 0.245 : 0.095, margin_call_grace_sessions: 1, settlement_days: market === "CRYPTO" ? 0 : market === "US" ? 1 : 2, amortisation: "bullet", interest_treatment: "capitalised" },
       recovery: { approvals_required: 2, borrower_at_maturity: "repay", borrower_cures_calls: true }, monitoring: { monitoring: "cri", restore_to: "escalation_clear" }, recovery_target: "notice",
       time_to_cash: { first_month_call_share: 0.1 }, stress_test: { loans_in_trouble: true, rotation_sessions: 21 }, ...extra } });
@@ -168,13 +158,13 @@ function seed() {
     ev("loan.booked", id, { amount: principal, maturity_on: loan._maturity }, "info", daysAgo * 1440 + 30);
   }
   // open and decided recommendations
-  rec("LN-20412", "urgent_recovery", 2, [{ actor: "Tunde Bakare", person: "tunde", at: at(25), reason: "LTV through the sell level; selling now" }], "LTV 86.9% passed the sell level of 85.0%: waiting is unsafe and the contract grants immediate authority", 28);
+  rec("LN-20412", "urgent_recovery", 2, [{ actor: "Tunde Bakare", person: "google:tunde.bakare@meridian.example", at: at(25), reason: "LTV through the sell level; selling now" }], "LTV 86.9% passed the sell level of 85.0%: waiting is unsafe and the contract grants immediate authority", 28);
   rec("LN-20388", "urgent_recovery", 2, [], "LTV 79.2% passed the sell level of 78.0% overnight: restore before the next leg down", 52);
   rec("LN-20481", "issue_formal_call", 1, [], "obligation above the call level: issue a formal call with 1 session of grace", 70);
   rec("LN-20455", "issue_formal_call", 1, [], "obligation above the call level: issue a formal call; grace ends at the next US close", 90);
   rec("LN-20433", "issue_formal_call", 1, [], "obligation above the call level: borrower has promised a top-up by 13:00", 130);
   rec("LN-20502", "restrict_new_borrowing", 1, [], "stage 1 (warning): restrict new borrowing; advise the borrower a call is likely within ~4 sessions", 160);
-  const done = rec("LN-20496", "cancel_call", 1, [{ actor: "Amaka Obi", person: "amaka", at: at(200), reason: "borrower topped up with 400,000 GTCO" }], "the obligation is back within the restoration level: cancel the open call", 230);
+  const done = rec("LN-20496", "cancel_call", 1, [{ actor: "Gilchrist Emeremgini", person: "google:gilchrist@meridian.example", at: at(200), reason: "borrower topped up with 400,000 GTCO" }], "the obligation is back within the restoration level: cancel the open call", 230);
   S.recs[done].status = "executed"; S.recs[done].decided_at = at(200);
   ev("loan.stage_changed", "LN-20412", { from: 3, to: 4 }, "critical", 29);
   ev("loan.stage_changed", "LN-20388", { from: 2, to: 4 }, "critical", 53);
@@ -183,7 +173,7 @@ function seed() {
   ev("loan.stress_test_completed", "LN-20447", { comparison: "the stress test confirms time-to-cash within the tolerance" }, "info", 400);
   S.creditEntries = [
     { entry_id: rid("crd"), kind: "purchase", credits: 1500, reason: "Quarterly credit pack", reference: "INV-2026-114", actor: "Tunde Bakare", created_at: at(60 * 24 * 30) },
-    { entry_id: rid("crd"), kind: "usage", credits: -2, loan_id: "LN-20447", reason: "stress test on request", actor: "Amaka Obi", created_at: at(400) },
+    { entry_id: rid("crd"), kind: "usage", credits: -2, loan_id: "LN-20447", reason: "stress test on request", actor: "Gilchrist Emeremgini", created_at: at(400) },
     { entry_id: rid("crd"), kind: "usage", credits: -258, reason: "scheduled stress tests (loans on notice or worse)", actor: "schedule", created_at: at(60 * 18) },
   ];
 }
@@ -249,7 +239,7 @@ function jobView(j) {
 const routes = [
   ["GET", /^\/whoami$/, () => preview.who],
   ["GET", /^\/members$/, () => ({ members: [
-    { email: "amaka.obi@meridian.example", display_name: "Amaka Obi", access: "approver", status: "active", last_signin_at: at(5) },
+    { email: "gilchrist@meridian.example", display_name: "Gilchrist Emeremgini", access: "approver", status: "active", last_signin_at: at(5) },
     { email: "tunde.bakare@meridian.example", display_name: "Tunde Bakare", access: "approver", status: "active", last_signin_at: at(90) },
     { email: "kemi.ade@meridian.example", display_name: "Kemi Adeyemi", access: "operator", status: "active", last_signin_at: at(60 * 26) },
     { email: "audit@meridian.example", display_name: "Internal Audit", access: "viewer", status: "active", last_signin_at: null }] })],
@@ -259,14 +249,14 @@ const routes = [
   ["POST", /^\/policies$/, (m, b) => {
     const prev = S.policies.filter((p) => p.policy_id === b.policy_id);
     const v = prev.length ? Math.max(...prev.map((p) => p.version)) + 1 : 1;
-    const p = { policy_id: b.policy_id, version: v, status: "draft", body: b.body, created_by: "Amaka Obi", created_at: new Date().toISOString(), approved_by: null, approved_at: null };
+    const p = { policy_id: b.policy_id, version: v, status: "draft", body: b.body, created_by: "Gilchrist Emeremgini", created_at: new Date().toISOString(), approved_by: null, approved_at: null };
     S.policies.push(p); ev("policy.created", null, { policy_id: b.policy_id, version: v }, "info", 0); return p;
   }],
   ["POST", /^\/policies\/([^/]+)\/(\d+)\/approve$/, (m) => {
     const p = S.policies.find((x) => x.policy_id === m[1] && x.version === +m[2]); if (!p) throw err(404, "policy not found");
-    if (p.created_by === "Amaka Obi") throw err(403, "four-eyes: the author of a policy version cannot approve it");
+    if (p.created_by === "Gilchrist Emeremgini") throw err(403, "four-eyes: the author of a policy version cannot approve it");
     S.policies.filter((x) => x.policy_id === p.policy_id && x.status === "approved").forEach((x) => (x.status = "retired"));
-    p.status = "approved"; p.approved_by = "Amaka Obi"; p.approved_at = new Date().toISOString(); ev("policy.approved", null, { policy_id: p.policy_id, version: p.version }, "info", 0); return p;
+    p.status = "approved"; p.approved_by = "Gilchrist Emeremgini"; p.approved_at = new Date().toISOString(); ev("policy.approved", null, { policy_id: p.policy_id, version: p.version }, "info", 0); return p;
   }],
   ["GET", /^\/portfolios\/([^/]+)$/, (m) => { const p = S.portfolios[m[1]]; if (!p) throw err(404, "portfolio not found"); return pfView(p); }],
   ["POST", /^\/portfolios$/, (m, b) => {
@@ -314,13 +304,13 @@ const routes = [
   ["POST", /^\/loans\/([^/]+)\/conditional-risk$/, (m) => {
     const l = S.loans[m[1]]; if (!["active", "in_recovery"].includes(l.state)) throw err(409, "a conditional assessment applies to an active loan");
     const hs = S.portfolios[l.portfolio_id].holdings.length, rem = Math.max(1, Math.round((Date.parse(l._maturity) - Date.now()) / 86400000 * 252 / 365));
-    const credits = Math.ceil((1 + 0.5 * (hs - 1)) * Math.ceil(rem / 63));
+    const credits = sampleCost(hs, rem);
     if (S.credits < credits) throw err(402, "not enough stress-test credits");
-    S.credits -= credits; S.creditEntries.unshift({ entry_id: rid("crd"), kind: "usage", credits: -credits, loan_id: l.loan_id, reason: "stress test on request", actor: "Amaka Obi", created_at: new Date().toISOString() });
+    S.credits -= credits; S.creditEntries.unshift({ entry_id: rid("crd"), kind: "usage", credits: -credits, loan_id: l.loan_id, reason: "stress test on request", actor: "Gilchrist Emeremgini", created_at: new Date().toISOString() });
     const job = { job_id: rid("job"), kind: "conditional_risk", loan_id: l.loan_id, t0: Date.now(), ms: 4200 };
     job.apply = () => {
       const call = l._mon.call_outlook.call_ltv, ratio = 0.97 + Math.random() * 0.05;
-      l._cr = { as_of: iso(today), computed_at: new Date().toISOString(), expected_loss_from_now: l._debt * 0.0004 * (1 + l.stage), conditional_from_now: { p_margin_call: l._mon.call_outlook.p_call_during_term, p_loss: 0.0006 * (1 + l.stage * 2) } };
+      l._cr = { as_of: iso(today), computed_at: new Date().toISOString(), expected_loss_from_now: l._debt * 0.0004 * (1 + l.stage), conditional_from_now: { formal_call: Math.min(1, l._mon.call_outlook.p_call_during_term * 1.15), first_sale: Math.min(1, l._mon.call_outlook.p_call_during_term * 0.4), loss: 0.0006 * (1 + l.stage * 2) } };
       l._st = { as_of: iso(today), ratio, disagreement: ratio < 0.95, simulation_call_amount: l._mon.collateral_value * call * ratio, time_to_cash_call_amount: l._mon.collateral_value * call,
         comparison: "the stress test confirms time-to-cash within the tolerance" };
       ev("loan.stress_test_completed", l.loan_id, { comparison: l._st.comparison }, "info", 0);
@@ -328,20 +318,26 @@ const routes = [
     S.jobs[job.job_id] = job;
     return { loan_id: l.loan_id, status: "queued", job_id: job.job_id, credits, credit_balance: S.credits, job: { job_id: job.job_id, status: "queued" } };
   }],
+  ["GET", /^\/loans\/([^/]+)\/stress-test-cost$/, (m) => {
+    const l = S.loans[m[1]]; if (!["active", "in_recovery"].includes(l.state)) throw err(409, "a stress test applies to an active loan");
+    const hs = S.portfolios[l.portfolio_id].holdings.length, rem = Math.max(1, Math.round((Date.parse(l._maturity) - Date.now()) / 86400000 * 252 / 365));
+    const credits = sampleCost(hs, rem);
+    return { loan_id: l.loan_id, credits, credit_balance: S.credits, affordable: S.credits >= credits, already_running: false };
+  }],
   ["GET", /^\/jobs\/([^/]+)$/, (m) => { const j = S.jobs[m[1]]; if (!j) throw err(404, "job not found"); return jobView(j); }],
   ["GET", /^\/book$/, () => {
     const by = {}; for (const l of Object.values(S.loans)) { if (!["active", "in_recovery"].includes(l.state)) continue; const b = (by[l.market] ||= { loans: 0, debt: 0, in_call_or_recovery: 0 }); b.loans++; b.debt += l._debt; if (l.stage >= 3) b.in_call_or_recovery++; }
     return { by_market: by, advisory_only: true };
   }],
-  ["GET", /^\/credits$/, () => ({ tenant_id: "meridian-preview", balance: S.credits, entries: S.creditEntries, pricing: "credits per run = ceil((1 + 0.5 x (holdings - 1)) x ceil(remaining sessions / 63))" })],
+  ["GET", /^\/credits$/, () => ({ tenant_id: "meridian-preview", balance: S.credits, entries: S.creditEntries })],
   ["GET", /^\/events(\?limit=(\d+))?$/, (m) => ({ events: [...S.events].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, +(m[2] || 200)) })],
   ["GET", /^\/recommendations(\?status=(\w+))?$/, (m) => ({ recommendations: Object.values(S.recs).filter((r) => !m[2] || r.status === m[2]).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)) })],
   ["POST", /^\/recommendations\/([^/]+)\/decision$/, (m, b) => {
     const r = S.recs[m[1]]; if (!r) throw err(404, "recommendation not found"); if (r.status !== "open") throw err(409, `recommendation is ${r.status}`);
     const l = S.loans[r.loan_id];
     if (!b.approve) { r.status = "rejected"; r.decided_at = new Date().toISOString(); ev("loan.recommendation_rejected", l.loan_id, { rec_id: r.rec_id, reason: b.reason }, "warning", 0); return { rec_id: r.rec_id, status: "rejected" }; }
-    if (r.approvals.some((a) => a.person === "amaka")) throw err(409, "four-eyes: this person has already approved; a different approver is required");
-    r.approvals.push({ key_id: "preview", actor: "Amaka Obi", person: "amaka", at: new Date().toISOString(), reason: b.reason });
+    if (r.approvals.some((a) => a.person === "google:gilchrist@meridian.example")) throw err(409, "four-eyes: this person has already approved; a different approver is required");
+    r.approvals.push({ key_id: "preview", actor: "Gilchrist Emeremgini", person: "google:gilchrist@meridian.example", at: new Date().toISOString(), reason: b.reason });
     if (r.approvals.length < r.approvals_required) return { rec_id: r.rec_id, status: "open", approvals: r.approvals.length, approvals_required: r.approvals_required };
     r.decided_at = new Date().toISOString();
     if (r.kind.includes("recovery")) {
@@ -364,6 +360,8 @@ routes.push(
   ["DELETE", /^!\/webhooks\/endpoints\/([^/]+)$/, (m) => { const e = S.hooks.find((x) => x.endpoint_id === m[1]); if (!e) throw err(404, "endpoint not found"); e.active = false; return { endpoint_id: e.endpoint_id, active: false }; }],
   ["GET", /^!\/webhooks\/deliveries/, () => ({ deliveries: S.events.slice(-14).reverse().map((e, i) => ({ delivery_id: rid("whd"), endpoint_id: S.hooks[0]?.endpoint_id, event_id: e.id, status: "delivered", attempts: 1, last_status_code: 200, created_at: e.created_at, delivered_at: e.created_at })) })],
 );
+// Sample prices for preview runs only (not Lombard's price list).
+function sampleCost(holdings, remaining) { return holdings > 2 ? 3 : remaining > 60 ? 3 : 2; }
 function latestApproved(id) { return S.policies.filter((p) => p.policy_id === id && p.status === "approved").sort((a, b) => b.version - a.version)[0]; }
 function pfView(p) {
   const m = p.market, hs = p.holdings.map((h) => [h.symbol, h.quantity]);
@@ -389,7 +387,7 @@ const GUIDE = {
 };
 
 export const preview = {
-  who: { tenant_id: "meridian-preview", tenant_kind: "sandbox", key_id: "preview", product_roles: ["approver", "operator"], person: "Amaka Obi", email: "amaka.obi@meridian.example", title: "Credit officer", institution: "Meridian Capital", signed_in_with: "preview" },
+  who: { tenant_id: "meridian-preview", tenant_kind: "sandbox", key_id: "preview", product_roles: ["approver", "operator"], person: "Gilchrist Emeremgini", email: "gilchrist@meridian.example", institution: "Meridian Capital", signed_in_with: "preview" },
   reset() { seed(); },
   instruments: INSTR,
   async request(method, path, body) {

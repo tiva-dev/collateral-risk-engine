@@ -99,3 +99,11 @@ def test_loan_list_carries_borrower_and_monitoring_summary(env) -> None:  # noqa
         assert 0 < sm["ltv"] < sm["call_ltv"] < 1
         assert sm["debt"] > 0 and sm["fall_to_call"] > 0 and sm["stage_label"] == "performing"
         assert set(sm["p_call_within"]) >= {"5", "21"}
+
+
+def test_stress_test_cost_is_quoted_before_a_run(env) -> None:  # noqa: F811
+    with as_(env, "op"):
+        active = S.list_loans("active")
+        assert active, "the loan list test books a loan first"
+        q = S.stress_test_cost(active[0]["loan_id"])
+        assert q["credits"] >= 1 and q["credit_balance"] >= 0 and q["affordable"] == (q["credit_balance"] >= q["credits"])

@@ -186,6 +186,13 @@ tr:hover .rowgo { transform: rotate(45deg); background: var(--glass-2); color: v
 .range:active::-webkit-slider-thumb { transform: scale(1.15); }
 .range::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--t1); border: 4px solid var(--champ); }
 
+.slider-wrap { position: relative; padding-top: 40px; margin-top: 8px; }
+.slider-bubble { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; padding: 6px 10px; border-radius: 10px; background: var(--glass-3); border: 1px solid var(--hair-strong); font: 400 12.5px var(--sans); pointer-events: none; transition: background .2s, border-color .2s; }
+.slider-bubble b { font-weight: 500; }
+.slider-bubble span { color: var(--t2); }
+.slider-bubble.over { border-color: rgba(227,184,98,.5); background: rgba(227,184,98,.14); }
+.slider-bubble.over::after { content: " · above the maximum"; color: var(--notice); }
+
 /* steps */
 .steps { display: flex; align-items: center; gap: 8px; }
 .step { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 16px 0 7px; border-radius: var(--r-pill); border: 1px solid var(--hair-strong); color: var(--t3); font-size: 13.5px; transition: all .35s var(--ease); background: transparent; cursor: default; }
@@ -197,7 +204,8 @@ tr:hover .rowgo { transform: rotate(45deg); background: var(--glass-2); color: v
 .step-line { width: 14px; height: 1px; background: var(--hair-strong); }
 
 /* ladder */
-.ladder { position: relative; height: 64px; margin: 8px 0 6px; }
+.ladder { position: relative; height: 64px; margin: 34px 0 6px; }
+.ladder .lbl.now { color: var(--t1); font-weight: 500; }
 .ladder .track { position: absolute; left: 0; right: 0; top: 14px; height: 4px; display: flex; gap: 3px; }
 .ladder .track i { display: block; height: 100%; border-radius: 2px; transform-origin: left; animation: grow-x .9s var(--ease) both; }
 .ladder .pin { position: absolute; top: 0; width: 2px; height: 26px; background: var(--t1); transform: translateX(-1px); transition: left .8s var(--ease); }
@@ -227,6 +235,11 @@ tr:hover .rowgo { transform: rotate(45deg); background: var(--glass-2); color: v
 .chart .hover-l { stroke: var(--hair-strong); }
 @keyframes fade { to { opacity: 1; } }
 .tip { position: absolute; pointer-events: none; padding: 8px 10px; border-radius: 10px; background: rgba(18,22,20,.92); border: 1px solid var(--hair-strong); font: 400 11.5px var(--mono); white-space: nowrap; transform: translate(-50%, -120%); backdrop-filter: blur(12px); transition: opacity .15s; z-index: 5; }
+
+.dist { display: grid; gap: 12px; }
+.dist-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 28px 64px; gap: 12px; align-items: center; animation: rise .6s var(--ease) both; }
+.dist-bar { height: 6px; border-radius: 3px; background: var(--glass-2); overflow: hidden; }
+.dist-bar i { display: block; height: 100%; border-radius: 3px; transform-origin: left; animation: grow-x .9s var(--ease) both; min-width: 3px; }
 
 /* lists */
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; font-size: 13.5px; }

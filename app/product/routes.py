@@ -271,6 +271,11 @@ def build_product_router(platform: Any) -> APIRouter:
         for new borrowing), for this loan's collateral; nothing is stored."""
         return _call(S.what_if, loan_id, req.ltvs)
 
+    @r.get("/loans/{loan_id}/stress-test-cost")
+    def stress_cost(loan_id: str) -> dict[str, Any]:
+        """Credits a stress test of this loan would cost now, and the balance (shown before a run)."""
+        return _call(S.stress_test_cost, loan_id)
+
     @r.post("/loans/{loan_id}/conditional-risk", status_code=202)
     def conditional_risk(loan_id: str) -> dict[str, Any]:
         """The full conditional lifecycle simulation for one loan, on request (under time-to-cash

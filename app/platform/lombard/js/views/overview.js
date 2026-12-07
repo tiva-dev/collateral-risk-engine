@@ -1,4 +1,4 @@
-import { h, money, pct, int, counter, areaChart, barChart, segmented, stagger, chip, icon, emptyState, dateFmt, ago, SYM } from "../ui.js";
+import { h, money, pct, int, counter, areaChart, segmented, stagger, chip, icon, emptyState, dateFmt, ago, SYM } from "../ui.js";
 import { withData, go } from "../main.js";
 import { pageHead, panelHead, stat, loanRow, isLive, ltvCell, btn } from "./common.js";
 import { api } from "../api.js";
@@ -85,17 +85,31 @@ function render(loansR, recsR, credits, feeds, ctx) {
       h("div", { class: "stats" }, segs.map(([k, label, c]) => h("div", { class: "stat" }, h("div", { class: "row small", style: "gap:7px" }, h("span", { style: { width: "6px", height: "6px", borderRadius: "50%", background: c } }), label),
         h("div", { class: "figure-m mt8" }, counter(g[k].length, (v) => int(v))), h("div", { class: "sub" }, money(g[k].reduce((s, l) => s + (l.debt || 0) * (l.ccy === main ? 1 : 0), 0), main, { compact: true }))))));
 
-    // margin-call outlook: distance to the call level across the book
-    const buckets = [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 1.01];
-    const counts = buckets.slice(0, -1).map((b, i) => live.filter((l) => l.fall != null && Math.max(0, l.fall) >= b && Math.max(0, l.fall) < buckets[i + 1]).length);
-    const notCalled = live.filter((l) => l.stage < 3 && l.state === "active");
+    // How close the book is to margin calls: each loan sits in one row by the fall in its
+    // collateral that would trigger a call; the expected number of new calls adds up each
+    // loan's own chance (loans already called are not counted again).
+    const calledNow = (l) => l.stage >= 3 || l.state !== "active" || (l.fall != null && l.fall <= 0);
+    const distRows = [
+      ["Margin call or sale under way", "var(--sale)", (l) => calledNow(l)],
+      ["A fall of under 5% triggers a call", "var(--call)", (l) => !calledNow(l) && l.fall != null && l.fall < 0.05],
+      ["5–10% fall", "var(--notice)", (l) => !calledNow(l) && l.fall >= 0.05 && l.fall < 0.1],
+      ["10–20% fall", "var(--champ)", (l) => !calledNow(l) && l.fall >= 0.1 && l.fall < 0.2],
+      ["More than 20% fall", "var(--ok)", (l) => !calledNow(l) && l.fall >= 0.2],
+    ].map(([label, color, f]) => { const xs = live.filter(f); return { label, color, n: xs.length, debt: sum(xs.filter((l) => l.ccy === main), (l) => l.debt) }; });
+    const maxN = Math.max(1, ...distRows.map((r) => r.n));
+    const notCalled = live.filter((l) => !calledNow(l));
     const e5 = sum(notCalled, (l) => l.p5), e21 = sum(notCalled, (l) => l.p21);
-    const near = notCalled.filter((l) => l.fall != null && l.fall < 0.1).length;
-    const outlook = h("div", { class: "panel" }, panelHead("Margin-call outlook", h("span", { class: "xs c-champ" }, `${e21.toFixed(1)} new expected · 1 month`)),
-      barChart(counts, { hot: counts.findIndex((c) => c > 0), titles: counts.map((c, i) => `${c} loan(s) ${Math.round(buckets[i] * 100)}–${Math.round(buckets[i + 1] * 100)}% from their call level`) }),
-      h("div", { class: "row between xs mt8" }, h("span", null, "at the call level"), h("span", null, "distance to margin call →"), h("span", null, "70%+")),
-      h("p", { class: "small", style: "margin:16px 0 0;line-height:1.6" },
-        `${near} loan${near === 1 ? " is" : "s are"} within 10% of the call level. Expected new calls: ${e5.toFixed(1)} within a week, ${e21.toFixed(1)} within a month. Borrowers get advance notice 5 sessions ahead.`));
+    const about = (x) => (x < 0.05 ? "none" : x < 1 ? "less than one" : `about ${Math.round(x)}`);
+    const outlook = h("div", { class: "panel" }, panelHead("How close loans are to a margin call", h("button", { class: "link", onclick: () => go("#/loans") }, "See loans")),
+      h("div", { class: "dist" }, distRows.map((r, i) => h("div", { class: "dist-row", style: { animationDelay: `${i * 60}ms` } },
+        h("span", { class: "small" }, r.label),
+        h("span", { class: "dist-bar" }, h("i", { style: { width: `${(r.n / maxN) * 100}%`, minWidth: r.n ? "3px" : "0", background: r.color, animationDelay: `${120 + i * 70}ms` } })),
+        h("span", { class: "mono", style: "text-align:right" }, String(r.n)),
+        h("span", { class: "xs", style: "text-align:right" }, r.debt ? money(r.debt, main, { compact: true }) : "")))),
+      h("div", { class: "divider" }),
+      h("div", { class: "stats", style: "grid-template-columns:1fr 1fr" },
+        stat("New calls expected this week", about(e5)), stat("New calls expected this month", about(e21))),
+      h("p", { class: "small muted", style: "margin:14px 0 0;line-height:1.6" }, "Each row counts loans by how far their collateral would have to fall before a margin call. Borrowers are warned 5 sessions before a likely call."));
 
     const feedRows = MARKETS.map((m, i) => [m, feeds[i]]).filter(([m, f]) => f && (markets.includes(m) || Object.keys(f.symbols || {}).length));
     const feedsPanel = h("div", { class: "panel" }, panelHead("Markets & data", (() => {

@@ -47,7 +47,7 @@ export function mount(root, params, ctx, query = {}) {
         h("h2", null, "Lend against securities ", h("em", null, "with certainty.")),
         h("p", null, "How much you can lend against a portfolio, the moment a margin call becomes necessary, and exactly what to sell when it does — across NGX, US equities and crypto."),
         h("div", { class: "row mt24", style: "gap:28px" },
-          ...[["Time to cash", "per holding, at live bids"], ["Early notice", "5 sessions ahead"], ["Four-eyes", "on every sale"]].map(([a, b]) => h("div", null, h("div", { style: "font-size:15px" }, a), h("div", { class: "xs mt8" }, b))))),
+          ...[["Live monitoring", "at live prices, around the clock"], ["Early notice", "5 sessions ahead"], ["Four-eyes", "on every sale"]].map(([a, b]) => h("div", null, h("div", { style: "font-size:15px" }, a), h("div", { class: "xs mt8" }, b))))),
       h("div", { class: "xs" }, "© Lombard · Powered by the Collateral Risk Engine")),
     h("section", { class: "form-wrap" }, h("div", { class: "panel", style: "padding:40px;width:min(480px,100%)" }, form))));
 }

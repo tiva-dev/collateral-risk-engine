@@ -1,0 +1,50 @@
+"""Create institutions and Lombard members (Google sign-in) on a deployment, idempotently.
+
+Reads ``lombard_members`` from infra/requests/deploy.json: a list of
+``{tenant_id, tenant_name, kind, email, display_name, access}``. A missing institution is
+created (its initial API key is discarded, never printed); each person is added or updated.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import uuid
+from pathlib import Path
+
+import httpx
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", required=True)
+    ap.add_argument("--admin-key", required=True)
+    ap.add_argument("--request", default="infra/requests/deploy.json")
+    a = ap.parse_args()
+    rows = json.loads(Path(a.request).read_text()).get("lombard_members") or []
+    c = httpx.Client(base_url=a.url, timeout=60, headers={"Authorization": f"Bearer {a.admin_key}"})
+
+    def post(path: str, body: dict) -> httpx.Response:
+        return c.post(path, json=body, headers={"Idempotency-Key": str(uuid.uuid4())})
+
+    tenants = {t["tenant_id"] for t in c.get("/admin/tenants").raise_for_status().json()["tenants"]}
+    failed = 0
+    for r in rows:
+        tid = r["tenant_id"]
+        if tid not in tenants:
+            resp = post("/admin/tenants", {"tenant_id": tid, "name": r.get("tenant_name") or tid, "kind": r.get("kind", "sandbox")})
+            print(f"institution {tid}: created ({resp.status_code})")  # the response's key is not printed
+            resp.raise_for_status()
+            tenants.add(tid)
+        resp = post(f"/admin/tenants/{tid}/members", {"email": r["email"], "display_name": r["display_name"],
+                                                      "access": r.get("access", "operator")})
+        ok = resp.status_code in (200, 201)
+        failed += not ok
+        print(f"member {r['display_name']} -> {tid} as {r.get('access', 'operator')}: "
+              f"{'ok' if ok else resp.status_code} {'' if ok else resp.text[:200]}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

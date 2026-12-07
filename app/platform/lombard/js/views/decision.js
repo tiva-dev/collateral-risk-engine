@@ -49,12 +49,12 @@ function render(loan, ctx) {
     h("p", { class: "muted", style: "font-size:14px;line-height:1.6;margin:16px 0 0" },
       none ? (a.assessment_outcome?.reason || "The collateral can't support a loan under this policy.") :
         req ? (within ? `You asked for ${money(req, ccy)} — within the maximum, with ${money(rec - req, ccy, { compact: true })} to spare.` : `You asked for ${money(req, ccy)}, ${money(req - rec, ccy, { compact: true })} above the maximum. You can book up to the maximum.`)
-          : `The most this collateral supports under your policy. Binding: ${a.binding_constraint || "—"}.`, " Amounts are rounded down to the nearest 1,000."),
+          : "The most this collateral supports under your policy.", " Amounts are rounded down to the nearest 1,000."),
     !none && call ? h("div", { class: "mt20" }, ladder({ now: startLtv, notice, call, sell: null, start: true })) : null,
     !none ? h("div", { class: "legend" },
       leg("var(--champ)", `Starts at ${pct(startLtv)} LTV`, `${money(req && within ? req : rec, ccy, { compact: true })} against ${money(value, ccy, { compact: true })} of collateral`),
       notice ? leg("var(--notice)", `Notice at ${pct(notice)}`, "Borrower warned when a call is likely within 5 sessions") : null,
-      call ? leg("var(--call)", `Margin call at ${pct(call)}`, `${ttc.action_delay_sessions ?? "—"} sessions to act before the cash would no longer cover the loan`) : null,
+      call ? leg("var(--call)", `Margin call at ${pct(call)}`, "The borrower is asked to top up or repay within the grace period") : null,
       leg("var(--sale)", "Sell if waiting is unsafe", "Re-checked at every pass, never on a fixed timer")) : null);
 
   // ---------------- outlook
@@ -71,19 +71,27 @@ function render(loan, ctx) {
   // ---------------- time to cash
   const hs = ttc.holdings || [];
   const tot = hs.reduce((s, x) => s + x.market_value, 0) || 1;
-  const table = h("div", { class: "panel" }, panelHead("Time to cash · per holding", h("span", { class: "xs" }, `selling at most 10% of daily volume · ${pct(ttc.confidence ?? 0.99, 0)} confidence`)),
-    hs.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ...["Instrument", "Value", "Time to sell", "Volatility now", "Selling cost", "Weight"].map((t, i) => h("th", { class: i ? "r" : "" }, t)))),
+  const sellLabel = (n) => (n <= 1 ? "Within a session" : n <= 3 ? `${Math.ceil(n)} sessions` : `${Math.ceil(n)} sessions · slow`);
+  const table = h("div", { class: "panel" }, panelHead("Collateral · how quickly it sells"),
+    hs.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ...["Instrument", "Value", "Weight", "Time to sell"].map((t, i) => h("th", { class: i ? "r" : "" }, t)))),
       h("tbody", null, hs.map((x) => h("tr", null, h("td", null, instrumentName(x.holding)), h("td", { class: "r mono" }, money(x.market_value, ccy, { compact: true })),
-        h("td", { class: "r mono c-ok" }, `${x.sessions_to_sell} session${x.sessions_to_sell === 1 ? "" : "s"}`), h("td", { class: "r mono" }, pct(x.annual_volatility_now, 0)),
-        h("td", { class: "r mono" }, pct(x.selling_cost, 2)), h("td", { class: "r mono" }, pct(x.market_value / tot, 0)))))) : h("div", { class: "muted small" }, "No per-holding detail for this assessment."),
-    ttc.bad_case_fall != null ? h("div", { class: "row small muted mt16", style: "gap:8px" }, icon("info", 15), `Bad case until the cash arrives: a ${pct(ttc.bad_case_fall)} fall (1 in 100) · interest while selling ${pct(ttc.interest_to_cash, 2)}.`) : null);
+        h("td", { class: "r mono" }, pct(x.market_value / tot, 0)), h("td", { class: `r mono ${x.sessions_to_sell > 3 ? "c-notice" : "c-ok"}` }, sellLabel(x.sessions_to_sell)))))) : h("div", { class: "muted small" }, "No per-holding detail for this assessment."));
 
-  const expl = (a.explanation || []).map((t) => t.replace(/\b[A-Z]+:([A-Z0-9.\-]+):[A-Z]{3}:[A-Z_]+\b/g, "$1"));
-  const more = h("ul", { class: "bullets mt12 hide" }, expl.slice(4).map((t) => h("li", { class: "small muted" }, t)));
+  // Outcome-level reasons for the credit file; the method's workings stay out of the interface.
+  const capLtv = a.institutional_maximum_ltv ?? (a.institutional_maximum && value ? a.institutional_maximum / value : null);
+  const slowest = hs.slice().sort((x, y) => y.sessions_to_sell - x.sessions_to_sell)[0];
+  const largest = hs.slice().sort((x, y) => y.market_value - x.market_value)[0];
+  const reasons = none ? [a.assessment_outcome?.reason || "The collateral can't support a loan under this policy."] : [
+    /institutional/i.test(a.binding_constraint || "") ? `Your policy's maximum LTV${capLtv ? ` of ${pct(capLtv, 0)}` : ""} sets the limit; the collateral's risk would allow more.`
+      : `The collateral's risk sets the limit, below your policy's maximum${capLtv ? ` of ${pct(capLtv, 0)}` : ""}.`,
+    req ? (within ? "The requested amount is within the maximum." : "The requested amount is above the maximum; you can book up to the maximum.") : null,
+    slowest ? `${instrumentName(slowest.holding)} is the slowest holding to sell (${sellLabel(slowest.sessions_to_sell).toLowerCase()}).` : null,
+    largest && hs.length > 1 ? `${instrumentName(largest.holding)} is ${pct(largest.market_value / tot, 0)} of the collateral.` : null,
+    a.decision_status === "CONFIRMED" ? "The amount was confirmed by an independent re-check." : null,
+  ].filter(Boolean);
   const why = h("div", { class: "panel" }, panelHead("Why this amount"),
-    h("ul", { class: "bullets" }, expl.slice(0, 4).map((t) => h("li", null, t))), more,
-    expl.length > 4 ? h("button", { class: "link mt12", onclick: (e) => { more.classList.toggle("hide"); e.target.textContent = more.classList.contains("hide") ? "Show full reasoning" : "Show less"; } }, "Show full reasoning") : null,
-    h("div", { class: "xs mt16", style: "line-height:1.7" }, `${a.method === "time_to_cash" ? "Time-to-cash method" : a.method || ""} · ${a.qualification || ""} · advisory — your institution decides`));
+    h("ul", { class: "bullets" }, reasons.map((t) => h("li", null, t))),
+    h("div", { class: "xs mt16", style: "line-height:1.7" }, "Advisory — your institution decides. The full decision record is kept for your credit and model-risk teams."));
 
   const el = h("div", null,
     pageHead("Decision", [borrower, loan.loan_id, loan.state === "declined" ? (loan.decision_status === "WITHDRAWN" ? "withdrawn" : "declined") : status], [withdrawBtn, bookBtn], "#/originate"),
@@ -113,7 +121,17 @@ function whatIfBlock(loan, a, ccy, value, call, rec, req) {
   const range = h("input", { type: "range", class: "range", min: 0.05, max: maxL.toFixed(3), step: 0.005, value: Math.min(maxL, reqL || recL).toFixed(3) });
   const tiles = h("div", { class: "tiles mt16" });
   let t;
-  const setP = () => range.style.setProperty("--p", `${((range.value - 0.05) / (maxL - 0.05)) * 100}%`);
+  // The amount follows the thumb while dragging; the chances arrive when the slider rests.
+  const bubble = h("div", { class: "slider-bubble" });
+  const setP = () => {
+    const pos = ((range.value - 0.05) / (maxL - 0.05)) * 100, v = Number(range.value);
+    range.style.setProperty("--p", `${pos}%`);
+    bubble.style.left = `calc(${pos}% + ${10 - pos * 0.2}px)`;
+    bubble.replaceChildren(h("b", null, money(v * value, ccy, { compact: true })), h("span", null, ` · ${pct(v)} LTV`));
+    bubble.classList.toggle("over", v > recL + 0.0005);
+    const first = tiles.querySelector(".tile.sel");
+    if (first) { first.querySelector(".figure-m").textContent = money(v * value, ccy, { compact: true }); first.querySelector(".xs").textContent = `${pct(v)} · your pick`; first.querySelector(".small").textContent = "…"; }
+  };
   const run = () => {
     setP();
     clearTimeout(t);
@@ -125,7 +143,7 @@ function whatIfBlock(loan, a, ccy, value, call, rec, req) {
       try {
         const r = await api.post(`/loans/${encodeURIComponent(loan.loan_id)}/what-if`, { ltvs });
         tiles.replaceChildren(...r.rows.map((row, i) => h("div", { class: `tile swap ${i === 0 ? "sel" : ""}` },
-          h("div", { class: "xs" }, `${pct(row.ltv)} · ${i === 0 ? "your pick" : Math.abs(row.ltv - recL) < 0.002 ? "maximum" : reqL && Math.abs(row.ltv - reqL) < 0.002 ? "requested" : "more cautious"}`),
+          h("div", { class: "xs" }, `${pct(row.ltv)}${i === 0 ? " · your pick" : Math.abs(row.ltv - recL) < 0.002 ? " · maximum" : reqL && Math.abs(row.ltv - reqL) < 0.002 ? " · requested" : ""}`),
           h("div", { class: "figure-m mt8" }, money(row.amount, ccy, { compact: true })),
           h("div", { class: "small muted mt8" }, row.above_margin_call_level ? "Above the call level" : `${odds(row.p_call_during_term)} chance of a call`))));
       } catch (e) { tiles.replaceChildren(h("div", { class: "err" }, e.message)); }
@@ -135,6 +153,6 @@ function whatIfBlock(loan, a, ccy, value, call, rec, req) {
   range.addEventListener("input", run);
   tiles.append(...[0, 1, 2].map(() => h("div", { class: "tile" }, sk("line", "width:60%"), sk("line", "width:80%;height:22px;margin-top:12px"), sk("line", "width:70%;margin-top:12px"))));
   tiles.style.transition = "opacity .25s";
-  queueMicrotask(run);
-  return h("div", null, h("div", { class: "row between" }, h("div", { style: "font-weight:500" }, "What if you lend a different amount?"), h("span", { class: "xs" }, "compare only · nothing is booked")), h("div", { class: "mt12" }, range), tiles);
+  queueMicrotask(() => { setP(); run(); });
+  return h("div", null, h("div", { class: "row between" }, h("div", { style: "font-weight:500" }, "What if you lend a different amount?"), h("span", { class: "xs" }, "compare only · nothing is booked")), h("div", { class: "slider-wrap" }, bubble, range), tiles);
 }

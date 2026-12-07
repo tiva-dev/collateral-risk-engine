@@ -2571,6 +2571,24 @@ def hypothetical_stress(loan_id: str, price_change: float, volume_multiplier: fl
             "collateral_value": res.get("collateral_value"), "debt": res.get("debt")}
 
 
+def stress_test_cost(loan_id: str) -> dict[str, Any]:
+    """What a stress test of this loan would cost now, and the balance: shown before the
+    institution confirms a run."""
+    from app.product import credits as CR
+    p = require_principal()
+    loan = _loan(loan_id)
+    if loan["state"] not in ("active", "in_recovery"):
+        raise Conflict("a stress test applies to an active loan")
+    if not loan["body"].get("latest_monitoring"):
+        raise Conflict("no monitoring pass yet: the stress test starts from the latest monitored state")
+    req = _stress_request(loan, clock(loan["market"]))
+    remaining = max(1, round(int(req["remaining_days"]) * 252 / 365))
+    cost = CR.price(len(req["holdings"]), remaining)
+    bal = CR.balance(current_connection(), p.tenant_id)
+    return {"loan_id": loan_id, "credits": cost, "credit_balance": bal, "affordable": bal >= cost,
+            "already_running": bool(_open_job(loan_id, "conditional_risk"))}
+
+
 def request_conditional_risk(loan_id: str) -> dict[str, Any]:
     """The full simulation stress test of a loan on request (an add-on paid in credits; it
     changes no financial state). One open run per loan."""
