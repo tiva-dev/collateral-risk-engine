@@ -147,7 +147,7 @@ def fetch_intraday(symbols: list[str] | tuple[str, ...], start: date, end: date,
                 try:
                     payload = prov._request_json(url)
                     break
-                except Exception as exc:  # noqa: BLE001 - rate limits are retried with backoff
+                except Exception as exc:
                     if "429" not in f"{exc} {exc.__cause__}" or attempt == 7:
                         raise
                     time.sleep(min(60.0, 2.0 ** attempt) * (1 + random.random()))

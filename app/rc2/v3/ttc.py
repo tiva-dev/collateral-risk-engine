@@ -85,8 +85,10 @@ class Prepared:
     joint: str                # "common dates", "single holding" or "comonotonic (conservative)"
     common: np.ndarray | None  # (T, n) shocks on common dates
     spy: int = 252            # sessions per year (365 for crypto: every calendar day)
-    sampling: str = "iid"     # "iid": shocks drawn independently; "block": runs of consecutive
-                              # historical shocks, so a bad week keeps the clustering of real crashes
+    sampling: str = "iid"     # "iid": shocks drawn independently, volatility on its forecast path;
+                              # "block": runs of consecutive historical shocks; "feedback": volatility
+                              # responds to each simulated move (EWMA, as the shocks were filtered),
+                              # so a bad day raises the volatility of the next, as in real crashes
 
 
 def _std(x: np.ndarray) -> np.ndarray:
@@ -184,12 +186,30 @@ def _shocks(p: Prepared, m: int, n: int, rng: np.random.Generator) -> np.ndarray
     return np.stack([np.quantile(_std(h.residuals), u) for h in p.holdings], axis=2)
 
 
+EWMA_LAMBDA = 0.94   # as the residuals were standardised (estimation's EWMA)
+
+
+def _feedback_returns(z: np.ndarray, h: Holding) -> np.ndarray:
+    """Returns whose volatility responds to each move: s2' = lambda s2 + (1 - lambda) r^2, then
+    reverting towards the long-run level at the same rate as the forecast path."""
+    m, n = z.shape
+    s2 = np.full(m, h.sigma_start ** 2)
+    a2 = h.sigma_anchor ** 2
+    r = np.empty_like(z)
+    for t in range(n):
+        r[:, t] = z[:, t] * np.sqrt(s2)
+        s2 = EWMA_LAMBDA * s2 + (1 - EWMA_LAMBDA) * r[:, t] ** 2
+        s2 = a2 + (s2 - a2) * (1 - REVERSION)
+    return r
+
+
 def _paths(p: Prepared, m: int, n: int, rng: np.random.Generator) -> np.ndarray:
     """Cumulative log price moves (m, n sessions, holdings)."""
     z = _shocks(p, m, n, rng)
     out = np.empty_like(z)
     for j, h in enumerate(p.holdings):
-        r = z[:, :, j] * _vol_path(h, n)[None, :]
+        r = (_feedback_returns(z[:, :, j], h) if p.sampling == "feedback"
+             else z[:, :, j] * _vol_path(h, n)[None, :])
         if h.limit:
             lo, hi = math.log(1 - h.limit), math.log(1 + h.limit)
             carry = np.zeros(m)
