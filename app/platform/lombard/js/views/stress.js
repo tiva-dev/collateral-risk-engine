@@ -1,7 +1,7 @@
-import { h, icon, int, pct, counter, chip, stagger, emptyState, dateFmt, timeFmt, modal, toggle } from "../ui.js";
+import { h, icon, int, pct, counter, toast, chip, stagger, emptyState, dateFmt, ago, modal } from "../ui.js";
+import { api } from "../api.js";
 import { withData, go } from "../main.js";
-import { pageHead, panelHead, loanRow, isLive, btn, runStress, STRESS_WHAT, STRESS_GIVES, STRESS_WHEN, personName } from "./common.js";
-import { weeklyUsage, buyCredits } from "./settings.js";
+import { pageHead, panelHead, stat, loanRow, isLive, btn, runStress, STRESS_WHAT, STRESS_GIVES, STRESS_WHEN } from "./common.js";
 
 export async function mount(root, params, ctx) {
   const w = await withData(root, ctx, ["/credits", "/loans", "/policies"], (c, l, p) => render(c, l.loans || [], p.policies || [], ctx, () => w && w.refresh()), { layout: "main", poll: 30000 });
@@ -9,64 +9,49 @@ export async function mount(root, params, ctx) {
 
 function render(credits, loans, policies, ctx, refresh) {
   const entries = credits.entries || [];
-  const month = entries.filter((e) => e.credits < 0 && Date.now() - Date.parse(e.created_at) < 30 * 864e5);
-  const used = month.reduce((s, e) => s - e.credits, 0);
+  const month = entries.filter((e) => Date.now() - Date.parse(e.created_at) < 30 * 864e5);
+  const used = month.filter((e) => e.credits < 0).reduce((s, e) => s - e.credits, 0);
+  const runs = month.filter((e) => e.credits < 0).length;
   const weeks = used ? (credits.balance / used) * 30 / 7 : null;
-  const rows = loans.map((l) => ({ raw: l, ...loanRow(l) }));
-  const byId = Object.fromEntries(rows.map((l) => [l.id, l]));
-  const live = rows.filter((l) => isLive(l.raw)).sort((a, b) => b.stage - a.stage || (b.ltv || 0) - (a.ltv || 0));
+  const live = loans.map((l) => ({ raw: l, ...loanRow(l) })).filter((l) => isLive(l.raw)).sort((a, b) => b.stage - a.stage || (b.ltv || 0) - (a.ltv || 0));
   const approved = policies.filter((p) => p.status === "approved");
-  const wk = weeklyUsage(entries), mx = Math.max(...wk, 1);
 
-  const balance = h("div", { class: "panel" }, panelHead("Credits"),
+  const balance = h("div", { class: "panel" }, panelHead("Credit balance", weeks != null ? chip(weeks < 4 ? "notice" : "ok", weeks < 4 ? "Top up soon" : "Healthy") : null),
     h("div", { class: "figure-xl num" }, counter(credits.balance, (v) => int(v)), h("span", { class: "ccy", style: "font-size:20px" }, "credits")),
-    h("div", { class: "muted mt12", style: "font-size:14px" }, weeks != null ? `About ${Math.max(1, Math.round(weeks))} weeks at this month's pace (≈ ${int(used / 4.3)} a week).` : "No credits used in the last 30 days."),
-    h("div", { class: "bars mt20", style: "height:64px" }, wk.map((v, i) => h("i", { class: i === wk.length - 1 ? "now" : "", title: `${int(v)} credits`, style: { height: `${Math.max(4, (v / mx) * 100)}%`, animationDelay: `${i * 30}ms` } }))),
-    h("div", { class: "row between xs mt8" }, h("span", null, "12 weeks ago"), h("span", null, "this week")),
+    h("div", { class: "muted mt12", style: "font-size:14px" }, weeks != null ? `About ${Math.max(1, Math.round(weeks))} weeks at the last 30 days' use.` : "No credits used in the last 30 days."),
     h("div", { class: "divider" }),
-    h("div", { class: "small muted", style: "line-height:1.6" }, "Each run's cost is shown before you confirm it. A failed run is refunded."));
-
-  const sched = h("div", { class: "panel" }, panelHead("Schedules", h("button", { class: "link", onclick: () => go("#/policies") }, "Change in policies")),
-    approved.length ? h("div", null, approved.flatMap((p) => {
-      const s = p.body?.stress_test || {};
-      const head = approved.length > 1 ? h("div", { class: "overline", style: "margin:14px 0 4px;color:var(--t3)" }, p.body?.label || p.policy_id) : null;
-      return [head,
-        h("div", { class: "prow" }, h("div", { class: "row", style: "gap:14px" }, lockedToggle(s.loans_in_trouble !== false), h("div", null, h("div", null, "Loans on notice or worse"), h("div", { class: "small faint mt8" }, "Every loan from the advance notice onwards"))), h("span", { class: "mono small muted" }, "Daily")),
-        h("div", { class: "prow" }, h("div", { class: "row", style: "gap:14px" }, lockedToggle(!!s.rotation_sessions), h("div", null, h("div", null, "Whole book"), h("div", { class: "small faint mt8" }, "Every active loan, in rotation"))), h("span", { class: "mono small muted" }, s.rotation_sessions ? `Every ${s.rotation_sessions} sessions` : "Off"))];
-    })) : h("div", { class: "small muted" }, "No approved policy yet."),
-    h("div", { class: "row small muted mt16", style: "gap:10px;align-items:flex-start" }, icon("shield", 16),
-      "If a test finds more risk than day-to-day monitoring, new money to that borrower is held to the safer amount and you're told why. No margin call is made on the difference alone; repeated differences ask for a human review."));
-
+    h("div", { class: "stats", style: "grid-template-columns:repeat(3,1fr)" }, stat("Used · 30 days", int(used)), stat("Runs · 30 days", int(runs)), stat("Average per run", runs ? (used / runs).toFixed(1) : "—")),
+    h("div", { class: "xs mt16" }, "Each run's cost is shown before you confirm it. A failed run is refunded."));
   const explainer = h("div", { class: "panel" }, panelHead("What a stress test tells you"),
     h("p", { style: "margin:0;line-height:1.65;font-size:14px" }, STRESS_WHAT),
     h("ul", { class: "bullets mt16" }, STRESS_GIVES.map((t) => h("li", null, t))),
-    h("div", { class: "xs mt16", style: "line-height:1.6" }, `When to run one: ${STRESS_WHEN}`));
+    h("div", { class: "divider" }), h("div", { class: "overline", style: "margin-bottom:8px" }, "When to run one"), h("div", { class: "small muted", style: "line-height:1.6" }, STRESS_WHEN));
 
-  const runs = entries.filter((e) => e.credits < 0).slice(0, 12);
-  const result = (e) => {
-    const l = byId[e.loan_id];
-    if (!l || !l.raw.summary?.stress_as_of) return h("span", { class: "faint" }, "—");
-    return l.raw.summary.stress_disagreement ? chip("notice", "Found more risk") : chip("ok", "Agrees with monitoring");
-  };
-  const recent = h("div", { class: "panel" }, panelHead("Recent runs", h("span", { class: "xs" }, `used in the last 30 days: ${int(used)}`)),
-    runs.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ...["When", "Scope", "Loan", "Credits", "Result"].map((t, i) => h("th", { class: i === 3 ? "r" : "" }, t)))),
-      h("tbody", null, runs.map((e) => h("tr", { class: e.loan_id ? "click" : "", onclick: () => e.loan_id && go(`#/loans/${encodeURIComponent(e.loan_id)}`) },
-        h("td", { class: "mono small" }, new Date(e.created_at).toDateString() === new Date().toDateString() ? `Today ${timeFmt(e.created_at)}` : `${dateFmt(e.created_at)} ${timeFmt(e.created_at)}`),
-        h("td", { class: "small" }, /request/.test(e.reason || "") ? `On request${e.actor ? ` · ${personName(e.actor)}` : ""}` : /schedul|trouble|rotation/.test(e.reason || "") ? "Scheduled" : (e.reason || "").replace(/^stress test \(?|\)$/g, "")),
-        h("td", { class: "small" }, e.loan_id ? `${byId[e.loan_id]?.borrower || ""} · ${e.loan_id}` : "—"),
-        h("td", { class: "r mono" }, int(-e.credits)), h("td", null, result(e))))))
-      : emptyState("flask", "No runs yet", "Run a stress test on any active loan, or let your policy schedule them."));
+  const schedule = h("div", { class: "panel" }, panelHead("Schedule", h("button", { class: "link", onclick: () => go("#/policies") }, "Change in policies")),
+    approved.length ? h("div", { class: "feed" }, approved.map((p) => {
+      const st = p.body?.stress_test || {};
+      const parts = [st.loans_in_trouble !== false ? "daily for loans on notice or worse" : null, st.rotation_sessions ? `every ${st.rotation_sessions} sessions for every loan` : null].filter(Boolean);
+      return h("div", { class: "ev", style: "grid-template-columns:10px 1fr auto" }, h("i", { style: { background: "var(--champ)" } }), h("div", null, h("div", { class: "t" }, p.body?.label || p.policy_id), h("div", { class: "d" }, parts.join(" · ") || "on request only")), h("div", { class: "w" }, `v${p.version}`));
+    })) : h("div", { class: "muted small" }, "No approved policies."));
 
-  return h("div", null, pageHead("Stress tests", ["The full simulation of a loan to maturity", "a paid add-on that checks the live figures"],
-    [btn("Add credits", { onclick: buyCredits }), btn("Run a test now", { kind: "primary", disabled: !live.length, onclick: () => pick(live, ctx, refresh) })]),
-  h("div", { class: "grid", style: "grid-template-columns:minmax(0,0.85fr) minmax(0,1.4fr)" }, stagger(h("div", { class: "col" }, balance)), stagger(h("div", { class: "col" }, sched, explainer))),
-  h("div", { class: "mt24" }, recent));
-}
+  const runTable = h("div", { class: "panel" }, panelHead("Run on request", h("span", { class: "xs" }, "the full simulation to maturity")),
+    live.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, h("th", null, "Borrower · Loan"), h("th", null, "Stage"), h("th", { class: "r" }, "LTV now"), h("th", { class: "r" }, "Matures"), h("th", { class: "r" }, ""))),
+      h("tbody", null, live.slice(0, 12).map((l) => {
+        const b = btn("Run", { size: "s", icon: "flask" });
+        b.addEventListener("click", (e) => { e.stopPropagation(); run(l); });
+        return h("tr", { class: "click", onclick: () => go(`#/loans/${encodeURIComponent(l.id)}`) }, h("td", null, h("div", null, l.borrower), h("div", { class: "sub" }, `${l.id} · ${l.market}`)), h("td", null, chip(l.tone.t, l.tone.label)),
+          h("td", { class: "r mono" }, pct(l.ltv)), h("td", { class: "r mono small" }, dateFmt(l.maturity)), h("td", { class: "r" }, b));
+      }))) : emptyState("flask", "No active loans", "Stress tests run on booked loans."));
 
-const lockedToggle = (on) => { const t = toggle(on); t.disabled = true; t.style.pointerEvents = "none"; t.title = "Set in your lending policy"; return t; };
-function pick(live, ctx, refresh) {
-  const m = modal({ title: "Run a stress test", width: "600px", body: h("div", null, h("p", { class: "muted small", style: "margin:0 0 14px" }, "Choose a loan. You'll see the cost before it runs."),
-    h("div", { class: "cardlist", style: "max-height:50vh;overflow:auto" }, live.slice(0, 30).map((l) => h("div", { class: "callcard", onclick: () => { m.close(); runStress(l.id, l.borrower, () => ctx.alive() && refresh()); } },
-      h("div", { class: "top" }, h("div", null, h("div", null, l.borrower), h("div", { class: "xs mt8" }, `${l.id} · ${l.market} · LTV ${pct(l.ltv)}`)), chip(l.tone.t, l.tone.label)))))),
-  actions: [{ label: "Cancel", kind: "ghost" }] });
+  const ledger = h("div", { class: "panel" }, panelHead("Credit ledger"),
+    entries.length ? h("div", { class: "feed" }, entries.slice(0, 12).map((e) => h("div", { class: "ev" }, h("i", { style: { background: e.credits >= 0 ? "var(--ok)" : "var(--champ-dim)" } }),
+      h("div", null, h("div", { class: "t" }, e.reason || e.kind), h("div", { class: "d" }, [e.loan_id, e.actor, e.reference].filter(Boolean).join(" · "))),
+      h("div", { style: "text-align:right" }, h("div", { class: `mono ${e.credits >= 0 ? "c-ok" : ""}` }, `${e.credits >= 0 ? "+" : ""}${int(e.credits)}`), h("div", { class: "w mt8" }, ago(e.created_at))))))
+      : h("div", { class: "muted small" }, "No entries yet."),
+    h("div", { class: "xs mt16" }, "Credits are added by your Lombard administrator. A failed run is refunded."));
+
+  function run(l) { runStress(l.id, l.borrower, () => ctx.alive() && refresh()); }
+
+  return h("div", null, pageHead("Stress tests & credits", [`${int(credits.balance)} credits`, `${runs} runs in 30 days`]),
+    h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, explainer, runTable)), stagger(h("div", { class: "col" }, balance, schedule, ledger))));
 }
