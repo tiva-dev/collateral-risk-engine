@@ -32,9 +32,17 @@ def test_lombard_files_present_and_self_contained() -> None:
         assert "localStorage.setItem(\"lombard.session" not in text, js.name  # keys stay in sessionStorage
 
 
-def test_lombard_served_with_csp() -> None:
+def test_lombard_served_with_csp(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
+
+    # create_app wires the platform into module-level routes; restore them after this test
+    # (as test_console_auth does) so later tests of the original app are unaffected.
+    from app.api import routes as engine_routes
+    for attr in ("audit_logger", "monitoring_service", "monitoring_event_repo"):
+        monkeypatch.setattr(engine_routes, attr, getattr(engine_routes, attr, None), raising=False)
+    for obj in (engine_routes.engine, engine_routes.lifecycle_engine):
+        monkeypatch.setattr(obj, "audit_logger", getattr(obj, "audit_logger", None), raising=False)
 
     from app.platform.app import create_app
     from app.platform.db import Database
