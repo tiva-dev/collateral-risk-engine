@@ -1749,10 +1749,13 @@ def run_ttccal(t: dict[str, Any]) -> dict[str, Any]:
         lr = [math.log(float(b["close"]) / p0) for b in fut]
         real = {str(h): {"ret": lr[h - 1], "low": min(lr[:h])} for h in TTCCAL_H}
         row: dict[str, Any] = {"date": d.isoformat(), "real": real}
-        for smp in ("iid", "block", "feedback"):
+        for smp in ("iid", "feedback"):
             prep = T.prepare(m, sampling=smp)
             cum = T._paths(prep, 20000, max(TTCCAL_H), np.random.default_rng(11))[:, :, 0]
             low = np.minimum.accumulate(cum, axis=1)
+            row[smp + "_pit"] = {str(h): {"ret": float(np.mean(cum[:, h - 1] <= real[str(h)]["ret"])),
+                                          "low": float(np.mean(low[:, h - 1] <= real[str(h)]["low"]))}
+                                 for h in TTCCAL_H}
             row[smp] = {str(h): {"ret_q01": float(np.quantile(cum[:, h - 1], 0.01)),
                                  "ret_q05": float(np.quantile(cum[:, h - 1], 0.05)),
                                  "low_q01": float(np.quantile(low[:, h - 1], 0.01)),
