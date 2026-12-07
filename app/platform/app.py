@@ -52,6 +52,9 @@ from app.version import (
 
 logger = logging.getLogger("cri.platform")
 
+LOMBARD_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+               "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+               "base-uri 'none'; form-action 'self'; object-src 'none'")
 PUBLIC_PATHS = {"/health", "/ready", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 IDEMPOTENCY_REQUIRED_PREFIXES = ("/monitoring/accounts", "/webhooks", "/policies", "/admin")
 LENDING_PATHS = ("/credit/originate", "/credit/draw/check")
@@ -85,8 +88,16 @@ class PlatformMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Any) -> Response:
         path = request.url.path
         s = self.p.settings
-        if path in PUBLIC_PATHS or (path.startswith("/console") and s.role == "api"):
+        if path in PUBLIC_PATHS or (path.startswith(("/console", "/lombard")) and s.role == "api"):
             response = await call_next(request)
+            if path.startswith("/lombard"):
+                # Lombard, the client product: static files only; data comes from /product with
+                # the institution's key. Fonts from Google Fonts; nothing else leaves the origin.
+                response.headers["Content-Security-Policy"] = LOMBARD_CSP
+                response.headers["X-Frame-Options"] = "DENY"
+                response.headers["Referrer-Policy"] = "no-referrer"
+                response.headers["X-Content-Type-Options"] = "nosniff"
+                response.headers["Cache-Control"] = "no-cache"
             if path.startswith("/console"):
                 response.headers["Content-Security-Policy"] = (
                     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -1168,6 +1179,9 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
         console_dir = Path(__file__).parent / "console"
         if console_dir.exists():
             application.mount("/console", StaticFiles(directory=console_dir, html=True), name="console")
+        lombard_dir = Path(__file__).parent / "lombard"
+        if lombard_dir.exists():
+            application.mount("/lombard", StaticFiles(directory=lombard_dir, html=True), name="lombard")
     from app.product.routes import (
         build_product_admin_router,
         build_product_internal_router,

@@ -1389,15 +1389,43 @@ def loan_view(loan_id: str) -> dict[str, Any]:
 
 
 def list_loans(state: str | None = None) -> list[dict[str, Any]]:
+    """The institution's loans, each with the borrower reference and a compact ``summary`` of
+    the latest monitoring pass (LTV now, margin-call level, cushion, chance of a call), so a
+    loan book can be listed without loading every loan."""
     p = require_principal()
-    sql = ("SELECT loan_id, portfolio_id, policy_id, policy_version, market, state, requested_amount, "
-           "recommended_amount, decision_status, principal, stage, call_open, opened_on, closed_on, last_monitored_on "
-           "FROM product_loans WHERE tenant_id=%s")
+    sql = ("SELECT l.loan_id, l.portfolio_id, l.policy_id, l.policy_version, l.market, l.state, l.requested_amount, "
+           "l.recommended_amount, l.decision_status, l.principal, l.stage, l.call_open, l.opened_on, l.closed_on, "
+           "l.last_monitored_on, l.body, pf.borrower_ref FROM product_loans l LEFT JOIN product_portfolios pf "
+           "ON pf.tenant_id=l.tenant_id AND pf.portfolio_id=l.portfolio_id WHERE l.tenant_id=%s")
     args: list[Any] = [p.tenant_id]
     if state:
-        sql += " AND state=%s"
+        sql += " AND l.state=%s"
         args.append(state)
-    return current_connection().fetchall(sql + " ORDER BY created_at", args)
+    rows = current_connection().fetchall(sql + " ORDER BY l.created_at", args)
+    for r in rows:
+        r["summary"] = loan_summary(_load(r.pop("body")) or {})
+    return rows
+
+
+def loan_summary(b: dict[str, Any]) -> dict[str, Any]:
+    """Compact reading of a loan body for lists: the latest monitoring pass when the loan is
+    booked, otherwise the assessment at origination."""
+    mon = b.get("latest_monitoring") or {}
+    a = b.get("assessment") or {}
+    co = mon.get("call_outlook") or {}
+    ref = a.get("monitoring_reference") or {}
+    value = mon.get("collateral_value") if mon else a.get("collateral_value")
+    owed = mon.get("debt") if mon else None
+    warn = mon.get("margin_call_warning") or {}
+    return {"maturity_on": b.get("maturity_on"), "as_of": mon.get("as_of"), "debt": owed,
+            "collateral_value": value,
+            "ltv": (owed / value) if owed is not None and value else None,
+            "call_ltv": co.get("call_ltv") or ref.get("call_ltv"),
+            "fall_to_call": co.get("fall_to_call"),
+            "p_call_within": co.get("p_call_within"), "p_call_during_term": co.get("p_call_during_term"),
+            "safe_waiting_sessions": mon.get("safe_waiting_sessions"), "stage_label": mon.get("stage_label"),
+            "recommended_action": mon.get("recommended_action"), "warning_active": warn.get("active"),
+            "starting_ltv": a.get("recommended_ltv")}
 
 
 def borrower_payment(loan_id: str, amount: float, reason: str) -> dict[str, Any]:

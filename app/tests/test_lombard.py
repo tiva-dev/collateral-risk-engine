@@ -1,0 +1,93 @@
+"""Lombard, the client product: served as static files at /lombard with its own CSP, no
+authentication for the files themselves (data comes from /product with the institution's
+key), and the loan list carries what a loan book needs without loading every loan."""
+
+from __future__ import annotations
+
+import tempfile
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from app.product import service as S
+from app.tests.test_product import POLICY, _run_jobs, as_, env  # noqa: F401
+
+LOMBARD = Path(__file__).resolve().parents[1] / "platform" / "lombard"
+
+
+def test_lombard_files_present_and_self_contained() -> None:
+    index = (LOMBARD / "index.html").read_text()
+    assert 'src="js/main.js"' in index and "lombard.css" in index
+    for name in ("main.js", "api.js", "ui.js", "preview.js"):
+        assert (LOMBARD / "js" / name).is_file()
+    views = {p.stem for p in (LOMBARD / "js" / "views").glob("*.js")}
+    assert {"signin", "overview", "originate", "decision", "loans", "loan", "calls", "stress", "policies",
+            "integrations", "settings", "common"} <= views
+    # No inline scripts (the CSP allows script-src 'self' only) and no external script hosts.
+    assert "<script>" not in index and "http://" not in index
+    for js in (LOMBARD / "js").rglob("*.js"):
+        text = js.read_text()
+        assert "eval(" not in text and "new Function" not in text, js.name
+        assert "localStorage.setItem(\"lombard.session" not in text, js.name  # keys stay in sessionStorage
+
+
+def test_lombard_served_with_csp() -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from app.platform.app import create_app
+    from app.platform.db import Database
+    from app.platform.schema import migrate
+    from app.platform.settings import PlatformSettings
+
+    tmp = tempfile.TemporaryDirectory()
+    db = Database(f"sqlite:///{Path(tmp.name) / 'cri.sqlite3'}")
+    migrate(db)
+    s = PlatformSettings(environment="test", role="api", database_url=db.url, api_key_pepper="test-pepper-0123456789",
+                         lending_permitted=False, execution_permitted=False, webhook_allow_http=False)
+    c = TestClient(create_app(s, db))
+    r = c.get("/lombard/")
+    assert r.status_code == 200 and "Lombard" in r.text
+    csp = r.headers["content-security-policy"]
+    assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp and "https://fonts.gstatic.com" in csp
+    assert r.headers["x-frame-options"] == "DENY"
+    js = c.get("/lombard/js/main.js")
+    assert js.status_code == 200 and "javascript" in js.headers["content-type"]
+    # The product API itself still needs a key.
+    assert c.get("/product/loans").status_code == 401
+    db.close()
+    tmp.cleanup()
+
+
+def test_loan_list_carries_borrower_and_monitoring_summary(env) -> None:  # noqa: F811
+    db = env["db"]
+    with as_(env, "op"):
+        S.create_policy("margin", POLICY)
+    from app.platform.context import Principal, reset_principal, set_principal
+    with db.transaction("*"):
+        t = set_principal(Principal("tiva", "admin", "admin", "internal"))
+        try:
+            S.grant_role("sbx", env["keys"]["ap1"].key_id, "approver", "admin:test")
+        finally:
+            reset_principal(t)
+    with as_(env, "ap1"):
+        S.approve_policy("margin", 1, "approved for sandbox testing")
+    with as_(env, "op"):
+        S.set_clock("NGX", date(2026, 2, 2))
+        pf = S.create_portfolio("pf-1", "Borrower One", "NGX", [{"symbol": "S0", "quantity": 400000.0}])
+        S.propose_loan("loan-1", "pf-1", "margin", 0.2 * pf["valuation"]["securities_value"])
+    _run_jobs(env)
+    with as_(env, "op"):
+        offer = S.list_loans()[0]
+        assert offer["borrower_ref"] == "Borrower One" and "body" not in offer
+        assert offer["summary"]["ltv"] is None and offer["summary"]["collateral_value"] > 0
+        a = S.loan_view("loan-1")["assessment"]
+        S.book_loan("loan-1", a["recommended_amount"], "booking for the list test")
+        S.advance_clock("NGX", 1)
+        S.monitor_loan("loan-1")
+        row = S.list_loans("active")[0]
+        sm = row["summary"]
+        assert 0 < sm["ltv"] < sm["call_ltv"] < 1
+        assert sm["debt"] > 0 and sm["fall_to_call"] > 0 and sm["stage_label"] == "performing"
+        assert set(sm["p_call_within"]) >= {"5", "21"}
