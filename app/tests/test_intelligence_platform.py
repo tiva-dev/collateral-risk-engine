@@ -224,4 +224,6 @@ def test_loan_ids_are_pseudonymised_for_external_providers_and_ground_per_loan(d
     assert "loanb-x1" not in str(env["data"])                        # never sent to an external provider
     leaves = tool_leaves([{"data": {"loans": [{"loan_id": "L1", "approved_amount": 1.0},
                                                {"loan_id": "L2", "approved_amount": 2.0}]}}])
-    assert {(lf.account, lf.value) for lf in leaves} == {("L1", 1.0), ("L2", 2.0)}
+    assert {(lf.account, lf.value) for lf in leaves if lf.account} == {("L1", 1.0), ("L2", 2.0)}
+    # Book-level aggregates over the returned records (count and total) carry no loan.
+    assert {lf.value for lf in leaves if not lf.account} >= {2.0, 3.0}
