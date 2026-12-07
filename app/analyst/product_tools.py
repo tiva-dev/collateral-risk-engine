@@ -126,8 +126,23 @@ class ProductToolset:
                         "fall_to_call": _num(sm.get("fall_to_call"), 4),
                         "p_call_5_sessions": _num(pw.get("5"), 4), "p_call_21_sessions": _num(pw.get("21"), 4),
                         "p_call_during_term": _num(sm.get("p_call_during_term"), 4), "maturity_on": sm.get("maturity_on")})
-        return {"loans": out, "book": service.book_summary()["by_market"],
-                "note": "ltv_now, call_ltv, fall_to_call and p_call_* are ratios (0.583 = 58.3%)"}
+        totals: dict[str, dict[str, Any]] = {}
+        for r in out:
+            if r["outstanding_balance"] is None or r["collateral_value"] is None:
+                continue
+            t = totals.setdefault(str(r.get("market")), {"loans_with_balance": 0, "outstanding_total": 0.0,
+                                                         "collateral_total": 0.0, "on_notice_or_worse": 0})
+            t["loans_with_balance"] += 1
+            t["outstanding_total"] += r["outstanding_balance"]
+            t["collateral_total"] += r["collateral_value"]
+            t["on_notice_or_worse"] += 1 if (r.get("stage") or 0) >= 1 else 0
+        for t in totals.values():
+            t["book_ltv"] = _num(t["outstanding_total"] / t["collateral_total"], 4) if t["collateral_total"] else None
+            t["outstanding_total"] = _num(t["outstanding_total"])
+            t["collateral_total"] = _num(t["collateral_total"])
+        return {"loans": out, "book": service.book_summary()["by_market"], "totals_by_market": totals,
+                "note": "ltv_now, call_ltv, fall_to_call, book_ltv and p_call_* are ratios (0.583 = 58.3%). "
+                        "Use totals_by_market for book-level figures; do not add or average loan figures yourself."}
 
     def loan_origination(self, loan_id: str) -> dict[str, Any]:
         from app.product import service
