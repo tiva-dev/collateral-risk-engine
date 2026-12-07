@@ -85,6 +85,8 @@ class Prepared:
     joint: str                # "common dates", "single holding" or "comonotonic (conservative)"
     common: np.ndarray | None  # (T, n) shocks on common dates
     spy: int = 252            # sessions per year (365 for crypto: every calendar day)
+    tail_level: float | None = None   # simulated level used for a "1 in 100" bad case where the
+                                      # market's calibration on real history requires it (else 0.01)
     sampling: str = "iid"     # "iid": shocks drawn independently, volatility on its forecast path;
                               # "block": runs of consecutive historical shocks; "feedback": volatility
                               # responds to each simulated move (EWMA, as the shocks were filtered),
@@ -136,20 +138,35 @@ def prepare(m: Any, action_delay: int | None = None, sampling: str | None = None
             joint = "comonotonic (conservative: fewer than 60 common dates)"
     spy = market_sessions_per_year(m)
     tenor = max(1, round(int(c.tenor_days) * spy / 365))
+    mk = _market_code(m)
+    cal = TAIL_CALIBRATION.get(mk or "", {})
     return Prepared(hs, float(m.cash), rate, int(m.settle), tenor, int(action_delay), joint, common, spy,
-                    sampling or market_sampling(m))
+                    cal.get("level") if sampling is None else None, sampling or cal.get("sampling", "iid"))
 
 
-SAMPLING_BY_MARKET: dict[str, str] = {}   # market -> "block" once its calibration supports it
+# Bad-case calibration on real history (7 Dec 2026; research ttccal, runs 47719543348 and
+# 47720797511). For each past date the simulated fall over 1, 5 and 10 sessions was set against
+# what followed. Crypto's simulated 1-in-100 was exceeded 2.0-2.8% of the time; with volatility
+# feedback and the simulated 0.3% level, the level fitted on 2018-2023 gave 0.9% exceedance on
+# 2024-2026 (out of sample). US and NGX: under review (1.4-2.3% at 5 sessions), unchanged.
+TAIL_CALIBRATION: dict[str, dict[str, Any]] = {
+    "CRYPTO": {"sampling": "feedback", "level": 0.003,
+               "basis": "fitted on 2018-2023, 0.9% real exceedance on 2024-2026 at 5 sessions"},
+}
 
 
-def market_sampling(m: Any) -> str:
+def _market_code(m: Any) -> str | None:
     from app.markets.rc2_profiles import profile_for_exchange
     for ins in getattr(m, "ins", []):
         prof = profile_for_exchange(str(ins.key).split(":")[0])
         if prof is not None:
-            return SAMPLING_BY_MARKET.get(prof.code, "iid")
-    return "iid"
+            return prof.code
+    return None
+
+
+def _level(p: Prepared, q: float) -> float:
+    """The simulated level for a stated probability: the calibrated level for a 1-in-100."""
+    return p.tail_level if (p.tail_level and abs(q - 0.01) < 1e-12) else q
 
 
 def market_sessions_per_year(m: Any) -> int:
@@ -242,7 +259,7 @@ def recoverable(p: Prepared, delays: list[int], pol: TTCPolicy = DEFAULT, seed: 
         for j, h in enumerate(p.holdings):
             hj = _risk_horizon(h, d)
             val += h.value * h.sellable * np.exp(cum[:, hj - 1, j]) * (1 - h.cost)
-        q = float(np.quantile(val, 1 - pol.confidence))
+        q = float(np.quantile(val, _level(p, 1 - pol.confidence)))
         interest = p.rate * (d + math.ceil(sell_max) + p.settle) / p.spy
         out[d] = {"recoverable": q / (1 + interest) + p.cash, "bad_case_fall": 1 - q / max(
             sum(h.value * h.sellable * (1 - h.cost) for h in p.holdings), 1e-12), "interest": interest,
@@ -288,7 +305,7 @@ def bad_week_fall(p: Prepared, sessions: int = 5, quantile: float = 0.10, pol: T
     v0 = sum(h.value for h in p.holdings) + p.cash
     cm = _paths(p, pol.paths, sessions, np.random.default_rng((pol.seed if seed is None else seed) + 55))
     port = np.asarray(sum(h.value * np.exp(cm[:, :, j]) for j, h in enumerate(p.holdings)) + p.cash)
-    return max(0.0, 1.0 - float(np.quantile(port.min(axis=1), quantile)) / max(v0, 1e-12))
+    return max(0.0, 1.0 - float(np.quantile(port.min(axis=1), _level(p, quantile))) / max(v0, 1e-12))
 
 
 def advance_warning(p: Prepared, debt: float, call_threshold: float, stage: int, sessions: int = 5,
@@ -401,6 +418,10 @@ def assess(m: Any, pol: TTCPolicy = DEFAULT, action_delay: int | None = None) ->
              "annual_volatility_long_run": h.sigma_anchor * math.sqrt(p.spy)} for h in p.holdings]
     return {**a, "method": METHOD, "confidence": pol.confidence, "first_month_call_share": pol.first_month_call_share,
             "joint_movement": p.joint, "cash": p.cash, "holdings": held,
+            "bad_case_basis": ({"simulation": p.sampling, "simulated_level_for_1_in_100": p.tail_level,
+                                "reason": "calibrated on real history so that a 1-in-100 fall happens about 1% "
+                                          "of the time"} if p.tail_level else
+                               {"simulation": p.sampling, "simulated_level_for_1_in_100": 0.01}),
             "independent_rerun": {"runs_starting_ltv": [r.get("starting_ltv") for r in runs], "difference": diff,
                                   "tolerance": VERIFY_TOLERANCE, "confirmed": diff <= VERIFY_TOLERANCE}}
 

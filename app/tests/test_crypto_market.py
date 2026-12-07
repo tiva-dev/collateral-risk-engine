@@ -224,3 +224,14 @@ def test_the_engine_sells_at_the_live_bid_with_the_quoted_spread(tmp_path: Path)
         else:
             os.environ["CRI_LAB_DATASET_DIR"] = old
         labdata._CACHE.clear()
+
+
+def test_crypto_uses_its_calibrated_bad_case(crypto_model: Any) -> None:
+    from app.rc2.v3 import ttc as T
+    _, m = crypto_model
+    p = T.prepare(m)
+    assert p.sampling == "feedback" and p.tail_level == 0.003
+    assert T._level(p, 0.01) == 0.003 and T._level(p, 0.10) == 0.10
+    assert T.assess(m)["bad_case_basis"]["simulated_level_for_1_in_100"] == 0.003
+    q = T.prepare(m, sampling="iid")
+    assert q.tail_level is None and T.decide(q)["starting_ltv"] > T.decide(p)["starting_ltv"]
