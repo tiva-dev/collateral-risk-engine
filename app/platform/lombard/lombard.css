@@ -160,11 +160,12 @@ a { color: inherit; text-decoration: none; }
 tr:hover .rowgo { transform: rotate(45deg); background: var(--glass-2); color: var(--t1); }
 
 /* forms */
-.field { display: grid; gap: 8px; min-width: 0; }
+.field { display: grid; gap: 8px; min-width: 0; align-content: start; }
+.grid > * { min-width: 0; }
 .field > label { font: 400 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--t3); }
 .input { position: relative; display: flex; align-items: center; height: 48px; border-radius: var(--r-md); background: rgba(0,0,0,.25); border: 1px solid var(--hair-strong); padding: 0 16px; gap: 10px; transition: border-color .2s, box-shadow .25s, background .2s; }
 .input:focus-within { border-color: rgba(216,196,156,.55); box-shadow: 0 0 0 4px rgba(216,196,156,.08); background: rgba(0,0,0,.35); }
-.input input, .input select, .input textarea { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; font-size: 15px; }
+.input input, .input select, .input textarea { flex: 1; min-width: 0; width: 100%; height: 100%; background: none; border: 0; outline: none; font-size: 15px; }
 .input select { appearance: none; cursor: pointer; }
 .input select option { background: var(--bg-raised); }
 .input .unit { font: 400 11px var(--mono); color: var(--t3); }

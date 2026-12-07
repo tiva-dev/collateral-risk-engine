@@ -15,6 +15,7 @@ from app.platform.context import (
     reset_principal,
     set_principal,
 )
+from app.platform.db import current_connection
 from app.product import scope
 from app.product import service as S
 
@@ -182,8 +183,20 @@ def build_product_router(platform: Any) -> APIRouter:
     @r.get("/whoami")
     def whoami() -> dict[str, Any]:
         p = require_principal()
+        from app.platform import console_auth as ca
+        m = ca.member_for_key(current_connection(), p.tenant_id, p.key_id)
+        t = current_connection().fetchone("SELECT name FROM tenants WHERE tenant_id=%s", (p.tenant_id,))
         return {"tenant_id": p.tenant_id, "tenant_kind": p.tenant_kind, "key_id": p.key_id,
-                "product_roles": sorted(_call(S.roles, p))}
+                "product_roles": sorted(_call(S.roles, p)), "institution": (t or {}).get("name") or p.tenant_id,
+                "person": (m or {}).get("display_name"), "email": (m or {}).get("email"),
+                "signed_in_with": "google" if m else "access key"}
+
+    @r.get("/members")
+    def members() -> dict[str, Any]:
+        """The institution's Lombard members (people who sign in with Google) and their access."""
+        from app.platform import console_auth as ca
+        p = require_principal()
+        return {"members": ca.list_members(current_connection(), p.tenant_id)}
 
     # policies
     @r.post("/policies", status_code=201)

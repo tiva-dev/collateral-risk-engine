@@ -1,12 +1,16 @@
 import { h, icon, money, price, pct, int, ccyOf, toast, chip, stagger, emptyState, timeFmt, dateFmt, ago, initials, reasonModal, segmented, sk } from "../ui.js";
 import { api } from "../api.js";
 import { withData } from "../main.js";
-import { pageHead, panelHead, stat, loanRow, recKind, isRecovery, planOrders, levels } from "./common.js";
+import { pageHead, panelHead, stat, loanRow, recKind, isRecovery, planOrders, levels, setPeople, personName } from "./common.js";
 
 const state = { tab: "open", sel: null };
+const approverName = (a) => (a.person ? personName(a.person) : personName(a.actor || a.key_id));
 
 export async function mount(root, [recId], ctx) {
-  const w = await withData(root, ctx, ["/recommendations", "/loans"], (r, l) => render(r.recommendations || [], l.loans || [], recId, ctx, () => w && w.refresh()), { layout: "side", poll: 15000 });
+  const w = await withData(root, ctx, ["/recommendations", "/loans", "/members"], (r, l, m) => {
+    setPeople(m?.members);
+    return render(r.recommendations || [], l.loans || [], recId, ctx, () => w && w.refresh());
+  }, { layout: "side", poll: 15000, optional: ["/members"] });
 }
 
 function render(recs, loans, recId, ctx, refresh) {
@@ -95,7 +99,7 @@ function drawDetail(r, l, detail, ctx, refresh) {
 
   // approvals
   const need = r.approvals_required, got = r.approvals || [];
-  const people = [...got.map((a) => ({ name: a.actor || a.person || a.key_id, done: true, at: a.at })), ...Array.from({ length: Math.max(0, need - got.length) }, (_, i) => ({ name: i === 0 && r.status === "open" ? "Next approver" : "Approver", done: false }))];
+  const people = [...got.map((a) => ({ name: approverName(a), done: true, at: a.at })), ...Array.from({ length: Math.max(0, need - got.length) }, (_, i) => ({ name: i === 0 && r.status === "open" ? "Next approver" : "Approver", done: false }))];
   const approve = h("button", { class: `btn ${recovery ? "danger" : "primary"}`, style: "flex:1", disabled: r.status !== "open" || (recovery && body.plan_status !== "ready") },
     h("span", null, recovery ? (need - got.length <= 1 ? "Approve & release orders" : "Approve sale") : r.kind === "issue_formal_call" ? "Approve & issue call" : "Approve"));
   const reject = h("button", { class: "btn ghost", disabled: r.status !== "open" }, h("span", null, "Reject"));

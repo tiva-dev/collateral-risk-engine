@@ -139,9 +139,16 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         if principal is None and not raw and s.role == "api":
             # Control Centre staff session (Google sign-in; app.platform.console_auth).
             from app.platform import console_auth
-            principal = console_auth.session_principal(self.p.db, request.cookies.get(console_auth.SESSION_COOKIE))
-            if principal is not None and mutating and request.headers.get("x-cri-console") != "1":
-                return _json_error(403, "console session requests must come from the Control Centre")
+            if request.headers.get("x-lombard") == "1":
+                # Lombard member session (institution staff; Google sign-in). The custom header
+                # cannot be set by a cross-site form, on top of SameSite=Strict.
+                principal = console_auth.session_principal(self.p.db, request.cookies.get(console_auth.LOMBARD_COOKIE))
+                if principal is not None and principal.tenant_kind == "internal":
+                    principal = None
+            else:
+                principal = console_auth.session_principal(self.p.db, request.cookies.get(console_auth.SESSION_COOKIE))
+                if principal is not None and mutating and request.headers.get("x-cri-console") != "1":
+                    return _json_error(403, "console session requests must come from the Control Centre")
         if principal is None:
             return _json_error(401, "missing or invalid API key")
         act_as = request.headers.get("x-cri-tenant")
@@ -344,6 +351,12 @@ class KeyCreate(BaseModel):
     role: str = Field(pattern=r"^(client|readonly|admin)$")
     label: str = ""
     person: str | None = Field(default=None, max_length=200)
+
+
+class MemberIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    display_name: str = Field(min_length=1, max_length=120)
+    access: str = Field(pattern=r"^(viewer|operator|approver)$")
 
 
 class ControlUpdate(BaseModel):
@@ -712,6 +725,30 @@ def build_router(p: Platform) -> APIRouter:
         append_audit("api_key_issued", {"tenant_id": tenant_id, "key_id": key_id, "role": req.role,
                                         "person": req.person}, tenant_id="*")
         return {"key_id": key_id, "api_key": raw, "role": req.role, "person": req.person}
+
+    # Lombard members: institution staff who sign in with Google (app.platform.console_auth).
+    @r.get("/admin/tenants/{tenant_id}/members")
+    def admin_list_members(tenant_id: str) -> dict[str, Any]:
+        from app.platform import console_auth as ca
+        return {"tenant_id": tenant_id, "members": ca.list_members(current_connection(), tenant_id)}
+
+    @r.post("/admin/tenants/{tenant_id}/members", status_code=201)
+    def admin_add_member(tenant_id: str, req: MemberIn) -> dict[str, Any]:
+        from app.platform import console_auth as ca
+        try:
+            m = ca.add_member(current_connection(), tenant_id, req.email, req.display_name, req.access,
+                              require_principal().actor)
+        except ca.MemberError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {k: m.get(k) for k in ("email", "tenant_id", "display_name", "access", "status", "created_at")}
+
+    @r.delete("/admin/tenants/{tenant_id}/members/{email}")
+    def admin_remove_member(tenant_id: str, email: str) -> dict[str, Any]:
+        from app.platform import console_auth as ca
+        try:
+            return ca.remove_member(current_connection(), tenant_id, email, require_principal().actor)
+        except ca.MemberError as exc:
+            raise HTTPException(404, str(exc)) from exc
 
     @r.delete("/admin/keys/{key_id}")
     def admin_revoke_key(key_id: str) -> dict[str, Any]:

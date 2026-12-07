@@ -126,8 +126,8 @@ export async function mount(root, params, ctx) {
     termsGrid.replaceChildren(amountField, ro("Tenor", c.tenor_days ?? "—", "days"), ro("Interest", c.annual_rate != null ? (c.annual_rate * 100).toFixed(2) : "—", "% p.a."), ro("Grace after a call", c.margin_call_grace_sessions ?? "—", "sessions"));
     amountField.querySelector(".unit").textContent = ccy();
     terms.querySelector(".policy-note")?.remove();
-    terms.append(h("div", { class: "row small mt16 policy-note", style: "gap:14px" }, toggle(!!c.immediate_recovery_allowed, () => toast("Set in the lending policy", "info", "Change it in a new policy version; it then applies to new loans.")),
-      h("div", null, h("div", null, "Sell immediately if waiting is unsafe"), h("div", { class: "faint" }, `From your policy · sales need ${r.approvals_required || 2} approvers`))));
+    terms.append(h("div", { class: "row small mt16 policy-note", style: "gap:12px" }, h("span", { class: "c-ok" }, icon("shield", 16)),
+      h("div", null, h("div", null, "A sale is advised the moment waiting would be unsafe"), h("div", { class: "faint" }, `Sales need ${r.approvals_required || 2} approvers · grace and terms from your policy`))));
   }
 
   // ---------------- live indication

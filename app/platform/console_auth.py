@@ -20,6 +20,15 @@ Each allowed person gets their own identity record: an internal-tenant admin key
 secret is never generated (its hash is random), so it cannot be used as an API key and
 every action is attributable to that person. ``POST /console/auth/logout`` ends the
 session. API keys remain for machine-to-machine integrations only.
+
+Lombard (the client product) uses the same Google flow and the same registered callback for
+institution staff. ``GET /console/auth/start?app=lombard`` marks the flow; on the callback the
+verified email must belong to an active **member** of an institution (``product_members``,
+added by a Tiva administrator), not to the staff allow list. The member gets an identity key in
+their institution's tenant (no secret; ``person_id = google:<email>`` so four-eyes counts people)
+whose access (viewer, operator or approver) follows the membership, and a separate
+``lombard_session`` cookie. Lombard's requests carry ``X-Lombard: 1`` (cross-site forms cannot
+set it) on top of SameSite=Strict. Removing a member revokes the identity and its sessions.
 """
 
 from __future__ import annotations
@@ -46,7 +55,10 @@ GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_CERTS = "https://www.googleapis.com/oauth2/v3/certs"
 ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
 SESSION_COOKIE = "cri_session"
+LOMBARD_COOKIE = "lombard_session"
 FLOW_COOKIE = "cri_oidc"
+FLOW_APP_COOKIE = "cri_oidc_app"
+ACCESS = ("viewer", "operator", "approver")
 
 M12 = """
 CREATE TABLE IF NOT EXISTS console_identities (
@@ -65,6 +77,32 @@ CREATE TABLE IF NOT EXISTS console_sessions (
 """
 
 
+M19 = """
+CREATE TABLE IF NOT EXISTS product_members (
+  email TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  display_name TEXT NOT NULL,
+  access TEXT NOT NULL CHECK (access IN ('viewer','operator','approver')),
+  key_id TEXT REFERENCES api_keys(key_id),
+  status TEXT NOT NULL CHECK (status IN ('active','removed')),
+  added_by TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  updated_at {TS} NOT NULL,
+  last_signin_at {TS}
+);
+CREATE INDEX IF NOT EXISTS product_members_tenant ON product_members (tenant_id);
+"""
+
+
+def members_rls() -> str:
+    return ("ALTER TABLE product_members ENABLE ROW LEVEL SECURITY;\n"
+            "DROP POLICY IF EXISTS tenant_isolation ON product_members;\n"
+            "CREATE POLICY tenant_isolation ON product_members USING ("
+            "current_setting('cri.tenant_id', true) = '*' OR tenant_id = current_setting('cri.tenant_id', true)) "
+            "WITH CHECK (current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true));")
+
+
 @dataclass
 class ConsoleAuthSettings:
     client_id: str = field(default_factory=lambda: os.environ.get("CRI_CONSOLE_GOOGLE_CLIENT_ID", "").strip())
@@ -75,6 +113,10 @@ class ConsoleAuthSettings:
     @property
     def enabled(self) -> bool:
         return bool(self.client_id and self.allowed)
+
+    @property
+    def lombard_enabled(self) -> bool:
+        return bool(self.client_id)
 
 
 class AuthError(Exception):
@@ -122,8 +164,9 @@ class _Keys:
 KEYS = _Keys()
 
 
-def verify_id_token(token: str, client_id: str, nonce: str, allowed: frozenset[str], now: float | None = None,
+def verify_id_token(token: str, client_id: str, nonce: str, allowed: frozenset[str] | None, now: float | None = None,
                     keys: Any = None) -> dict[str, Any]:
+    """``allowed=None``: any verified email (Lombard checks institution membership instead)."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -149,7 +192,9 @@ def verify_id_token(token: str, client_id: str, nonce: str, allowed: frozenset[s
     if not nonce or not secrets.compare_digest(str(claims.get("nonce", "")), nonce):
         raise AuthError("nonce mismatch")
     email = str(claims.get("email", "")).lower()
-    if claims.get("email_verified") is not True or email not in allowed:
+    if claims.get("email_verified") is not True:
+        raise AuthError("the Google account's email is not verified")
+    if allowed is not None and email not in allowed:
         raise AuthError("this Google account is not allowed to use the Control Centre")
     return claims
 
@@ -176,6 +221,141 @@ def _identity(conn: Any, email: str) -> str:
                  (key_id, "console-identity:" + secrets.token_hex(32), f"console:{email}", now, f"google:{email}"))
     conn.execute("INSERT INTO console_identities (email, key_id, created_at) VALUES (%s,%s,%s)", (email, key_id, now))
     return key_id
+
+
+# ------------------------------------------------------------------ institution members (Lombard)
+
+_EMAIL = __import__("re").compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
+
+
+class MemberError(ValueError):
+    pass
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _apply_access(conn: Any, tenant_id: str, key_id: str, access: str, actor: str) -> None:
+    """Viewers hold a read-only identity; operators and approvers a client identity; approvers
+    also hold the explicit approver product role (never implied by a key role)."""
+    conn.execute("UPDATE api_keys SET role=%s WHERE key_id=%s AND tenant_id=%s",
+                 ("readonly" if access == "viewer" else "client", key_id, tenant_id))
+    if access == "approver":
+        conn.execute("INSERT INTO product_key_roles (tenant_id, key_id, product_role, granted_by, granted_at) "
+                     "VALUES (%s,%s,'approver',%s,%s) ON CONFLICT (tenant_id, key_id, product_role) DO NOTHING",
+                     (tenant_id, key_id, actor, _now()))
+    else:
+        conn.execute("DELETE FROM product_key_roles WHERE tenant_id=%s AND key_id=%s AND product_role='approver'",
+                     (tenant_id, key_id))
+
+
+def add_member(conn: Any, tenant_id: str, email: str, display_name: str, access: str, actor: str) -> dict[str, Any]:
+    from app.platform.audit import append_audit
+    email = (email or "").strip().lower()
+    name = (display_name or "").strip()
+    if not _EMAIL.match(email):
+        raise MemberError("a valid email address is required")
+    if not 1 <= len(name) <= 120:
+        raise MemberError("a display name (1-120 characters) is required")
+    if access not in ACCESS:
+        raise MemberError(f"access must be one of {list(ACCESS)}")
+    t = conn.fetchone("SELECT kind, status FROM tenants WHERE tenant_id=%s", (tenant_id,))
+    if t is None:
+        raise MemberError("institution not found")
+    if t["kind"] == "internal":
+        raise MemberError("Tiva staff use the Control Centre; members belong to an institution")
+    cur = conn.fetchone("SELECT tenant_id, key_id, status FROM product_members WHERE email=%s", (email,))
+    now = _now()
+    if cur and cur["status"] == "active" and cur["tenant_id"] != tenant_id:
+        raise MemberError("this person is already a member of another institution")
+    if cur is None:
+        conn.execute("INSERT INTO product_members (email, tenant_id, display_name, access, key_id, status, added_by, "
+                     "created_at, updated_at) VALUES (%s,%s,%s,%s,NULL,'active',%s,%s,%s)",
+                     (email, tenant_id, name, access, actor, now, now))
+    else:
+        reuse = cur["status"] == "active" and cur["tenant_id"] == tenant_id
+        conn.execute("UPDATE product_members SET tenant_id=%s, display_name=%s, access=%s, status='active', "
+                     "key_id=%s, updated_at=%s WHERE email=%s",
+                     (tenant_id, name, access, cur["key_id"] if reuse else None, now, email))
+        if reuse and cur["key_id"]:
+            _apply_access(conn, tenant_id, cur["key_id"], access, actor)
+    append_audit("member_added", {"tenant_id": tenant_id, "email": email, "access": access}, tenant_id=tenant_id,
+                 actor=actor)
+    return member(conn, email) or {}
+
+
+def remove_member(conn: Any, tenant_id: str, email: str, actor: str) -> dict[str, Any]:
+    from app.platform.audit import append_audit
+    email = (email or "").strip().lower()
+    cur = conn.fetchone("SELECT key_id FROM product_members WHERE email=%s AND tenant_id=%s AND status='active'",
+                        (email, tenant_id))
+    if cur is None:
+        raise MemberError("active member not found")
+    now = _now()
+    conn.execute("UPDATE product_members SET status='removed', updated_at=%s WHERE email=%s", (now, email))
+    if cur["key_id"]:
+        conn.execute("UPDATE api_keys SET revoked_at=%s WHERE key_id=%s AND revoked_at IS NULL", (now, cur["key_id"]))
+        conn.execute("UPDATE console_sessions SET revoked_at=%s WHERE key_id=%s AND revoked_at IS NULL",
+                     (now, cur["key_id"]))
+    append_audit("member_removed", {"tenant_id": tenant_id, "email": email}, tenant_id=tenant_id, actor=actor)
+    return {"email": email, "status": "removed"}
+
+
+def member(conn: Any, email: str) -> dict[str, Any] | None:
+    r = conn.fetchone("SELECT email, tenant_id, display_name, access, key_id, status, added_by, created_at, "
+                      "updated_at, last_signin_at FROM product_members WHERE email=%s", (email,))
+    return dict(r) if r else None
+
+
+def list_members(conn: Any, tenant_id: str) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.fetchall(
+        "SELECT email, display_name, access, status, key_id, added_by, created_at, last_signin_at FROM product_members "
+        "WHERE tenant_id=%s ORDER BY status, display_name", (tenant_id,))]
+
+
+def member_for_key(conn: Any, tenant_id: str, key_id: str) -> dict[str, Any] | None:
+    r = conn.fetchone("SELECT email, display_name, access FROM product_members WHERE tenant_id=%s AND key_id=%s "
+                      "AND status='active'", (tenant_id, key_id))
+    return dict(r) if r else None
+
+
+def _member_identity(conn: Any, email: str) -> str:
+    m = conn.fetchone("SELECT tenant_id, access, key_id FROM product_members WHERE email=%s AND status='active'",
+                      (email,))
+    if m is None:
+        raise AuthError("this Google account is not a member of any institution on Lombard")
+    t = conn.fetchone("SELECT status FROM tenants WHERE tenant_id=%s", (m["tenant_id"],))
+    if t is None or t["status"] != "active":
+        raise AuthError("this institution is not active")
+    key_id = m["key_id"]
+    if key_id:
+        k = conn.fetchone("SELECT revoked_at FROM api_keys WHERE key_id=%s", (key_id,))
+        if k is None or k["revoked_at"] is not None:
+            key_id = None
+    if not key_id:
+        key_id = "key_" + uuid.uuid4().hex[:16]
+        conn.execute("INSERT INTO api_keys (key_id, tenant_id, key_hash, role, label, created_at, person_id) "
+                     "VALUES (%s,%s,%s,'readonly',%s,%s,%s)",
+                     (key_id, m["tenant_id"], "member-identity:" + secrets.token_hex(32), f"lombard:{email}", _now(),
+                      f"google:{email}"))
+        conn.execute("UPDATE product_members SET key_id=%s WHERE email=%s", (key_id, email))
+    _apply_access(conn, m["tenant_id"], key_id, m["access"], "lombard-signin")
+    conn.execute("UPDATE product_members SET last_signin_at=%s WHERE email=%s", (_now(), email))
+    return str(key_id)
+
+
+def create_member_session(db: Any, email: str, hours: float) -> tuple[str, str]:
+    """Returns (raw session id, tenant_id). Raises AuthError if the email is not an active member."""
+    raw = secrets.token_urlsafe(32)
+    now = datetime.now(UTC)
+    with db.transaction("*") as conn:
+        key_id = _member_identity(conn, email)
+        tenant = conn.fetchone("SELECT tenant_id FROM api_keys WHERE key_id=%s", (key_id,))["tenant_id"]
+        conn.execute("INSERT INTO console_sessions (session_hash, email, key_id, created_at, expires_at) "
+                     "VALUES (%s,%s,%s,%s,%s)", (hashlib.sha256(raw.encode()).hexdigest(), email, key_id,
+                                                 now.isoformat(), (now + timedelta(hours=hours)).isoformat()))
+    return raw, str(tenant)
 
 
 def create_session(db: Any, email: str, hours: float) -> str:
@@ -232,17 +412,20 @@ def build_router(platform: Any, cfg: ConsoleAuthSettings | None = None) -> Any:
 
     @r.get("/config")
     def config() -> dict[str, Any]:
-        return {"google": cfg.enabled}
+        return {"google": cfg.enabled, "lombard": cfg.lombard_enabled}
 
     @r.get("/start")
     def start(request: Request) -> Any:
-        if not cfg.enabled:
+        lombard = request.query_params.get("app") == "lombard"
+        if not (cfg.lombard_enabled if lombard else cfg.enabled):
             return JSONResponse({"detail": "Google sign-in is not configured"}, status_code=404)
         url, flow = start_url(cfg, _redirect_uri(request))
         resp = RedirectResponse(url, status_code=302)
         # SameSite=None: Google returns with a cross-site POST, which must carry this cookie.
         resp.set_cookie(FLOW_COOKIE, flow, max_age=600, httponly=True, secure=True, samesite="none",
                         path="/console/auth")
+        resp.set_cookie(FLOW_APP_COOKIE, "lombard" if lombard else "console", max_age=600, httponly=True, secure=True,
+                        samesite="none", path="/console/auth")
         return resp
 
     @r.post("/callback")
@@ -253,6 +436,8 @@ def build_router(platform: Any, cfg: ConsoleAuthSettings | None = None) -> Any:
         id_token, state = (form.get("id_token") or [""])[0], (form.get("state") or [""])[0]
         flow = request.cookies.get(FLOW_COOKIE, "")
         exp_state, _, nonce = flow.partition(".")
+        if request.cookies.get(FLOW_APP_COOKIE) == "lombard":
+            return _lombard_callback(id_token, state, exp_state, nonce)
         fail = RedirectResponse("/console/?signin=failed", status_code=303)
         fail.delete_cookie(FLOW_COOKIE, path="/console/auth")
         if not cfg.enabled or not exp_state or not secrets.compare_digest(state, exp_state):
@@ -274,11 +459,38 @@ def build_router(platform: Any, cfg: ConsoleAuthSettings | None = None) -> Any:
                         samesite="strict", path="/")
         return resp
 
+    def _lombard_callback(id_token: str, state: str, exp_state: str, nonce: str) -> Any:
+        def fail(reason: str) -> Any:
+            resp = RedirectResponse(f"/lombard/#/signin?error={reason}", status_code=303)
+            resp.delete_cookie(FLOW_COOKIE, path="/console/auth")
+            resp.delete_cookie(FLOW_APP_COOKIE, path="/console/auth")
+            return resp
+        if not cfg.lombard_enabled or not exp_state or not secrets.compare_digest(state, exp_state):
+            return fail("expired")
+        try:
+            claims = verify_id_token(id_token, cfg.client_id, nonce, None)
+            email = str(claims["email"]).lower()
+            raw, tenant = create_member_session(platform.db, email, cfg.session_hours)
+        except AuthError as exc:
+            with platform.db.transaction("*"):
+                append_audit("lombard_signin_refused", {"reason": str(exc)[:120]}, tenant_id="*", actor="lombard")
+            return fail("not_member" if "member" in str(exc) else "refused")
+        with platform.db.transaction("*"):
+            append_audit("lombard_signin", {"email": email, "tenant_id": tenant, "hours": cfg.session_hours},
+                         tenant_id=tenant, actor=f"google:{email}")
+        resp = RedirectResponse("/lombard/#/overview", status_code=303)
+        resp.delete_cookie(FLOW_COOKIE, path="/console/auth")
+        resp.delete_cookie(FLOW_APP_COOKIE, path="/console/auth")
+        resp.set_cookie(LOMBARD_COOKIE, raw, max_age=int(cfg.session_hours * 3600), httponly=True, secure=True,
+                        samesite="strict", path="/")
+        return resp
+
     @r.post("/logout")
     def logout(request: Request) -> Any:
-        revoke_session(platform.db, request.cookies.get(SESSION_COOKIE))
+        cookie = LOMBARD_COOKIE if request.query_params.get("app") == "lombard" else SESSION_COOKIE
+        revoke_session(platform.db, request.cookies.get(cookie))
         resp = JSONResponse({"signed_out": True})
-        resp.delete_cookie(SESSION_COOKIE, path="/")
+        resp.delete_cookie(cookie, path="/")
         return resp
 
     return r

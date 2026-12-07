@@ -15,12 +15,14 @@ const VIEWS = {
 };
 // #/loans/LN-1 -> view "loan"; #/decision/LN-1; #/calls/rec_x; #/policies/id
 function parse(hash) {
-  const parts = (hash.replace(/^#\/?/, "") || "overview").split("/").map(decodeURIComponent);
+  const [pathPart, qs] = hash.replace(/^#\/?/, "").split("?");
+  const query = Object.fromEntries(new URLSearchParams(qs || ""));
+  const parts = (pathPart || "overview").split("/").map(decodeURIComponent);
   let [name, ...rest] = parts;
   if (name === "loans" && rest[0]) { name = "loan"; }
   if (!VIEWS[name]) name = "overview";
   const navKey = { loan: "loans", decision: "originate", settings: null, signin: null }[name] ?? name;
-  return { name, params: rest, navKey };
+  return { name, params: rest, navKey, query };
 }
 
 const app = document.getElementById("app");
@@ -43,8 +45,8 @@ function backdrop() {
 function buildShell() {
   const s = session.current();
   const who = s?.who || {};
-  const person = who.person || (s?.mode === "live" ? "Access key" : "Preview user");
-  const inst = who.institution || (s?.mode === "live" ? who.tenant_id : "Meridian Capital");
+  const person = who.person || (s?.mode === "preview" ? "Preview user" : "Access key");
+  const inst = who.institution || who.tenant_id || "Meridian Capital";
   const links = NAV.map(([k, label]) => h("a", { href: `#/${k}`, "data-k": k }, label, k === "calls" ? h("span", { class: "badge hide", id: "calls-badge" }) : null));
   const pill = h("span", { class: "navpill", style: "opacity:0" });
   const bell = h("button", { class: "iconbtn", title: "Notifications", "aria-label": "Notifications", onclick: () => openNotifications() }, icon("bell"), h("span", { class: "dot hide", id: "bell-dot" }));
@@ -53,7 +55,7 @@ function buildShell() {
     { label: "Settings & team", icon: "gear", run: () => go("#/settings") },
     { label: "Integrations", icon: "plug", run: () => go("#/integrations") },
     { label: s?.mode === "preview" ? "Leave preview" : "Sign out", icon: "out", run: signOut },
-  ], h("div", null, h("div", { style: "font-weight:500" }, inst), h("div", { class: "xs mt8" }, s?.mode === "preview" ? "Preview · sample data" : `Live · key ${who.key_id || ""}`))));
+  ], h("div", null, h("div", { style: "font-weight:500" }, inst), h("div", { class: "xs mt8" }, s?.mode === "preview" ? "Preview · sample data" : s?.mode === "sso" ? `Signed in with Google · ${who.email || ""}` : `Access key · ${who.key_id || ""}`))));
   const nav = h("header", { class: "topnav" },
     h("div", { class: "lockup", onclick: () => go("#/overview") }, h("div", { class: "mark" }, "L"), h("div", { class: "wordmark" }, "Lombard")),
     h("nav", { class: "navlinks" }, pill, links),
@@ -81,15 +83,20 @@ function placePill(animate = true) {
 }
 
 export function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
-function signOut() { api.signOut(); shell = null; go("#/signin"); }
+async function signOut() { await api.signOut(); shell = null; go("#/signin"); }
 
 async function route() {
   const token = ++navToken;
-  const { name, params, navKey } = parse(location.hash);
-  const s = session.current();
-  if (!s && name !== "signin") { location.replace("#/signin"); return; }
+  const { name, params, navKey, query } = parse(location.hash);
+  let s = session.current();
+  if (!s && name !== "signin") {
+    // Back from Google, or a new tab: a Lombard session cookie may already be there.
+    if (await api.resume()) s = session.current();
+    if (token !== navToken) return;
+    if (!s) { location.replace("#/signin"); return; }
+  }
   cleanups.forEach((f) => { try { f(); } catch { /* ignore */ } }); cleanups = [];
-  if (name === "signin") { shell = null; const m = await VIEWS.signin(); if (token !== navToken) return; app.replaceChildren(); m.mount(app, params, ctx(token)); return; }
+  if (name === "signin") { shell = null; const m = await VIEWS.signin(); if (token !== navToken) return; app.replaceChildren(); m.mount(app, params, ctx(token), query); return; }
   if (!shell) buildShell();
   const first = !shell.pill.style.width;
   shell.links.forEach((l) => l.classList.toggle("active", l.dataset.k === navKey));

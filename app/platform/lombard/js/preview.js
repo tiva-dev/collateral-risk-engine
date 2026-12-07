@@ -127,7 +127,7 @@ function seed() {
     hooks: [{ endpoint_id: "whe_preview01", url: "https://risk.meridian.example/lombard/events", event_types: ["*"], active: true, created_at: at(60 * 24 * 60) }] };
   const pol = (id, v, status, market, label, ltvKey, ltv, extra = {}) => S.policies.push({ policy_id: id, version: v, status, created_by: "Tunde Bakare", created_at: at(60 * 24 * (status === "approved" ? 40 : 1)),
     approved_by: status === "approved" ? "Amaka Obi" : null, approved_at: status === "approved" ? at(60 * 24 * 39) : null,
-    body: { label, market, lender_policy: { [ltvKey]: ltv }, contract: { tenor_days: 91, annual_rate: market === "NGX" ? 0.245 : 0.095, margin_call_grace_sessions: 1, immediate_recovery_allowed: true, settlement_days: market === "CRYPTO" ? 0 : market === "US" ? 1 : 2, amortisation: "bullet", interest_treatment: "capitalised" },
+    body: { label, market, lender_policy: { [ltvKey]: ltv }, contract: { tenor_days: 91, annual_rate: market === "NGX" ? 0.245 : 0.095, margin_call_grace_sessions: 1, settlement_days: market === "CRYPTO" ? 0 : market === "US" ? 1 : 2, amortisation: "bullet", interest_treatment: "capitalised" },
       recovery: { approvals_required: 2, borrower_at_maturity: "repay", borrower_cures_calls: true }, monitoring: { monitoring: "cri", restore_to: "escalation_clear" }, recovery_target: "notice",
       time_to_cash: { first_month_call_share: 0.1 }, stress_test: { loans_in_trouble: true, rotation_sessions: 21 }, ...extra } });
   pol("ngx-margin", 3, "approved", "NGX", "NGX margin lending", "listed_equity_ltv", 0.6);
@@ -248,6 +248,11 @@ function jobView(j) {
 
 const routes = [
   ["GET", /^\/whoami$/, () => preview.who],
+  ["GET", /^\/members$/, () => ({ members: [
+    { email: "amaka.obi@meridian.example", display_name: "Amaka Obi", access: "approver", status: "active", last_signin_at: at(5) },
+    { email: "tunde.bakare@meridian.example", display_name: "Tunde Bakare", access: "approver", status: "active", last_signin_at: at(90) },
+    { email: "kemi.ade@meridian.example", display_name: "Kemi Adeyemi", access: "operator", status: "active", last_signin_at: at(60 * 26) },
+    { email: "audit@meridian.example", display_name: "Internal Audit", access: "viewer", status: "active", last_signin_at: null }] })],
   ["GET", /^\/scope$/, () => ({ scope: { version: "preview", markets: { NGX: { currency: "NGN" }, US: { currency: "USD" }, CRYPTO: { currency: "USD" } }, cross_currency: "unsupported" }, engine: "rc2-v0.6.2 (preview)", product: "lombard-preview" })],
   ["GET", /^\/policies$/, () => ({ policies: S.policies })],
   ["GET", /^\/policy-guide$/, () => GUIDE],
@@ -384,7 +389,7 @@ const GUIDE = {
 };
 
 export const preview = {
-  who: { tenant_id: "meridian-preview", tenant_kind: "sandbox", key_id: "preview", product_roles: ["approver", "operator"], person: "Amaka Obi", title: "Credit officer", institution: "Meridian Capital" },
+  who: { tenant_id: "meridian-preview", tenant_kind: "sandbox", key_id: "preview", product_roles: ["approver", "operator"], person: "Amaka Obi", email: "amaka.obi@meridian.example", title: "Credit officer", institution: "Meridian Capital", signed_in_with: "preview" },
   reset() { seed(); },
   instruments: INSTR,
   async request(method, path, body) {

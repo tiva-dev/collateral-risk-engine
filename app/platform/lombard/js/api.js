@@ -21,20 +21,23 @@ export class ApiError extends Error {
 
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
+// key: an access key (Bearer), or null for a Google sign-in session (HttpOnly cookie; the
+// X-Lombard header tells the platform to use the Lombard session and cannot be set cross-site).
 async function live(method, path, body, key) {
-  const headers = { Accept: "application/json", Authorization: `Bearer ${key}` };
+  const headers = { Accept: "application/json" };
+  if (key) headers.Authorization = `Bearer ${key}`; else headers["X-Lombard"] = "1";
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET") headers["Idempotency-Key"] = uuid();
   let r;
   try {
     // "!/path" addresses a platform endpoint outside /product (webhooks).
     const url = path.startsWith("!") ? path.slice(1) : `/product${path}`;
-    r = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "omit", cache: "no-store" });
+    r = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: key ? "omit" : "same-origin", cache: "no-store" });
   } catch (e) { throw new ApiError(0, "Can't reach the service. Check your connection and try again."); }
   const text = await r.text();
   let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
   if (!r.ok) {
-    if (r.status === 401) { session.clear(); location.hash = "#/signin"; }
+    if (r.status === 401 && path !== "/whoami") { session.clear(); location.hash = "#/signin?error=expired"; }
     throw new ApiError(r.status, data?.detail ?? r.statusText);
   }
   return data;
@@ -47,7 +50,7 @@ export const api = {
   async req(method, path, body) {
     const s = session.current();
     if (!s) throw new ApiError(401, "Signed out");
-    const out = s.mode === "preview" ? await preview.request(method, path, body) : await live(method, path, body, s.key);
+    const out = s.mode === "preview" ? await preview.request(method, path, body) : await live(method, path, body, s.mode === "sso" ? null : s.key);
     if (method === "GET") cache.set(path, out); else cache.clear();
     return out;
   },
@@ -74,7 +77,20 @@ export const api = {
     return who;
   },
   signInPreview() { session.set({ mode: "preview", who: preview.who }); preview.reset(); },
-  signOut() { session.clear(); cache.clear(); },
+  // Resume a Google sign-in session (after the redirect back from Google, or in a new tab).
+  async resume() {
+    try { const who = await live("GET", "/whoami", undefined, null); session.set({ mode: "sso", who }); return who; }
+    catch { return null; }
+  },
+  async googleAvailable() {
+    try { const r = await fetch("/console/auth/config", { credentials: "omit" }); return !!(await r.json()).lombard; } catch { return false; }
+  },
+  startGoogle() { location.href = "/console/auth/start?app=lombard"; },
+  async signOut() {
+    const s = session.current();
+    session.clear(); cache.clear();
+    if (s?.mode === "sso") { try { await fetch("/console/auth/logout?app=lombard", { method: "POST", credentials: "same-origin" }); } catch { /* the session expires anyway */ } }
+  },
 };
 
 // Run several GETs in parallel; failures of optional ones resolve to null.

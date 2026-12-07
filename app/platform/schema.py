@@ -412,6 +412,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
       "sqlite": _credits.M17}),
     (18, "live quotes (bid, ask, last) for real-time valuation and the quoted spread",
      {"postgres": _feed.M18 + _grants() + _intel.revoke(), "sqlite": _feed.M18}),
+    (19, "Lombard institution members: Google sign-in for institution staff, access per person",
+     {"postgres": _console.M19 + _console.members_rls() + _grants() + _intel.revoke(), "sqlite": _console.M19}),
 ]
 
 

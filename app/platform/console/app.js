@@ -441,6 +441,32 @@ async function renderAdmin() {
   const revoke = async () => { try { await api(`/admin/keys/${encodeURIComponent(revokeId.value)}`, { method: "DELETE" }); out.textContent = `Revoked ${revokeId.value}`; } catch (e) { out.textContent = e.message; } };
   const toggle = async (key, value) => { const reason = window.prompt(`Set ${key} = ${value}. Reason (min 10 characters):`); if (!reason) return;
     try { await api(`/admin/controls/${key}`, { method: "PUT", body: { value, reason } }); go("admin"); } catch (e) { window.alert(e.message); } };
+  // Lombard members: institution staff who sign in to Lombard with Google.
+  const inst = (t.tenants || []).filter((x) => x.kind !== "internal");
+  const mTenant = h("select", {}, ...inst.map((x) => h("option", { value: x.tenant_id }, `${x.tenant_id} (${x.kind})`)));
+  const mEmail = h("input", { placeholder: "person@institution.com", type: "email" }), mName = h("input", { placeholder: "Full name" });
+  const mAccess = h("select", {}, h("option", { value: "operator" }, "operator"), h("option", { value: "approver" }, "approver"), h("option", { value: "viewer" }, "viewer"));
+  const mOut = h("div", { class: "small mono" }), mList = h("div");
+  const loadMembers = async () => {
+    if (!mTenant.value) { mList.replaceChildren(h("div", { class: "small muted" }, "Create an institution tenant first.")); return; }
+    try {
+      const r = await api(`/admin/tenants/${encodeURIComponent(mTenant.value)}/members`);
+      mList.replaceChildren(table([{ t: "Name", k: "display_name" }, { t: "Email", k: "email" }, { t: "Access", k: "access" }, { t: "Status", f: (m) => pill(m.status === "active" ? "ok" : "bad") },
+        { t: "Last sign-in", f: (m) => m.last_signin_at ? String(m.last_signin_at).slice(0, 16).replace("T", " ") : "—" },
+        { t: "", f: (m) => m.status === "active" ? h("button", { class: "ghost", onclick: async () => {
+          if (!window.confirm(`Remove ${m.email} from ${mTenant.value}? Their Lombard access ends at once.`)) return;
+          try { await api(`/admin/tenants/${encodeURIComponent(mTenant.value)}/members/${encodeURIComponent(m.email)}`, { method: "DELETE" }); loadMembers(); } catch (e) { mOut.textContent = e.message; } } }, "Remove") : "" }],
+        r.members || []));
+    } catch (e) { mList.replaceChildren(h("div", { class: "small" }, e.message)); }
+  };
+  const addMember = async () => {
+    try { await api(`/admin/tenants/${encodeURIComponent(mTenant.value)}/members`, { method: "POST", body: { email: mEmail.value, display_name: mName.value, access: mAccess.value } });
+      mOut.textContent = `${mEmail.value} can now sign in to Lombard with Google.`; mEmail.value = ""; mName.value = ""; loadMembers(); } catch (e) { mOut.textContent = e.message; } };
+  mTenant.addEventListener("change", loadMembers);
+  setTimeout(loadMembers);
+  const membersSection = [h("h3", {}, "Lombard members (Google sign-in)"),
+    card(h("div", { class: "row" }, mTenant, mEmail, mName, mAccess, h("button", { onclick: addMember }, "Add member")), mOut, mList),
+    h("div", { class: "small muted" }, "Members sign in at /lombard with their Google account. Operators assess and book; approvers also approve policies and sales; viewers read. Changing access applies at once; removal ends every session.")];
   return h("div", {}, h("h2", {}, "Tenants, access and controls"),
     h("h3", {}, "Platform controls"),
     table([{ t: "Control", k: "k" }, { t: "Effective", f: (r) => pill(String(r.v)) },
@@ -451,7 +477,8 @@ async function renderAdmin() {
     table([{ t: "Tenant", k: "tenant_id" }, { t: "Name", k: "name" }, { t: "Kind", k: "kind" }, { t: "Status", f: (r) => pill(r.status === "active" ? "ok" : "bad") },
       { t: "Created", f: (r) => String(r.created_at).slice(0, 10) }, { t: "", f: (r) => h("button", { class: "ghost", onclick: () => issue(r) }, "Issue key…") }], t.tenants || []),
     h("h3", {}, "Create tenant"), card(h("div", { class: "row" }, tid, tname, kind, h("button", { onclick: create }, "Create")),
-      h("div", { class: "row" }, revokeId, h("button", { class: "ghost", onclick: revoke }, "Revoke key")), out));
+      h("div", { class: "row" }, revokeId, h("button", { class: "ghost", onclick: revoke }, "Revoke key")), out),
+    ...membersSection);
 }
 
 async function renderAudit() {

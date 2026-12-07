@@ -32,6 +32,18 @@ export function loanRow(l) {
     href: l.state === "evaluated" ? `#/decision/${encodeURIComponent(l.loan_id)}` : `#/loans/${encodeURIComponent(l.loan_id)}`,
   };
 }
+// People: institution members by identity key and email, to show names instead of key ids.
+const PEOPLE = { byKey: {}, byEmail: {} };
+export function setPeople(members) {
+  for (const m of members || []) { if (m.key_id) PEOPLE.byKey[m.key_id] = m.display_name; PEOPLE.byEmail[m.email] = m.display_name; }
+}
+export function personName(x) {
+  if (!x) return "—";
+  const s = String(x);
+  if (s.startsWith("google:")) return PEOPLE.byEmail[s.slice(7)] || s.slice(7);
+  const k = s.includes(":") ? s.split(":").pop() : s;
+  return PEOPLE.byKey[k] || PEOPLE.byEmail[s] || s;
+}
 export const isLive = (l) => ["active", "in_recovery", "settling"].includes(l.state);
 
 // Levels on the LTV ladder from the latest monitoring pass.
