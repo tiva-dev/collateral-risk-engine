@@ -108,7 +108,7 @@ def test_policy_validation_rejects_out_of_domain_inputs(env) -> None:
                {**POLICY, "contract": {**POLICY["contract"], "tenor_days": "91"}},
                {**POLICY, "contract": {**POLICY["contract"], "fee_financed": "false"}},
                {**POLICY, "simulation": {"paths": 400.5}},
-               {**POLICY, "recovery": {"approvals_required": 1}},
+               {**POLICY, "recovery": {"approvals_required": 4}},
                {**POLICY, "unknown": 1}]
         for b in bad:
             with pytest.raises(S.ProductError):

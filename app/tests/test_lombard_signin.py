@@ -135,3 +135,22 @@ def test_lombard_google_sign_in_through_the_api(signer, monkeypatch) -> None:  #
     assert c.get("/product/whoami", headers=L).status_code == 401
     d.close()
     tmp.cleanup()
+
+
+def test_invitations_need_a_second_person(db) -> None:
+    with db.transaction("*") as conn:
+        ca.add_member(conn, "meridian", "a@m.example", "A", "approver", "admin:test")
+        inv = ca.invite(conn, "meridian", "new@m.example", "New Approver", "approver", "client:k1", "google:a@m.example")
+        with pytest.raises(ca.MemberError):
+            ca.invite(conn, "meridian", "new@m.example", "Again", "approver", "client:k1", "google:a@m.example")
+        with pytest.raises(ca.MemberError):   # the inviter cannot confirm
+            ca.decide_invitation(conn, "meridian", inv["invitation_id"], True, "client:k1", "google:a@m.example")
+        with pytest.raises(ca.MemberError):   # nor the invitee
+            ca.decide_invitation(conn, "meridian", inv["invitation_id"], True, "client:k3", "google:new@m.example")
+        assert ca.member(conn, "new@m.example") is None
+        ca.decide_invitation(conn, "meridian", inv["invitation_id"], True, "client:k2", "google:b@m.example")
+        assert ca.member(conn, "new@m.example")["access"] == "approver"
+        assert ca.list_invitations(conn, "meridian") == []
+        inv2 = ca.invite(conn, "meridian", "x@m.example", "X", "viewer", "client:k1", "google:a@m.example")
+        ca.decide_invitation(conn, "meridian", inv2["invitation_id"], False, "client:k1", "google:a@m.example")
+        assert ca.member(conn, "x@m.example") is None

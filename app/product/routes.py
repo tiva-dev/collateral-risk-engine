@@ -26,6 +26,16 @@ class AnalystIn(BaseModel):
     question: str = Field(min_length=3, max_length=2000)
 
 
+class InviteIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    display_name: str = Field(min_length=1, max_length=120)
+    access: str = Field(pattern=r"^(viewer|operator|approver)$")
+
+
+class InviteDecisionIn(BaseModel):
+    confirm: bool
+
+
 class PolicyIn(BaseModel):
     policy_id: str = Field(pattern=ID)
     body: dict[str, Any]
@@ -198,6 +208,59 @@ def build_product_router(platform: Any) -> APIRouter:
         p = require_principal()
         return {"members": ca.list_members(current_connection(), p.tenant_id)}
 
+    def _approver() -> Principal:
+        p = require_principal()
+        if "approver" not in _call(S.roles, p):
+            raise HTTPException(403, "the approver product role is required")
+        return p
+
+    @r.get("/members/invitations")
+    def invitations() -> dict[str, Any]:
+        from app.platform import console_auth as ca
+        return {"invitations": ca.list_invitations(current_connection(), require_principal().tenant_id)}
+
+    @r.post("/members/invitations", status_code=201)
+    def invite(req: InviteIn) -> dict[str, Any]:
+        """Invite a person (four-eyes: a different approver confirms before they can sign in)."""
+        from app.platform import console_auth as ca
+        p = _approver()
+        try:
+            return ca.invite(current_connection(), p.tenant_id, req.email, req.display_name, req.access, p.actor,
+                             p.person)
+        except ca.MemberError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @r.post("/members/invitations/{invitation_id}/decision")
+    def decide_invitation(invitation_id: str, req: InviteDecisionIn) -> dict[str, Any]:
+        from app.platform import console_auth as ca
+        p = _approver()
+        try:
+            return ca.decide_invitation(current_connection(), p.tenant_id, invitation_id, req.confirm, p.actor,
+                                        p.person)
+        except ca.MemberError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @r.delete("/members/{email}")
+    def remove_member(email: str) -> dict[str, Any]:
+        """Remove a person: their access and sessions end at once. Not yourself."""
+        from app.platform import console_auth as ca
+        p = _approver()
+        if p.person and p.person == f"google:{email.strip().lower()}":
+            raise HTTPException(422, "you cannot remove yourself")
+        try:
+            return ca.remove_member(current_connection(), p.tenant_id, email, p.actor)
+        except ca.MemberError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @r.get("/keys")
+    def keys() -> dict[str, Any]:
+        """The institution's access keys for integrations (never the secret)."""
+        p = require_principal()
+        rows = current_connection().fetchall(
+            "SELECT key_id, role, label, created_at, last_used_at, revoked_at FROM api_keys WHERE tenant_id=%s AND "
+            "key_hash NOT LIKE 'member-identity:%%' ORDER BY created_at", (p.tenant_id,))
+        return {"keys": rows}
+
     # policies
     @r.post("/policies", status_code=201)
     def create_policy(req: PolicyIn) -> dict[str, Any]:
@@ -270,6 +333,16 @@ def build_product_router(platform: Any) -> APIRouter:
         """What changes with the LTV (fall that triggers a call, chance of a call, interest, room
         for new borrowing), for this loan's collateral; nothing is stored."""
         return _call(S.what_if, loan_id, req.ltvs)
+
+    @r.get("/loans/{loan_id}/history")
+    def history(loan_id: str, limit: int = 120) -> dict[str, Any]:
+        """LTV, debt and collateral value at each monitored session."""
+        return _call(S.loan_history, loan_id, limit)
+
+    @r.get("/loans/{loan_id}/collateral")
+    def collateral(loan_id: str) -> dict[str, Any]:
+        """Pledged holdings now: price, change, live bid/ask and value at the bid."""
+        return _call(S.collateral_detail, loan_id)
 
     @r.get("/loans/{loan_id}/stress-test-cost")
     def stress_cost(loan_id: str) -> dict[str, Any]:

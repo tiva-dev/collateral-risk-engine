@@ -94,6 +94,28 @@ CREATE INDEX IF NOT EXISTS product_members_tenant ON product_members (tenant_id)
 """
 
 
+M20 = """
+CREATE TABLE IF NOT EXISTS product_member_invitations (
+  invitation_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  email TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  access TEXT NOT NULL CHECK (access IN ('viewer','operator','approver')),
+  status TEXT NOT NULL CHECK (status IN ('pending','confirmed','cancelled')),
+  invited_by TEXT NOT NULL,
+  invited_by_person TEXT,
+  decided_by TEXT,
+  created_at {TS} NOT NULL,
+  decided_at {TS}
+);
+CREATE INDEX IF NOT EXISTS product_member_invitations_tenant ON product_member_invitations (tenant_id, status);
+"""
+
+
+def invitations_rls() -> str:
+    return members_rls().replace("product_members", "product_member_invitations")
+
+
 def members_rls() -> str:
     return ("ALTER TABLE product_members ENABLE ROW LEVEL SECURITY;\n"
             "DROP POLICY IF EXISTS tenant_isolation ON product_members;\n"
@@ -300,6 +322,65 @@ def remove_member(conn: Any, tenant_id: str, email: str, actor: str) -> dict[str
                      (now, cur["key_id"]))
     append_audit("member_removed", {"tenant_id": tenant_id, "email": email}, tenant_id=tenant_id, actor=actor)
     return {"email": email, "status": "removed"}
+
+
+# Institution self-service (four-eyes): an approver invites, a different person confirms. A
+# person cannot add a second approver alone, so four-eyes on sales cannot be bypassed.
+
+def invite(conn: Any, tenant_id: str, email: str, display_name: str, access: str, actor: str,
+           person: str | None) -> dict[str, Any]:
+    from app.platform.audit import append_audit
+    email = (email or "").strip().lower()
+    if not _EMAIL.match(email):
+        raise MemberError("a valid email address is required")
+    if not 1 <= len((display_name or "").strip()) <= 120:
+        raise MemberError("a display name (1-120 characters) is required")
+    if access not in ACCESS:
+        raise MemberError(f"access must be one of {list(ACCESS)}")
+    if not person:
+        raise MemberError("inviting people needs a sign-in bound to a person")
+    cur = conn.fetchone("SELECT tenant_id, status FROM product_members WHERE email=%s", (email,))
+    if cur and cur["status"] == "active" and cur["tenant_id"] != tenant_id:
+        raise MemberError("this person is already a member of another institution")
+    if conn.fetchone("SELECT 1 AS x FROM product_member_invitations WHERE tenant_id=%s AND email=%s AND status='pending'",
+                     (tenant_id, email)):
+        raise MemberError("an invitation for this person is already waiting for confirmation")
+    iid = "inv_" + uuid.uuid4().hex[:16]
+    conn.execute("INSERT INTO product_member_invitations (invitation_id, tenant_id, email, display_name, access, status, "
+                 "invited_by, invited_by_person, created_at) VALUES (%s,%s,%s,%s,%s,'pending',%s,%s,%s)",
+                 (iid, tenant_id, email, display_name.strip(), access, actor, person, _now()))
+    append_audit("member_invited", {"invitation_id": iid, "email": email, "access": access}, tenant_id=tenant_id,
+                 actor=actor)
+    return {"invitation_id": iid, "email": email, "display_name": display_name.strip(), "access": access,
+            "status": "pending"}
+
+
+def decide_invitation(conn: Any, tenant_id: str, invitation_id: str, confirm: bool, actor: str,
+                      person: str | None) -> dict[str, Any]:
+    from app.platform.audit import append_audit
+    r = conn.fetchone("SELECT * FROM product_member_invitations WHERE tenant_id=%s AND invitation_id=%s",
+                      (tenant_id, invitation_id))
+    if r is None or r["status"] != "pending":
+        raise MemberError("pending invitation not found")
+    if confirm:
+        if not person:
+            raise MemberError("confirming needs a sign-in bound to a person")
+        if person == r["invited_by_person"]:
+            raise MemberError("four-eyes: the person who invited cannot confirm; a different approver is required")
+        if person == f"google:{r['email']}":
+            raise MemberError("four-eyes: a person cannot confirm their own invitation")
+        add_member(conn, tenant_id, r["email"], r["display_name"], r["access"], actor)
+    conn.execute("UPDATE product_member_invitations SET status=%s, decided_by=%s, decided_at=%s WHERE invitation_id=%s",
+                 ("confirmed" if confirm else "cancelled", actor, _now(), invitation_id))
+    append_audit("member_invitation_" + ("confirmed" if confirm else "cancelled"),
+                 {"invitation_id": invitation_id, "email": r["email"]}, tenant_id=tenant_id, actor=actor)
+    return {"invitation_id": invitation_id, "status": "confirmed" if confirm else "cancelled"}
+
+
+def list_invitations(conn: Any, tenant_id: str) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.fetchall(
+        "SELECT invitation_id, email, display_name, access, status, invited_by, invited_by_person, created_at "
+        "FROM product_member_invitations WHERE tenant_id=%s AND status='pending' ORDER BY created_at", (tenant_id,))]
 
 
 def member(conn: Any, email: str) -> dict[str, Any] | None:

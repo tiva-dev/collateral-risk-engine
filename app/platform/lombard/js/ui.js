@@ -44,7 +44,12 @@ const P = {
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   plug: '<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>', users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/>', refresh: '<path d="M20 11a8 8 0 0 0-14.8-4M4 13a8 8 0 0 0 14.8 4"/><path d="M4 4v4h4M20 20v-4h-4"/>',
-  play: '<path d="M7 5v14l12-7z"/>', flask: '<path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3"/>',
+  play: '<path d="M7 5v14l12-7z"/>',
+  sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  send: '<path d="M21 3 10 14"/><path d="m21 3-7 18-4-7-7-4z"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', flask: '<path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3"/>',
 };
 export function icon(name, size = 18, sw = 1.6) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -292,7 +297,7 @@ export function barChart(values, { hot = -1, titles = [], height = 80 } = {}) {
 }
 
 // The LTV ladder: start, notice, call, sell with a pin at the current LTV.
-export function ladder({ now, notice, call, sell, start, max = 1 }) {
+export function ladder({ now, notice, call, sell, start, startAt, max = 1 }) {
   const pos = (v) => `${Math.min(100, Math.max(0, (v / max) * 100))}%`;
   const seg = (a, b, c, delay) => h("i", { style: { width: `${Math.max(0, ((b - a) / max) * 100)}%`, background: c, animationDelay: `${delay}ms` } });
   const n = notice ?? call * 0.95;
@@ -303,7 +308,37 @@ export function ladder({ now, notice, call, sell, start, max = 1 }) {
     h("div", { class: "lbl now", style: { left: pos(now), top: "-22px" } }, `${start ? "Start" : "Now"} ${pct(now)}`),
     h("div", { class: "lbl c-notice", style: { left: pos(n), top: "36px" } }, `Notice ${pct(n, 0)}`),
     h("div", { class: "lbl c-call", style: { left: pos(call), top: "52px" } }, `Call ${pct(call)}`),
-    s < max ? h("div", { class: "lbl c-sale", style: { left: pos(s), top: "36px" } }, `Sell ${pct(s, 0)}`) : null);
+    s < max ? h("div", { class: "lbl c-sale", style: { left: pos(s), top: "36px" } }, `Sell ${pct(s, 0)}`) : null,
+    startAt != null && !start ? h("div", { class: "tick", style: { left: pos(startAt) } }) : null,
+    startAt != null && !start ? h("div", { class: "lbl faint", style: { left: pos(startAt), top: "36px" } }, `Start ${pct(startAt)}`) : null);
   requestAnimationFrame(() => requestAnimationFrame(() => { el.querySelector(".pin").style.left = pos(now); }));
   return el;
+}
+
+// ---------------------------------------------------------------- margin-call outlook
+// Expected new margin calls on each of the next calendar days: each loan's chance of a call
+// within 5, 21 and 63 sessions (interpolated), counted on its market's trading days, summed
+// across loans not yet called. Returns [{date, expected, byLoan}].
+export function expectedCallsByDay(loans, days = 30) {
+  const out = [];
+  const F = (l, t) => {
+    const pts = [[0, 0], [5, l.p5 ?? 0], [21, l.p21 ?? l.p5 ?? 0], [63, l.pTerm ?? l.p21 ?? 0]];
+    for (let i = 1; i < pts.length; i++) if (t <= pts[i][0]) { const [a, fa] = pts[i - 1], [b, fb] = pts[i]; return fa + (fb - fa) * (t - a) / (b - a); }
+    return pts[pts.length - 1][1];
+  };
+  const sessions = {};
+  const d = new Date(); d.setHours(12, 0, 0, 0);
+  for (let k = 1; k <= days; k++) {
+    d.setDate(d.getDate() + 1);
+    const day = { date: new Date(d), expected: 0, byLoan: [] };
+    for (const l of loans) {
+      const trading = l.market === "CRYPTO" || d.getDay() % 6 !== 0;
+      const before = sessions[l.id] || 0, after = before + (trading ? 1 : 0);
+      sessions[l.id] = after;
+      const inc = after > before ? Math.max(0, F(l, after) - F(l, before)) : 0;
+      if (inc > 0) { day.expected += inc; day.byLoan.push([l, inc]); }
+    }
+    out.push(day);
+  }
+  return out;
 }

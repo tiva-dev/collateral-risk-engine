@@ -400,8 +400,9 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
     if bad:
         raise ProductError(f"unknown recovery fields: {bad}")
     ar = rec.get("approvals_required", 2)
-    if isinstance(ar, bool) or not isinstance(ar, int) or not 2 <= ar <= 3:
-        raise ProductError("recovery.approvals_required must be 2 or 3 (four-eyes at least)")
+    if isinstance(ar, bool) or not isinstance(ar, int) or not 0 <= ar <= 3:
+        raise ProductError("recovery.approvals_required must be 0 (automatic: the sale advisory and its orders are "
+                           "released to the institution's systems as soon as the plan is ready), 1, 2 or 3")
     rec["approvals_required"] = ar
     for k, allowed in (("borrower_cures_calls", (True, False)), ("borrower_at_maturity", ("repay", "default"))):
         if k in rec and rec[k] not in allowed:
@@ -1062,6 +1063,8 @@ def complete_job(job: dict[str, Any], result: dict[str, Any] | None, error: str 
         emit("loan.recovery_plan_ready", loan["loan_id"], {"rec_id": rid, "plan_status": body["plan_status"],
                                                            "order_quantity": (result or {}).get("order_quantity")},
              "warning", req["as_of"])
+        if body["plan_status"] == "ready" and int(r["approvals_required"]) == 0:
+            _auto_release(loan, rid)
     return status
 
 
@@ -1385,7 +1388,9 @@ def loan_view(loan_id: str) -> dict[str, Any]:
             "latest_monitoring": b.get("latest_monitoring"), "transactions": list((b.get("transactions") or {}).values()),
             "liens": _liens(loan_id),
             "evaluation_job_id": loan["evaluation_job_id"], "monitoring_history": mon, "recommendations": recs,
-            "simulated": bool(loan["sandbox"]), "advisory_only": True}
+            "simulated": bool(loan["sandbox"]), "advisory_only": True, "borrower_ref": _borrower_of(loan),
+            "terms": {k: (b.get("policy") or {}).get("contract", {}).get(k) for k in
+                      ("tenor_days", "annual_rate", "margin_call_grace_sessions", "settlement_days")}}
 
 
 def list_loans(state: str | None = None) -> list[dict[str, Any]]:
@@ -1425,7 +1430,58 @@ def loan_summary(b: dict[str, Any]) -> dict[str, Any]:
             "p_call_within": co.get("p_call_within"), "p_call_during_term": co.get("p_call_during_term"),
             "safe_waiting_sessions": mon.get("safe_waiting_sessions"), "stage_label": mon.get("stage_label"),
             "recommended_action": mon.get("recommended_action"), "warning_active": warn.get("active"),
-            "starting_ltv": a.get("recommended_ltv")}
+            "starting_ltv": a.get("recommended_ltv"),
+            "stress_as_of": (b.get("stress_test") or {}).get("as_of"),
+            "stress_disagreement": (b.get("stress_test") or {}).get("disagreement")}
+
+
+def loan_history(loan_id: str, limit: int = 120) -> dict[str, Any]:
+    """The loan's LTV over its monitoring passes (oldest first): debt, collateral value, stage."""
+    p = require_principal()
+    _loan(loan_id)
+    rows = current_connection().fetchall(
+        "SELECT as_of, stage, body, created_at FROM product_monitoring WHERE tenant_id=%s AND loan_id=%s "
+        "ORDER BY as_of DESC, created_at DESC LIMIT %s", (p.tenant_id, loan_id, max(1, min(int(limit), 500))))
+    seen: dict[str, dict[str, Any]] = {}
+    for r in rows:  # newest pass per session
+        if r["as_of"] in seen:
+            continue
+        b = _load(r["body"]) or {}
+        v, d = b.get("collateral_value"), b.get("debt")
+        seen[r["as_of"]] = {"as_of": r["as_of"], "stage": r["stage"], "debt": d, "collateral_value": v,
+                            "ltv": (d / v) if d is not None and v else None}
+    return {"loan_id": loan_id, "points": sorted(seen.values(), key=lambda x: x["as_of"])}
+
+
+def collateral_detail(loan_id: str) -> dict[str, Any]:
+    """The pledged holdings now: quantity, price, change on the previous session, the live quote
+    (bid, ask, spread) when one is fresh, and the value at the bid."""
+    from app.product import marketfeed
+    p = require_principal()
+    loan = _loan(loan_id)
+    pf = get_portfolio(loan["portfolio_id"])
+    m = loan["market"]
+    as_of = clock(m, p)
+    cal = [d for d in calendar(m) if d < as_of]
+    prev = cal[-1] if cal else None
+    ov = overlays(m)
+    now_v = compute.values(m, pf["holdings"], as_of, ov)
+    prev_v = compute.values(m, pf["holdings"], prev, ov) if prev else {}
+    out = []
+    conn = current_connection()
+    for h in pf["holdings"]:
+        sym, q = str(h["symbol"]).upper(), float(h["quantity"])
+        v = now_v.get(sym)
+        price = v / q if v is not None and q else None
+        pv = prev_v.get(sym)
+        quote = marketfeed.latest_quote(conn, m, sym)
+        out.append({"symbol": sym, "quantity": q, "price": price, "value": v,
+                    "change": (v / pv - 1) if v is not None and pv else None,
+                    "bid": quote["bid"] if quote else None, "ask": quote["ask"] if quote else None,
+                    "spread": quote["spread"] if quote else None, "quoted_at": quote["quoted_at"] if quote else None,
+                    "value_at_bid": q * quote["bid"] if quote else v})
+    return {"loan_id": loan_id, "market": m, "as_of": as_of.isoformat(), "previous_session": prev.isoformat() if prev
+            else None, "holdings": out, "simulated_prices": pf["valuation"]["simulated_prices"]}
 
 
 def borrower_payment(loan_id: str, amount: float, reason: str) -> dict[str, Any]:
@@ -1816,6 +1872,8 @@ def _recommend(loan: dict[str, Any], kind: str, as_of: date, body: dict[str, Any
     emit("loan.recommendation", loan["loan_id"], {"rec_id": rid, "kind": kind, "approvals_required": need,
                                                   "summary": body.get("summary")},
          "critical" if kind in RECOVERY_KINDS else "warning", as_of.isoformat())
+    if kind in RECOVERY_KINDS and need == 0 and body.get("plan_status") == "ready":
+        _auto_release(loan, rid)
     return rid
 
 
@@ -1893,22 +1951,53 @@ def decide(rec_id: str, approve: bool, reason: str) -> dict[str, Any]:
         emit("loan.call_cancelled", loan["loan_id"], {"rec_id": rec_id}, "info", as_of.isoformat())
         _set_rec(rec_id, "executed")
     elif kind in RECOVERY_KINDS:
-        plan = body.get("plan") or {}
-        if not plan.get("order_needed"):
-            _set_rec(rec_id, "executed")
-            return {"rec_id": rec_id, "status": "executed", "note": "no order needed on the plan"}
-        loan["body"]["order"] = {"rec_id": rec_id, "remaining": dict(plan["order_quantity"]),
-                                 "params": plan["execution_parameters"], "placed_on": as_of.isoformat(),
-                                 "first_executable_on": session_after(loan["market"], as_of, 1 + int(
-                                     loan["body"]["policy"]["contract"].get("liquidation_delay_sessions", 0))).isoformat(),
-                                 "kind": plan.get("kind"), "sessions_without_fill": 0}
-        _save(loan, state="in_recovery")
-        _set_rec(rec_id, "approved")
-        emit("loan.recovery_order_approved", loan["loan_id"], {"rec_id": rec_id, "order": plan["order_quantity"],
-                                                               "simulated": True}, "critical", as_of.isoformat())
+        out = _release_recovery(loan, rec_id, body, as_of)
+        if out:
+            return out
     else:
         _set_rec(rec_id, "executed")
     return {"rec_id": rec_id, "status": "approved", "approvals": len(approvals)}
+
+
+def _release_recovery(loan: dict[str, Any], rec_id: str, body: dict[str, Any], as_of: date) -> dict[str, Any] | None:
+    """Release an approved sale advisory: the orders go to the institution's systems (webhook);
+    the CRI never places them. Returns a response when no order is needed."""
+    plan = body.get("plan") or {}
+    if not plan.get("order_needed"):
+        _set_rec(rec_id, "executed")
+        return {"rec_id": rec_id, "status": "executed", "note": "no order needed on the plan"}
+    loan["body"]["order"] = {"rec_id": rec_id, "remaining": dict(plan["order_quantity"]),
+                             "params": plan["execution_parameters"], "placed_on": as_of.isoformat(),
+                             "first_executable_on": session_after(loan["market"], as_of, 1 + int(
+                                 loan["body"]["policy"]["contract"].get("liquidation_delay_sessions", 0))).isoformat(),
+                             "kind": plan.get("kind"), "sessions_without_fill": 0}
+    _save(loan, state="in_recovery")
+    _set_rec(rec_id, "approved")
+    emit("loan.recovery_order_approved", loan["loan_id"], {"rec_id": rec_id, "order": plan["order_quantity"],
+                                                           "simulated": True}, "critical", as_of.isoformat())
+    return None
+
+
+def _auto_release(loan: dict[str, Any], rec_id: str) -> None:
+    """Automatic approval mode (policy recovery.approvals_required = 0, itself approved by two
+    people): a ready sale advisory is released at once. Advisory only: the institution's system
+    receives the orders and decides how to execute them."""
+    p = require_principal()
+    conn = current_connection()
+    r = conn.fetchone("SELECT * FROM product_recommendations WHERE tenant_id=%s AND rec_id=%s", (p.tenant_id, rec_id))
+    if r is None or r["status"] != "open" or int(r["approvals_required"]) != 0 or r["kind"] not in RECOVERY_KINDS:
+        return
+    body = _load(r["body"])
+    if body.get("plan_status") != "ready":
+        return
+    approvals = [{"key_id": "policy", "actor": "policy:automatic", "person": None, "at": _now(),
+                  "reason": f"automatic release under policy {loan['policy_id']} v{loan['policy_version']}"}]
+    conn.execute("UPDATE product_recommendations SET approvals=%s WHERE tenant_id=%s AND rec_id=%s",
+                 (_dump(approvals), p.tenant_id, rec_id))
+    append_audit("product_recommendation_auto_released", {"rec_id": rec_id, "kind": r["kind"],
+                                                          "policy_id": loan["policy_id"],
+                                                          "policy_version": loan["policy_version"]})
+    _release_recovery(loan, rec_id, body, clock(loan["market"]))
 
 
 # ------------------------------------------------------------------ monitoring and simulated execution

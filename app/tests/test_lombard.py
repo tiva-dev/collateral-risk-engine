@@ -107,3 +107,55 @@ def test_stress_test_cost_is_quoted_before_a_run(env) -> None:  # noqa: F811
         assert active, "the loan list test books a loan first"
         q = S.stress_test_cost(active[0]["loan_id"])
         assert q["credits"] >= 1 and q["credit_balance"] >= 0 and q["affordable"] == (q["credit_balance"] >= q["credits"])
+
+
+def _booked(env, policy_id: str, body: dict, loan_id: str, pf_id: str) -> None:  # noqa: F811
+    from app.platform.context import Principal, reset_principal, set_principal
+    db = env["db"]
+    with as_(env, "op"):
+        S.create_policy(policy_id, body)
+    with db.transaction("*"):
+        t = set_principal(Principal("tiva", "admin", "admin", "internal"))
+        try:
+            S.grant_role("sbx", env["keys"]["ap1"].key_id, "approver", "admin:test")
+        finally:
+            reset_principal(t)
+    with as_(env, "ap1"):
+        S.approve_policy(policy_id, 1, "approved for sandbox testing")
+    with as_(env, "op"):
+        if S.clock("NGX") < date(2026, 2, 2):
+            S.set_clock("NGX", date(2026, 2, 2))
+        pf = S.create_portfolio(pf_id, f"Borrower {pf_id}", "NGX", [{"symbol": "S0", "quantity": 400000.0},
+                                                                    {"symbol": "S1", "quantity": 200000.0}])
+        S.propose_loan(loan_id, pf_id, policy_id, 0.2 * pf["valuation"]["securities_value"])
+    _run_jobs(env)
+    with as_(env, "op"):
+        a = S.loan_view(loan_id)["assessment"]
+        S.book_loan(loan_id, a["recommended_amount"], "booking for the lombard test")
+
+
+def test_automatic_approval_releases_a_ready_sale_and_history_and_collateral(env) -> None:  # noqa: F811
+    body = {**POLICY, "recovery": {**POLICY["recovery"], "approvals_required": 0}}
+    assert S.validate_policy(body)["recovery"]["approvals_required"] == 0
+    _booked(env, "auto", body, "loan-auto", "pf-auto")
+    with as_(env, "op"):
+        S.advance_clock("NGX", 1)
+        S.monitor_loan("loan-auto")
+        nxt = S.session_after("NGX", S.clock("NGX"), 1)
+        for sym in ("S0", "S1"):
+            S.create_overlay("NGX", sym, nxt, 0.45, "simulated fall for the automatic release test")
+        S.advance_clock("NGX", 1)
+        S.monitor_loan("loan-auto")
+    _run_jobs(env)
+    with as_(env, "op"):
+        recs = [r for r in S.list_recommendations(None) if r["loan_id"] == "loan-auto" and r["kind"] in S.RECOVERY_KINDS]
+        assert recs and recs[0]["approvals_required"] == 0
+        assert recs[0]["status"] in ("approved", "executed")
+        assert recs[0]["approvals"][0]["actor"] == "policy:automatic"
+        if recs[0]["status"] == "approved":
+            assert S.loan_view("loan-auto")["state"] == "in_recovery"
+        hist = S.loan_history("loan-auto")["points"]
+        assert len(hist) >= 2 and hist[-1]["ltv"] > hist[0]["ltv"] > 0
+        col = S.collateral_detail("loan-auto")
+        assert {h["symbol"] for h in col["holdings"]} == {"S0", "S1"}
+        assert all(h["value"] > 0 and h["change"] is not None for h in col["holdings"])

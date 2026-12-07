@@ -414,6 +414,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
      {"postgres": _feed.M18 + _grants() + _intel.revoke(), "sqlite": _feed.M18}),
     (19, "Lombard institution members: Google sign-in for institution staff, access per person",
      {"postgres": _console.M19 + _console.members_rls() + _grants() + _intel.revoke(), "sqlite": _console.M19}),
+    (20, "Lombard member invitations: an approver invites, a different person confirms (four-eyes)",
+     {"postgres": _console.M20 + _console.invitations_rls() + _grants() + _intel.revoke(), "sqlite": _console.M20}),
 ]
 
 

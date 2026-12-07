@@ -239,6 +239,11 @@ tr:hover .rowgo { transform: rotate(45deg); background: var(--glass-2); color: v
 .dist-bar { height: 6px; border-radius: 3px; background: var(--glass-2); overflow: hidden; }
 .dist-bar i { display: block; height: 100%; border-radius: 3px; transform-origin: left; animation: grow-x .9s var(--ease) both; min-width: 3px; }
 
+.outlook-bars { display: flex; align-items: flex-end; gap: 5px; height: 92px; margin-top: 6px; }
+.outlook-bars i { position: relative; flex: 1; border-radius: 3px 3px 1px 1px; background: rgba(216,196,156,.42); transform-origin: bottom; animation: grow-y .8s var(--ease) both; min-height: 6px; cursor: default; transition: filter .2s; }
+.outlook-bars i.peak { background: var(--call); }
+.outlook-bars i:hover { filter: brightness(1.35); }
+
 /* lists */
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; font-size: 13.5px; }
 .kv dt { color: var(--t2); } .kv dd { margin: 0; text-align: right; }

@@ -114,6 +114,11 @@ function monitoring(loan) {
 let S;
 function seed() {
   S = { portfolios: {}, loans: {}, recs: {}, events: [], jobs: {}, credits: 1240, creditEntries: [], policies: [], seq: 20520,
+    invites: [], members: [
+    { email: "gilchrist.e@tivafinance.com", display_name: "Gilchrist Emeremgini", access: "approver", status: "active", last_signin_at: at(5) },
+    { email: "tunde.bakare@example.com", display_name: "Tunde Bakare", access: "approver", status: "active", last_signin_at: at(90) },
+    { email: "kemi.ade@example.com", display_name: "Kemi Adeyemi", access: "operator", status: "active", last_signin_at: at(60 * 26) },
+    { email: "audit@example.com", display_name: "Internal Audit", access: "viewer", status: "active", last_signin_at: null }],
     hooks: [{ endpoint_id: "whe_preview01", url: "https://risk-events.example.com/lombard/events", event_types: ["*"], active: true, created_at: at(60 * 24 * 60) }] };
   const pol = (id, v, status, market, label, ltvKey, ltv, extra = {}) => S.policies.push({ policy_id: id, version: v, status, created_by: "Tunde Bakare", created_at: at(60 * 24 * (status === "approved" ? 40 : 1)),
     approved_by: status === "approved" ? "Gilchrist Emeremgini" : null, approved_at: status === "approved" ? at(60 * 24 * 39) : null,
@@ -218,14 +223,17 @@ function loanView(id) {
     last_monitored_on: l._mon ? iso(today) : null, debt: l._mon ? l._debt : null, assessment: l._assessment || null, order: l._order || null,
     conditional_risk: l._cr || null, stress_test: l._st || null, latest_monitoring: l._mon || null, transactions: [], liens: [],
     evaluation_job_id: l._job || null, monitoring_history: l._mon ? [{ as_of: iso(today), stage: l.stage, status: "MONITORED", recommended_action: l._mon.recommended_action }] : [],
-    recommendations: recs, simulated: true, advisory_only: true, borrower_ref: S.portfolios[l.portfolio_id]?.borrower_ref };
+    recommendations: recs, simulated: true, advisory_only: true, borrower_ref: S.portfolios[l.portfolio_id]?.borrower_ref,
+    call_opened_on: l.call_open ? (l._callOn || addDays(0)) : null,
+    terms: { tenor_days: 91, annual_rate: l.market === "NGX" ? 0.245 : 0.095, margin_call_grace_sessions: 1, settlement_days: l.market === "CRYPTO" ? 0 : l.market === "US" ? 1 : 2 } };
 }
 function summary(l) {
   const m = l._mon, a = l._assessment || {};
   return { maturity_on: l._maturity, as_of: m ? iso(today) : null, debt: m ? l._debt : null, collateral_value: m ? m.collateral_value : a.collateral_value,
     ltv: m ? l._debt / m.collateral_value : null, call_ltv: m ? m.call_outlook.call_ltv : a.monitoring_reference?.call_ltv, fall_to_call: m?.call_outlook.fall_to_call,
     p_call_within: m?.call_outlook.p_call_within, p_call_during_term: m?.call_outlook.p_call_during_term, safe_waiting_sessions: m?.safe_waiting_sessions,
-    stage_label: m?.stage_label, recommended_action: m?.recommended_action, warning_active: m?.margin_call_warning.active, starting_ltv: a.recommended_ltv };
+    stage_label: m?.stage_label, recommended_action: m?.recommended_action, warning_active: m?.margin_call_warning.active, starting_ltv: a.recommended_ltv,
+    stress_as_of: l._st?.as_of || null, stress_disagreement: l._st?.disagreement ?? null };
 }
 const err = (status, detail) => Object.assign(new Error(detail), { status, detail, name: "ApiError" });
 
@@ -238,11 +246,7 @@ function jobView(j) {
 
 const routes = [
   ["GET", /^\/whoami$/, () => preview.who],
-  ["GET", /^\/members$/, () => ({ members: [
-    { email: "gilchrist.e@tivafinance.com", display_name: "Gilchrist Emeremgini", access: "approver", status: "active", last_signin_at: at(5) },
-    { email: "tunde.bakare@example.com", display_name: "Tunde Bakare", access: "approver", status: "active", last_signin_at: at(90) },
-    { email: "kemi.ade@example.com", display_name: "Kemi Adeyemi", access: "operator", status: "active", last_signin_at: at(60 * 26) },
-    { email: "audit@example.com", display_name: "Internal Audit", access: "viewer", status: "active", last_signin_at: null }] })],
+  ["GET", /^\/members$/, () => ({ members: S.members.filter((x) => x.status === "active").concat(S.invites.filter((i) => i.status === "confirmed").map((i) => ({ email: i.email, display_name: i.display_name, access: i.access, status: "active", last_signin_at: null }))) })],
   ["GET", /^\/scope$/, () => ({ scope: { version: "preview", markets: { NGX: { currency: "NGN" }, US: { currency: "USD" }, CRYPTO: { currency: "USD" } }, cross_currency: "unsupported" }, engine: "rc2-v0.6.2 (preview)", product: "lombard-preview" })],
   ["GET", /^\/policies$/, () => ({ policies: S.policies })],
   ["GET", /^\/policy-guide$/, () => GUIDE],
@@ -362,6 +366,49 @@ routes.push(
 );
 // Sample prices for preview runs only (not Lombard's price list).
 function sampleCost(holdings, remaining) { return holdings > 2 ? 3 : remaining > 60 ? 3 : 2; }
+// deterministic pseudo-random walk for sample history
+function walk(seed, n) { let x = seed % 9973 || 7; const out = []; for (let i = 0; i < n; i++) { x = (x * 16807) % 2147483647; out.push((x / 2147483647) - 0.5); } return out; }
+routes.push(
+  ["GET", /^\/loans\/([^/]+)\/history$/, (m) => {
+    const l = S.loans[m[1]]; if (!l) throw err(404, "loan not found");
+    const days = Math.max(2, Math.round((Date.now() - Date.parse(l.opened_on)) / 864e5));
+    const n = Math.min(days, 40), end = l._debt / l._mon.collateral_value, start = l._assessment?.recommended_ltv ?? end * 0.85;
+    const noise = walk([...l.loan_id].reduce((a, c) => a + c.charCodeAt(0), 0), n);
+    const pts = []; for (let i = 0; i < n; i++) { const t = i / (n - 1); const ltv = start + (end - start) * Math.pow(t, 1.6) + noise[i] * 0.012 * (1 - t); pts.push({ as_of: addDays(-(n - 1 - i)), ltv: i === n - 1 ? end : ltv, stage: 0 }); }
+    return { loan_id: l.loan_id, points: pts };
+  }],
+  ["GET", /^\/loans\/([^/]+)\/collateral$/, (m) => {
+    const l = S.loans[m[1]]; if (!l) throw err(404, "loan not found");
+    const pf = S.portfolios[l.portfolio_id], mk = l.market;
+    const noise = walk(l.loan_id.length * 131, pf.holdings.length);
+    return { loan_id: l.loan_id, market: mk, as_of: iso(today), simulated_prices: true, holdings: pf.holdings.map((hd, i) => {
+      const ins = INSTR[mk][hd.symbol], ask = +(2 * ins[0] - ins[1]).toFixed(4);
+      return { symbol: hd.symbol, quantity: hd.quantity, price: ins[0], value: hd.quantity * ins[0], change: (l.stage >= 3 ? -0.03 : 0) + noise[i] * 0.04,
+        bid: ins[1], ask, spread: (ask - ins[1]) / ins[0], quoted_at: at(1), value_at_bid: hd.quantity * ins[1] }; }) };
+  }],
+  ["GET", /^\/members\/invitations$/, () => ({ invitations: S.invites.filter((i) => i.status === "pending") })],
+  ["POST", /^\/members\/invitations$/, (m, b) => {
+    if (!/@/.test(b.email || "") || !b.display_name) throw err(422, "a valid email address and a name are required");
+    if (S.invites.some((i) => i.email === b.email && i.status === "pending")) throw err(422, "an invitation for this person is already waiting for confirmation");
+    const i = { invitation_id: rid("inv"), email: b.email.toLowerCase(), display_name: b.display_name, access: b.access, status: "pending", invited_by: "client:preview", invited_by_person: "google:gilchrist.e@tivafinance.com", created_at: new Date().toISOString() };
+    S.invites.push(i); return i;
+  }],
+  ["POST", /^\/members\/invitations\/([^/]+)\/decision$/, (m, b) => {
+    const i = S.invites.find((x) => x.invitation_id === m[1] && x.status === "pending"); if (!i) throw err(422, "pending invitation not found");
+    if (b.confirm && i.invited_by_person === "google:gilchrist.e@tivafinance.com") throw err(422, "four-eyes: the person who invited cannot confirm; a different approver is required");
+    i.status = b.confirm ? "confirmed" : "cancelled"; return { invitation_id: i.invitation_id, status: i.status };
+  }],
+  ["DELETE", /^\/members\/([^/]+)$/, (m) => { const e = decodeURIComponent(m[1]); const mm = S.members.find((x) => x.email === e && x.status === "active"); if (!mm) throw err(404, "active member not found"); mm.status = "removed"; return { email: e, status: "removed" }; }],
+  ["GET", /^\/keys$/, () => ({ keys: [
+    { key_id: "key_7f3a91c2d04ea91f", role: "client", label: "Core banking", created_at: at(60 * 24 * 50), last_used_at: at(0.05), revoked_at: null },
+    { key_id: "key_b21c6e0f9d8807c2", role: "readonly", label: "Risk warehouse", created_at: at(60 * 24 * 40), last_used_at: at(60 * 3), revoked_at: null },
+    { key_id: "key_0c9e4471aa235d18", role: "client", label: "Sandbox", created_at: at(60 * 24 * 20), last_used_at: at(60 * 24 * 3), revoked_at: null }] })],
+  ["GET", /^!\/platform\/audit\/verify$/, () => ({ valid: true, records: S.events.length + 40 })],
+  ["GET", /^!\/platform\/audit/, () => ({ records: [...S.events].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 60).map((e, i) => ({
+    audit_id: rid("aud"), actor: e.type === "loan.booked" ? "client:key_7f3a91c2d04ea91f" : /approved|issued/.test(e.type) ? "google:tunde.bakare@example.com" : "system",
+    action: { "loan.booked": "product_loan_booked", "loan.recommendation": "product_recommendation_created", "loan.call_issued": "product_recommendation_approval", "loan.stage_changed": "product_loan_stage_changed" }[e.type] || e.type.replace(".", "_"),
+    created_at: e.created_at, payload: { loan_id: e.loan_id, kind: e.data?.kind, approvals: 1, required: 1 }, record_hash: (Math.abs(Math.sin(i + 1)) * 1e17).toString(16).padStart(16, "0") })) })],
+);
 function latestApproved(id) { return S.policies.filter((p) => p.policy_id === id && p.status === "approved").sort((a, b) => b.version - a.version)[0]; }
 function pfView(p) {
   const m = p.market, hs = p.holdings.map((h) => [h.symbol, h.quantity]);

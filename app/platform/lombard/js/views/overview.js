@@ -1,4 +1,4 @@
-import { h, money, pct, int, counter, areaChart, segmented, stagger, chip, icon, emptyState, dateFmt, ago, SYM } from "../ui.js";
+import { h, money, pct, int, counter, areaChart, expectedCallsByDay, segmented, stagger, chip, icon, emptyState, dateFmt, ago, SYM } from "../ui.js";
 import { withData, go } from "../main.js";
 import { pageHead, panelHead, stat, loanRow, isLive, ltvCell, btn } from "./common.js";
 import { api } from "../api.js";
@@ -85,31 +85,35 @@ function render(loansR, recsR, credits, feeds, ctx) {
       h("div", { class: "stats" }, segs.map(([k, label, c]) => h("div", { class: "stat" }, h("div", { class: "row small", style: "gap:7px" }, h("span", { style: { width: "6px", height: "6px", borderRadius: "50%", background: c } }), label),
         h("div", { class: "figure-m mt8" }, counter(g[k].length, (v) => int(v))), h("div", { class: "sub" }, money(g[k].reduce((s, l) => s + (l.debt || 0) * (l.ccy === main ? 1 : 0), 0), main, { compact: true }))))));
 
-    // How close the book is to margin calls: each loan sits in one row by the fall in its
-    // collateral that would trigger a call; the expected number of new calls adds up each
-    // loan's own chance (loans already called are not counted again).
+    // Margin-call outlook (as designed): expected new calls on each of the next 30 days, the
+    // most likely five-day window highlighted, and one plain sentence.
     const calledNow = (l) => l.stage >= 3 || l.state !== "active" || (l.fall != null && l.fall <= 0);
-    const distRows = [
-      ["Margin call or sale under way", "var(--sale)", (l) => calledNow(l)],
-      ["A fall of under 5% triggers a call", "var(--call)", (l) => !calledNow(l) && l.fall != null && l.fall < 0.05],
-      ["5–10% fall", "var(--notice)", (l) => !calledNow(l) && l.fall >= 0.05 && l.fall < 0.1],
-      ["10–20% fall", "var(--champ)", (l) => !calledNow(l) && l.fall >= 0.1 && l.fall < 0.2],
-      ["More than 20% fall", "var(--ok)", (l) => !calledNow(l) && l.fall >= 0.2],
-    ].map(([label, color, f]) => { const xs = live.filter(f); return { label, color, n: xs.length, debt: sum(xs.filter((l) => l.ccy === main), (l) => l.debt) }; });
-    const maxN = Math.max(1, ...distRows.map((r) => r.n));
     const notCalled = live.filter((l) => !calledNow(l));
-    const e5 = sum(notCalled, (l) => l.p5), e21 = sum(notCalled, (l) => l.p21);
-    const about = (x) => (x < 0.05 ? "none" : x < 1 ? "less than one" : `about ${Math.round(x)}`);
-    const outlook = h("div", { class: "panel" }, panelHead("How close loans are to a margin call", h("button", { class: "link", onclick: () => go("#/loans") }, "See loans")),
-      h("div", { class: "dist" }, distRows.map((r, i) => h("div", { class: "dist-row", style: { animationDelay: `${i * 60}ms` } },
-        h("span", { class: "small" }, r.label),
-        h("span", { class: "dist-bar" }, h("i", { style: { width: `${(r.n / maxN) * 100}%`, minWidth: r.n ? "3px" : "0", background: r.color, animationDelay: `${120 + i * 70}ms` } })),
-        h("span", { class: "mono", style: "text-align:right" }, String(r.n)),
-        h("span", { class: "xs", style: "text-align:right" }, r.debt ? money(r.debt, main, { compact: true }) : "")))),
-      h("div", { class: "divider" }),
-      h("div", { class: "stats", style: "grid-template-columns:1fr 1fr" },
-        stat("New calls expected this week", about(e5)), stat("New calls expected this month", about(e21))),
-      h("p", { class: "small muted", style: "margin:14px 0 0;line-height:1.6" }, "Each row counts loans by how far their collateral would have to fall before a margin call. Borrowers are warned 5 sessions before a likely call."));
+    const days = expectedCallsByDay(notCalled, 30);
+    const total = days.reduce((a, d) => a + d.expected, 0);
+    let wStart = 0, wBest = -1;
+    for (let k = 0; k + 5 <= days.length; k++) { const w = days.slice(k, k + 5).reduce((a, d) => a + d.expected, 0); if (w > wBest) { wBest = w; wStart = k; } }
+    const win = days.slice(wStart, wStart + 5);
+    const contrib = {};
+    win.forEach((d) => d.byLoan.forEach(([l, v]) => { contrib[l.id] = contrib[l.id] || [l, 0]; contrib[l.id][1] += v; }));
+    const top = Object.values(contrib).sort((a, b) => b[1] - a[1]).filter(([, v]) => v >= 0.05).slice(0, 2).map(([l]) => l.borrower);
+    const onNotice = notCalled.filter((l) => l.tone.t === "notice").length;
+    const fmtD = (d) => d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+    const mxD = Math.max(...days.map((d) => d.expected), 1e-9);
+    const tip = h("div", { class: "tip", style: "opacity:0" });
+    const bars = h("div", { class: "outlook-bars" }, days.map((d, i) => {
+      const bar = h("i", { class: i >= wStart && i < wStart + 5 && wBest > 0.05 ? "peak" : "", style: { height: `${Math.max(7, (d.expected / mxD) * 100)}%`, animationDelay: `${i * 18}ms` } });
+      bar.addEventListener("mouseenter", () => { tip.textContent = `${fmtD(d.date)} · ${d.expected < 0.01 ? "no calls expected" : `${d.expected.toFixed(2)} expected`}`; tip.style.left = `${bar.offsetLeft + bar.offsetWidth / 2}px`; tip.style.top = `${bar.offsetTop}px`; tip.style.opacity = 1; });
+      bar.addEventListener("mouseleave", () => { tip.style.opacity = 0; });
+      return bar;
+    }));
+    const sentence = total < 0.05
+      ? "No margin calls are expected in the next 30 days. Borrowers get advance notice 5 sessions ahead."
+      : `Most likely calls: around ${fmtD(win[0].date)}–${fmtD(win[win.length - 1].date)}${top.length ? `, mostly ${top.join(" and ")}` : ""}${onNotice ? ` (${onNotice} loan${onNotice === 1 ? "" : "s"} on notice)` : ""}. Borrowers get advance notice 5 sessions ahead.`;
+    const outlook = h("div", { class: "panel" }, panelHead("Margin-call outlook · next 30 days", h("span", { class: "xs c-champ" }, `${total < 0.05 ? "none" : total.toFixed(1)} expected`)),
+      h("div", { style: "position:relative" }, bars, tip),
+      h("div", { class: "row between xs mt8" }, h("span", null, "tomorrow"), h("span", null, fmtD(days[days.length - 1].date))),
+      h("p", { class: "small", style: "margin:16px 0 0;line-height:1.6" }, sentence));
 
     const feedRows = MARKETS.map((m, i) => [m, feeds[i]]).filter(([m, f]) => f && (markets.includes(m) || Object.keys(f.symbols || {}).length));
     const feedsPanel = h("div", { class: "panel" }, panelHead("Markets & data", (() => {
