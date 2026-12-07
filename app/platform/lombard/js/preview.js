@@ -409,6 +409,44 @@ routes.push(
     action: { "loan.booked": "product_loan_booked", "loan.recommendation": "product_recommendation_created", "loan.call_issued": "product_recommendation_approval", "loan.stage_changed": "product_loan_stage_changed" }[e.type] || e.type.replace(".", "_"),
     created_at: e.created_at, payload: { loan_id: e.loan_id, kind: e.data?.kind, approvals: 1, required: 1 }, record_hash: (Math.abs(Math.sin(i + 1)) * 1e17).toString(16).padStart(16, "0") })) })],
 );
+// Sample-data assistant: answers the suggested questions from the sample book (no AI model).
+const fmtM = (v, ccy) => `${ccy === "USD" ? "$" : "₦"}${v >= 1e9 ? (v / 1e9).toFixed(2) + "bn" : v >= 1e6 ? (v / 1e6).toFixed(1) + "m" : Math.round(v).toLocaleString("en-US")}`;
+const pc = (x, d = 1) => `${(x * 100).toFixed(d)}%`;
+function previewAnswer(q) {
+  const live = Object.values(S.loans).filter((l) => ["active", "in_recovery"].includes(l.state));
+  const name = (l) => `${S.portfolios[l.portfolio_id].borrower_ref} (${l.loan_id})`;
+  const ccy = (l) => MKT[l.market].ccy;
+  const t = q.toLowerCase();
+  const id = (q.match(/LN-\d+/i) || [])[0];
+  if (id && S.loans[id.toUpperCase()]) {
+    const l = S.loans[id.toUpperCase()], m = l._mon, ltv = l._debt / m.collateral_value;
+    return { tools: ["loan_monitoring", "loan_recovery"], text: `**${name(l)}** is at an LTV of **${pc(ltv)}** against a margin-call level of ${pc(m.call_outlook.call_ltv)}.\n\n- Outstanding: ${fmtM(l._debt, ccy(l))}\n- Collateral: ${fmtM(m.collateral_value, ccy(l))}\n- Stage: ${m.stage_label}\n- Chance of a margin call within 5 sessions: ${pc(m.call_outlook.p_call_within[5], 0)}` };
+  }
+  if (/closest|clear|nearest|riskiest/.test(t)) {
+    const rows = live.map((l) => ({ l, r: (l._debt / l._mon.collateral_value) / l._mon.call_outlook.call_ltv })).sort((a, b) => b.r - a.r).slice(0, 3);
+    return { tools: ["list_loans", "loan_monitoring"], text: "The three loans closest to their margin-call level:\n\n" + rows.map(({ l }) => {
+      const m = l._mon, v = m.collateral_value, ltv = l._debt / v, pay = Math.max(0, l._debt - m.restoration_level);
+      return `- **${name(l)}**: LTV ${pc(ltv)} against a call level of ${pc(m.call_outlook.call_ltv)}. ${pay > 0 ? `A payment of ${fmtM(pay, ccy(l))} would restore it.` : "It is still inside its limits."}`;
+    }).join("\n") + "\n\nPay-down amounts bring each loan back below its notice level; adding eligible collateral works too." };
+  }
+  if (/decision|today|advisor|waiting|approve/.test(t)) {
+    const open = Object.values(S.recs).filter((r) => r.status === "open");
+    return { tools: ["list_loans", "loan_recovery"], text: `${open.length} recommendations are open:\n\n` + open.map((r) => `- **${name(S.loans[r.loan_id])}**: ${r.kind.replace(/_/g, " ")}, ${r.approvals.length} of ${r.approvals_required} approvals`).join("\n") };
+  }
+  if (/chance|month|expect|likely/.test(t)) {
+    const nc = live.filter((l) => l.stage < 3), e5 = nc.reduce((a, l) => a + l._mon.call_outlook.p_call_within[5], 0), e21 = nc.reduce((a, l) => a + l._mon.call_outlook.p_call_within[21], 0);
+    const top = nc.sort((a, b) => b._mon.call_outlook.p_call_within[21] - a._mon.call_outlook.p_call_within[21])[0];
+    return { tools: ["list_loans"], text: `Across the ${nc.length} loans without an open call, about **${e21.toFixed(1)}** new margin calls are expected this month and ${e5.toFixed(1)} this week.\n\nThe most likely is **${name(top)}**, with a ${pc(top._mon.call_outlook.p_call_within[21], 0)} chance within a month.` };
+  }
+  if (/summar|book|outstanding|how many/.test(t)) {
+    const by = {}; live.forEach((l) => { const c = ccy(l); by[c] = (by[c] || 0) + l._debt; });
+    const worse = live.filter((l) => l.stage >= 1).length;
+    return { tools: ["list_loans", "book_risk"], text: `The book has **${live.length} active loans**: ${Object.entries(by).map(([c, v]) => `${fmtM(v, c)} outstanding in ${c}`).join(" and ")}.\n\n${worse} loans are on notice or worse, and ${Object.values(S.recs).filter((r) => r.status === "open").length} recommendations are waiting for a decision.` };
+  }
+  return { tools: [], text: "In sample-data mode I answer the suggested questions, or questions about a specific loan (for example LN-20481). With your institution's data, ask anything about your book." };
+}
+routes.push(["POST", /^\/analyst\/ask$/, (m, b) => { const r = previewAnswer(b.question || ""); return { status: "answered", answer: r.text, tool_calls: r.tools.map((t) => ({ tool: t, ok: true })), read_only: true }; }]);
+
 function latestApproved(id) { return S.policies.filter((p) => p.policy_id === id && p.status === "approved").sort((a, b) => b.version - a.version)[0]; }
 function pfView(p) {
   const m = p.market, hs = p.holdings.map((h) => [h.symbol, h.quantity]);
@@ -439,7 +477,7 @@ export const preview = {
   instruments: INSTR,
   async request(method, path, body) {
     if (!S) seed();
-    await sleep(method === "GET" ? 180 + Math.random() * 260 : 420 + Math.random() * 380);
+    await sleep(path === "/analyst/ask" ? 2600 + Math.random() * 1400 : method === "GET" ? 180 + Math.random() * 260 : 420 + Math.random() * 380);
     for (const [m, re, fn] of routes) {
       if (m !== method) continue;
       const hit = path.match(re);

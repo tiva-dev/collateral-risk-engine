@@ -433,3 +433,14 @@ def test_verifier_rejects_experimental_capacity_labelled_as_approved_credit() ->
     ok = verify_answer("ACC-001's approved RC1 credit limit is 900,000.00; the experimental research capacity "
                        "is 1,250,000.00 (not approved for lending).", env, q, calls, ["ACC-001"])
     assert ok == []
+
+
+def test_verifier_accepts_amounts_beside_ratios_and_record_aggregates() -> None:
+    from app.analyst.verify import verify_answer
+    env = [{"data": {"loans": [{"loan_id": "LN-1", "ltv_now": 0.5834, "outstanding_balance": 42506000.0},
+                               {"loan_id": "LN-2", "ltv_now": 0.4012, "outstanding_balance": 18000000.0}]}}]
+    calls = [{"tool": "list_loans", "ok": True, "args": {}}]
+    ok = verify_answer("LN-1 is at an LTV of 58.3% on a loan of ₦42,506,000. Across the 2 loans, the total "
+                       "outstanding balance is ₦60,506,000.", env, "Which loan is riskiest?", calls, ["LN-1", "LN-2"])
+    assert ok == []
+    assert verify_answer("LN-1's LTV is 42,506,000.", env, "q", calls, ["LN-1", "LN-2"])

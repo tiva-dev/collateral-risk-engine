@@ -159,3 +159,15 @@ def test_automatic_approval_releases_a_ready_sale_and_history_and_collateral(env
         col = S.collateral_detail("loan-auto")
         assert {h["symbol"] for h in col["holdings"]} == {"S0", "S1"}
         assert all(h["value"] > 0 and h["change"] is not None for h in col["holdings"])
+
+
+def test_alpaca_end_is_never_within_the_sip_embargo() -> None:
+    from datetime import UTC, date, datetime
+
+    from app.historical_data.alpaca import sip_safe_end
+    # 22:40 UTC on Thu 3 Dec: the end of 3 Dec in New York is still ahead -> a timestamp.
+    assert sip_safe_end(date(2026, 12, 3), datetime(2026, 12, 3, 22, 40, tzinfo=UTC)) == "2026-12-03T22:24:00Z"
+    # 03:48 UTC on Fri 5 Dec for the session of 4 Dec: still before midnight in New York.
+    assert sip_safe_end(date(2026, 12, 4), datetime(2026, 12, 5, 3, 48, tzinfo=UTC)).startswith("2026-12-05T03:32")
+    # Late morning the next day: a plain date.
+    assert sip_safe_end(date(2026, 12, 3), datetime(2026, 12, 4, 11, 14, tzinfo=UTC)) == "2026-12-03"

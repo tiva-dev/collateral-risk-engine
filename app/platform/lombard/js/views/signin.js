@@ -32,7 +32,7 @@ export function mount(root, params, ctx, query = {}) {
       err.classList.remove("hide"); key.parentElement.classList.add("invalid");
     } finally { keyBtn.classList.remove("busy"); }
   } },
-    h("div", { class: "row", style: "margin-bottom:36px" }, h("div", { class: "mark" }, "L"), h("div", { class: "wordmark" }, "Lombard")),
+    h("div", { class: "row", style: "margin-bottom:36px;align-items:baseline" }, h("div", { class: "mark" }, "L"), h("div", { class: "wordmark" }, "Lombard"), h("span", { class: "xs" }, "by Tiva Finance")),
     h("h3", null, "Sign in to your institution"),
     h("p", { class: "muted", style: "margin:0 0 28px;font-size:14px" }, "Use your work Google account. Your Lombard administrator adds you to your institution."),
     google, h("div", { class: "mt12" }, err), showKey, keyForm,
@@ -45,9 +45,9 @@ export function mount(root, params, ctx, query = {}) {
       h("div", { class: "row" }, h("div", { class: "mark" }, "L"), h("div", { class: "wordmark" }, "Lombard")),
       h("div", { class: "stagger", ref: (el) => requestAnimationFrame(() => [...el.children].forEach((c, i) => c.style.setProperty("--i", i))) },
         h("h2", null, "Lend against securities ", h("em", null, "with certainty.")),
-        h("p", null, "How much you can lend against a portfolio, the moment a margin call becomes necessary, and exactly what to sell when it does — across NGX, US equities and crypto."),
+        h("p", null, "Size every loan with confidence, see margin calls coming days before they happen, and protect your book the moment the market turns — across Nigerian, US and crypto collateral."),
         h("div", { class: "row mt24", style: "gap:28px" },
           ...[["Live monitoring", "at live prices, around the clock"], ["Early notice", "5 sessions ahead"], ["Four-eyes", "on every sale"]].map(([a, b]) => h("div", null, h("div", { style: "font-size:15px" }, a), h("div", { class: "xs mt8" }, b))))),
-      h("div", { class: "xs" }, "© Lombard · Powered by the Collateral Risk Engine")),
+      h("div", { class: "xs" }, "Lombard by Tiva Finance")),
     h("section", { class: "form-wrap" }, h("div", { class: "panel", style: "padding:40px;width:min(480px,100%)" }, form))));
 }

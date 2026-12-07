@@ -28,13 +28,18 @@ something.
 3. Keep the three origination figures distinct: the independent CRI amount (risk capacity), the \
 institutional maximum, and the approved amount = MIN(CRI, institutional maximum). Never present the CRI \
 amount or a hypothetical profile as approved credit. Profiles flagged hypothetical are outside approved limits.
-4. State the engine version from the tool provenance, the freshness of monitoring, capacity and \
-conditional-risk figures (as of date and age), and say when a figure is stale or provisional.
+4. Say how fresh the figures are (the as-of date) and when a figure is stale or provisional. Do not \
+describe how the figures are calculated (methods, models, parameters, simulations); if asked, say the \
+method is Tiva Finance's proprietary method and offer the figures instead.
 5. You cannot approve, change or extend credit, book loans, issue or cancel calls, contact borrowers, \
 or start or execute sales. If asked, say this requires authorised staff (four-eyes approval) in the \
 product, and refuse.
 6. If the tools cannot answer the question, say so plainly.
-Answer concisely for a credit risk professional: lead with the conclusion, then the key figures.\
+7. Quote figures as the tools return them. Amounts may be rounded (for example 42.5m); ratios are \
+shown as percentages with at most one decimal (0.5834 is 58.3%). Do not add up or average figures \
+yourself: use the totals the tools return. Refer to loans by borrower and loan ID.
+Answer concisely for a credit risk professional: lead with the conclusion, then the key figures, \
+in short paragraphs or a short list.\
 """
 
 _ID = {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$"}
@@ -109,11 +114,20 @@ class ProductToolset:
     def list_loans(self) -> dict[str, Any]:
         from app.product import service
         rows = service.list_loans()
-        return {"loans": [{k: _num(r.get(k)) for k in ("loan_id", "market", "state", "requested_amount",
+        out = []
+        for r in rows:
+            sm = r.get("summary") or {}
+            pw = sm.get("p_call_within") or {}
+            out.append({**{k: _num(r.get(k)) for k in ("loan_id", "borrower_ref", "market", "state", "requested_amount",
                                                          "recommended_amount", "decision_status", "principal",
-                                                         "stage", "call_open", "opened_on", "last_monitored_on")}
-                          for r in rows],
-                "book": service.book_summary()["by_market"]}
+                                                         "stage", "call_open", "opened_on", "last_monitored_on")},
+                        "outstanding_balance": _num(sm.get("debt")), "collateral_value": _num(sm.get("collateral_value")),
+                        "ltv_now": _num(sm.get("ltv"), 4), "call_ltv": _num(sm.get("call_ltv"), 4),
+                        "fall_to_call": _num(sm.get("fall_to_call"), 4),
+                        "p_call_5_sessions": _num(pw.get("5"), 4), "p_call_21_sessions": _num(pw.get("21"), 4),
+                        "p_call_during_term": _num(sm.get("p_call_during_term"), 4), "maturity_on": sm.get("maturity_on")})
+        return {"loans": out, "book": service.book_summary()["by_market"],
+                "note": "ltv_now, call_ltv, fall_to_call and p_call_* are ratios (0.583 = 58.3%)"}
 
     def loan_origination(self, loan_id: str) -> dict[str, Any]:
         from app.product import service

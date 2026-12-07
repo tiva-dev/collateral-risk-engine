@@ -57,9 +57,10 @@ function buildShell() {
     { label: s?.mode === "preview" ? "Leave preview" : "Sign out", icon: "out", run: signOut },
   ], h("div", null, h("div", { style: "font-weight:500" }, inst), h("div", { class: "xs mt8" }, s?.mode === "preview" ? "Preview · sample data" : s?.mode === "sso" ? `Signed in with Google · ${who.email || ""}` : `Access key · ${who.key_id || ""}`))));
   const nav = h("header", { class: "topnav" },
-    h("div", { class: "lockup", onclick: () => go("#/overview") }, h("div", { class: "mark" }, "L"), h("div", { class: "wordmark" }, "Lombard")),
+    h("div", { class: "lockup", onclick: () => go("#/overview"), title: "Lombard by Tiva Finance" }, h("div", { class: "mark" }, "L"), h("div", { class: "wordmark" }, "Lombard")),
     h("nav", { class: "navlinks" }, pill, links),
     h("div", { class: "navright" },
+      h("button", { class: "askbtn", title: "Ask Lombard  ⌘J", onclick: () => ask() }, icon("spark", 16), h("span", null, "Ask")),
       h("button", { class: "iconbtn", title: "Search  ⌘K", "aria-label": "Search", onclick: () => openPalette() }, icon("search")), bell,
       h("button", { class: "iconbtn", title: "Settings", "aria-label": "Settings", onclick: () => go("#/settings") }, icon("gear")), acct));
   const main = h("main", { class: "page", id: "main" });
@@ -169,6 +170,17 @@ async function refreshBadges() {
   } catch { /* badges are best-effort */ }
 }
 
+// ---------------------------------------------------------------- Ask Lombard
+let askOpen = false;
+async function ask(seed) {
+  if (askOpen || !session.current()) return;
+  askOpen = true;
+  try { const m = await import("./views/analyst.js"); const d = m.openAnalyst(seed); const close = d.close; d.close = () => { askOpen = false; close(); }; d.el.addEventListener("remove", () => (askOpen = false)); }
+  catch (e) { askOpen = false; toast("Couldn't open the assistant", "sale", e.message); }
+  setTimeout(() => { if (!document.querySelector(".ask-drawer")) askOpen = false; }, 400);
+}
+setInterval(() => { if (askOpen && !document.querySelector(".ask-drawer")) askOpen = false; }, 1000);
+
 // ---------------------------------------------------------------- notifications drawer
 async function openNotifications() {
   const list = h("div", { class: "feed" }, h("div", { class: "sk line", style: "width:80%;margin:14px 0" }), h("div", { class: "sk line", style: "width:60%;margin:14px 0" }), h("div", { class: "sk line", style: "width:70%;margin:14px 0" }));
@@ -204,6 +216,7 @@ async function openPalette() {
   document.getElementById("layer").append(scrim, box);
   input.focus();
   const pages = [...NAV.map(([k, l]) => ({ g: "Go to", label: l, run: () => go(`#/${k}`) })), { g: "Go to", label: "Settings & team", run: () => go("#/settings") },
+    { g: "Actions", label: "Ask Lombard about your book", k: "⌘J", run: () => ask(input.value.trim().length > 12 ? input.value.trim() : undefined) },
     { g: "Actions", label: "New assessment", k: "N", run: () => go("#/originate") }, { g: "Actions", label: "Review open margin calls", run: () => go("#/calls") }];
   let loans = [];
   api.get("/loans").then((r) => { loans = r.loans || []; draw(); }).catch(() => {});
@@ -233,6 +246,7 @@ async function openPalette() {
 }
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); ask(); }
 });
 
 backdrop();

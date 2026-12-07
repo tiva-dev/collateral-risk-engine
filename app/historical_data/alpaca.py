@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import urllib.parse
 import urllib.request
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.core.enums import AssetType
 from app.market_data.identity import InstrumentIdentity
@@ -22,6 +23,18 @@ from .models import (
     ohlc_with_provenance,
 )
 from .providers import HistoricalDataProvider, ProviderError, validate_provider_url
+
+
+def sip_safe_end(end_date: date, now: datetime | None = None) -> str:
+    """The ``end`` parameter for a bars request. A date alone means the end of that day in New
+    York; while that is still within the last 15 minutes (or in the future) the SIP feed refuses
+    the request on a non-real-time plan (HTTP 403). Then the end is now less 16 minutes."""
+    now = now or datetime.now(UTC)
+    eod = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), ZoneInfo("America/New_York"))
+    cap = now - timedelta(minutes=16)
+    if eod <= cap:
+        return end_date.isoformat()
+    return cap.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class AlpacaTradingHistoricalProvider(HistoricalDataProvider):
@@ -244,7 +257,7 @@ class AlpacaTradingHistoricalProvider(HistoricalDataProvider):
                     "symbols": instrument,
                     "timeframe": "1Day" if interval in {"1d", "daily"} else interval,
                     "start": start_date.isoformat(),
-                    "end": end_date.isoformat(),
+                    "end": sip_safe_end(end_date),
                     "adjustment": adjustment,
                     "currency": currency,
                     "limit": limit,
