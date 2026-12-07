@@ -22,8 +22,8 @@ previous session (no look-ahead). A loss is debt left when the collateral is gon
 |---|---|---|---|---|
 | US (daily) | 1,375 | 83% | 15% | 0 |
 | NGX (daily; eligible dates only) | 286 | 70% | 12% | 1 (2.2% of the loan, Nov 2025, a fall between two closes) |
-| Crypto, 2021-2026 (15-minute), calibrated bad case | 2,082 | 55% | 22% | 0 |
-| Crypto, 2018-2020 (daily only), calibrated bad case | 440 | 51% | 21% | 6, all in the 12 March 2020 crash |
+| Crypto, 2021-2026 (15-minute), calibrated bad case | 2,278 | 56% | 22% | 1 (3.9% of the loan: UNI, 10 June 2023, a fall within 15 minutes; warned 5 days earlier) |
+| Crypto, 2018-2020 (daily only), calibrated bad case | 480 | 50% | 20% | 6, all in the 12 March 2020 crash |
 
 The advance notice came before 91-98% of calls and sales. Runs: 47716137441 (US, NGX),
 47719374865 (crypto, 15-minute, previous bad case: 5 losses 2021-2026), 47723233141 (crypto,

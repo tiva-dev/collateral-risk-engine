@@ -420,8 +420,9 @@ def _ttc_policy(req: dict[str, Any]) -> Any:
 # Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
 # backtest and calibration on real history have passed; until then decisions say so.
 MARKET_QUALIFICATION = {"CRYPTO": "provisional: replayed on real prices from 2021 to 2026 with monitoring every 15 "
-                                  "minutes, no loan lost money; in the March 2020 crash (daily prices only) 6 of 440 "
-                                  "loans did; a side-by-side with a fixed 50% lender under the same monitoring is "
+                                  "minutes, 1 of 2,278 loans lost money (3.9% of the loan, a 15-minute crash in June "
+                                  "2023 after a warning 5 days earlier); in the March 2020 crash (daily prices only) "
+                                  "6 of 480 did; a side-by-side with a fixed 50% lender under the same monitoring is "
                                   "pending"}
 
 
