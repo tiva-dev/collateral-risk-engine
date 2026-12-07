@@ -39,14 +39,14 @@ function backdrop() {
     lines.push(`<path d="M${pts.join(" L")}" style="stroke-opacity:${(0.25 + k / 40).toFixed(2)}"/>`);
   }
   const el = document.getElementById("backdrop");
-  el.innerHTML = `<div class="glow-a"></div><div class="glow-b"></div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice">${lines.join("")}</svg>`;
+  el.innerHTML = `<div class="glow-b"></div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice">${lines.join("")}</svg>`;
 }
 
 function buildShell() {
   const s = session.current();
   const who = s?.who || {};
   const person = who.person || (s?.mode === "preview" ? "Preview user" : "Access key");
-  const inst = who.institution || who.tenant_id || "Meridian Capital";
+  const inst = who.institution || who.tenant_id || "Tiva Finance";
   const links = NAV.map(([k, label]) => h("a", { href: `#/${k}`, "data-k": k }, label, k === "calls" ? h("span", { class: "badge hide", id: "calls-badge" }) : null));
   const pill = h("span", { class: "navpill", style: "opacity:0" });
   const bell = h("button", { class: "iconbtn", title: "Notifications", "aria-label": "Notifications", onclick: () => openNotifications() }, icon("bell"), h("span", { class: "dot hide", id: "bell-dot" }));

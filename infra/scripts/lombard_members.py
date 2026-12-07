@@ -1,8 +1,9 @@
 """Create institutions and Lombard members (Google sign-in) on a deployment, idempotently.
 
 Reads ``lombard_members`` from infra/requests/deploy.json: a list of
-``{tenant_id, tenant_name, kind, email, display_name, access}``. A missing institution is
-created (its initial API key is discarded, never printed); each person is added or updated.
+``{tenant_id, tenant_name, kind, email, display_name, access[, previous_tenant_id]}``. A
+missing institution is created (its initial API key is discarded, never printed); each person
+is added or updated; with ``previous_tenant_id`` they are first moved out of that institution.
 """
 
 from __future__ import annotations
@@ -37,6 +38,12 @@ def main() -> int:
             print(f"institution {tid}: created ({resp.status_code})")  # the response's key is not printed
             resp.raise_for_status()
             tenants.add(tid)
+        prev = r.get("previous_tenant_id")
+        if prev and prev != tid:
+            # Moving a person: they leave the previous institution first (404: they were not there).
+            left = c.request("DELETE", f"/admin/tenants/{prev}/members/{r['email']}",
+                             headers={"Idempotency-Key": str(uuid.uuid4())})
+            print(f"member {r['display_name']} left {prev}: {left.status_code}")
         resp = post(f"/admin/tenants/{tid}/members", {"email": r["email"], "display_name": r["display_name"],
                                                       "access": r.get("access", "operator")})
         ok = resp.status_code in (200, 201)

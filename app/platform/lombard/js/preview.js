@@ -1,4 +1,4 @@
-// Preview mode: a sample institution ("Meridian Capital", fictional) answering the same
+// Preview mode: a sample book for Tiva Finance (sample loans and borrowers) answering the same
 // requests as the product API, in the same shapes, entirely in the browser. Nothing here is
 // real market data or a real assessment; the interface labels preview mode on every screen.
 
@@ -114,7 +114,7 @@ function monitoring(loan) {
 let S;
 function seed() {
   S = { portfolios: {}, loans: {}, recs: {}, events: [], jobs: {}, credits: 1240, creditEntries: [], policies: [], seq: 20520,
-    hooks: [{ endpoint_id: "whe_preview01", url: "https://risk.meridian.example/lombard/events", event_types: ["*"], active: true, created_at: at(60 * 24 * 60) }] };
+    hooks: [{ endpoint_id: "whe_preview01", url: "https://risk-events.example.com/lombard/events", event_types: ["*"], active: true, created_at: at(60 * 24 * 60) }] };
   const pol = (id, v, status, market, label, ltvKey, ltv, extra = {}) => S.policies.push({ policy_id: id, version: v, status, created_by: "Tunde Bakare", created_at: at(60 * 24 * (status === "approved" ? 40 : 1)),
     approved_by: status === "approved" ? "Gilchrist Emeremgini" : null, approved_at: status === "approved" ? at(60 * 24 * 39) : null,
     body: { label, market, lender_policy: { [ltvKey]: ltv }, contract: { tenor_days: 91, annual_rate: market === "NGX" ? 0.245 : 0.095, margin_call_grace_sessions: 1, settlement_days: market === "CRYPTO" ? 0 : market === "US" ? 1 : 2, amortisation: "bullet", interest_treatment: "capitalised" },
@@ -158,13 +158,13 @@ function seed() {
     ev("loan.booked", id, { amount: principal, maturity_on: loan._maturity }, "info", daysAgo * 1440 + 30);
   }
   // open and decided recommendations
-  rec("LN-20412", "urgent_recovery", 2, [{ actor: "Tunde Bakare", person: "google:tunde.bakare@meridian.example", at: at(25), reason: "LTV through the sell level; selling now" }], "LTV 86.9% passed the sell level of 85.0%: waiting is unsafe and the contract grants immediate authority", 28);
+  rec("LN-20412", "urgent_recovery", 2, [{ actor: "Tunde Bakare", person: "google:tunde.bakare@example.com", at: at(25), reason: "LTV through the sell level; selling now" }], "LTV 86.9% passed the sell level of 85.0%: waiting is unsafe and the contract grants immediate authority", 28);
   rec("LN-20388", "urgent_recovery", 2, [], "LTV 79.2% passed the sell level of 78.0% overnight: restore before the next leg down", 52);
   rec("LN-20481", "issue_formal_call", 1, [], "obligation above the call level: issue a formal call with 1 session of grace", 70);
   rec("LN-20455", "issue_formal_call", 1, [], "obligation above the call level: issue a formal call; grace ends at the next US close", 90);
   rec("LN-20433", "issue_formal_call", 1, [], "obligation above the call level: borrower has promised a top-up by 13:00", 130);
   rec("LN-20502", "restrict_new_borrowing", 1, [], "stage 1 (warning): restrict new borrowing; advise the borrower a call is likely within ~4 sessions", 160);
-  const done = rec("LN-20496", "cancel_call", 1, [{ actor: "Gilchrist Emeremgini", person: "google:gilchrist@meridian.example", at: at(200), reason: "borrower topped up with 400,000 GTCO" }], "the obligation is back within the restoration level: cancel the open call", 230);
+  const done = rec("LN-20496", "cancel_call", 1, [{ actor: "Gilchrist Emeremgini", person: "google:gilchrist.e@tivafinance.com", at: at(200), reason: "borrower topped up with 400,000 GTCO" }], "the obligation is back within the restoration level: cancel the open call", 230);
   S.recs[done].status = "executed"; S.recs[done].decided_at = at(200);
   ev("loan.stage_changed", "LN-20412", { from: 3, to: 4 }, "critical", 29);
   ev("loan.stage_changed", "LN-20388", { from: 2, to: 4 }, "critical", 53);
@@ -239,10 +239,10 @@ function jobView(j) {
 const routes = [
   ["GET", /^\/whoami$/, () => preview.who],
   ["GET", /^\/members$/, () => ({ members: [
-    { email: "gilchrist@meridian.example", display_name: "Gilchrist Emeremgini", access: "approver", status: "active", last_signin_at: at(5) },
-    { email: "tunde.bakare@meridian.example", display_name: "Tunde Bakare", access: "approver", status: "active", last_signin_at: at(90) },
-    { email: "kemi.ade@meridian.example", display_name: "Kemi Adeyemi", access: "operator", status: "active", last_signin_at: at(60 * 26) },
-    { email: "audit@meridian.example", display_name: "Internal Audit", access: "viewer", status: "active", last_signin_at: null }] })],
+    { email: "gilchrist.e@tivafinance.com", display_name: "Gilchrist Emeremgini", access: "approver", status: "active", last_signin_at: at(5) },
+    { email: "tunde.bakare@example.com", display_name: "Tunde Bakare", access: "approver", status: "active", last_signin_at: at(90) },
+    { email: "kemi.ade@example.com", display_name: "Kemi Adeyemi", access: "operator", status: "active", last_signin_at: at(60 * 26) },
+    { email: "audit@example.com", display_name: "Internal Audit", access: "viewer", status: "active", last_signin_at: null }] })],
   ["GET", /^\/scope$/, () => ({ scope: { version: "preview", markets: { NGX: { currency: "NGN" }, US: { currency: "USD" }, CRYPTO: { currency: "USD" } }, cross_currency: "unsupported" }, engine: "rc2-v0.6.2 (preview)", product: "lombard-preview" })],
   ["GET", /^\/policies$/, () => ({ policies: S.policies })],
   ["GET", /^\/policy-guide$/, () => GUIDE],
@@ -329,15 +329,15 @@ const routes = [
     const by = {}; for (const l of Object.values(S.loans)) { if (!["active", "in_recovery"].includes(l.state)) continue; const b = (by[l.market] ||= { loans: 0, debt: 0, in_call_or_recovery: 0 }); b.loans++; b.debt += l._debt; if (l.stage >= 3) b.in_call_or_recovery++; }
     return { by_market: by, advisory_only: true };
   }],
-  ["GET", /^\/credits$/, () => ({ tenant_id: "meridian-preview", balance: S.credits, entries: S.creditEntries })],
+  ["GET", /^\/credits$/, () => ({ tenant_id: "tiva-finance-preview", balance: S.credits, entries: S.creditEntries })],
   ["GET", /^\/events(\?limit=(\d+))?$/, (m) => ({ events: [...S.events].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, +(m[2] || 200)) })],
   ["GET", /^\/recommendations(\?status=(\w+))?$/, (m) => ({ recommendations: Object.values(S.recs).filter((r) => !m[2] || r.status === m[2]).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)) })],
   ["POST", /^\/recommendations\/([^/]+)\/decision$/, (m, b) => {
     const r = S.recs[m[1]]; if (!r) throw err(404, "recommendation not found"); if (r.status !== "open") throw err(409, `recommendation is ${r.status}`);
     const l = S.loans[r.loan_id];
     if (!b.approve) { r.status = "rejected"; r.decided_at = new Date().toISOString(); ev("loan.recommendation_rejected", l.loan_id, { rec_id: r.rec_id, reason: b.reason }, "warning", 0); return { rec_id: r.rec_id, status: "rejected" }; }
-    if (r.approvals.some((a) => a.person === "google:gilchrist@meridian.example")) throw err(409, "four-eyes: this person has already approved; a different approver is required");
-    r.approvals.push({ key_id: "preview", actor: "Gilchrist Emeremgini", person: "google:gilchrist@meridian.example", at: new Date().toISOString(), reason: b.reason });
+    if (r.approvals.some((a) => a.person === "google:gilchrist.e@tivafinance.com")) throw err(409, "four-eyes: this person has already approved; a different approver is required");
+    r.approvals.push({ key_id: "preview", actor: "Gilchrist Emeremgini", person: "google:gilchrist.e@tivafinance.com", at: new Date().toISOString(), reason: b.reason });
     if (r.approvals.length < r.approvals_required) return { rec_id: r.rec_id, status: "open", approvals: r.approvals.length, approvals_required: r.approvals_required };
     r.decided_at = new Date().toISOString();
     if (r.kind.includes("recovery")) {
@@ -387,7 +387,7 @@ const GUIDE = {
 };
 
 export const preview = {
-  who: { tenant_id: "meridian-preview", tenant_kind: "sandbox", key_id: "preview", product_roles: ["approver", "operator"], person: "Gilchrist Emeremgini", email: "gilchrist@meridian.example", institution: "Meridian Capital", signed_in_with: "preview" },
+  who: { tenant_id: "tiva-finance-preview", tenant_kind: "sandbox", key_id: "preview", product_roles: ["approver", "operator"], person: "Gilchrist Emeremgini", email: "gilchrist.e@tivafinance.com", institution: "Tiva Finance", signed_in_with: "preview" },
   reset() { seed(); },
   instruments: INSTR,
   async request(method, path, body) {
