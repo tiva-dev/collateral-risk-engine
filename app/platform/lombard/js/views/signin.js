@@ -47,7 +47,7 @@ export function mount(root, params, ctx, query = {}) {
         h("h2", null, "Lend against securities ", h("em", null, "with certainty.")),
         h("p", null, "World’s most intelligent securities-backed lending operating system. Built for institutions that understand the value of capital and the importance of protecting it."),
         h("div", { class: "row mt24", style: "gap:28px" },
-          ...[["Optimal LTV", "Determined in < 1 second"], ["Live monitoring", "real-time, 24/7"], ["Intelligent recovery", "precision liquidation"]].map(([a, b]) => h("div", null, h("div", { style: "font-size:15px" }, a), h("div", { class: "xs mt8" }, b))))),
+          ...[["Optimal LTV", "Determined in < 60 seconds"], ["Live monitoring", "real-time, 24/7"], ["Intelligent recovery", "precision liquidation"]].map(([a, b]) => h("div", null, h("div", { style: "font-size:15px" }, a), h("div", { class: "xs mt8" }, b))))),
       h("div", { class: "xs" }, "Lombard by Tiva Finance")),
     h("section", { class: "form-wrap" }, h("div", { class: "panel", style: "padding:40px;width:min(480px,100%)" }, form))));
 }
