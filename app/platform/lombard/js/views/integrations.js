@@ -80,7 +80,7 @@ function addHook(refresh) {
 }
 function showSecret(out) {
   const copy = h("button", { class: "iconbtn", style: "width:32px;height:32px", title: "Copy", onclick: async () => { try { await navigator.clipboard.writeText(out.signing_secret || ""); toast("Signing secret copied", "ok"); } catch { toast("Copy isn't available here", "notice"); } } }, icon("copy", 14));
-  modal({ title: "Endpoint added", body: h("div", null, h("p", { class: "muted", style: "margin:0 0 16px;line-height:1.6" }, "Store this signing secret in your system now — it verifies each delivery and won't be shown again."),
+  modal({ title: "Endpoint added", body: h("div", null, h("p", { class: "muted", style: "margin:0 0 16px;line-height:1.6" }, "Store this signing secret in your system now, as it verifies each delivery and won't be shown again."),
     h("div", { class: "input", style: "font-family:var(--mono);font-size:13px" }, h("span", { style: "flex:1;overflow:hidden;text-overflow:ellipsis" }, out.signing_secret || ""), copy)), actions: [{ label: "I've stored it", kind: "primary" }] });
 }
 function removeHook(e, refresh) {

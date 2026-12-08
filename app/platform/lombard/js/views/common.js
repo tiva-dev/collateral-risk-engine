@@ -106,7 +106,7 @@ export const moneyCell = (v, ccy, compact) => h("span", { class: "mono" }, money
 export { chip, tone };
 
 // ---------------------------------------------------------------- stress tests (shared)
-export const STRESS_WHAT = "Day-to-day monitoring watches each loan against today's market. A stress test goes further: it carries the loan forward to maturity through a wide range of severe market conditions — sharp falls, overnight gaps, long volatile stretches — and tells you how it would hold up.";
+export const STRESS_WHAT = "Day-to-day monitoring watches each loan against today's market. A stress test goes further: it carries the loan forward to maturity through a wide range of severe market conditions, such as sharp falls, overnight gaps and long volatile stretches, and tells you how it would hold up.";
 export const STRESS_GIVES = [
   "The chance the loan ends in a loss, and the expected loss in money.",
   "The chance of a margin call, and of a forced sale, before maturity.",

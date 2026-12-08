@@ -48,7 +48,7 @@ function render(loan, ctx) {
     h("div", { class: "figure-xl num" }, h("span", { class: "ccy" }, sym), counter(rec || 0, (v) => int(v))),
     h("p", { class: "muted", style: "font-size:14px;line-height:1.6;margin:16px 0 0" },
       none ? (a.assessment_outcome?.reason || "The collateral can't support a loan under this policy.") :
-        req ? (within ? `You asked for ${money(req, ccy)} — within the maximum, with ${money(rec - req, ccy, { compact: true })} to spare.` : `You asked for ${money(req, ccy)}, ${money(req - rec, ccy, { compact: true })} above the maximum. You can book up to the maximum.`)
+        req ? (within ? `You asked for ${money(req, ccy)}, within the maximum, with ${money(rec - req, ccy, { compact: true })} to spare.` : `You asked for ${money(req, ccy)}, ${money(req - rec, ccy, { compact: true })} above the maximum. You can book up to the maximum.`)
           : "The most this collateral supports under your policy.", " Amounts are rounded down to the nearest 1,000."),
     !none && call ? h("div", { class: "mt20" }, ladder({ now: startLtv, notice, call, sell: null, start: true })) : null,
     !none ? h("div", { class: "legend" },
@@ -63,7 +63,7 @@ function render(loan, ctx) {
   const whatIf = whatIfBlock(loan, a, ccy, value, call, rec, req);
   const right = h("div", { class: "panel" }, panelHead("Margin-call outlook", h("span", { class: "xs" }, `${at.sessions ?? "—"} sessions to maturity`)),
     h("div", { style: "font:400 22px/1.3 var(--sans);letter-spacing:-.01em" }, pTerm == null ? "—" : pTerm < 0.001 ? "A margin call during the term is very unlikely." : `About ${odds(pTerm)} chance of a margin call during the term.`),
-    h("div", { class: "muted small mt8" }, at.when_called?.median_sessions ? `If one comes, most likely after about ${at.when_called.median_sessions} sessions — and the borrower is warned 5 sessions earlier.` : "The borrower is warned 5 sessions before a likely call."),
+    h("div", { class: "muted small mt8" }, at.when_called?.median_sessions ? `If one comes, most likely after about ${at.when_called.median_sessions} sessions, and the borrower is warned 5 sessions earlier.` : "The borrower is warned 5 sessions before a likely call."),
     curve.length > 2 ? h("div", { class: "mt20" }, areaChart(curve.map((p) => p.p_call_during_term), { labels: curve.map((p) => `${Math.round(p.ltv * 100)}% LTV`), height: 90, fmt: (v) => `${(v * 100).toFixed(1)}% chance of a call`, min: 0 })) : null,
     h("div", { class: "stats mt16" }, stat("Within 1 week", pct(at.p_call_within?.["5"])), stat("Within 1 month", pct(at.p_call_within?.["21"])), stat("Within the term", pct(pTerm)), stat("Fall to a call", pct(at.fall_to_call, 0))),
     h("div", { class: "divider" }), whatIf);
@@ -91,7 +91,7 @@ function render(loan, ctx) {
   ].filter(Boolean);
   const why = h("div", { class: "panel" }, panelHead("Why this amount"),
     h("ul", { class: "bullets" }, reasons.map((t) => h("li", null, t))),
-    h("div", { class: "xs mt16", style: "line-height:1.7" }, "Advisory — your institution decides. The full decision record is kept for your credit and model-risk teams."));
+    h("div", { class: "xs mt16", style: "line-height:1.7" }, "Advisory, your institution decides. The full decision record is kept for your credit and model-risk teams."));
 
   const el = h("div", null,
     pageHead("Decision", [borrower, loan.loan_id, loan.state === "declined" ? (loan.decision_status === "WITHDRAWN" ? "withdrawn" : "declined") : status], [withdrawBtn, bookBtn], "#/originate"),

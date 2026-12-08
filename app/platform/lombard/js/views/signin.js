@@ -45,7 +45,7 @@ export function mount(root, params, ctx, query = {}) {
       h("div", { class: "row" }, h("div", { class: "mark" }, "L"), h("div", { class: "wordmark" }, "Lombard")),
       h("div", { class: "stagger", ref: (el) => requestAnimationFrame(() => [...el.children].forEach((c, i) => c.style.setProperty("--i", i))) },
         h("h2", null, "Lend against securities ", h("em", null, "with certainty.")),
-        h("p", null, "Size every loan with confidence, see margin calls coming days before they happen, and protect your book the moment the market turns — across Nigerian, US and crypto collateral."),
+        h("p", null, "Size every loan with confidence, see margin calls coming days before they happen, and protect your book the moment the market turns, across Nigerian, US and crypto collateral."),
         h("div", { class: "row mt24", style: "gap:28px" },
           ...[["Live monitoring", "at live prices, around the clock"], ["Early notice", "5 sessions ahead"], ["Four-eyes", "on every sale"]].map(([a, b]) => h("div", null, h("div", { style: "font-size:15px" }, a), h("div", { class: "xs mt8" }, b))))),
       h("div", { class: "xs" }, "Lombard by Tiva Finance")),

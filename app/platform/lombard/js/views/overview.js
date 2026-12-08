@@ -109,7 +109,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
     }));
     const sentence = total < 0.05
       ? "No margin calls are expected in the next 30 days. Borrowers get advance notice 5 sessions ahead."
-      : `Most likely calls: around ${fmtD(win[0].date)}–${fmtD(win[win.length - 1].date)}${top.length ? `, mostly ${top.join(" and ")}` : ""}${onNotice ? ` (${onNotice} loan${onNotice === 1 ? "" : "s"} on notice)` : ""}. Borrowers get advance notice 5 sessions ahead.`;
+      : `Most likely calls: around ${fmtD(win[0].date)} to ${fmtD(win[win.length - 1].date)}${top.length ? `, mostly ${top.join(" and ")}` : ""}${onNotice ? ` (${onNotice} loan${onNotice === 1 ? "" : "s"} on notice)` : ""}. Borrowers get advance notice 5 sessions ahead.`;
     const outlook = h("div", { class: "panel" }, panelHead("Margin-call outlook · next 30 days", h("span", { class: "xs c-champ" }, `${total < 0.05 ? "none" : total.toFixed(1)} expected`)),
       h("div", { style: "position:relative" }, bars, tip),
       h("div", { class: "row between xs mt8" }, h("span", null, "tomorrow"), h("span", null, fmtD(days[days.length - 1].date))),

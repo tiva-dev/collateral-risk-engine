@@ -65,7 +65,7 @@ function buildShell() {
       h("button", { class: "iconbtn", title: "Settings", "aria-label": "Settings", onclick: () => go("#/settings") }, icon("gear")), acct));
   const main = h("main", { class: "page", id: "main" });
   const tag = s?.mode === "preview" ? h("div", { class: "previewtag" }, h("span", { class: "chip brand plain", style: "height:22px;font-size:11.5px" }, "Preview"),
-    h("span", { class: "muted" }, "Sample institution and data — not real assessments"), h("button", { class: "btn s", onclick: signOut }, h("span", null, "Use your access key"))) : null;
+    h("span", { class: "muted" }, "Sample institution and data, not real assessments"), h("button", { class: "btn s", onclick: signOut }, h("span", null, "Use your access key"))) : null;
   app.replaceChildren(nav, main, tag || "");
   addEventListener("scroll", () => nav.classList.toggle("scrolled", scrollY > 8), { passive: true });
   const ro = new ResizeObserver(() => placePill(false));

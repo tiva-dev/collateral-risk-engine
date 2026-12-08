@@ -75,7 +75,7 @@ function render(all, guide, ctx, refresh, extra) {
         row("Maximum loan-to-value", `lender_policy.${capKey}`, b.lender_policy?.[capKey], "Your ceiling. The CRI's own amount can be lower; the lower of the two applies."),
         row("Tenor", "contract.tenor_days", c.tenor_days), row("Interest", "contract.annual_rate", c.annual_rate),
         row("Grace after a margin call", "contract.margin_call_grace_sessions", c.margin_call_grace_sessions, "Sessions the borrower has to top up or repay before a sale."),
-        row("Sell as soon as waiting is unsafe", "fixed", "Always", "The CRI advises a sale the moment waiting out the grace would put the loan at risk — never on a fixed timer."),
+        row("Sell as soon as waiting is unsafe", "fixed", "Always", "The CRI advises a sale the moment waiting out the grace would put the loan at risk, never on a fixed timer."),
         row("Approvals for a sale", "recovery.approvals_required", r.approvals_required, "Distinct people confirm in Lombard, or automatic release to your systems. Lombard never places orders."),
         row("Stop selling when", "recovery_target", b.recovery_target || "notice", target?.meaning),
         row("First-month margin calls", "time_to_cash.first_month_call_share", b.time_to_cash?.first_month_call_share ?? 0.1, guide["time_to_cash.first_month_call_share"]?.meaning),
@@ -96,7 +96,7 @@ function render(all, guide, ctx, refresh, extra) {
     const grace = c.margin_call_grace_sessions ?? 1, every = b.monitoring_cadence?.interval_minutes ?? 5;
     const steps = [["Advance notice", "var(--notice)", "A call is likely within 5 sessions. The borrower is warned and can top up early."],
       ["Margin call", "var(--call)", `The loan reached its call level. The borrower has ${grace} session${grace === 1 ? "" : "s"} to restore it.`],
-      ["Sale advisory", "var(--sale)", "Only if the borrower doesn't restore in time, or if waiting becomes unsafe — then at once."],
+      ["Sale advisory", "var(--sale)", "Only if the borrower doesn't restore in time, or if waiting becomes unsafe, then at once."],
       ["Back to normal", "var(--ok)", "A top-up, repayment or sale restores the loan; the call is cancelled."]];
     return h("div", { class: "col" },
       pageCard(p, "Notices & margin calls", "When Lombard warns, when it calls, and how long the borrower has.",

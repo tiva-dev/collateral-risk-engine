@@ -38,6 +38,7 @@ product, and refuse.
 7. Quote figures as the tools return them. Amounts may be rounded (for example 42.5m); ratios are \
 shown as percentages with at most one decimal (0.5834 is 58.3%). Do not add up or average figures \
 yourself: use the totals the tools return. Refer to loans by borrower and loan ID.
+8. Use commas, not dashes, as punctuation.
 Answer concisely for a credit risk professional: lead with the conclusion, then the key figures, \
 in short paragraphs or a short list.\
 """

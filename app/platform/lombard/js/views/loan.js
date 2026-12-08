@@ -93,7 +93,7 @@ function render(loan, events, ledger, col, ctx, refresh) {
   function stress() { runStress(loan.loan_id, title.textContent || loan.loan_id, () => ctx.alive() && refresh()); }
   return el;
 }
-// For a margin-called loan: what clears the call — cash or more collateral — and the deadline.
+// For a margin-called loan: what clears the call (cash or more collateral) and the deadline.
 function clearCall(loan, mon, ccy) {
   const value = mon.collateral_value, debt = loan.debt ?? mon.debt, restore = mon.restoration_level;
   const recovery = (loan.recommendations || []).find((r) => /recovery/.test(r.kind) && ["open", "approved"].includes(r.status));
@@ -114,7 +114,7 @@ function clearCall(loan, mon, ccy) {
       opt("Add collateral", `of eligible ${loan.market === "CRYPTO" ? "crypto" : loan.market} holdings`, value * (debt / restore - 1)))
       : h("div", { class: "small muted" }, "The loan is back within its limits; the call can be cancelled."),
     h("div", { class: "row small muted mt16", style: "gap:8px;align-items:flex-start" }, icon("info", 15),
-      recovery ? "A sale advisory is open: it sells the least collateral that restores the loan, easiest to sell first." : "If neither arrives in time, or waiting becomes unsafe, Lombard advises selling the least collateral that restores the loan — and nothing more."));
+      recovery ? "A sale advisory is open: it sells the least collateral that restores the loan, easiest to sell first." : "If neither arrives in time, or waiting becomes unsafe, Lombard advises selling the least collateral that restores the loan, and nothing more."));
 }
-const actionText = (s) => cap((s || "").replace(/^none;\s*/i, "No action needed — ").replace(/\(s\)/g, "s"));
+const actionText = (s) => cap((s || "").replace(/^none;\s*/i, "No action needed, ").replace(/\(s\)/g, "s"));
 const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
