@@ -263,7 +263,7 @@ export function areaChart(values, { width = 720, height = 150, labels = [], fmt 
   const id = `g${++gid}`;
   const d = pathThrough(pts);
   const svg = h("svg", { class: "chart", viewBox: `0 0 ${width} ${height + 26}`, preserveAspectRatio: "none", height: height + 26 });
-  svg.append(h("defs", null, h("linearGradient", { id, x1: 0, y1: 0, x2: 0, y2: 1 }, h("stop", { offset: "0%", "stop-color": "#D8C49C", "stop-opacity": ".28" }), h("stop", { offset: "100%", "stop-color": "#D8C49C", "stop-opacity": "0" }))));
+  svg.append(h("defs", null, h("linearGradient", { id, x1: 0, y1: 0, x2: 0, y2: 1 }, h("stop", { offset: "0%", "stop-color": "#D9DDE2", "stop-opacity": ".28" }), h("stop", { offset: "100%", "stop-color": "#D9DDE2", "stop-opacity": "0" }))));
   svg.append(h("path", { class: "area", d: `${d} L${width},${height} L0,${height} Z`, fill: `url(#${id})` }));
   const line = h("path", { class: "line draw", d, style: `stroke:${color}` });
   svg.append(line);
