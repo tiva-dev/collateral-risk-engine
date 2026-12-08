@@ -1,0 +1,1348 @@
+{
+ "CRYPTO": {
+  "replay": {
+   "loans": {
+    "incumbent": 1068.0,
+    "challenger": 1068.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "loss_frequency": {
+    "incumbent": 0.0009363295880149813,
+    "challenger": 0.0,
+    "difference": -0.0009363295880149813,
+    "ci95": [
+     -0.0017889087656529517,
+     0.0
+    ],
+    "relative": -1.0
+   },
+   "mean_loss": {
+    "incumbent": 8.609387586697475e-05,
+    "challenger": 0.0,
+    "difference": -8.609387586697475e-05,
+    "ci95": [
+     -0.00016448704727357608,
+     0.0
+    ],
+    "relative": -1.0
+   },
+   "loss_frequency_default_at_maturity": {
+    "incumbent": 0.0009363295880149813,
+    "challenger": 0.0009363295880149813,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "mean_loss_default_at_maturity": {
+    "incumbent": 8.609387586697475e-05,
+    "challenger": 7.723633479502177e-05,
+    "difference": -8.857541071952976e-06,
+    "ci95": [
+     -1.6922815500618584e-05,
+     0.0
+    ],
+    "relative": -0.10288235931715894
+   },
+   "failed_restoration": {
+    "incumbent": 0.017937219730941704,
+    "challenger": 0.03587443946188341,
+    "difference": 0.017937219730941704,
+    "ci95": [
+     0.0,
+     0.03361344537815126
+    ],
+    "relative": 1.0
+   },
+   "collateral_sold_share": {
+    "incumbent": 0.11193767364059586,
+    "challenger": 0.1076339813532535,
+    "difference": -0.004303692287342356,
+    "ci95": [
+     -0.005787777673396732,
+     -0.002673663326461347
+    ],
+    "relative": -0.03844721930849167
+   },
+   "selling_cost_share": {
+    "incumbent": 0.017003715432538032,
+    "challenger": 0.014222808692158813,
+    "difference": -0.0027809067403792194,
+    "ci95": [
+     -0.0030133557398666524,
+     -0.002462843143217328
+    ],
+    "relative": -0.1635470054419825
+   },
+   "sessions_to_cash": {
+    "incumbent": 3.3842794759825328,
+    "challenger": 3.3191489361702127,
+    "difference": -0.06513053981232009,
+    "ci95": [
+     -0.15630891989704965,
+     0.022634238034109546
+    ],
+    "relative": -0.01924502402196297
+   },
+   "loans_with_sales": {
+    "incumbent": 223.0,
+    "challenger": 223.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   }
+  },
+  "verdict": {
+   "no_worse_on_losses": true,
+   "clearly_better_on": [
+    "selling_cost_share"
+   ],
+   "materially_worse_on": [
+    "failed_restoration"
+   ],
+   "rule_met": false
+  },
+  "simulated_base": {
+   "restore_cases": {
+    "incumbent": 987.0,
+    "challenger": 987.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "full_cases": {
+    "incumbent": 621.0,
+    "challenger": 621.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "restore_fail": {
+    "incumbent": 0.0883174265450861,
+    "challenger": 0.03842776089159068,
+    "difference": -0.049889665653495424,
+    "ci95": [
+     -0.10196333932403848,
+     -0.005322855474806214
+    ],
+    "relative": -0.5648903914566251
+   },
+   "restore_collateral_sold_share": {
+    "incumbent": 0.774759542633734,
+    "challenger": 0.7461273694696477,
+    "difference": -0.028632173164086283,
+    "ci95": [
+     -0.04628890400474936,
+     -0.014910058946594125
+    ],
+    "relative": -0.03695620587873428
+   },
+   "restore_selling_cost_share": {
+    "incumbent": 0.015529671193317758,
+    "challenger": 0.012858207165043694,
+    "difference": -0.0026714640282740638,
+    "ci95": [
+     -0.0029084861177737964,
+     -0.0023789919722119286
+    ],
+    "relative": -0.1720232189734683
+   },
+   "restore_sessions_to_cash": {
+    "incumbent": 2.662613981762918,
+    "challenger": 2.53596757852077,
+    "difference": -0.12664640324214815,
+    "ci95": [
+     -0.2478137518914619,
+     -0.025589494330185456
+    ],
+    "relative": -0.04756468797564697
+   },
+   "full_repayment": {
+    "incumbent": 0.8394521739130435,
+    "challenger": 0.9083925925925924,
+    "difference": 0.06894041867954892,
+    "ci95": [
+     0.03411898010044534,
+     0.12842229398766108
+    ],
+    "relative": 0.08212548709974545
+   },
+   "full_shortfall_share": {
+    "incumbent": 0.030254752998078276,
+    "challenger": 0.01955866242141134,
+    "difference": -0.010696090576666935,
+    "ci95": [
+     -0.020180228902386136,
+     -0.0030097365787664114
+    ],
+    "relative": -0.35353422245246324
+   },
+   "full_collateral_sold_share": {
+    "incumbent": 0.8792362388392959,
+    "challenger": 0.9056375737053433,
+    "difference": 0.026401334866047343,
+    "ci95": [
+     -0.0036632878801273663,
+     0.05211146507030769
+    ],
+    "relative": 0.030027578140887908
+   },
+   "full_selling_cost_share": {
+    "incumbent": 0.014347329189247828,
+    "challenger": 0.01221624816779896,
+    "difference": -0.0021310810214488687,
+    "ci95": [
+     -0.0022849891137616926,
+     -0.0019382006902682234
+    ],
+    "relative": -0.1485350334782827
+   },
+   "full_sessions_to_cash": {
+    "incumbent": 4.658615136876007,
+    "challenger": 5.468599033816425,
+    "difference": 0.8099838969404187,
+    "ci95": [
+     0.39426955361756416,
+     1.2978050557262035
+    ],
+    "relative": 0.1738679571379191
+   }
+  },
+  "simulated_half_volume": {
+   "restore_cases": {
+    "incumbent": 987.0,
+    "challenger": 987.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "full_cases": {
+    "incumbent": 621.0,
+    "challenger": 621.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "restore_fail": {
+    "incumbent": 0.05842715298885511,
+    "challenger": 0.039736220871327256,
+    "difference": -0.018690932117527856,
+    "ci95": [
+     -0.04502814571345709,
+     0.0027425001799942375
+    ],
+    "relative": -0.3199014698028008
+   },
+   "restore_collateral_sold_share": {
+    "incumbent": 0.774759542633734,
+    "challenger": 0.7461273694696477,
+    "difference": -0.028632173164086283,
+    "ci95": [
+     -0.04628890400474936,
+     -0.014910058946594125
+    ],
+    "relative": -0.03695620587873428
+   },
+   "restore_selling_cost_share": {
+    "incumbent": 0.01550312969651382,
+    "challenger": 0.012837275546168515,
+    "difference": -0.0026658541503453044,
+    "ci95": [
+     -0.002900735345850885,
+     -0.002376771496259941
+    ],
+    "relative": -0.17195586971995555
+   },
+   "restore_sessions_to_cash": {
+    "incumbent": 3.4660587639311045,
+    "challenger": 3.2563323201621075,
+    "difference": -0.20972644376899696,
+    "ci95": [
+     -0.44364345200114413,
+     -0.011798029556650281
+    ],
+    "relative": -0.06050862320958784
+   },
+   "full_repayment": {
+    "incumbent": 0.8668578904991947,
+    "challenger": 0.9066595813204508,
+    "difference": 0.039801690821256064,
+    "ci95": [
+     -0.024568234744707616,
+     0.11263607136458248
+    ],
+    "relative": 0.04591489707538521
+   },
+   "full_shortfall_share": {
+    "incumbent": 0.015319726281583018,
+    "challenger": 0.019592281708451516,
+    "difference": 0.004272555426868498,
+    "ci95": [
+     -0.005948370636268726,
+     0.017847350417678997
+    ],
+    "relative": 0.2788924128497553
+   },
+   "full_collateral_sold_share": {
+    "incumbent": 0.8792362388392959,
+    "challenger": 0.9056375737053433,
+    "difference": 0.026401334866047343,
+    "ci95": [
+     -0.0036632878801273663,
+     0.05211146507030769
+    ],
+    "relative": 0.030027578140887908
+   },
+   "full_selling_cost_share": {
+    "incumbent": 0.014365877316754035,
+    "challenger": 0.01222879087560585,
+    "difference": -0.0021370864411481855,
+    "ci95": [
+     -0.0022939337248449234,
+     -0.0019483749809397531
+    ],
+    "relative": -0.14876128996701327
+   },
+   "full_sessions_to_cash": {
+    "incumbent": 7.449275362318841,
+    "challenger": 9.122383252818036,
+    "difference": 1.6731078904991952,
+    "ci95": [
+     0.8279549352989921,
+     2.6682826290422743
+    ],
+    "relative": 0.22460008646779078
+   }
+  }
+ },
+ "NGX": {
+  "replay": {
+   "loans": {
+    "incumbent": 199.0,
+    "challenger": 199.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "loss_frequency": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "mean_loss": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "loss_frequency_default_at_maturity": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "mean_loss_default_at_maturity": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "failed_restoration": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "collateral_sold_share": {
+    "incumbent": 0.04497958591903321,
+    "challenger": 0.04412954955019135,
+    "difference": -0.0008500363688418652,
+    "ci95": [
+     -0.0020699315390641155,
+     0.00031671188878588534
+    ],
+    "relative": -0.018898270214670217
+   },
+   "selling_cost_share": {
+    "incumbent": 0.014049941446609692,
+    "challenger": 0.013775799157413338,
+    "difference": -0.00027414228919635415,
+    "ci95": [
+     -0.0005278308977068741,
+     -0.00011626192554754567
+    ],
+    "relative": -0.01951198802059818
+   },
+   "sessions_to_cash": {
+    "incumbent": 4.230769230769231,
+    "challenger": 4.076923076923077,
+    "difference": -0.1538461538461542,
+    "ci95": [
+     -0.5000000000000004,
+     0.14285714285714324
+    ],
+    "relative": -0.036363636363636445
+   },
+   "loans_with_sales": {
+    "incumbent": 13.0,
+    "challenger": 13.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   }
+  },
+  "verdict": {
+   "no_worse_on_losses": true,
+   "clearly_better_on": [],
+   "materially_worse_on": [],
+   "rule_met": false
+  },
+  "simulated_base": {
+   "restore_cases": {
+    "incumbent": 87.0,
+    "challenger": 87.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "full_cases": {
+    "incumbent": 207.0,
+    "challenger": 207.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "restore_fail": {
+    "incumbent": 0.04794080459770115,
+    "challenger": 0.03507413793103449,
+    "difference": -0.012866666666666658,
+    "ci95": [
+     -0.025217638397371116,
+     -0.0018625753869743044
+    ],
+    "relative": -0.26838653991392625
+   },
+   "restore_collateral_sold_share": {
+    "incumbent": 0.6762354882671631,
+    "challenger": 0.6661429581178628,
+    "difference": -0.010092530149300227,
+    "ci95": [
+     -0.03336360643417877,
+     0.016444389907051864
+    ],
+    "relative": -0.01492457926921595
+   },
+   "restore_selling_cost_share": {
+    "incumbent": 0.012688040690499898,
+    "challenger": 0.012391342772140159,
+    "difference": -0.00029669791835973923,
+    "ci95": [
+     -0.0004677461417479275,
+     -0.00012276932854820243
+    ],
+    "relative": -0.02338406106956216
+   },
+   "restore_sessions_to_cash": {
+    "incumbent": 8.057471264367816,
+    "challenger": 5.908045977011494,
+    "difference": -2.1494252873563218,
+    "ci95": [
+     -3.7477219626168217,
+     -0.4662318840579735
+    ],
+    "relative": -0.26676176890156916
+   },
+   "full_repayment": {
+    "incumbent": 0.8075420289855073,
+    "challenger": 0.8125096618357488,
+    "difference": 0.004967632850241488,
+    "ci95": [
+     -0.03923957267441874,
+     0.04553912816006015
+    ],
+    "relative": 0.0061515471293576976
+   },
+   "full_shortfall_share": {
+    "incumbent": 0.004256416271219197,
+    "challenger": 0.006553261474527629,
+    "difference": 0.002296845203308432,
+    "ci95": [
+     -0.0006084273208490347,
+     0.006345313355322599
+    ],
+    "relative": 0.5396194960627123
+   },
+   "full_collateral_sold_share": {
+    "incumbent": 0.9405829123025505,
+    "challenger": 0.9538152512963198,
+    "difference": 0.0132323389937693,
+    "ci95": [
+     0.0020837988630580755,
+     0.02709918188684759
+    ],
+    "relative": 0.014068232391524617
+   },
+   "full_selling_cost_share": {
+    "incumbent": 0.012466670378980029,
+    "challenger": 0.012253528798610677,
+    "difference": -0.00021314158036935156,
+    "ci95": [
+     -0.000346391638133272,
+     -0.00011133386218025755
+    ],
+    "relative": -0.017096913120341114
+   },
+   "full_sessions_to_cash": {
+    "incumbent": 14.603864734299517,
+    "challenger": 16.743961352657006,
+    "difference": 2.1400966183574894,
+    "ci95": [
+     0.2178505215800664,
+     5.318731998847927
+    ],
+    "relative": 0.14654316903738018
+   }
+  },
+  "simulated_half_volume": {
+   "restore_cases": {
+    "incumbent": 87.0,
+    "challenger": 87.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "full_cases": {
+    "incumbent": 207.0,
+    "challenger": 207.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "restore_fail": {
+    "incumbent": 0.0204264367816092,
+    "challenger": 0.0583264367816092,
+    "difference": 0.0379,
+    "ci95": [
+     0.015315112804878047,
+     0.05681862877052309
+    ],
+    "relative": 1.855438635979967
+   },
+   "restore_collateral_sold_share": {
+    "incumbent": 0.6762354882671631,
+    "challenger": 0.6661429581178628,
+    "difference": -0.010092530149300227,
+    "ci95": [
+     -0.03336360643417877,
+     0.016444389907051864
+    ],
+    "relative": -0.01492457926921595
+   },
+   "restore_selling_cost_share": {
+    "incumbent": 0.012579273530811843,
+    "challenger": 0.012051052268881576,
+    "difference": -0.0005282212619302663,
+    "ci95": [
+     -0.0009479229132661644,
+     -0.00016599746917116468
+    ],
+    "relative": -0.04199139645357373
+   },
+   "restore_sessions_to_cash": {
+    "incumbent": 13.977011494252874,
+    "challenger": 9.758620689655173,
+    "difference": -4.218390804597702,
+    "ci95": [
+     -7.4828847771236315,
+     -0.7865205479452066
+    ],
+    "relative": -0.3018092105263158
+   },
+   "full_repayment": {
+    "incumbent": 0.6974867149758455,
+    "challenger": 0.7054929951690823,
+    "difference": 0.008006280193236792,
+    "ci95": [
+     -0.03513488413459301,
+     0.05068627357899354
+    ],
+    "relative": 0.011478756543074883
+   },
+   "full_shortfall_share": {
+    "incumbent": 0.014021504426523564,
+    "challenger": 0.018206902599898576,
+    "difference": 0.004185398173375012,
+    "ci95": [
+     -0.000154554802552329,
+     0.009503409080901708
+    ],
+    "relative": 0.29849850957916957
+   },
+   "full_collateral_sold_share": {
+    "incumbent": 0.9405829123025505,
+    "challenger": 0.9538152512963198,
+    "difference": 0.0132323389937693,
+    "ci95": [
+     0.0020837988630580755,
+     0.02709918188684759
+    ],
+    "relative": 0.014068232391524617
+   },
+   "full_selling_cost_share": {
+    "incumbent": 0.012473095982932975,
+    "challenger": 0.012256881477102974,
+    "difference": -0.00021621450583000044,
+    "ci95": [
+     -0.00035726404528437894,
+     -0.00011251130996324048
+    ],
+    "relative": -0.017334469816142544
+   },
+   "full_sessions_to_cash": {
+    "incumbent": 26.903381642512077,
+    "challenger": 31.29951690821256,
+    "difference": 4.396135265700483,
+    "ci95": [
+     0.5727125734961569,
+     10.726487928411276
+    ],
+    "relative": 0.16340456096247083
+   }
+  }
+ },
+ "US": {
+  "replay": {
+   "loans": {
+    "incumbent": 1512.0,
+    "challenger": 1512.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "loss_frequency": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "mean_loss": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "loss_frequency_default_at_maturity": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "mean_loss_default_at_maturity": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "failed_restoration": {
+    "incumbent": 0.0,
+    "challenger": 0.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "collateral_sold_share": {
+    "incumbent": 0.09237832963691882,
+    "challenger": 0.0892818692483533,
+    "difference": -0.0030964603885655223,
+    "ci95": [
+     -0.003582217908712529,
+     -0.0025970738815361727
+    ],
+    "relative": -0.033519337281110874
+   },
+   "selling_cost_share": {
+    "incumbent": 0.007424055595758937,
+    "challenger": 0.006683743024024608,
+    "difference": -0.0007403125717343291,
+    "ci95": [
+     -0.0010209685107023384,
+     -0.0004917489984057223
+    ],
+    "relative": -0.09971808025754006
+   },
+   "sessions_to_cash": {
+    "incumbent": 2.875598086124402,
+    "challenger": 2.8660287081339715,
+    "difference": -0.00956937799043045,
+    "ci95": [
+     -0.044776119402984996,
+     0.021432425488180785
+    ],
+    "relative": -0.003327787021630556
+   },
+   "loans_with_sales": {
+    "incumbent": 209.0,
+    "challenger": 209.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   }
+  },
+  "verdict": {
+   "no_worse_on_losses": true,
+   "clearly_better_on": [
+    "selling_cost_share"
+   ],
+   "materially_worse_on": [],
+   "rule_met": true
+  },
+  "simulated_base": {
+   "restore_cases": {
+    "incumbent": 365.0,
+    "challenger": 365.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "full_cases": {
+    "incumbent": 1555.0,
+    "challenger": 1555.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "restore_fail": {
+    "incumbent": 0.025415068493150686,
+    "challenger": 0.02592821917808219,
+    "difference": 0.0005131506849315043,
+    "ci95": [
+     0.00014009121084432942,
+     0.0008703178379176171
+    ],
+    "relative": 0.020190804721608262
+   },
+   "restore_collateral_sold_share": {
+    "incumbent": 0.9055568614543823,
+    "challenger": 0.8901929167012749,
+    "difference": -0.015363944753107428,
+    "ci95": [
+     -0.018275772005900685,
+     -0.012400319012184977
+    ],
+    "relative": -0.01696629489221908
+   },
+   "restore_selling_cost_share": {
+    "incumbent": 0.0070801491233060615,
+    "challenger": 0.0064666146369347635,
+    "difference": -0.000613534486371298,
+    "ci95": [
+     -0.0010121882720436313,
+     -0.00026261931177699866
+    ],
+    "relative": -0.0866555881360885
+   },
+   "restore_sessions_to_cash": {
+    "incumbent": 3.1397260273972605,
+    "challenger": 3.1397260273972605,
+    "difference": 0.0,
+    "ci95": [
+     -0.009009687398241517,
+     0.00729971515043649
+    ],
+    "relative": 0.0
+   },
+   "full_repayment": {
+    "incumbent": 0.622688810289389,
+    "challenger": 0.63064038585209,
+    "difference": 0.007951575562700985,
+    "ci95": [
+     0.005612640847806938,
+     0.010528430588561004
+    ],
+    "relative": 0.012769742175077085
+   },
+   "full_shortfall_share": {
+    "incumbent": 0.011740918718747308,
+    "challenger": 0.012960727773894409,
+    "difference": 0.001219809055147101,
+    "ci95": [
+     0.0009652168542552333,
+     0.0014442014933186734
+    ],
+    "relative": 0.10389383355489645
+   },
+   "full_collateral_sold_share": {
+    "incumbent": 0.9905577820762489,
+    "challenger": 0.992699861364526,
+    "difference": 0.0021420792882771433,
+    "ci95": [
+     0.0009556860002020356,
+     0.0034524903437892856
+    ],
+    "relative": 0.0021624980662786368
+   },
+   "full_selling_cost_share": {
+    "incumbent": 0.00627191055897153,
+    "challenger": 0.0055684529859581396,
+    "difference": -0.0007034575730133904,
+    "ci95": [
+     -0.0009990912721570468,
+     -0.00046165359865410005
+    ],
+    "relative": -0.11216001350770914
+   },
+   "full_sessions_to_cash": {
+    "incumbent": 3.068167202572347,
+    "challenger": 3.2514469453376207,
+    "difference": 0.18327974276527348,
+    "ci95": [
+     0.0693725364107953,
+     0.3233959818535319
+    ],
+    "relative": 0.05973590442255298
+   }
+  },
+  "simulated_half_volume": {
+   "restore_cases": {
+    "incumbent": 365.0,
+    "challenger": 365.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "full_cases": {
+    "incumbent": 1555.0,
+    "challenger": 1555.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "restore_fail": {
+    "incumbent": 0.03279013698630137,
+    "challenger": 0.03415000000000001,
+    "difference": 0.0013598630136986353,
+    "ci95": [
+     0.0007280815102639279,
+     0.002031946475916933
+    ],
+    "relative": 0.041471708833261074
+   },
+   "restore_collateral_sold_share": {
+    "incumbent": 0.9055568614543823,
+    "challenger": 0.8901929167012749,
+    "difference": -0.015363944753107428,
+    "ci95": [
+     -0.018275772005900685,
+     -0.012400319012184977
+    ],
+    "relative": -0.01696629489221908
+   },
+   "restore_selling_cost_share": {
+    "incumbent": 0.00708074297451503,
+    "challenger": 0.006467322449801485,
+    "difference": -0.0006134205247135451,
+    "ci95": [
+     -0.0010118343115198174,
+     -0.0002626324224097845
+    ],
+    "relative": -0.08663222587253411
+   },
+   "restore_sessions_to_cash": {
+    "incumbent": 3.9287671232876713,
+    "challenger": 3.96986301369863,
+    "difference": 0.041095890410958624,
+    "ci95": [
+     -0.025714515388148906,
+     0.13351646189712654
+    ],
+    "relative": 0.010460251046025033
+   },
+   "full_repayment": {
+    "incumbent": 0.6184632154340836,
+    "challenger": 0.6271133440514469,
+    "difference": 0.008650128617363362,
+    "ci95": [
+     0.005760207432982276,
+     0.011993181030935295
+    ],
+    "relative": 0.013986488446676748
+   },
+   "full_shortfall_share": {
+    "incumbent": 0.011917001595705497,
+    "challenger": 0.013195278226979062,
+    "difference": 0.0012782766312735647,
+    "ci95": [
+     0.001008485255619598,
+     0.0015147395148712856
+    ],
+    "relative": 0.10726495427626816
+   },
+   "full_collateral_sold_share": {
+    "incumbent": 0.9905577820762489,
+    "challenger": 0.992699861364526,
+    "difference": 0.0021420792882771433,
+    "ci95": [
+     0.0009556860002020356,
+     0.0034524903437892856
+    ],
+    "relative": 0.0021624980662786368
+   },
+   "full_selling_cost_share": {
+    "incumbent": 0.006272294971588721,
+    "challenger": 0.005569033025832246,
+    "difference": -0.000703261945756475,
+    "ci95": [
+     -0.0009987867329745246,
+     -0.000461509111268595
+    ],
+    "relative": -0.11212195040922071
+   },
+   "full_sessions_to_cash": {
+    "incumbent": 3.7961414790996786,
+    "challenger": 4.212861736334405,
+    "difference": 0.4167202572347266,
+    "ci95": [
+     0.18430470135967092,
+     0.704610871242519
+    ],
+    "relative": 0.10977469083516854
+   }
+  }
+ },
+ "ALL": {
+  "replay": {
+   "loans": {
+    "incumbent": 2725.0,
+    "challenger": 2725.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "loss_frequency": {
+    "incumbent": 0.0003669724770642202,
+    "challenger": 0.0,
+    "difference": -0.0003669724770642202,
+    "ci95": [
+     -0.0006644739314283947,
+     0.0
+    ],
+    "relative": -1.0
+   },
+   "mean_loss": {
+    "incumbent": 3.374248052327671e-05,
+    "challenger": 0.0,
+    "difference": -3.374248052327671e-05,
+    "ci95": [
+     -6.109722142874501e-05,
+     0.0
+    ],
+    "relative": -1.0
+   },
+   "loss_frequency_default_at_maturity": {
+    "incumbent": 0.0003669724770642202,
+    "challenger": 0.0003669724770642202,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "mean_loss_default_at_maturity": {
+    "incumbent": 3.374248052327671e-05,
+    "challenger": 3.0270974517828714e-05,
+    "difference": -3.471506005447996e-06,
+    "ci95": [
+     -6.2858262883121745e-06,
+     0.0
+    ],
+    "relative": -0.10288235931715907
+   },
+   "failed_restoration": {
+    "incumbent": 0.006896551724137931,
+    "challenger": 0.01839080459770115,
+    "difference": 0.011494252873563218,
+    "ci95": [
+     0.0,
+     0.01742160278745645
+    ],
+    "relative": 1.6666666666666667
+   },
+   "collateral_sold_share": {
+    "incumbent": 0.09627287524224966,
+    "challenger": 0.09288682850362419,
+    "difference": -0.00338604673862547,
+    "ci95": [
+     -0.003977125528397623,
+     -0.002679737136767065
+    ],
+    "relative": -0.03517134738216993
+   },
+   "selling_cost_share": {
+    "incumbent": 0.012338795863158546,
+    "challenger": 0.011195122925717811,
+    "difference": -0.0011436729374407345,
+    "ci95": [
+     -0.0016358593812891926,
+     -0.0008003785097345655
+    ],
+    "relative": -0.09268918540548506
+   },
+   "sessions_to_cash": {
+    "incumbent": 3.1363636363636362,
+    "challenger": 3.0917225950783,
+    "difference": -0.044641041285336414,
+    "ci95": [
+     -0.09146719972817315,
+     0.006367494251055847
+    ],
+    "relative": -0.014233375482281176
+   },
+   "loans_with_sales": {
+    "incumbent": 435.0,
+    "challenger": 435.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   }
+  },
+  "verdict": {
+   "no_worse_on_losses": true,
+   "clearly_better_on": [
+    "selling_cost_share"
+   ],
+   "materially_worse_on": [
+    "failed_restoration"
+   ],
+   "rule_met": false
+  },
+  "simulated_base": {
+   "restore_cases": {
+    "incumbent": 1439.0,
+    "challenger": 1439.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "full_cases": {
+    "incumbent": 2383.0,
+    "challenger": 2383.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "restore_fail": {
+    "incumbent": 0.06992123002084781,
+    "challenger": 0.0350545170257123,
+    "difference": -0.03486671299513551,
+    "ci95": [
+     -0.07192827342605972,
+     -0.004035073263897508
+    ],
+    "relative": -0.4986570314157746
+   },
+   "restore_collateral_sold_share": {
+    "incumbent": 0.8019794374493315,
+    "challenger": 0.777833610575929,
+    "difference": -0.0241458268734025,
+    "ci95": [
+     -0.03731758454960359,
+     -0.014456881574760569
+    ],
+    "relative": -0.030107787987928323
+   },
+   "restore_selling_cost_share": {
+    "incumbent": 0.01288400476602972,
+    "challenger": 0.01178366424503718,
+    "difference": -0.001100340520992539,
+    "ci95": [
+     -0.0016256826873139356,
+     -0.0006832817300699661
+    ],
+    "relative": -0.08540361021083473
+   },
+   "restore_sessions_to_cash": {
+    "incumbent": 3.109798471160528,
+    "challenger": 2.892981236970118,
+    "difference": -0.21681723419041,
+    "ci95": [
+     -0.3962374316022363,
+     -0.08436875677571189
+    ],
+    "relative": -0.06972067039106145
+   },
+   "full_repayment": {
+    "incumbent": 0.6952337809483844,
+    "challenger": 0.718819597146454,
+    "difference": 0.023585816198069653,
+    "ci95": [
+     0.011566545820593207,
+     0.04132633625843433
+    ],
+    "relative": 0.03392501464168743
+   },
+   "full_shortfall_share": {
+    "incumbent": 0.01591540427511584,
+    "challenger": 0.014123535953558315,
+    "difference": -0.0017918683215575257,
+    "ci95": [
+     -0.00466854470593877,
+     0.0004505537300291507
+    ],
+    "relative": -0.11258704400988165
+   },
+   "full_collateral_sold_share": {
+    "incumbent": 0.9572067638667215,
+    "challenger": 0.9666340640835899,
+    "difference": 0.009427300216868328,
+    "ci95": [
+     0.0013447911625598635,
+     0.017752034758445896
+    ],
+    "relative": 0.00984876055282551
+   },
+   "full_selling_cost_share": {
+    "incumbent": 0.011126391152324305,
+    "challenger": 0.0106123886423577,
+    "difference": -0.0005140025099666049,
+    "ci95": [
+     -0.0007753041143275902,
+     -0.0003419848726519985
+    ],
+    "relative": -0.046196696029262796
+   },
+   "full_sessions_to_cash": {
+    "incumbent": 4.484683172471675,
+    "challenger": 5.0012589173310955,
+    "difference": 0.5165757448594208,
+    "ci95": [
+     0.2742006785149112,
+     0.8554064540543371
+    ],
+    "relative": 0.11518667540001869
+   }
+  },
+  "simulated_half_volume": {
+   "restore_cases": {
+    "incumbent": 1439.0,
+    "challenger": 1439.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "full_cases": {
+    "incumbent": 2383.0,
+    "challenger": 2383.0,
+    "difference": 0.0,
+    "ci95": [
+     0.0,
+     0.0
+    ],
+    "relative": 0.0
+   },
+   "restore_fail": {
+    "incumbent": 0.049626893676164005,
+    "challenger": 0.03944322446143155,
+    "difference": -0.010183669214732453,
+    "ci95": [
+     -0.02716495337041342,
+     0.004720605612905388
+    ],
+    "relative": -0.20520464732661095
+   },
+   "restore_collateral_sold_share": {
+    "incumbent": 0.8019794374493315,
+    "challenger": 0.777833610575929,
+    "difference": -0.0241458268734025,
+    "ci95": [
+     -0.03731758454960359,
+     -0.014456881574760569
+    ],
+    "relative": -0.030107787987928323
+   },
+   "restore_selling_cost_share": {
+    "incumbent": 0.012815740425639374,
+    "challenger": 0.011588158653890922,
+    "difference": -0.0012275817717484518,
+    "ci95": [
+     -0.0017466687373551178,
+     -0.0007998029724217388
+    ],
+    "relative": -0.09578703461350795
+   },
+   "restore_sessions_to_cash": {
+    "incumbent": 4.2189020152883945,
+    "challenger": 3.8304378040305767,
+    "difference": -0.3884642112578178,
+    "ci95": [
+     -0.7528275276205497,
+     -0.1254234384217079
+    ],
+    "relative": -0.09207708779443254
+   },
+   "full_repayment": {
+    "incumbent": 0.6900582459085186,
+    "challenger": 0.7067704154427192,
+    "difference": 0.016712169534200627,
+    "ci95": [
+     -0.0003006916826918975,
+     0.03779328873599766
+    ],
+    "relative": 0.024218491168376197
+   },
+   "full_shortfall_share": {
+    "incumbent": 0.012986545916271708,
+    "challenger": 0.01529764726062939,
+    "difference": 0.0023111013443576824,
+    "ci95": [
+     -0.00047262758897767386,
+     0.006434593052466699
+    ],
+    "relative": 0.17796120379183733
+   },
+   "full_collateral_sold_share": {
+    "incumbent": 0.9572067638667215,
+    "challenger": 0.9666340640835899,
+    "difference": 0.009427300216868328,
+    "ci95": [
+     0.0013447911625598635,
+     0.017752034758445896
+    ],
+    "relative": 0.00984876055282551
+   },
+   "full_selling_cost_share": {
+    "incumbent": 0.011132612772455527,
+    "challenger": 0.010616097109381665,
+    "difference": -0.0005165156630738618,
+    "ci95": [
+     -0.0007797781203506405,
+     -0.00034336803720985795
+    ],
+    "relative": -0.046396625269481434
+   },
+   "full_sessions_to_cash": {
+    "incumbent": 6.755350398657155,
+    "challenger": 7.845153168275283,
+    "difference": 1.089802769618128,
+    "ci95": [
+     0.5989505599780447,
+     1.7597479853799711
+    ],
+    "relative": 0.1613243881227481
+   }
+  }
+ }
+}
