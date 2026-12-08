@@ -81,3 +81,18 @@ def test_the_plan_is_reproducible_and_needs_no_sale_when_safe(models: dict[str, 
     assert np.allclose(list(a["order_quantity"].values()), list(b["order_quantity"].values()))
     calm = RO.plan(m, 0.5 * t["starting_amount"], DELAYS, "restore")
     assert not calm["order_needed"]
+
+
+def test_version_2_matches_the_incumbent_safety_on_independent_paths(models: dict[str, Any]) -> None:
+    from app.rc2.v3 import recovery_lp as RL
+    for name, kind, mult in (("pair", "restore", 1.02), ("large", "full", 1.0), ("large", "restore", 1.02)):
+        m = models[name]
+        t = T.assess(m, action_delay=6)
+        out = RL.plan(m, mult * t["call_amount"], DELAYS, kind)
+        inc = out["incumbent"]
+        assert out["method"] == RL.METHOD and set(out["pace"].values()) == {1.0}
+        if out["order_mode"] == "restore":
+            assert out["p_success_verified"] >= inc["p_success"] - 1e-12
+        else:
+            assert out["p_full_verified"] >= inc["p_full"] - 1e-12
+            assert out["expected_shortfall"] <= inc["expected_shortfall"] + 1e-6

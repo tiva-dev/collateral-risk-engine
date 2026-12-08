@@ -147,7 +147,7 @@ def main(paths: list[str]) -> None:
             kind = g.split("|")[0]
             for r in task.get("rows", []):
                 r["_g"] = g
-                (replay if kind == "seqreplay" else sim)[mk][g.split("|", 1)[-1]].append(r)
+                (replay if kind.startswith("seqreplay") else sim)[mk][g.split("|", 1)[-1]].append(r)
     report: dict[str, Any] = {}
     for mk in sorted(set(replay) | set(sim)) + ["ALL"]:
         rg = {f"{m}|{k}": v for m, d in replay.items() for k, v in d.items()} if mk == "ALL" else \
@@ -159,7 +159,9 @@ def main(paths: list[str]) -> None:
             rep = _boot(rg, _replay_pair)
             entry["replay"] = rep
             entry["verdict"] = verdict(rep)
-        for vol in ("base", "half_volume"):
+        tags = sorted({k.split("_", 1)[1].removesuffix("_full") for g in sg.values() for r in g
+                       for k in r if k.startswith("incumbent_") and isinstance(r[k], dict)})
+        for vol in tags:
             if sg:
                 entry[f"simulated_{vol}"] = _boot(sg, lambda gs, vol=vol: (
                     _sim_metrics([r for g in gs for r in g], "incumbent", vol),

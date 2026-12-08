@@ -42,7 +42,11 @@ def _model(lab: Any, market: str, qty: dict[str, float], as_of: date, contract: 
     return m, policy.delays(c), {data_key(h): h.asset_id for h in pos.holdings}
 
 
+CHALLENGER = "v1"          # "v1": recovery_opt; "v2": recovery_lp (protocol addendum A)
+
+
 def _plan(which: str, m: Any, debt: float, delays: dict[str, int], kind: str) -> dict[str, Any]:
+    from app.rc2.v3 import recovery_lp as RL
     from app.rc2.v3 import recovery_opt as RO
     from app.rc2.v3 import ttc as T
     from app.rc2.v3 import ttc_recovery as TR
@@ -51,6 +55,8 @@ def _plan(which: str, m: Any, debt: float, delays: dict[str, int], kind: str) ->
         out = TR.plan(m, debt, delays, kind, 0.0, pol)
         out["pace"] = {k: 1.0 for k in (out.get("order_quantity") or {})}
         return out
+    if CHALLENGER == "v2":
+        return RL.plan(m, debt, delays, kind, 0.0, pol)
     return RO.plan(m, debt, delays, kind, 0.0, pol)
 
 
@@ -197,6 +203,7 @@ def _fill(order: dict[str, Any], qty: dict[str, float], px: dict[str, float],
 def sim_cases(lab: Any, market: str, weights: dict[str, float], d: date, size: float, tenor_days: int = 30,
               grace: int = 1, rate: float = 0.10) -> list[dict[str, Any]]:
     """Test B: both planners on the same model; executed on fresh block-sampled paths."""
+    from app.rc2.v3 import recovery_lp as RL
     from app.rc2.v3 import recovery_opt as RO
     from app.rc2.v3 import ttc as T
     from app.rc2.v3 import ttc_recovery as TR
@@ -218,7 +225,7 @@ def sim_cases(lab: Any, market: str, weights: dict[str, float], d: date, size: f
     for case, debt, kind in (("call +2%", 1.02 * call, "restore"), ("call +8%", 1.08 * call, "restore"),
                              ("default", call, "full")):
         t0 = time.perf_counter()
-        ch = RO.plan(m, debt, delays, kind, 0.0, pol)
+        ch = (RL if CHALLENGER == "v2" else RO).plan(m, debt, delays, kind, 0.0, pol)
         secs = time.perf_counter() - t0
         if not ch.get("order_needed"):
             rows.append({"date": d.isoformat(), "case": case, "order_needed": False})
@@ -233,11 +240,17 @@ def sim_cases(lab: Any, market: str, weights: dict[str, float], d: date, size: f
                                "incumbent_mode": inc["order_mode"], "challenger_mode": ch["order_mode"],
                                "challenger_strategy": ch.get("strategy"), "challenger_seconds": secs,
                                "collateral_value": float(sum(h.value for h in p.holdings)), "obligation": debt}
-        for label, vs in (("base", 1.0), ("half_volume", 0.5)):
+        models = ((("base", 1.0, "block", False), ("half_volume", 0.5, "block", False)) if CHALLENGER != "v2" else
+                  (("block", 1.0, "block", False), ("block_half", 0.5, "block", False),
+                   ("feedback", 1.0, "feedback", False), ("crash", 1.0, "block", True),
+                   ("crash_half", 0.5, "block", True)))
+        for label, vs, sampling, crash in models:
+            # Joint crash: every holding takes its shocks together (no diversification).
+            pe = replace(p, common=None) if crash else p
             for full_window in (False, True):
                 window = T.SALE_WINDOW if full_window else TR.SALE_SESSIONS
-                sim = RO.Simulator(m, p, debt, int(delays["next_observation"]), pol, paths=EVAL_PATHS, seed=90210,
-                                   sampling="block", volume_scale=vs, window=window,
+                sim = RO.Simulator(m, pe, debt, int(delays["next_observation"]), pol, paths=EVAL_PATHS, seed=90210,
+                                   sampling=sampling, volume_scale=vs, window=window,
                                    check_residual=not full_window)
                 tag = f"{label}{'_full' if full_window else ''}"
                 for who, q, pace in (("incumbent", q_inc, np.ones(len(keys))), ("challenger", q_ch, pace_ch)):

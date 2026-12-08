@@ -149,3 +149,20 @@ here is disqualifying.
 4. **Secondary test:** rules 1 (losses, failed restoration) and 3 hold on the historical replay.
 
 Otherwise the incumbent stays and the result is reported as it is.
+
+### Amendment A.1 (8 December 2026, after synthetic development runs, before any evaluation run)
+
+On synthetic data only (`app/tests` datasets, never the evaluation history), the CVaR limit at the
+incumbent's failure rate oversold by up to 25% (CVaR is a conservative stand-in for a chance limit),
+and the full-recovery programme oversold by aiming at a higher repayment chance than the incumbent's.
+So, before any evaluation run:
+
+- the programme sets the **mix** of the sale; its **size** is the smallest along that mix that
+  matches the incumbent's restoration rate on the search paths, then verified (and stepped up if
+  needed) on the independent verification paths;
+- full recovery is held to **equal safety**: at least the incumbent's chance of repaying in full and
+  no more expected shortfall, on the search paths and then on the verification paths;
+- when the programme cannot match the incumbent's safety, **the incumbent's order stands**
+  (version 2 is never less safe by construction on its own verification paths).
+
+The tests, metrics and decision rule of addendum A are unchanged.

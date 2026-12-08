@@ -1406,7 +1406,7 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
             for j in range(0, len(cand), 40):
                 out.append({"kind": "replay", "symbol": x, "market": market, "dates": cand[j:j + 40],
                             "group": f"replay|{x}|{j // 40}", "labels": {"market": market, "symbol": x}})
-    if "seqreplay" in kinds or "seqsim" in kinds:
+    if any(k in kinds for k in ("seqreplay", "seqsim", "seqreplay2", "seqsim2")):
         # Recovery sequencing comparison (docs/research/RECOVERY_SEQUENCING_PROTOCOL.md):
         # 2-4 holding baskets drawn with a fixed seed, a loan every 20th common session; one
         # task per basket and test.
@@ -1428,10 +1428,10 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
             if not cand:
                 continue
             weights = {y: float(v) for y, v in zip(syms, w, strict=True)}
-            for kind in ("seqreplay", "seqsim"):
+            for kind in ("seqreplay", "seqsim", "seqreplay2", "seqsim2"):
                 if kind in kinds:
                     out.append({"kind": kind, "market": market, "weights": weights, "size": size,
-                                "dates": cand if kind == "seqreplay" else cand[::2],
+                                "dates": cand if kind.startswith("seqreplay") else cand[::2],
                                 "group": f"{kind}|{b}", "labels": {"market": market, "basket": b,
                                                                   "symbols": syms, "size": size}})
     if "limits" in kinds and market == "NGX":
@@ -1830,8 +1830,9 @@ def run_seq(t: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
     m = t["market"]
     lab = RP._lab_with_dataset(m, os.environ.get("CRI_REPLAY_DS_DIR"))
+    SQ.CHALLENGER = "v2" if t["kind"].endswith("2") else "v1"
     rows: list[dict[str, Any]] = []
-    if t["kind"] == "seqsim":
+    if t["kind"].startswith("seqsim"):
         for d in t["dates"]:
             try:
                 rows.extend(SQ.sim_cases(lab, m, t["weights"], d, t["size"], rate=RATE[m]))
@@ -2080,7 +2081,7 @@ def run_method(t: dict[str, Any]) -> dict[str, Any]:
         return run_compare(t)
     if t["kind"] == "replay":
         return run_replay(t)
-    if t["kind"] in ("seqreplay", "seqsim"):
+    if t["kind"] in ("seqreplay", "seqsim", "seqreplay2", "seqsim2"):
         return run_seq(t)
     if t["kind"] == "ttccal":
         return run_ttccal(t)
@@ -2474,7 +2475,7 @@ def main() -> None:
     else:
         manifest = json.loads(Path(a.manifest).read_text())
         bars, _fx = _load_replay_inputs(manifest)
-        if any(k in os.environ.get("CRI_METHOD_TASKS", "") for k in ("replay", "seqsim")):
+        if any(k in os.environ.get("CRI_METHOD_TASKS", "") for k in ("replay", "seqsim")):  # seqsim2 too
             # The replay values positions with the Lab: the market's research dataset built from
             # the same provider snapshot (as published for the product), cut at its boundary.
             import tempfile
