@@ -1,0 +1,805 @@
+{
+ "predict|liquidity|NGX": {
+  "instruments": 15,
+  "rows": 5130,
+  "result": null
+ },
+ "predict_transfer|liquidity|NGX": {
+  "instruments": 15,
+  "rows": 5130,
+  "result": null
+ },
+ "predict|extreme_move|NGX": {
+  "instruments": 15,
+  "rows": 5130,
+  "result": {
+   "target": "extreme_move",
+   "test_rows": 3477,
+   "events": 96,
+   "event_rate": 0.027610008628127698,
+   "models": {
+    "baseline": {
+     "log_loss": 0.12723516137596197,
+     "brier": 0.02690939182887312,
+     "auc": 0.47865214926550326,
+     "calibration_error": 0.013991260723674112
+    },
+    "simple": {
+     "log_loss": 0.12381536874601477,
+     "brier": 0.02676273306472634,
+     "auc": 0.6067746845114856,
+     "calibration_error": 0.013156513764412719
+    },
+    "challenger": {
+     "log_loss": 0.12895458034031895,
+     "brier": 0.028496661973503343,
+     "auc": 0.7286244207828059,
+     "calibration_error": 0.023735953442238614
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": 0.0017194189643569978,
+    "ci95": [
+     -0.012155872287068749,
+     0.01506935594374127
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": 0.005139211594304211,
+    "ci95": [
+     -0.007133633779051977,
+     0.01801447906404415
+    ]
+   },
+   "by_year": {
+    "2022": {
+     "rows": 644,
+     "events": 28,
+     "baseline": 0.1815941032778015,
+     "simple": 0.17918194708502103,
+     "challenger": 0.20044047896345266
+    },
+    "2023": {
+     "rows": 736,
+     "events": 15,
+     "baseline": 0.10503862245187809,
+     "simple": 0.1011483437737989,
+     "challenger": 0.09194220605974904
+    },
+    "2024": {
+     "rows": 748,
+     "events": 27,
+     "baseline": 0.15598458553282188,
+     "simple": 0.15075468420214863,
+     "challenger": 0.16800725136247752
+    },
+    "2025": {
+     "rows": 750,
+     "events": 18,
+     "baseline": 0.11463554366721763,
+     "simple": 0.11268605871094702,
+     "challenger": 0.10615652423266335
+    },
+    "2026": {
+     "rows": 599,
+     "events": 8,
+     "baseline": 0.07594073412315414,
+     "simple": 0.07243511581503559,
+     "challenger": 0.07735413445278723
+    }
+   },
+   "verdict": {
+    "beats_baseline": false,
+    "beats_simple": false,
+    "auc_ok": true,
+    "calibrated": false,
+    "enough_events": true,
+    "passes": false
+   }
+  }
+ },
+ "predict_transfer|extreme_move|NGX": {
+  "instruments": 15,
+  "rows": 5130,
+  "result": {
+   "target": "extreme_move",
+   "test_rows": 2833,
+   "events": 68,
+   "event_rate": 0.02400282386163078,
+   "models": {
+    "baseline": {
+     "log_loss": 0.1150086330215959,
+     "brier": 0.0234869948092831,
+     "auc": 0.5175194128284226,
+     "calibration_error": 0.009497793163059359
+    },
+    "simple": {
+     "log_loss": 0.2971476069655978,
+     "brier": 0.08584918268966667,
+     "auc": 0.662046590788214,
+     "calibration_error": 0.10477466366692849
+    },
+    "challenger": {
+     "log_loss": 0.17452935470048467,
+     "brier": 0.024131685136957803,
+     "auc": 0.4603393256036592,
+     "calibration_error": 0.02474571016733482
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": 0.059520721678888756,
+    "ci95": [
+     0.03521287202328142,
+     0.08947191124015866
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": -0.12261825226511311,
+    "ci95": [
+     -0.20607345219314377,
+     -0.03990537497168387
+    ]
+   },
+   "by_year": {
+    "2023": {
+     "rows": 736,
+     "events": 15,
+     "baseline": 0.09952411149140866,
+     "simple": 0.6790431318583006,
+     "challenger": 0.12571635326105013
+    },
+    "2024": {
+     "rows": 748,
+     "events": 27,
+     "baseline": 0.16317579218152523,
+     "simple": 0.23636394590917237,
+     "challenger": 0.2922239317791247
+    },
+    "2025": {
+     "rows": 750,
+     "events": 18,
+     "baseline": 0.11759290176490812,
+     "simple": 0.1562066322867437,
+     "challenger": 0.17611430583110155
+    },
+    "2026": {
+     "rows": 599,
+     "events": 8,
+     "baseline": 0.07065032123045488,
+     "simple": 0.0802808342749759,
+     "challenger": 0.08555124461140028
+    }
+   },
+   "verdict": {
+    "beats_baseline": false,
+    "beats_simple": true,
+    "auc_ok": false,
+    "calibrated": false,
+    "enough_events": true,
+    "passes": false
+   }
+  }
+ },
+ "predict|vol_regime|NGX": {
+  "instruments": 15,
+  "rows": 5130,
+  "result": {
+   "target": "vol_regime",
+   "test_rows": 3418,
+   "events": 626,
+   "event_rate": 0.1831480397893505,
+   "models": {
+    "baseline": {
+     "log_loss": 0.4822282562401489,
+     "brier": 0.1513970193776361,
+     "auc": 0.4433084714885982,
+     "calibration_error": 0.053021980614635734
+    },
+    "simple": {
+     "log_loss": 0.47168089208554126,
+     "brier": 0.14760105804776572,
+     "auc": 0.5915374941640652,
+     "calibration_error": 0.03887273004147
+    },
+    "challenger": {
+     "log_loss": 0.47766578739192433,
+     "brier": 0.14649883993366858,
+     "auc": 0.7073387451138351,
+     "calibration_error": 0.06893620137335767
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": -0.004562468848224619,
+    "ci95": [
+     -0.03780205423218992,
+     0.030775080647401195
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": 0.005984895306383109,
+    "ci95": [
+     -0.03239188359512623,
+     0.0446372076561953
+    ]
+   },
+   "by_year": {
+    "2022": {
+     "rows": 644,
+     "events": 138,
+     "baseline": 0.5386421324639993,
+     "simple": 0.5293569452869793,
+     "challenger": 0.6415413693480239
+    },
+    "2023": {
+     "rows": 736,
+     "events": 169,
+     "baseline": 0.5497502956044309,
+     "simple": 0.538341418246647,
+     "challenger": 0.4830033451662873
+    },
+    "2024": {
+     "rows": 724,
+     "events": 108,
+     "baseline": 0.4377667844006339,
+     "simple": 0.39730517812946814,
+     "challenger": 0.4879475410279486
+    },
+    "2025": {
+     "rows": 721,
+     "events": 126,
+     "baseline": 0.46520419302424654,
+     "simple": 0.4606616990004216,
+     "challenger": 0.4200074849395104
+    },
+    "2026": {
+     "rows": 593,
+     "events": 85,
+     "baseline": 0.4121400571342526,
+     "simple": 0.43051281384316065,
+     "challenger": 0.3506224975673875
+    }
+   },
+   "verdict": {
+    "beats_baseline": false,
+    "beats_simple": false,
+    "auc_ok": true,
+    "calibrated": false,
+    "enough_events": true,
+    "passes": false
+   }
+  }
+ },
+ "predict_transfer|vol_regime|NGX": {
+  "instruments": 15,
+  "rows": 5130,
+  "result": {
+   "target": "vol_regime",
+   "test_rows": 2774,
+   "events": 488,
+   "event_rate": 0.17591925018024512,
+   "models": {
+    "baseline": {
+     "log_loss": 0.526929143773921,
+     "brier": 0.15554099706595612,
+     "auc": 0.5315256443354417,
+     "calibration_error": 0.10548943027103819
+    },
+    "simple": {
+     "log_loss": 0.9195829590772511,
+     "brier": 0.21364834249862816,
+     "auc": 0.5550114381194153,
+     "calibration_error": 0.16985377950820704
+    },
+    "challenger": {
+     "log_loss": 0.7646503316268339,
+     "brier": 0.16851211228269786,
+     "auc": 0.5523518064340318,
+     "calibration_error": 0.14516617839464976
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": 0.2377211878529129,
+    "ci95": [
+     0.15162402220171087,
+     0.3327113733413291
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": -0.154932627450417,
+    "ci95": [
+     -0.5679944586915082,
+     0.1221849071552492
+    ]
+   },
+   "by_year": {
+    "2023": {
+     "rows": 736,
+     "events": 169,
+     "baseline": 0.6179408073093196,
+     "simple": 1.0899583589220376,
+     "challenger": 1.1090930748686147
+    },
+    "2024": {
+     "rows": 724,
+     "events": 108,
+     "baseline": 0.4617865124546806,
+     "simple": 0.4409449958531074,
+     "challenger": 0.7117987816101446
+    },
+    "2025": {
+     "rows": 721,
+     "events": 126,
+     "baseline": 0.5744787837977514,
+     "simple": 1.402743801215284,
+     "challenger": 0.6840277748058282
+    },
+    "2026": {
+     "rows": 593,
+     "events": 85,
+     "baseline": 0.43569034150730224,
+     "simple": 0.7050443821919146,
+     "challenger": 0.49969843728295166
+    }
+   },
+   "verdict": {
+    "beats_baseline": false,
+    "beats_simple": false,
+    "auc_ok": false,
+    "calibrated": false,
+    "enough_events": true,
+    "passes": false
+   }
+  }
+ },
+ "predict|corr_breakdown|NGX": {
+  "instruments": 15,
+  "rows": 42,
+  "result": null
+ },
+ "predict|liquidity|US": {
+  "instruments": 11,
+  "rows": 2883,
+  "result": null
+ },
+ "predict|extreme_move|US": {
+  "instruments": 11,
+  "rows": 2883,
+  "result": {
+   "target": "extreme_move",
+   "test_rows": 2102,
+   "events": 25,
+   "event_rate": 0.011893434823977164,
+   "models": {
+    "baseline": {
+     "log_loss": 0.06594635614221574,
+     "brier": 0.011798175869064795,
+     "auc": 0.4411458834857968,
+     "calibration_error": 0.011692080575805387
+    },
+    "simple": {
+     "log_loss": 0.06704854510606122,
+     "brier": 0.011867633451610616,
+     "auc": 0.45427058257101594,
+     "calibration_error": 0.010424640098555826
+    },
+    "challenger": {
+     "log_loss": 0.09014841746247257,
+     "brier": 0.013959588788407326,
+     "auc": 0.4506499759268176,
+     "calibration_error": 0.019668655516976552
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": 0.024202061320256846,
+    "ci95": [
+     0.00631136118920545,
+     0.049382910328748586
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": 0.023099872356411352,
+    "ci95": [
+     0.0044614966926048195,
+     0.04993228970717807
+    ]
+   },
+   "by_year": {
+    "2023": {
+     "rows": 550,
+     "events": 6,
+     "baseline": 0.0631137945364754,
+     "simple": 0.06506302604856863,
+     "challenger": 0.10130587323706236
+    },
+    "2024": {
+     "rows": 559,
+     "events": 5,
+     "baseline": 0.05380953387742501,
+     "simple": 0.05527607177714526,
+     "challenger": 0.059860504498269435
+    },
+    "2025": {
+     "rows": 550,
+     "events": 10,
+     "baseline": 0.0917039174951669,
+     "simple": 0.09169562653970005,
+     "challenger": 0.13459043424438832
+    },
+    "2026": {
+     "rows": 443,
+     "events": 4,
+     "baseline": 0.05279902834323615,
+     "simple": 0.05376852994575332,
+     "challenger": 0.0593385606699478
+    }
+   },
+   "verdict": {
+    "beats_baseline": false,
+    "beats_simple": false,
+    "auc_ok": false,
+    "calibrated": true,
+    "enough_events": false,
+    "passes": false
+   }
+  }
+ },
+ "predict|vol_regime|US": {
+  "instruments": 11,
+  "rows": 2883,
+  "result": {
+   "target": "vol_regime",
+   "test_rows": 2102,
+   "events": 154,
+   "event_rate": 0.07326355851569934,
+   "models": {
+    "baseline": {
+     "log_loss": 0.2720977014426836,
+     "brier": 0.06916433055644432,
+     "auc": 0.3870169871196565,
+     "calibration_error": 0.037876290898925025
+    },
+    "simple": {
+     "log_loss": 0.27367838619030843,
+     "brier": 0.07073279210334335,
+     "auc": 0.524517320461879,
+     "calibration_error": 0.030606630975399486
+    },
+    "challenger": {
+     "log_loss": 0.298782588964038,
+     "brier": 0.07280602767517504,
+     "auc": 0.5454812128323422,
+     "calibration_error": 0.05047197532338766
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": 0.02668488752135438,
+    "ci95": [
+     0.007535485932012053,
+     0.04740633512488604
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": 0.025104202773729507,
+    "ci95": [
+     0.0008129534353172379,
+     0.05376498564531266
+    ]
+   },
+   "by_year": {
+    "2023": {
+     "rows": 550,
+     "events": 18,
+     "baseline": 0.17333859104610744,
+     "simple": 0.20810187490624665,
+     "challenger": 0.2031452547044095
+    },
+    "2024": {
+     "rows": 559,
+     "events": 42,
+     "baseline": 0.2694349929868845,
+     "simple": 0.27542790158438013,
+     "challenger": 0.307255141225102
+    },
+    "2025": {
+     "rows": 550,
+     "events": 58,
+     "baseline": 0.3656409912953828,
+     "simple": 0.33909251214066777,
+     "challenger": 0.39161534440433454
+    },
+    "2026": {
+     "rows": 443,
+     "events": 36,
+     "baseline": 0.2819332665124893,
+     "simple": 0.2716723654865845,
+     "challenger": 0.291573473019789
+    }
+   },
+   "verdict": {
+    "beats_baseline": false,
+    "beats_simple": false,
+    "auc_ok": false,
+    "calibrated": false,
+    "enough_events": true,
+    "passes": false
+   }
+  }
+ },
+ "predict|corr_breakdown|US": {
+  "instruments": 11,
+  "rows": 289,
+  "result": null
+ },
+ "predict|liquidity|CRYPTO": {
+  "instruments": 12,
+  "rows": 5663,
+  "result": {
+   "target": "liquidity",
+   "test_rows": 3971,
+   "events": 243,
+   "event_rate": 0.061193653991437925,
+   "models": {
+    "baseline": {
+     "log_loss": 0.24085015267800255,
+     "brier": 0.05857240361610054,
+     "auc": 0.40489610378141616,
+     "calibration_error": 0.04372193515456138
+    },
+    "simple": {
+     "log_loss": 0.15544199743643297,
+     "brier": 0.03746713957980571,
+     "auc": 0.853445287800915,
+     "calibration_error": 0.01887236492810275
+    },
+    "challenger": {
+     "log_loss": 0.17482850909771214,
+     "brier": 0.04517499891441113,
+     "auc": 0.8399179162471963,
+     "calibration_error": 0.01449800085182619
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": -0.06602164358029045,
+    "ci95": [
+     -0.147174754150297,
+     -0.018259934906400564
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": 0.019386511661279162,
+    "ci95": [
+     0.005245194822291913,
+     0.03453575649017398
+    ]
+   },
+   "by_year": {
+    "2022": {
+     "rows": 803,
+     "events": 33,
+     "baseline": 0.18602187473486173,
+     "simple": 0.13456973967414915,
+     "challenger": 0.11708404425817542
+    },
+    "2023": {
+     "rows": 803,
+     "events": 21,
+     "baseline": 0.14242581917691172,
+     "simple": 0.10073912037615722,
+     "challenger": 0.1073047791790166
+    },
+    "2024": {
+     "rows": 804,
+     "events": 72,
+     "baseline": 0.32642806458075574,
+     "simple": 0.2452086766734471,
+     "challenger": 0.2672930863931307
+    },
+    "2025": {
+     "rows": 826,
+     "events": 70,
+     "baseline": 0.3099206030200764,
+     "simple": 0.1258212347064154,
+     "challenger": 0.18973410125359852
+    },
+    "2026": {
+     "rows": 735,
+     "events": 47,
+     "baseline": 0.2370474504158957,
+     "simple": 0.17310345753296422,
+     "challenger": 0.19379017049170097
+    }
+   },
+   "verdict": {
+    "beats_baseline": true,
+    "beats_simple": false,
+    "auc_ok": true,
+    "calibrated": true,
+    "enough_events": true,
+    "passes": false
+   }
+  }
+ },
+ "predict|extreme_move|CRYPTO": {
+  "instruments": 12,
+  "rows": 5663,
+  "result": {
+   "target": "extreme_move",
+   "test_rows": 3971,
+   "events": 90,
+   "event_rate": 0.022664316293125156,
+   "models": {
+    "baseline": {
+     "log_loss": 0.11133914889029103,
+     "brier": 0.022267392567471705,
+     "auc": 0.3740745512325002,
+     "calibration_error": 0.02102332562403914
+    },
+    "simple": {
+     "log_loss": 0.11222153112655309,
+     "brier": 0.022578021139750458,
+     "auc": 0.4055999312891867,
+     "calibration_error": 0.012222775745988824
+    },
+    "challenger": {
+     "log_loss": 0.13018093189853766,
+     "brier": 0.022913982435804153,
+     "auc": 0.5436743107446533,
+     "calibration_error": 0.01622692403081181
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": 0.018841783008246633,
+    "ci95": [
+     0.000686881287451435,
+     0.040483683240499405
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": 0.01795940077198458,
+    "ci95": [
+     -0.0016006295065069472,
+     0.041069131214335364
+    ]
+   },
+   "by_year": {
+    "2022": {
+     "rows": 803,
+     "events": 30,
+     "baseline": 0.1719803759753892,
+     "simple": 0.16947494176642805,
+     "challenger": 0.2346901890162585
+    },
+    "2023": {
+     "rows": 803,
+     "events": 12,
+     "baseline": 0.08004599442151795,
+     "simple": 0.08142465179220763,
+     "challenger": 0.1035147166717594
+    },
+    "2024": {
+     "rows": 804,
+     "events": 8,
+     "baseline": 0.06124744882642135,
+     "simple": 0.06394800699307697,
+     "challenger": 0.06089281814678968
+    },
+    "2025": {
+     "rows": 826,
+     "events": 13,
+     "baseline": 0.08136589513070899,
+     "simple": 0.0867937169864684,
+     "challenger": 0.0917686457240991
+    },
+    "2026": {
+     "rows": 735,
+     "events": 27,
+     "baseline": 0.16775429466696715,
+     "simple": 0.16469866479279055,
+     "challenger": 0.1640968899911428
+    }
+   },
+   "verdict": {
+    "beats_baseline": false,
+    "beats_simple": false,
+    "auc_ok": false,
+    "calibrated": true,
+    "enough_events": true,
+    "passes": false
+   }
+  }
+ },
+ "predict|vol_regime|CRYPTO": {
+  "instruments": 12,
+  "rows": 5663,
+  "result": {
+   "target": "vol_regime",
+   "test_rows": 3971,
+   "events": 452,
+   "event_rate": 0.11382523293880635,
+   "models": {
+    "baseline": {
+     "log_loss": 0.3576620538335144,
+     "brier": 0.10154083822508544,
+     "auc": 0.46859620467399477,
+     "calibration_error": 0.03872523892805797
+    },
+    "simple": {
+     "log_loss": 0.35013634528273,
+     "brier": 0.10167005215318553,
+     "auc": 0.6257610393137633,
+     "calibration_error": 0.026105436128351776
+    },
+    "challenger": {
+     "log_loss": 0.40717045321665973,
+     "brier": 0.1230903019170656,
+     "auc": 0.6419569366800202,
+     "calibration_error": 0.09530273628856173
+    }
+   },
+   "challenger_minus_baseline": {
+    "log_loss": 0.04950839938314524,
+    "ci95": [
+     0.010332660983293994,
+     0.09166336459562376
+    ]
+   },
+   "challenger_minus_simple": {
+    "log_loss": 0.05703410793392971,
+    "ci95": [
+     0.019425725627377623,
+     0.09667044529484475
+    ]
+   },
+   "by_year": {
+    "2022": {
+     "rows": 803,
+     "events": 93,
+     "baseline": 0.3600582989092678,
+     "simple": 0.3375053451136057,
+     "challenger": 0.3864044162971579
+    },
+    "2023": {
+     "rows": 803,
+     "events": 93,
+     "baseline": 0.3605537994229321,
+     "simple": 0.3662599796889907,
+     "challenger": 0.5656340020697385
+    },
+    "2024": {
+     "rows": 804,
+     "events": 113,
+     "baseline": 0.4144828407876825,
+     "simple": 0.37267614463126186,
+     "challenger": 0.40605238358467083
+    },
+    "2025": {
+     "rows": 826,
+     "events": 51,
+     "baseline": 0.2541310497573621,
+     "simple": 0.28583994943482866,
+     "challenger": 0.2975595277788828
+    },
+    "2026": {
+     "rows": 735,
+     "events": 102,
+     "baseline": 0.4060789792098661,
+     "simple": 0.3939217044687521,
+     "challenger": 0.38113841282626576
+    }
+   },
+   "verdict": {
+    "beats_baseline": false,
+    "beats_simple": false,
+    "auc_ok": true,
+    "calibrated": false,
+    "enough_events": true,
+    "passes": false
+   }
+  }
+ },
+ "predict|corr_breakdown|CRYPTO": {
+  "instruments": 12,
+  "rows": 111,
+  "result": null
+ }
+}
