@@ -100,3 +100,52 @@ counts) and produces an explainable order (each holding's quantity and pace with
 
 If the rule is not met, the incumbent stays and the result is reported as it is. If it is met,
 the recommendation goes to the founder; adoption needs the founder's approval.
+
+---
+
+## Addendum A: version 2 (pre-registered 8 December 2026, before any version 2 result)
+
+Version 1 did not meet the rule (`RECOVERY_SEQUENCING_RESULT_20261208.md`): it failed more
+restorations on crypto, by selling a little less and more slowly, chosen against the same simulated
+paths that judged it safe. Version 2 (`app/rc2/v3/recovery_lp.py`, research only, never wired into
+the product without the founder's approval) changes the method, not its settings:
+
+- **Linear programming on scenarios.** Each holding's sales per session are decision variables
+  (within the allowed share of volume, at full pace); proceeds on every simulated path are linear in
+  them. Safety is a limit on the **expected shortfall in the worst 1% of paths** (Rockafellar-Uryasev
+  form) at two checkpoints, when the last sale settles and 5 sessions later: the obligation against
+  the remaining holdings' own recoverable value (each holding at its own bad-case haircut, so no
+  diversification is assumed). The objective is the least value given up (market value sold plus
+  selling cost). Solved exactly by HiGHS.
+- **Verification on paths it was not chosen on.** The order is checked on a separate, larger set of
+  paths (seed and size independent of the search) and must restore the loan at least as often as the
+  incumbent's order does on those same paths; if not, it is scaled up along its own direction until
+  it does (as the incumbent verifies at full resampling).
+- **Calibrated tails** where the product uses them (crypto: volatility feedback and the simulated
+  0.3% level for a 1-in-100).
+- **Full pace always.** No slower selling in recovery.
+- **Full recovery:** the least expected shortfall in the worst 1% of paths, then the least value
+  given up among orders within 0.5% of the obligation of that minimum.
+
+**Primary test (independent of every result so far): simulated markets.** The baskets and dates of
+test B; each order executed on 20,000 fresh paths under three market models the planners did not
+plan on: block-sampled historical shocks; volatility feedback; and a **joint crash** model in which
+all holdings take their shocks together (no diversification during the sale). Each at normal and
+half volume.
+
+**Secondary test (not independent): the historical replay of test A.** Version 2 was designed after
+seeing where version 1 failed on this history, so a pass here is not evidence on its own; a failure
+here is disqualifying.
+
+**Decision rule for version 2.** Recommended for the founder's decision only if:
+
+1. **No worse on safety, under every market model and in every market:** the upper 95% bound of
+   the difference in failed restorations and in expected shortfall (share of the obligation) is at
+   most +0.1 percentage points.
+2. **Clearly better on at least one** of failed restorations, full repayment, collateral sold,
+   selling cost or time to cash, pooled over markets: at least 5% relative, 95% interval excluding
+   zero, under the block and the joint-crash models.
+3. **Not materially worse on any metric** (more than 5% relative) under any market model.
+4. **Secondary test:** rules 1 (losses, failed restoration) and 3 hold on the historical replay.
+
+Otherwise the incumbent stays and the result is reported as it is.
