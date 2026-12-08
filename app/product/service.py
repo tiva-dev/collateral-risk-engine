@@ -2764,8 +2764,31 @@ class InsufficientCredits(Conflict):
     pass
 
 
+def assistant_precheck() -> float:
+    """Ask Lombard needs at least one credit before a question is sent to the AI model."""
+    from app.product import credits as CR
+    p = require_principal()
+    bal = CR.balance(current_connection(), p.tenant_id)
+    if bal < 1:
+        raise InsufficientCredits(f"asking Lombard uses credits and the balance is {bal:g}; add credits in Settings")
+    return bal
+
+
+def charge_assistant(model_cost_usd: float | None, status: str, question_ref: str) -> dict[str, Any]:
+    """Charge an answered question (held-back answers are free) and return the credits used and
+    the balance after."""
+    from app.product import credits as CR
+    p = require_principal()
+    conn = current_connection()
+    used = CR.assistant_price(model_cost_usd) if status == "answered" else 0
+    if used:
+        CR.record(conn, p.tenant_id, _id("crd"), "consume", -float(used), _now(), reason="Ask Lombard question",
+                  reference=question_ref, actor=p.actor)
+    return {"credits_used": used, "credit_balance": CR.balance(conn, p.tenant_id)}
+
+
 def credit_balance() -> dict[str, Any]:
-    """The institution's stress-test credit balance and its recent ledger."""
+    """The institution's credit balance (stress tests and Ask Lombard) and its recent ledger."""
     from app.product import credits as CR
     p = require_principal()
     conn = current_connection()

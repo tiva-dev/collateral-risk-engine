@@ -500,6 +500,7 @@ def build_product_router(platform: Any) -> APIRouter:
         # one held open while the LLM thinks.
         with platform.db.transaction(p.tenant_id):
             _call(S.require, "viewer")
+            _call(S.assistant_precheck)
         provider = platform.analyst_provider()
         audit = Stream(platform.db, p.tenant_id, "analyst")
         gw = ToolGateway(ProductToolset(p.tenant_id, db=platform.db), p.key_id, external_provider=bool(provider.external),
@@ -509,7 +510,10 @@ def build_product_router(platform: Any) -> APIRouter:
                       "question_sha256": hashlib.sha256(req.question.encode()).hexdigest()[:16],
                       "status": res.status, "tools": [c["tool"] for c in res.tool_calls],
                       "ungrounded": len(res.ungrounded), "usage": res.usage})
-        return {"status": res.status, "answer": res.answer, "tool_calls": res.tool_calls,
+        qref = hashlib.sha256(req.question.encode()).hexdigest()[:16]
+        with platform.db.transaction(p.tenant_id):
+            charge = _call(S.charge_assistant, (res.usage or {}).get("estimated_cost_usd"), res.status, qref)
+        return {**charge, "status": res.status, "answer": res.answer, "tool_calls": res.tool_calls,
                 "ungrounded": res.ungrounded, "provenance": res.provenance, "usage": res.usage,
                 "read_only": True, "audit": audit.head()}
 

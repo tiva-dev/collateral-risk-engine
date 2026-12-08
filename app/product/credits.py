@@ -1,4 +1,4 @@
-"""Stress-test credits (6 Dec 2026).
+"""Credits (6 Dec 2026): stress tests and, since 8 Dec, Ask Lombard questions.
 
 The full simulation stress test (the conditional lifecycle simulation from a loan's current
 state) is an add-on: each run consumes credits from the institution's balance. Institutions
@@ -80,6 +80,18 @@ def price(holdings: int, remaining_sessions: int) -> int:
     n = max(1, int(holdings))
     term = max(1, math.ceil(max(1, int(remaining_sessions)) / 63))
     return math.ceil((1 + 0.5 * (n - 1)) * term)
+
+
+# Ask Lombard (8 Dec 2026): each answered question consumes credits in proportion to what the AI
+# model actually cost for it, at least 1. A question whose answer is held back (figures that
+# could not be traced to the records) is not charged.
+ASSISTANT_USD_PER_CREDIT = 0.10
+
+
+def assistant_price(model_cost_usd: float | None) -> int:
+    """Credits for one answered assistant question."""
+    c = max(0.0, float(model_cost_usd or 0.0))
+    return max(1, math.ceil(round(c / ASSISTANT_USD_PER_CREDIT, 6)))
 
 
 def balance(conn: Any, tenant_id: str) -> float:

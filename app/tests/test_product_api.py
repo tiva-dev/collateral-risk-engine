@@ -168,10 +168,19 @@ def test_analyst_on_the_successor_engine_is_grounded_read_only_isolated_and_audi
         return LLMResponse(f"Loan L1 is {d['state']}; requested {d['requested_amount'] or 123456:.0f}.", [], 70, 10)
     platform = c.app.state.platform
     platform._analyst_provider = ScriptedPlanner(script=[s0, s1, s2])
+    # Ask Lombard uses credits: refused before any model call when the balance is empty.
+    r0 = c.post("/product/analyst/ask", json={"question": "What is the state of loan L1?"}, headers=h(api["ro"]))
+    assert r0.status_code == 409 and "credits" in r0.text
+    for t in ("sbx", "cli"):
+        assert c.post(f"/admin/product/tenants/{t}/credits", json={"credits": 10, "kind": "grant", "reason": "test grant"},
+                      headers=h(api["admin"], f"cr-{t}")).status_code == 201
     r = c.post("/product/analyst/ask", json={"question": "What is the state of loan L1?"}, headers=h(api["ro"]))
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] in ("answered", "needs_review") and out["read_only"] is True
+    # Answered questions cost at least one credit; held-back answers are free.
+    assert out["credits_used"] == (1 if out["status"] == "answered" else 0)
+    assert out["credit_balance"] == 10 - out["credits_used"]
     assert out["provenance"]["engine"] == "rc2-v0.6.2" and "RC1" in out["provenance"]["rc1"]
     assert [t["tool"] for t in out["tool_calls"]] == ["list_loans", "loan_origination"]
     # Every tool is read-only; no tool can approve, book, call or sell.

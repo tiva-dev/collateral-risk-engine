@@ -445,7 +445,12 @@ function previewAnswer(q) {
   }
   return { tools: [], text: "In sample-data mode I answer the suggested questions, or questions about a specific loan (for example LN-20481). With your institution's data, ask anything about your book." };
 }
-routes.push(["POST", /^\/analyst\/ask$/, (m, b) => { const r = previewAnswer(b.question || ""); return { status: "answered", answer: r.text, tool_calls: r.tools.map((t) => ({ tool: t, ok: true })), read_only: true }; }]);
+routes.push(["POST", /^\/analyst\/ask$/, (m, b) => {
+  const r = previewAnswer(b.question || "");
+  const used = r.tools.includes("book_risk") || r.tools.length > 2 ? 3 : 1;
+  S.credits -= used; S.creditEntries.unshift({ entry_id: rid("crd"), kind: "usage", credits: -used, reason: "Ask Lombard question", actor: "Gilchrist Emeremgini", created_at: new Date().toISOString() });
+  return { status: "answered", answer: r.text, tool_calls: r.tools.map((t) => ({ tool: t, ok: true })), read_only: true, credits_used: used, credit_balance: S.credits };
+}]);
 
 function latestApproved(id) { return S.policies.filter((p) => p.policy_id === id && p.status === "approved").sort((a, b) => b.version - a.version)[0]; }
 function pfView(p) {

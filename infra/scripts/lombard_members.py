@@ -1,7 +1,7 @@
 """Create institutions and Lombard members (Google sign-in) on a deployment, idempotently.
 
 Reads ``lombard_members`` from infra/requests/deploy.json: a list of
-``{tenant_id, tenant_name, kind, email, display_name, access[, previous_tenant_id]}``. A
+``{tenant_id, tenant_name, kind, email, display_name, access[, previous_tenant_id, demo_credits]}``. A
 missing institution is created (its initial API key is discarded, never printed); each person
 is added or updated; with ``previous_tenant_id`` they are first moved out of that institution.
 """
@@ -50,6 +50,18 @@ def main() -> int:
         failed += not ok
         print(f"member {r['display_name']} -> {tid} as {r.get('access', 'operator')}: "
               f"{'ok' if ok else resp.status_code} {'' if ok else resp.text[:200]}")
+        # Sandbox institutions only: a demonstration credit grant when the balance has run out
+        # (stress tests and Ask Lombard questions use credits).
+        demo = r.get("demo_credits")
+        if demo and r.get("kind", "sandbox") == "sandbox":
+            cr = c.get("/product/credits", headers={"X-CRI-Tenant": tid})
+            bal = cr.json().get("balance") if cr.status_code == 200 else None
+            if bal is not None and bal < 1:
+                g = post(f"/admin/product/tenants/{tid}/credits", {"credits": float(demo), "kind": "grant",
+                                                                    "reason": "sandbox demonstration credits"})
+                print(f"demo credits for {tid}: {g.status_code}")
+            else:
+                print(f"demo credits for {tid}: balance {bal}, no grant")
     return 1 if failed else 0
 
 

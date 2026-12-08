@@ -303,6 +303,9 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     # its residual collateral retained.
     st["partial_restoration"] = _partial(run, pid)
     # 8c. CRI Analyst on the successor engine (Vertex AI in the project; read-only tools).
+    # Ask Lombard uses credits (8 Dec): a demonstration grant covers the three questions.
+    run.call("admin", "POST", f"/admin/product/tenants/{TENANT}/credits",
+             {"credits": 20, "kind": "grant", "reason": "SRC-1 demonstration: assistant questions"})
     st["analyst"] = _analyst(run, loan_id, st["partial_restoration"].get("loan_id"))
     # 8d. Intelligence governance: the scheduled workflow (federated cure / slippage / recovery
     # duration on synthetic institutions), registry, signed transcript, privacy ledger.
@@ -458,7 +461,8 @@ def _analyst(run: Run, loan_a: str, loan_b: str | None) -> dict[str, Any]:
         after = run.call("op", "GET", f"/product/loans/{loan_a}")["state"]
         out[name] = {"status": r["status"], "answer": r["answer"][:1500], "tools": [t["tool"] for t in r["tool_calls"]],
                      "ungrounded": r["ungrounded"], "engine": r["provenance"].get("engine"),
-                     "usage": r["usage"], "state_unchanged": before == after}
+                     "usage": r["usage"], "credits_used": r.get("credits_used"),
+                     "credit_balance": r.get("credit_balance"), "state_unchanged": before == after}
     au = run.call("op", "GET", "/product/analyst/audit?limit=200")
     out["audit"] = {"integrity": au["integrity"], "length": au["length"], "usage_today": au["usage_today"]}
     return out

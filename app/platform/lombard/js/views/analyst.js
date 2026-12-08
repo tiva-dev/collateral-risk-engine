@@ -55,12 +55,16 @@ export function openAnalyst(seed) {
     h("div", { class: "figure-m", style: "margin-top:14px" }, "Ask Lombard"),
     h("p", { class: "small muted", style: "margin:8px 0 18px;line-height:1.6;max-width:340px" }, "Questions about your loans, margin calls and risk, answered from your own records. Every figure is checked before you see it."),
     chips);
+  const credLine = h("div", { class: "xs", style: "text-align:center;margin-top:4px" }, "Each answered question uses credits: usually 1, up to 3 for questions about the whole book.");
+  const setBalance = (b) => { credLine.textContent = `Each answered question uses credits: usually 1, up to 3 for the whole book. Balance: ${Math.round(b).toLocaleString("en-US")}.`; };
+  api.get("/credits").then((c) => c && c.balance != null && setBalance(c.balance)).catch(() => {});
   const body = h("div", { class: "ask" },
     h("div", { class: "row between", style: "margin-bottom:14px" }, h("div", { class: "row", style: "gap:10px" }, h("span", { class: "ask-dot" }), h("span", { style: "font-weight:500" }, "Ask Lombard")),
       h("button", { class: "iconbtn", style: "width:34px;height:34px", "aria-label": "Close", onclick: () => d.close() }, icon("x", 15))),
     list,
     h("div", { class: "composer" }, input, send),
-    h("div", { class: "xs mt8", style: "text-align:center" }, "Read-only: Lombard's assistant can't approve, book, call or sell."));
+    h("div", { class: "xs mt8", style: "text-align:center" }, "Read-only: Lombard's assistant can't approve, book, call or sell."),
+    credLine);
   const d = drawer(body);
   d.el.classList.add("ask-drawer");
   const paint = () => {
@@ -78,8 +82,12 @@ export function openAnalyst(seed) {
     thread.push(item); paint();
     try {
       const r = await api.post("/analyst/ask", { question: q });
-      Object.assign(item, { state: r.status, answer: r.answer, tools: [...new Set((r.tool_calls || []).map((c) => TOOLS[c.tool] || c.tool))] });
-    } catch (e) { Object.assign(item, { state: "error", answer: e.status === 429 ? "You've reached today's limit for questions. Try again tomorrow." : e.message }); }
+      Object.assign(item, { state: r.status, answer: r.answer, used: r.credits_used, tools: [...new Set((r.tool_calls || []).map((c) => TOOLS[c.tool] || c.tool))] });
+      if (r.credit_balance != null) setBalance(r.credit_balance);
+    } catch (e) {
+      const noCredits = e.status === 409 && /credits/i.test(e.message || "");
+      Object.assign(item, { state: noCredits ? "credits" : "error", answer: e.status === 429 ? "You've reached today's limit for questions. Try again tomorrow." : e.message });
+    }
     busy = false; paint(); input.focus();
   }
   function bubble(it) {
@@ -91,10 +99,16 @@ export function openAnalyst(seed) {
       a = h("div", { class: "a-bubble" }, h("div", { class: "row", style: "gap:10px" }, h("div", { class: "orbit sm" }, h("i"), h("i")), h("span", { class: "small muted" }, "Investigating…")), st);
     } else if (it.state === "answered") {
       a = h("div", { class: "a-bubble swap" }, render(it.answer),
-        it.tools?.length ? h("div", { class: "row wrap mt12", style: "gap:6px" }, h("span", { class: "xs" }, "From:"), it.tools.map((t) => h("span", { class: "evchip" }, t))) : null);
+        it.tools?.length || it.used ? h("div", { class: "row wrap mt12", style: "gap:6px" },
+          it.tools?.length ? [h("span", { class: "xs" }, "From:"), it.tools.map((t) => h("span", { class: "evchip" }, t))] : null,
+          it.used ? h("span", { class: "xs", style: "margin-left:auto" }, `${it.used} credit${it.used === 1 ? "" : "s"}`) : null) : null);
     } else if (it.state === "needs_review") {
       a = h("div", { class: "a-bubble swap" }, h("div", { class: "banner notice" }, icon("shield", 18), h("div", null, h("div", null, "Answer held back"),
-        h("div", { class: "small muted mt8" }, "Some figures in the draft couldn't be matched to your records, so it wasn't shown. Try asking about a specific loan or a narrower question."))));
+        h("div", { class: "small muted mt8" }, "Some figures in the draft couldn't be matched to your records, so it wasn't shown, and no credits were used. Try asking about a specific loan or a narrower question."))));
+    } else if (it.state === "credits") {
+      a = h("div", { class: "a-bubble swap" }, h("div", { class: "banner notice" }, icon("alert", 18), h("div", null, h("div", null, "Out of credits"),
+        h("div", { class: "small muted mt8" }, "Each question uses credits. Add credits in Settings, then ask again."),
+        h("a", { class: "small", href: "#/settings/credits", style: "display:inline-block;margin-top:8px;text-decoration:underline", onclick: () => d.close() }, "Go to credits"))));
     } else {
       a = h("div", { class: "a-bubble swap" }, h("div", { class: "banner sale" }, icon("alert", 18), it.answer || "The assistant is unavailable right now."));
     }

@@ -148,6 +148,7 @@ function credits(c) {
   const month = entries.filter((e) => e.credits < 0 && Date.now() - Date.parse(e.created_at) < 30 * 864e5).reduce((s, e) => s - e.credits, 0);
   const left = h("div", { class: "panel" }, panelHead("Balance", btn("Add credits", { size: "s", onclick: buyCredits })),
     h("div", { class: "figure-xl num" }, counter(c.balance, (v) => int(v)), h("span", { class: "ccy", style: "font-size:20px" }, "credits")),
+    h("div", { class: "small muted mt8" }, "Used by stress tests and Ask Lombard questions."),
     h("div", { class: "muted mt12", style: "font-size:14px" }, month ? `About ${Math.max(1, Math.round((c.balance / month) * 30 / 7))} weeks at this month's pace.` : "No credits used in the last 30 days."),
     h("div", { class: "bars mt20", style: "height:64px" }, wk.map((v, i) => h("i", { class: i === wk.length - 1 ? "now" : "", title: `${int(v)} credits`, style: { height: `${Math.max(4, (v / mx) * 100)}%`, animationDelay: `${i * 30}ms` } }))),
     h("div", { class: "row between xs mt8" }, h("span", null, "12 weeks ago"), h("span", null, "this week")));

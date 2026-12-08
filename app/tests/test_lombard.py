@@ -171,3 +171,27 @@ def test_alpaca_end_is_never_within_the_sip_embargo() -> None:
     assert sip_safe_end(date(2026, 12, 4), datetime(2026, 12, 5, 3, 48, tzinfo=UTC)).startswith("2026-12-05T03:32")
     # Late morning the next day: a plain date.
     assert sip_safe_end(date(2026, 12, 3), datetime(2026, 12, 4, 11, 14, tzinfo=UTC)) == "2026-12-03"
+
+
+def test_ask_lombard_uses_credits(env) -> None:  # noqa: F811
+    from app.product import credits as CR
+    assert CR.assistant_price(0.0046) == 1 and CR.assistant_price(0.29) == 3 and CR.assistant_price(None) == 1
+    with as_(env, "op"):
+        bal = S.credit_balance()["balance"]
+        if bal < 1:
+            with pytest.raises(S.InsufficientCredits):
+                S.assistant_precheck()
+    from app.platform.context import Principal, reset_principal, set_principal
+    with env["db"].transaction("*"):
+        t = set_principal(Principal("tiva", "admin", "admin", "internal"))
+        try:
+            S.grant_credits("sbx", 5, "grant", "assistant test", None, "admin:test")
+        finally:
+            reset_principal(t)
+    with as_(env, "op"):
+        before = S.assistant_precheck()
+        held = S.charge_assistant(0.5, "needs_review", "q1")
+        assert held == {"credits_used": 0, "credit_balance": before}
+        got = S.charge_assistant(0.21, "answered", "q2")
+        assert got["credits_used"] == 3 and got["credit_balance"] == before - 3
+        assert S.credit_balance()["entries"][0]["reason"] == "Ask Lombard question"
