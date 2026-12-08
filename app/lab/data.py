@@ -189,7 +189,8 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                    volume_assumption: str = "observed_only", volume_multiplier: float = 1.0,
                    value_scale: float = 1.0, price_overlay: dict[str, Any] | None = None,
                    supplement: dict[str, list[dict[str, Any]]] | None = None,
-                   quotes: dict[str, dict[str, Any]] | None = None) -> Position:
+                   quotes: dict[str, dict[str, Any]] | None = None,
+                   volume_multipliers: dict[str, float] | None = None) -> Position:
     """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}]. decision_date None:
     the latest session common to every leg. ``price_overlay``: sandbox price multipliers by
     symbol (see ``apply_overlay``). ``supplement``: ingested sessions (``merge_supplement``)."""
@@ -253,7 +254,8 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                              "instruments": {}}
     for h in holdings:
         rows = [r for r in bars_all[h.asset_id] if r["date"] <= d]
-        b = engine_bars(market, rows, assume, qty[h.asset_id] * prices[h.asset_id], volume_multiplier)
+        vm = volume_multiplier * float((volume_multipliers or {}).get(h.asset_id, 1.0))   # scenario: per instrument
+        b = engine_bars(market, rows, assume, qty[h.asset_id] * prices[h.asset_id], vm)
         bars[data_key(h)] = b
         last60 = b[-60:]
         obs = [x for x in last60 if x["volume_source"] == "observed"]

@@ -314,7 +314,8 @@ def monitor(req: dict[str, Any]) -> dict[str, Any]:
                "initial_state": req.get("initial_state"),
                "method": str(req.get("method_override") or pol.get("decision_method", "time_to_cash")),
                "recovery_target": str(pol.get("recovery_target") or "notice"),
-               "time_to_cash": pol.get("time_to_cash") or {}})
+               "time_to_cash": pol.get("time_to_cash") or {},
+               "volume_multipliers": req.get("volume_multipliers")})
     lr["n_paths"] = min(int(lr["n_paths"]), 1000)
     out = lab.v3_monitor(lr, price_overlay=overlay or None)
     out["seconds"] = time.perf_counter() - t0

@@ -264,3 +264,46 @@ def test_plans_billing_statement_and_credit_use(env) -> None:  # noqa: F811
         with pytest.raises(S.Conflict):
             S.propose_loan("loan-after", "pf-billed", "billed", 1.0)
         assert BL.interval_minutes(S.subscription(), 5) == 15
+
+
+def test_what_if_scenarios_over_the_book(env) -> None:  # noqa: F811
+    """Any what-if is a structured scenario: stated shocks (most specific wins, via beta for
+    market-wide moves), historical windows (own move, else sector or market proxy) and volume
+    shocks, evaluated read-only by the monitor on every loan in scope."""
+    from app.product import scenarios as SC
+    from app.product.service import ProductError
+    # Specificity: a symbol beats a tag, a tag beats a market, a market beats all.
+    shocks = [{"change": -0.1}, {"market": "US", "change": -0.2}, {"tag": "ai", "change": -0.5},
+              {"symbol": "NVDA", "change": -0.6}]
+    assert SC._pick(shocks, "US", "NVDA")["change"] == -0.6
+    assert SC._pick(shocks, "US", "MSFT")["change"] == -0.5
+    assert SC._pick(shocks, "US", "XOM")["change"] == -0.2
+    assert SC._pick(shocks, "NGX", "GTCO")["change"] == -0.1
+    with pytest.raises(SC.ScenarioError):
+        SC.validate({"name": "x", "price_shocks": [{"symbol": "NVDA", "change": -0.3, "via": "beta"}]})
+    with pytest.raises(SC.ScenarioError):
+        SC.validate({"name": "empty"})
+    with as_(env, "op"):
+        assert S.list_loans("active"), "the loan list test books a loan first"
+        before = {r["loan_id"]: r["summary"] for r in S.list_loans("active")}
+        r = S.run_scenario({"name": "NGX falls 40%", "price_shocks": [{"market": "NGX", "change": -0.4}]})
+        assert r["label"].startswith("HYPOTHETICAL") and r["loans_evaluated"] == r["loans_in_scope"] >= 1
+        x = r["loans"][0]
+        assert x["stressed"]["ltv"] > x["base"]["ltv"]
+        assert x["stressed"]["collateral_value"] == pytest.approx(0.6 * x["base"]["collateral_value"], rel=0.02)
+        assert all(m["basis"] == "stated shock" for m in r["applied_moves"]["NGX"])
+        assert r["totals_by_market"]["NGX"]["loans"] == r["loans_evaluated"]
+        # Market-wide move through measured betas, plus a liquidity collapse.
+        rb = S.run_scenario({"name": "beta", "price_shocks": [{"market": "NGX", "change": -0.3, "via": "beta"}],
+                             "volume_change": -0.8})
+        assert all("beta" in m["basis"] and m["volume_change"] == -0.8 for m in rb["applied_moves"]["NGX"])
+        # A historical window inside the data replays each holding's own move.
+        rh = S.run_scenario({"name": "replay", "historical": {"start": "2024-06-03", "end": "2024-09-30"}})
+        assert all(m["basis"].startswith("historical") for m in rh["applied_moves"]["NGX"])
+        # A window before the data says so (the assistant then states shocks instead).
+        r0 = S.run_scenario({"name": "2008", "historical": {"start": "2008-09-12", "end": "2009-03-09"}})
+        assert any("starts on" in n for n in r0["notes"])
+        with pytest.raises(ProductError):
+            S.run_scenario({"name": "bad", "price_shocks": [{"change": -2}]})
+        # Read-only: nothing about the loans changed.
+        assert {r_["loan_id"]: r_["summary"] for r_ in S.list_loans("active")} == before

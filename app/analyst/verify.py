@@ -228,13 +228,14 @@ def verify_answer(answer: str, results: list[dict[str, Any]], question: str,
 
 
 def _scenario_issues(question: str, tool_calls: list[dict[str, Any]]) -> list[str]:
-    stress = [c for c in tool_calls if c.get("tool") == "stress_test" and c.get("ok")]
+    stress = [c for c in tool_calls if c.get("tool") in ("stress_test", "run_scenario") and c.get("ok")]
     if not stress:
         return []
     applied: set[float] = set()
     for c in stress:
         sc = (c.get("args") or {}).get("scenario") or {}
-        applied |= {round(abs(float(s.get("change", 0))), 4) for s in sc.get("price_shocks", [])}
+        applied |= {round(abs(float(s.get("change", 0))), 4) for s in sc.get("price_shocks", [])
+                    + sc.get("volume_shocks", [])}
         if sc.get("volume_change") is not None:
             applied.add(round(abs(float(sc["volume_change"])), 4))
     out = []

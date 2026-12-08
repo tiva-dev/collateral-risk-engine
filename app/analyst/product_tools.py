@@ -39,11 +39,30 @@ product, and refuse.
 shown as percentages with at most one decimal (0.5834 is 58.3%). Do not add up or average figures \
 yourself: use the totals the tools return. Refer to loans by borrower and loan ID.
 8. Use commas, not dashes, as punctuation.
+9. What-if questions (a crash, a crisis like a past one, a bubble bursting, a devaluation, a \
+liquidity freeze, anything hypothetical) are answered with run_scenario. Translate the question into \
+a scenario yourself: use a historical window when the event is in the examined data (list_loans and \
+the tool's notes say what is covered), otherwise stated shocks by symbol, sector, theme tag, asset \
+type or market, with via beta for market-wide moves, and a volume change for liquidity stress. You \
+may choose these assumptions from your own knowledge of past crises and markets; state them as \
+assumptions, show the moves the tool applied, and offer to re-run with different ones. Every \
+consequence (LTV, stage, collateral value, uncovered debt) must come from the tool. Never add \
+amounts across markets (each is in its own currency).
 Answer concisely for a credit risk professional: lead with the conclusion, then the key figures, \
 in short paragraphs or a short list.\
 """
 
 _ID = {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$"}
+
+
+def _sectors() -> dict[str, Any]:
+    from app.product.scenarios import SECTORS
+    return SECTORS
+
+
+def _scenario_schema() -> dict[str, Any]:
+    from app.product.scenarios import SCHEMA
+    return SCHEMA
 
 
 def _num(x: Any, nd: int = 2) -> Any:
@@ -226,6 +245,17 @@ class ProductToolset:
         from app.product import service
         return service.hypothetical_stress(loan_id, price_change)
 
+    def run_scenario(self, scenario: dict[str, Any]) -> dict[str, Any]:
+        from app.product import service
+        r = service.run_scenario(scenario)
+        for x in r["loans"]:
+            for k in ("base", "stressed"):
+                x[k] = {f: (_num(v, 6) if isinstance(v, float) else v) for f, v in x[k].items()}
+        for ms in r["applied_moves"].values():
+            for rec in ms:
+                rec["price_change"], rec["volume_change"] = _num(rec["price_change"], 4), _num(rec["volume_change"], 4)
+        return r
+
     def request_conditional_risk(self, loan_id: str) -> dict[str, Any]:
         from app.product import service
         return {**service.request_conditional_risk(loan_id),
@@ -329,6 +359,16 @@ class ProductToolset:
                                                                                      "maximum": 1.0}},
                   "required": ["loan_id", "price_change"], "additionalProperties": False},
                  self._safe(self.hypothetical_stress)),
+            Tool("run_scenario", "HYPOTHETICAL what-if over the book: any scenario expressed as a historical "
+                 "window replay (each holding moves as it did; proxies by sector or market), stated price shocks "
+                 "(symbol, sector, theme tag, asset type, market or all; via beta for market-wide moves) and "
+                 "volume shocks (liquidity collapse). The most specific shock applies to a holding and overrides "
+                 "the historical move. Returns the moves applied, each loan as is and stressed (stage, LTV, "
+                 "collateral value, safe waiting, uncovered debt) and totals by market. Records nothing. Sectors: "
+                 + "; ".join(f"{m}: " + ", ".join(sorted({v[0] for v in d.values()})) for m, d in _sectors().items())
+                 + ". Tags: " + ", ".join(sorted({t for d in _sectors().values() for v in d.values() for t in v[1]}))
+                 + ".", {"type": "object", "properties": {"scenario": _scenario_schema()}, "required": ["scenario"],
+                         "additionalProperties": False}, self._safe(self.run_scenario)),
             Tool("request_conditional_risk", "Queue the expensive forward-looking conditional assessment of an "
                  "active loan from its exact current state (asynchronous; computation only, no financial change).",
                  lid, self._safe(self.request_conditional_risk)),

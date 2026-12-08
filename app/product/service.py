@@ -2712,13 +2712,113 @@ def hypothetical_stress(loan_id: str, price_change: float, volume_multiplier: fl
            "as_of": as_of.isoformat(), "debt": debt(loan), "remaining_days": max(1, remaining),
            "open_call": bool(loan["call_open"]), "call_age_sessions": 0, "pending_proceeds": _pending(loan_id),
            "overlay": _ov_json(ov, [h["symbol"] for h in held])}
-    res = compute.with_supplement({**req, "feed_supplement": _feed_supplement(req), "feed_quotes": _feed_quotes(req)},
+    quotes = _scaled_quotes(_feed_quotes(req), {h["symbol"].upper(): 1.0 + float(price_change) for h in held})
+    res = compute.with_supplement({**req, "feed_supplement": _feed_supplement(req), "feed_quotes": quotes},
                                      compute.monitor)
     return {"loan_id": loan_id, "label": "HYPOTHETICAL stress (not a recorded assessment)", "as_of": as_of.isoformat(),
             "price_change": float(price_change), "stage": res.get("stage"), "stage_label": res.get("stage_label"),
             "recommended_action": res.get("recommended_action"), "current_ltv": res.get("current_ltv"),
             "safe_waiting_sessions": res.get("safe_waiting_sessions"),
             "collateral_value": res.get("collateral_value"), "debt": res.get("debt")}
+
+
+def _scaled_quotes(quotes: dict[str, dict[str, Any]], mult: dict[str, float]) -> dict[str, dict[str, Any]]:
+    """Live quotes moved with a hypothetical price change (a fresh quote values the position,
+    so an unscaled quote would ignore the shock). Relative spreads are kept."""
+    out = {}
+    for sym, q in quotes.items():
+        k = mult.get(sym.upper(), 1.0)
+        out[sym] = {**q, **{f: float(q[f]) * k for f in ("bid", "ask", "last", "mid") if q.get(f) is not None}}
+    return out
+
+
+def run_scenario(spec: dict[str, Any]) -> dict[str, Any]:
+    """HYPOTHETICAL what-if over the book (``app.product.scenarios``): each loan in scope is
+    evaluated at today's state as it is and with the scenario applied, by the advisory monitor.
+    Read-only: nothing is recorded and no loan changes. Amounts stay in each market's currency."""
+    from app.product import scenarios as SC
+    require_principal()
+    try:
+        spec = SC.validate(spec)
+    except SC.ScenarioError as exc:
+        raise ProductError(str(exc)) from exc
+    scope = spec.get("scope") or {}
+    loans = [r for r in list_loans() if r["state"] in ("active", "in_recovery")]
+    if scope.get("loan_ids"):
+        want = set(scope["loan_ids"])
+        loans = [r for r in loans if r["loan_id"] in want]
+    if scope.get("market"):
+        loans = [r for r in loans if r["market"] == scope["market"]]
+    loans.sort(key=lambda r: -float((r.get("summary") or {}).get("debt") or r.get("principal") or 0))
+    in_scope = len(loans)
+    loans = loans[:SC.MAX_LOANS]
+    markets = sorted({r["market"] for r in loans})
+    results: list[dict[str, Any]] = []
+    applied: dict[str, dict[str, dict[str, Any]]] = {}
+    errors: list[dict[str, Any]] = []
+    for r in loans:
+        try:
+            loan = _loan(r["loan_id"])
+            m = loan["market"]
+            as_of = clock(m)
+            pf = get_portfolio(loan["portfolio_id"])
+            held = [h for h in pf["holdings"] if h["quantity"] > 1e-9]
+            syms = [h["symbol"].upper() for h in held]
+            res_ = SC.resolve(spec, m, syms, as_of)
+            for sym, rec in res_.items():
+                applied.setdefault(m, {})[sym] = rec
+            c = loan["body"]["policy"]["contract"]
+            remaining = int(c["tenor_days"]) - (as_of - date.fromisoformat(loan["opened_on"])).days
+            base_req = {"policy": loan["body"]["policy"], "market": m, "holdings": held, "cash": float(pf["cash"]),
+                        "as_of": as_of.isoformat(), "debt": debt(loan), "remaining_days": max(1, remaining),
+                        "open_call": bool(loan["call_open"]), "call_age_sessions": 0,
+                        "pending_proceeds": _pending(loan["loan_id"])}
+            ov0 = overlays(m)
+            base_req["overlay"] = _ov_json(ov0, syms)
+            sup, quotes = _feed_supplement(base_req), _feed_quotes(base_req)
+            base = compute.with_supplement({**base_req, "feed_supplement": sup, "feed_quotes": quotes}, compute.monitor)
+            ov = {k: list(v) for k, v in ov0.items()}
+            for sym, rec in res_.items():
+                if rec["price_change"]:
+                    ov.setdefault(sym, []).append((as_of, 1.0 + rec["price_change"]))
+            st_req = {**base_req, "overlay": _ov_json(ov, syms),
+                      "volume_multipliers": {sym: 1.0 + rec["volume_change"] for sym, rec in res_.items()
+                                             if rec["volume_change"]} or None}
+            sq = _scaled_quotes(quotes, {sym: 1.0 + rec["price_change"] for sym, rec in res_.items()})
+            st = compute.with_supplement({**st_req, "feed_supplement": sup, "feed_quotes": sq}, compute.monitor)
+
+            def view(x: dict[str, Any]) -> dict[str, Any]:
+                return {"stage": x.get("stage"), "stage_label": x.get("stage_label"),
+                        "recommended_action": x.get("recommended_action"), "ltv": x.get("current_ltv"),
+                        "collateral_value": x.get("collateral_value"),
+                        "safe_waiting_sessions": x.get("safe_waiting_sessions")}
+            b, s_ = view(base), view(st)
+            owed = float(st.get("debt") or debt(loan))
+            cv = float(s_["collateral_value"] or 0.0)
+            results.append({"loan_id": loan["loan_id"], "borrower": r.get("borrower_ref"), "market": m,
+                            "as_of": as_of.isoformat(), "debt": owed, "base": b, "stressed": s_,
+                            "uncovered_debt": max(0.0, owed - cv),
+                            "stage_changed": b["stage"] != s_["stage"]})
+        except Exception as exc:  # noqa: BLE001 - one loan's failure is reported, the rest run
+            errors.append({"loan_id": r["loan_id"], "error": str(exc)[:200]})
+    totals = {}
+    for m in markets:
+        rs = [x for x in results if x["market"] == m]
+        totals[m] = {"loans": len(rs), "debt": sum(x["debt"] for x in rs),
+                     "base_collateral_value": sum(float(x["base"]["collateral_value"] or 0) for x in rs),
+                     "stressed_collateral_value": sum(float(x["stressed"]["collateral_value"] or 0) for x in rs),
+                     "uncovered_debt": sum(x["uncovered_debt"] for x in rs),
+                     "loans_changing_stage": sum(1 for x in rs if x["stage_changed"]),
+                     "stressed_stage_counts": {k: sum(1 for x in rs if x["stressed"]["stage_label"] == k)
+                                               for k in sorted({str(x["stressed"]["stage_label"]) for x in rs})}}
+    return {"label": "HYPOTHETICAL scenario (not a recorded assessment; nothing changed)",
+            "scenario": spec, "loans_in_scope": in_scope, "loans_evaluated": len(results),
+            "truncated_to_largest": in_scope > len(loans),
+            "applied_moves": {m: sorted(v.values(), key=lambda x: x["symbol"]) for m, v in applied.items()},
+            "totals_by_market": totals, "loans": results, "errors": errors,
+            "notes": [*SC.note_for(spec, markets),
+                      ("moves apply instantly at today's state; volumes scale the liquidity the recovery model "
+                       "sees; relative bid-ask spreads are kept; each market's amounts are in its own currency")]}
 
 
 def stress_test_cost(loan_id: str) -> dict[str, Any]:

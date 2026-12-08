@@ -145,6 +145,15 @@ def _date(x: Any) -> date | None:
         raise LabDataError("as_of must be YYYY-MM-DD or 'latest'") from exc
 
 
+def _vols(v: Any) -> dict[str, float] | None:
+    """Per-instrument volume multipliers of a hypothetical scenario (0.01 to 100)."""
+    if not v:
+        return None
+    if not isinstance(v, dict) or len(v) > 100:
+        raise LabDataError("volume_multipliers must map at most 100 symbols to multipliers")
+    return {str(k).upper(): _num(x, f"volume_multipliers[{k}]", 0.01, 100) for k, x in v.items()}
+
+
 def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
             ) -> tuple[str, Any, ContractTerms, LenderPolicy, int, int | None]:
     market = str(req.get("market", "")).upper()
@@ -157,7 +166,7 @@ def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
     pos = build_position(market, list(req.get("positions") or []), _date(req.get("as_of")), va,
                          _num(req.get("volume_multiplier", 1.0), "volume_multiplier", 0.01, 100),
                          price_overlay=price_overlay, supplement=req.get("feed_supplement"),
-                         quotes=req.get("quotes"))
+                         quotes=req.get("quotes"), volume_multipliers=_vols(req.get("volume_multipliers")))
     n_paths = int(_num(req.get("n_paths", 1000), "n_paths", 200, MAX_PATHS))
     seed = None if req.get("seed") in (None, "") else int(_num(req["seed"], "seed", 0, 2**62))
     return market, pos, parse_contract(req.get("contract"), market), parse_policy(req.get("policy")), n_paths, seed
