@@ -334,6 +334,7 @@ const routes = [
     return { by_market: by, advisory_only: true };
   }],
   ["GET", /^\/credits$/, () => ({ tenant_id: "tiva-finance-preview", balance: S.credits, entries: S.creditEntries })],
+  ["GET", /^\/billing(\?.*)?$/, () => previewBilling()],
   ["GET", /^\/events(\?limit=(\d+))?$/, (m) => ({ events: [...S.events].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, +(m[2] || 200)) })],
   ["GET", /^\/recommendations(\?status=(\w+))?$/, (m) => ({ recommendations: Object.values(S.recs).filter((r) => !m[2] || r.status === m[2]).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)) })],
   ["POST", /^\/recommendations\/([^/]+)\/decision$/, (m, b) => {
@@ -354,7 +355,9 @@ const routes = [
     quotes: Object.fromEntries(Object.entries(INSTR[m[1]] || {}).map(([s, i]) => [s, { bid: i[1], ask: +(2 * i[0] - i[1]).toFixed(4), price: i[0], name: i[4] }])) })],
 ];
 routes.push(
-  ["POST", /^\/loans\/([^/]+)\/monitor$/, (m) => { const l = S.loans[m[1]]; l._mon = monitoring(l); l.stage = l._mon.stage; return l._mon; }],
+  ["POST", /^\/loans\/([^/]+)\/monitor$/, (m) => { const l = S.loans[m[1]]; l._mon = monitoring(l); l.stage = l._mon.stage;
+    S.credits -= 1; S.creditEntries.unshift({ entry_id: rid("crd"), kind: "usage", credits: -1, loan_id: l.loan_id, reason: "out-of-schedule check", actor: "Gilchrist Emeremgini", created_at: new Date().toISOString() });
+    return { ...l._mon, credits_used: 1 }; }],
   ["GET", /^!\/webhooks\/endpoints$/, () => ({ endpoints: S.hooks })],
   ["POST", /^!\/webhooks\/endpoints$/, (m, b) => {
     if (!/^https:\/\//.test(b.url || "")) throw err(422, "the endpoint must be an https URL");
@@ -412,6 +415,30 @@ routes.push(
 // Sample-data assistant: answers the suggested questions from the sample book (no AI model).
 const fmtM = (v, ccy) => `${ccy === "USD" ? "$" : "₦"}${v >= 1e9 ? (v / 1e9).toFixed(2) + "bn" : v >= 1e6 ? (v / 1e6).toFixed(1) + "m" : Math.round(v).toLocaleString("en-US")}`;
 const pc = (x, d = 1) => `${(x * 100).toFixed(d)}%`;
+// Plans and billing (8 Dec): the sample institution on Growth, billed monthly, NGN at a reference rate.
+const PLAN_GROWTH = { name: "Growth", monthly_commitment: 1000, annual_commitment: 10000, origination_rate: 0.001, origination_cap_usd: 25, monitoring_rate: 0.005,
+  interval_minutes: 5, duration_days: null, included_credits: 25, fixed: false, markets: "NGX, US, crypto (NGN, USD); expansion subject to data availability" };
+function previewBilling() {
+  const fx = 1480, now = new Date(), day = now.getUTCDate();
+  const usdOf = (l) => (l.market === "NGX" ? l._debt / fx : l._debt);
+  const live = Object.values(S.loans).filter((l) => ["active", "in_recovery"].includes(l.state));
+  const monUsd = live.reduce((s, l) => s + usdOf(l), 0) * PLAN_GROWTH.monitoring_rate * day / 365;
+  const booked = live.filter((l) => Date.parse(l.opened_on) >= Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const origUsd = booked.reduce((s, l) => s + Math.min(PLAN_GROWTH.origination_cap_usd, (l.market === "NGX" ? l.principal / fx : l.principal) * PLAN_GROWTH.origination_rate), 0);
+  const used = S.creditEntries.filter((e) => e.credits < 0 && Date.parse(e.created_at) >= Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).reduce((s, e) => s - e.credits, 0);
+  const billable = Math.max(0, used - PLAN_GROWTH.included_credits);
+  const usage = origUsd + monUsd + billable * 0.25;
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 4, 1)).toISOString().slice(0, 10);
+  const month = now.toISOString().slice(0, 7);
+  return { tenant_id: "tiva-finance-preview", plans: {}, credit_costs: { assessment: 1, check_now: 1, price_usd_beyond_allowance: 0.25 },
+    subscription: { plan: "growth", billing_cycle: "monthly", started_on: start, ngn_per_usd: fx, terms: PLAN_GROWTH },
+    statement: { month, plan: "Growth", plan_id: "growth", billing_cycle: "monthly", currency: "USD", in_progress: true, commitment_usd: 1000, invoice_usd: Math.max(1000, usage),
+      rule: "the larger of the monthly commitment and usage",
+      usage: { origination: { loans: booked.length, fee_usd: origUsd, included_in_contract: false }, monitoring: { loan_days: live.length * day, fee_usd: monUsd, included_in_contract: false },
+        credits: { used, included: PLAN_GROWTH.included_credits, granted_or_purchased: 0, billable, price_usd: 0.25, fee_usd: billable * 0.25 }, usage_usd: usage, rate_missing: false } },
+    history: [] };
+}
+
 function previewAnswer(q) {
   const live = Object.values(S.loans).filter((l) => ["active", "in_recovery"].includes(l.state));
   const name = (l) => `${S.portfolios[l.portfolio_id].borrower_ref} (${l.loan_id})`;

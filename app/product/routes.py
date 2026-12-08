@@ -132,6 +132,15 @@ class WhatIfIn(BaseModel):
     ltvs: list[float] = Field(min_length=1, max_length=12)
 
 
+class PlanIn(BaseModel):
+    plan: str = Field(pattern="^(newcomer|standard|growth|enterprise)$")
+    billing_cycle: str = Field(default="monthly", pattern="^(monthly|annual)$")
+    started_on: str | None = Field(default=None, max_length=10)
+    ngn_per_usd: float | None = None
+    overrides: dict[str, float] | None = None
+    reason: str = Field(min_length=10, max_length=1000)
+
+
 class CreditsIn(BaseModel):
     credits: float
     kind: str = Field(pattern="^(grant|purchase|adjustment)$")
@@ -368,8 +377,7 @@ def build_product_router(platform: Any) -> APIRouter:
 
     @r.post("/loans/{loan_id}/monitor")
     def monitor(loan_id: str) -> dict[str, Any]:
-        _call(S.require, "operator")
-        out = _call(S.monitor_loan, loan_id, True)
+        out = _call(S.check_now, loan_id)
         _start_new_jobs()
         return out
 
@@ -448,6 +456,12 @@ def build_product_router(platform: Any) -> APIRouter:
     def credits() -> dict[str, Any]:
         """The institution's stress-test credit balance, recent ledger and pricing."""
         return _call(S.credit_balance)
+
+    @r.get("/billing")
+    def billing(month: str | None = None) -> dict[str, Any]:
+        """The institution's plan, the month's statement (usage, commitment, amount to invoice in USD,
+        excluding tax) and the plan history. No payment is processed here."""
+        return _call(S.billing_view, month)
 
     @r.get("/events")
     def events(limit: int = 200) -> dict[str, Any]:
@@ -552,6 +566,12 @@ def build_product_admin_router() -> APIRouter:
         reference; no payment is processed here) or an adjustment."""
         return _call(S.grant_credits, tenant_id, req.credits, req.kind, req.reason, req.reference,
                      require_principal().actor)
+
+    @r.post("/tenants/{tenant_id}/plan", status_code=201)
+    def set_plan(tenant_id: str, req: PlanIn) -> dict[str, Any]:
+        """Put an institution on a plan (history kept; the latest applies)."""
+        return _call(S.set_plan, tenant_id, req.plan, req.billing_cycle, req.started_on, req.ngn_per_usd,
+                     req.overrides, req.reason, require_principal().actor)
 
     @r.post("/market-data/bars", status_code=201)
     def ingest_bars(req: BarsIn) -> dict[str, Any]:

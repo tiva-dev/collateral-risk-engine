@@ -195,3 +195,72 @@ def test_ask_lombard_uses_credits(env) -> None:  # noqa: F811
         got = S.charge_assistant(0.21, "answered", "q2")
         assert got["credits_used"] == 3 and got["credit_balance"] == before - 3
         assert S.credit_balance()["entries"][0]["reason"] == "Ask Lombard question"
+
+
+def _admin(env):  # noqa: F811
+    from contextlib import contextmanager
+
+    from app.platform.context import Principal, reset_principal, set_principal
+
+    @contextmanager
+    def cm():
+        with env["db"].transaction("*"):
+            t = set_principal(Principal("tiva", "admin", "admin", "internal"))
+            try:
+                yield
+            finally:
+                reset_principal(t)
+    return cm()
+
+
+def test_plans_billing_statement_and_credit_use(env) -> None:  # noqa: F811
+    """Plans (8 Dec): assessments and checks use credits on a plan, billed after use; the
+    statement charges origination once per booked loan (capped) and monitoring on the daily
+    outstanding balance; Newcomer pauses new lending after 90 days; the plan sets the fastest
+    recalculation."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.product import billing as BL
+    today = datetime.now(UTC).date()
+    with _admin(env):
+        with pytest.raises(S.ProductError):
+            S.set_plan("sbx", "newcomer", "annual", None, None, None, "newcomer is monthly only", "admin:test")
+        S.set_plan("sbx", "newcomer", "monthly", today.isoformat(), 1500.0, None, "evaluation for the test",
+                   "admin:test")
+    with as_(env, "op"):
+        assert S.subscription()["plan"] == "newcomer"
+        with pytest.raises(S.ProductError):
+            S.create_policy("fast", {**POLICY, "monitoring_cadence": {"interval_minutes": 5}})
+    _booked(env, "billed", POLICY, "loan-billed", "pf-billed")
+    with as_(env, "op"):
+        S.monitor_loan("loan-billed")
+        out = S.check_now("loan-billed")
+        assert out.get("credits_used") == 1
+        q = S.stress_test_cost("loan-billed")
+        assert q["affordable"] and q["billed_after_use"]
+        view = S.billing_view()
+        st = view["statement"]
+        assert st["plan"] == "Newcomer" and st["commitment_usd"] == 0.0
+        lines = [x for x in st["usage"]["origination"]["lines"] if x["loan_id"] == "loan-billed"]
+        assert lines and lines[0]["currency"] == "NGN"
+        assert lines[0]["fee_usd"] == pytest.approx(min(lines[0]["amount"] / 1500.0 * 0.001, 50.0))
+        assert st["usage"]["monitoring"]["fee_usd"] > 0
+        used = st["usage"]["credits"]["used"]
+        assert used >= 2                    # the assessment and the check
+        assert st["invoice_usd"] == pytest.approx(st["usage"]["usage_usd"])
+        assert view["subscription"]["ends_on"] == (today + timedelta(days=90)).isoformat()
+    # Annual Standard: the commitment upfront in the first month, nothing more below it.
+    with _admin(env):
+        S.set_plan("sbx", "standard", "annual", today.replace(day=1).isoformat(), 1500.0, None,
+                   "annual standard for the test", "admin:test")
+    with as_(env, "op"):
+        st = S.billing_view()["statement"]
+        assert st["upfront_usd"] == 5000.0 and st["overage_usd"] == 0.0 and st["invoice_usd"] == 5000.0
+    # An expired Newcomer pauses new assessments but not monitoring.
+    with _admin(env):
+        S.set_plan("sbx", "newcomer", "monthly", (today - timedelta(days=91)).isoformat(), 1500.0, None,
+                   "expired evaluation for the test", "admin:test")
+    with as_(env, "op"):
+        with pytest.raises(S.Conflict):
+            S.propose_loan("loan-after", "pf-billed", "billed", 1.0)
+        assert BL.interval_minutes(S.subscription(), 5) == 15

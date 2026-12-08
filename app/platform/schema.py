@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from app.learning import store as _intel
 from app.platform import console_auth as _console
 from app.platform.db import Database
+from app.product import billing as _billing
 from app.product import credits as _credits
 from app.product import marketfeed as _feed
 from app.product import store as _product
@@ -416,6 +417,9 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
      {"postgres": _console.M19 + _console.members_rls() + _grants() + _intel.revoke(), "sqlite": _console.M19}),
     (20, "Lombard member invitations: an approver invites, a different person confirms (four-eyes)",
      {"postgres": _console.M20 + _console.invitations_rls() + _grants() + _intel.revoke(), "sqlite": _console.M20}),
+    (21, "plans and billing: append-only history of each institution's plan, billing cycle and reference FX rate",
+     {"postgres": _billing.M21 + _billing.rls() + _grants() + _intel.revoke() + _credits.revoke() + _billing.revoke(),
+      "sqlite": _billing.M21}),
 ]
 
 

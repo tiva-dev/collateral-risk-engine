@@ -1,7 +1,7 @@
 """Create institutions and Lombard members (Google sign-in) on a deployment, idempotently.
 
 Reads ``lombard_members`` from infra/requests/deploy.json: a list of
-``{tenant_id, tenant_name, kind, email, display_name, access[, previous_tenant_id, demo_credits]}``. A
+``{tenant_id, tenant_name, kind, email, display_name, access[, previous_tenant_id, demo_credits, plan, billing_cycle, ngn_per_usd]}``. A
 missing institution is created (its initial API key is discarded, never printed); each person
 is added or updated; with ``previous_tenant_id`` they are first moved out of that institution.
 """
@@ -50,6 +50,20 @@ def main() -> int:
         failed += not ok
         print(f"member {r['display_name']} -> {tid} as {r.get('access', 'operator')}: "
               f"{'ok' if ok else resp.status_code} {'' if ok else resp.text[:200]}")
+        # A plan (8 Dec): set once when the institution has none (a change of plan is made by an
+        # administrator with its own reason, not re-applied on every deploy).
+        plan = r.get("plan")
+        if plan:
+            bv = c.get("/product/billing", headers={"X-CRI-Tenant": tid})
+            has = bv.status_code == 200 and (bv.json().get("subscription") or None) is not None
+            if not has and bv.status_code == 200:
+                ps = post(f"/admin/product/tenants/{tid}/plan", {
+                    "plan": plan, "billing_cycle": r.get("billing_cycle", "monthly"),
+                    "ngn_per_usd": r.get("ngn_per_usd"),
+                    "reason": f"initial plan from the deploy request ({plan})"})
+                print(f"plan for {tid}: {plan} ({ps.status_code})")
+            else:
+                print(f"plan for {tid}: {'already set' if has else bv.status_code}")
         # Sandbox institutions only: a demonstration credit grant when the balance has run out
         # (stress tests and Ask Lombard questions use credits).
         demo = r.get("demo_credits")

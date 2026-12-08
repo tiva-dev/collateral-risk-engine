@@ -422,6 +422,11 @@ def create_policy(policy_id: str, body: dict[str, Any]) -> dict[str, Any]:
     p = require("operator")
     require_fn("policy")
     norm = validate_policy(body)
+    sub = subscription()
+    want = (norm.get("monitoring_cadence") or {}).get("interval_minutes")
+    if sub and want is not None and int(want) < int(sub["terms"]["interval_minutes"]):
+        raise ProductError(f"the {sub['terms']['name']} plan recalculates every {sub['terms']['interval_minutes']} "
+                           f"minutes at most; choose {sub['terms']['interval_minutes']} minutes or longer")
     conn = current_connection()
     conn.advisory_lock(f"policy:{p.tenant_id}:{policy_id}")
     row = conn.fetchone("SELECT MAX(version) AS v FROM lending_policies WHERE tenant_id=%s AND policy_id=%s",
@@ -704,6 +709,7 @@ def propose_loan(loan_id: str, portfolio_id: str, policy_id: str, requested_amou
     p = require("operator")
     if not ctl.get_controls().get("rc2_evaluations_enabled", True):
         raise Conflict("new evaluations are disabled by the rc2_evaluations_enabled control")
+    _originations_open()
     pf = get_portfolio(portfolio_id)
     require_fn("origination", pf["borrower_ref"])
     if pf["status"] != "active":
@@ -738,11 +744,13 @@ def propose_loan(loan_id: str, portfolio_id: str, policy_id: str, requested_amou
     append_audit("product_loan_proposed", {"loan_id": loan_id, "portfolio_id": portfolio_id, "policy_id": policy_id,
                                            "policy_version": int(pol["version"]), "requested_amount": requested_amount})
     job = _queue_evaluation(_loan(loan_id), purpose="origination")
-    return {**loan_view(loan_id), "job": job}
+    used = _plan_charge("assessment", loan_id, (job or {}).get("job_id"))
+    return {**loan_view(loan_id), "job": job, "credits_used": used}
 
 
 def reevaluate(loan_id: str) -> dict[str, Any]:
     require("operator")
+    _originations_open()
     loan = _loan(loan_id, lock=True)
     if loan["state"] not in ("evaluated", "declined"):
         raise Conflict(f"a loan in state {loan['state']} cannot be re-evaluated for origination")
@@ -754,7 +762,9 @@ def reevaluate(loan_id: str) -> dict[str, Any]:
                             pf["holdings"], loan_id)
         except ValueError as exc:
             raise Conflict(f"collateral is not available: {exc}") from exc
-    return {**loan_view(loan_id), "job": _queue_evaluation(loan, purpose="origination")}
+    job = _queue_evaluation(loan, purpose="origination")
+    used = _plan_charge("assessment", loan_id, (job or {}).get("job_id"))
+    return {**loan_view(loan_id), "job": job, "credits_used": used}
 
 
 def refresh_capacity(loan_id: str) -> dict[str, Any]:
@@ -1217,6 +1227,7 @@ def book_loan(loan_id: str, amount: float, reason: str) -> dict[str, Any]:
     recommendation. No money moves."""
     p = require_sandbox()
     require("operator")
+    _originations_open()
     from app.platform import controls as ctl
     if not ctl.get_controls().get("rc2_evaluations_enabled", True):
         raise Conflict("new lending is disabled by the rc2_evaluations_enabled control")
@@ -2158,10 +2169,16 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
     as_of = clock(loan["market"], p)
     fp_now = state_fingerprint(loan_id)
     last_fp = (loan["body"].get("latest_monitoring") or {}).get("state_fingerprint")
-    if loan["last_monitored_on"] == as_of.isoformat() and not force and last_fp == fp_now:
+    quotes_v = _quotes_version(loan)
+    lm_prev = loan["body"].get("latest_monitoring") or {}
+    interval = _interval_minutes(loan)
+    new_quotes = bool(quotes_v and quotes_v != lm_prev.get("quotes_version")
+                      and _minutes_since((lm_prev.get("freshness") or {}).get("calculated_at")) >= interval)
+    if loan["last_monitored_on"] == as_of.isoformat() and not force and last_fp == fp_now and not new_quotes:
         # Event-driven reassessment (F20): within a date the pass is repeated only when the
-        # loan's financial state changed. The market data is a DAILY close: recalculating it
-        # every minute would re-evaluate the same close, which is never presented as intraday.
+        # loan's financial state changed, or (8 Dec) when a newer live quote has arrived and the
+        # plan's recalculation interval has elapsed. A daily close is never re-evaluated as if
+        # it were intraday.
         return {"loan_id": loan_id, "skipped": "no new market data (daily close unchanged) and no change in the "
                                                "loan's financial state since the last pass", "as_of": as_of.isoformat(),
                 "data_frequency": "daily close"}
@@ -2228,7 +2245,7 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
         "seconds, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (p.tenant_id, run_id, loan_id, as_of.isoformat(), stage, status, action,
          _dump({k: v for k, v in res.items() if k not in ("eligibility", "position")}
-               | {"execution": ex, "simulated_prices": bool(req["overlay"])}), secs,
+               | {"execution": ex, "simulated_prices": bool(req["overlay"]), "outstanding": debt(loan)}), secs,
          _now()))
     prev = loan["stage"]
     summary = {"run_id": run_id, "as_of": as_of.isoformat(), "status": status, "stage": stage,
@@ -2255,11 +2272,11 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
             "call_amount": tt.get("call_amount"),
             "starting_amount": tt.get("starting_amount"),
             "basis": "time-to-cash at this pass; the full lifecycle simulation is available on request"}
-    cad = (pol.get("monitoring_cadence") or {})
     summary["state_fingerprint"] = fp_now
+    summary["quotes_version"] = quotes_v
     summary["freshness"] = {
         "data_as_of": as_of.isoformat(), "data_frequency": "daily close (examined dataset / sandbox clock)",
-        "calculated_at": _now(), "calculation_interval_minutes": int(cad.get("interval_minutes", 5)),
+        "calculated_at": _now(), "calculation_interval_minutes": _interval_minutes(loan),
         "trigger": "state change" if last_fp not in (None, fp_now) else ("forced" if force else "schedule"),
         "reading": ("calculation frequency and data freshness are distinct: with daily data a shorter interval "
                     "re-evaluates the same close; it reacts within the interval to state changes (payments, "
@@ -2496,6 +2513,48 @@ def method_check(market: str = "NGX", lookback: int = 250) -> dict[str, Any]:
     return out
 
 
+def _interval_minutes(loan: dict[str, Any]) -> int:
+    """The scheduled recalculation interval: the policy's, never shorter than the plan allows."""
+    from app.product import billing as BL
+    cad = (loan["body"]["policy"].get("monitoring_cadence") or {})
+    return BL.interval_minutes(subscription(), cad.get("interval_minutes"))
+
+
+def _minutes_since(ts: str | None) -> float:
+    if not ts:
+        return float("inf")
+    try:
+        t = datetime.fromisoformat(str(ts))
+    except ValueError:
+        return float("inf")
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - t).total_seconds() / 60.0
+
+
+def _quotes_version(loan: dict[str, Any]) -> str | None:
+    """The newest fresh live quote among the loan's holdings (None without live quotes)."""
+    from app.product import marketfeed
+    try:
+        pf = get_portfolio(loan["portfolio_id"])
+        conn = current_connection()
+        ts = [q["quoted_at"] for h in pf["holdings"] if h.get("quantity", 0) > 1e-9
+              for q in [marketfeed.latest_quote(conn, loan["market"], str(h["symbol"]))] if q]
+        return max(ts) if ts else None
+    except Exception:  # noqa: BLE001 - no quotes table (older schema): daily closes only
+        return None
+
+
+def check_now(loan_id: str) -> dict[str, Any]:
+    """An out-of-schedule check ("Check now"): a monitoring pass now, whatever the schedule. Uses
+    one credit (billed after use on a plan)."""
+    require("operator")
+    out = monitor_loan(loan_id, True)
+    if not out.get("skipped"):
+        out["credits_used"] = _plan_charge("out-of-schedule check", loan_id)
+    return out
+
+
 def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
     """Recurring advisory pass over the tenant's active loans (behind the
     ``rc2_advisory_monitoring`` kill switch). Stops at the time budget; the next pass resumes
@@ -2516,10 +2575,10 @@ def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
         if time.perf_counter() - t0 > budget_seconds:
             remaining.append(r["loan_id"])
             continue
-        if r["last_monitored_on"] == clock(r["market"], p).isoformat():
-            skipped.append(r["loan_id"])
-            continue
-        done.append(monitor_loan(r["loan_id"]))       # skips itself when nothing changed (F20)
+        # A pass is skipped by monitor_loan itself when nothing changed (F20): same date, same
+        # financial state, and no newer live quote once the recalculation interval has elapsed.
+        res = monitor_loan(r["loan_id"])
+        (skipped if res.get("skipped") else done).append(res if not res.get("skipped") else r["loan_id"])
     checks = []
     for mk in sorted({r["market"] for r in loans}):
         today = clock(mk, p).isoformat()
@@ -2674,7 +2733,9 @@ def stress_test_cost(loan_id: str) -> dict[str, Any]:
     remaining = max(1, round(int(req["remaining_days"]) * 252 / 365))
     cost = CR.price(len(req["holdings"]), remaining)
     bal = CR.balance(current_connection(), p.tenant_id)
-    return {"loan_id": loan_id, "credits": cost, "credit_balance": bal, "affordable": bal >= cost,
+    on_plan = subscription() is not None
+    return {"loan_id": loan_id, "credits": cost, "credit_balance": bal, "affordable": on_plan or bal >= cost,
+            "billed_after_use": on_plan,
             "already_running": bool(_open_job(loan_id, "conditional_risk"))}
 
 
@@ -2764,14 +2825,93 @@ class InsufficientCredits(Conflict):
     pass
 
 
-def assistant_precheck() -> float:
-    """Ask Lombard needs at least one credit before a question is sent to the AI model."""
+def subscription() -> dict[str, Any] | None:
+    from app.product import billing as BL
+    return BL.current(current_connection(), require_principal().tenant_id)
+
+
+def credits_available(cost: float, what: str) -> float:
+    """On a plan, credits are billed after use and never refused; without one, the prepaid
+    balance must cover ``cost``. Returns the balance."""
     from app.product import credits as CR
     p = require_principal()
-    bal = CR.balance(current_connection(), p.tenant_id)
-    if bal < 1:
-        raise InsufficientCredits(f"asking Lombard uses credits and the balance is {bal:g}; add credits in Settings")
+    conn = current_connection()
+    bal = CR.balance(conn, p.tenant_id)
+    if subscription() is None and bal < cost:
+        raise InsufficientCredits(f"{what} needs {cost:g} credit{'s' if cost != 1 else ''}; the balance is {bal:g}; "
+                                  "add credits in Settings")
     return bal
+
+
+def _consume(cost: float, reason: str, loan_id: str | None = None, job_id: str | None = None,
+             reference: str | None = None) -> None:
+    from app.product import credits as CR
+    p = require_principal()
+    CR.record(current_connection(), p.tenant_id, _id("crd"), "consume", -float(cost), _now(), loan_id=loan_id,
+              job_id=job_id, reason=reason, reference=reference, actor=p.actor)
+
+
+def _plan_charge(what: str, loan_id: str | None = None, job_id: str | None = None) -> int:
+    """Assessments and out-of-schedule checks use credits on a plan (billed after use); an
+    institution without a plan (internal sandboxes) is not charged for them."""
+    from app.product import billing as BL
+    if subscription() is None:
+        return 0
+    cost = BL.ASSESSMENT_CREDITS if what == "assessment" else BL.CHECK_NOW_CREDITS
+    _consume(cost, what, loan_id=loan_id, job_id=job_id)
+    return cost
+
+
+def _originations_open() -> None:
+    from app.product import billing as BL
+    ok, why = BL.originations_open(subscription(), datetime.now(UTC).date())
+    if not ok:
+        raise Conflict(why or "new assessments are paused")
+
+
+def billing_view(month: str | None = None) -> dict[str, Any]:
+    """The institution's plan, this month's statement (or ``month``'s) and the plan history."""
+    from app.product import billing as BL
+    p = require_principal()
+    conn = current_connection()
+    today = datetime.now(UTC).date()
+    m = month or today.strftime("%Y-%m")
+    try:
+        date.fromisoformat(m + "-01")
+    except ValueError as exc:
+        raise ProductError("month must be YYYY-MM") from exc
+    sub = BL.current(conn, p.tenant_id)
+    return {"tenant_id": p.tenant_id, "subscription": sub, "plans": BL.PLANS, "credit_costs": BL.credit_cost_note(),
+            "statement": BL.statement(conn, p.tenant_id, m, today), "history": BL.history(conn, p.tenant_id)}
+
+
+def set_plan(tenant_id: str, plan: str, billing_cycle: str, started_on: str | None, ngn_per_usd: float | None,
+             overrides: dict[str, Any] | None, reason: str, actor: str) -> dict[str, Any]:
+    """Administrator: put an institution on a plan (a new row; history is kept)."""
+    from app.product import billing as BL
+    started = started_on or datetime.now(UTC).date().isoformat()
+    try:
+        BL.validate(plan, billing_cycle, started, ngn_per_usd, overrides)
+    except ValueError as exc:
+        raise ProductError(str(exc)) from exc
+    if len((reason or "").strip()) < 10:
+        raise ProductError("a reason of at least 10 characters is required")
+    conn = current_connection()
+    if conn.fetchone("SELECT tenant_id FROM tenants WHERE tenant_id=%s", (tenant_id,)) is None:
+        raise NotFound("tenant not found")
+    conn.execute("INSERT INTO product_subscriptions (tenant_id, subscription_id, plan, billing_cycle, started_on, "
+                 "ngn_per_usd, overrides, reason, actor, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                 (tenant_id, _id("sub"), plan, billing_cycle, started, ngn_per_usd, _dump(overrides or {}), reason,
+                  actor, _now()))
+    append_audit("product_plan_set", {"tenant_id": tenant_id, "plan": plan, "billing_cycle": billing_cycle,
+                                      "started_on": started, "ngn_per_usd": ngn_per_usd}, tenant_id=tenant_id)
+    return {"tenant_id": tenant_id, "subscription": BL.current(conn, tenant_id)}
+
+
+def assistant_precheck() -> float:
+    """Ask Lombard needs at least one credit before a question is sent to the AI model (on a plan,
+    credits are billed after use)."""
+    return credits_available(1, "asking Lombard")
 
 
 def charge_assistant(model_cost_usd: float | None, status: str, question_ref: str) -> dict[str, Any]:
@@ -2846,9 +2986,7 @@ def _queue_stress_test(loan: dict[str, Any], trigger: str, save: bool = True) ->
     remaining = max(1, round(int(req["remaining_days"]) * 252 / 365))
     cost = CR.price(len(req["holdings"]), remaining)
     conn = current_connection()
-    bal = CR.balance(conn, p.tenant_id)
-    if bal < cost:
-        raise InsufficientCredits(f"the stress test needs {cost} credits; the balance is {bal:g}")
+    credits_available(cost, "the stress test")
     job = create_job("conditional_risk", loan["loan_id"], {**req, "stress_test": True, "trigger": trigger,
                                                            "credits": cost})
     CR.record(conn, p.tenant_id, _id("crd"), "consume", -float(cost), _now(), loan_id=loan["loan_id"],

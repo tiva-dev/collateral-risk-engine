@@ -44,8 +44,11 @@ function render(loan, events, ledger, col, ctx, refresh) {
 
   const live = ["active", "in_recovery", "settling"].includes(loan.state);
   const stressBtn = btn("Run stress test", { icon: "flask", disabled: !live || !mon, onclick: () => stress() });
-  const monBtn = btn("Check now", { icon: "refresh", disabled: !live, onclick: () => busy(monBtn, async () => {
-    try { await api.post(`/loans/${encodeURIComponent(loan.loan_id)}/monitor`); toast("Monitoring pass complete", "ok"); await refresh(); } catch (e) { toast("Couldn't run the check", "sale", e.message); }
+  const monBtn = btn("Check now", { icon: "refresh", disabled: !live, title: "An out-of-schedule check: uses 1 credit on a plan", onclick: () => busy(monBtn, async () => {
+    try {
+      const r = await api.post(`/loans/${encodeURIComponent(loan.loan_id)}/monitor`);
+      toast("Monitoring pass complete", "ok", r && r.credits_used ? `${r.credits_used} credit used` : undefined); await refresh();
+    } catch (e) { toast("Couldn't run the check", "sale", e.message); }
   }) });
 
   const openRecs = (loan.recommendations || []).filter((r) => r.status === "open");

@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { withData, go } from "../main.js";
 import { panelHead, btn, setPeople, personName } from "./common.js";
 
-const TABS = [["team", "Team & access"], ["audit", "Audit log"], ["credits", "Credits & billing"], ["institution", "Institution"]];
+const TABS = [["team", "Team & access"], ["audit", "Audit log"], ["credits", "Plan & billing"], ["institution", "Institution"]];
 const ACCESS = {
   viewer: ["Viewer", "neutral", "Reads everything and exports the audit log; changes nothing."],
   operator: ["Operator", "info", "Assesses borrowers, books loans, records top-ups, issues margin calls and runs stress tests."],
@@ -13,7 +13,7 @@ const ACCESS = {
 export async function mount(root, [tab = "team"], ctx) {
   if (!TABS.some(([k]) => k === tab)) tab = "team";
   const paths = { team: ["/whoami", "/members", "/members/invitations"], audit: ["/whoami", "/members", "!/platform/audit?limit=200"],
-    credits: ["/whoami", "/credits"], institution: ["/whoami", "/scope", "/members"] }[tab];
+    credits: ["/whoami", "/credits", "/billing"], institution: ["/whoami", "/scope", "/members"] }[tab];
   const w = await withData(root, ctx, paths, (who, a, b) => shell(tab, who, a, b, () => w && w.refresh()), { layout: "main", optional: paths.slice(1) });
 }
 
@@ -26,7 +26,7 @@ function shell(tab, who, a, b, refresh) {
   let body;
   if (tab === "team") { setPeople(a?.members); body = team(who, a?.members || [], b?.invitations || [], isApprover, refresh); }
   else if (tab === "audit") { setPeople(a?.members); body = audit(b?.records || []); }
-  else if (tab === "credits") body = credits(a);
+  else if (tab === "credits") body = billing(b, a);
   else { setPeople(b?.members); body = institution(who, a, b?.members || []); }
   return h("div", null, head, body);
 }
@@ -141,7 +141,79 @@ export function buyCredits() {
   modal({ title: "Add credits", body: h("p", { class: "muted", style: "margin:0;line-height:1.6" }, "Credits are added to your balance when you buy a pack from Lombard. Tell your Lombard account manager how many you need; they appear here as soon as they're added, with the invoice reference."),
     actions: [{ label: "Close", kind: "primary" }] });
 }
-function credits(c) {
+// ---------------------------------------------------------------- plan & billing
+const usd = (v) => (v == null ? "—" : `$${Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+const rate = (v) => `${(v * 100).toFixed(v < 0.01 ? 2 : 1).replace(/\.0$/, "")}%`;
+
+function changePlan() {
+  modal({ title: "Change plan", body: h("p", { class: "muted", style: "margin:0;line-height:1.6" }, "Plans are set by Tiva Finance. Tell your Lombard account manager which plan and billing cycle you want; the change appears here with its start date, and this month's statement follows it."),
+    actions: [{ label: "Close", kind: "primary" }] });
+}
+
+function planCard(bv) {
+  const sub = bv.subscription;
+  const row = (a, b) => h("div", { class: "prow" }, h("span", { class: "muted" }, a), h("span", null, b));
+  if (!sub) return h("div", { class: "panel" }, panelHead("Plan"), h("div", { class: "muted", style: "font-size:14px;line-height:1.6" }, "No plan yet: credits are prepaid and nothing is invoiced. Ask your Lombard account manager to start the Newcomer evaluation or a plan."),
+    h("div", { class: "mt16" }, btn("Choose a plan", { size: "s", onclick: changePlan })));
+  const t = sub.terms;
+  const left = sub.ends_on ? Math.ceil((Date.parse(sub.ends_on) - Date.now()) / 864e5) : null;
+  return h("div", { class: "panel" }, panelHead("Plan", btn("Change plan", { size: "s", onclick: changePlan })),
+    h("div", { class: "row", style: "gap:10px;align-items:baseline" }, h("div", { class: "figure-m" }, t.name), chip("info", sub.billing_cycle === "annual" ? "Billed annually" : "Billed monthly")),
+    left != null ? h("div", { class: `small mt8 ${left <= 14 ? "c-notice" : "muted"}` }, left > 0 ? `Evaluation ends ${dateFmt(sub.ends_on)} (${left} day${left === 1 ? "" : "s"} left). New assessments then pause until a plan is chosen; your loans stay monitored.` : `Evaluation ended ${dateFmt(sub.ends_on)}: choose a plan to make new assessments.`) : null,
+    h("div", { class: "mt16" },
+      row("Commitment", t.fixed ? `${usd(t.monthly_commitment)} a month, fixed` : sub.billing_cycle === "annual" ? `${usd(t.annual_commitment)} a year, upfront` : `${usd(t.monthly_commitment)} a month`),
+      row("Origination", t.fixed ? "Included" : `${rate(t.origination_rate)} per loan, capped at ${usd(t.origination_cap_usd)}`),
+      row("Monitoring", t.fixed ? "Included" : `${rate(t.monitoring_rate)} a year on the outstanding book`),
+      row("Scheduled recalculation", `Every ${t.interval_minutes} minute${t.interval_minutes === 1 ? "" : "s"}`),
+      row("Credits included", `${t.included_credits} a month, then ${usd(bv.credit_costs.price_usd_beyond_allowance)} each`),
+      row("Markets", t.markets)));
+}
+
+function statementPanel(bv) {
+  const st = bv.statement || {};
+  if (!st.plan) return null;
+  const u = st.usage;
+  const line = (a, sub, v) => h("div", { class: "prow" }, h("div", null, h("div", null, a), sub ? h("div", { class: "xs mt8" }, sub) : null), h("span", { class: "mono" }, v));
+  const month = new Date(`${st.month}-01T00:00:00Z`).toLocaleString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+  const annual = st.billing_cycle === "annual" && st.upfront_usd != null;
+  return h("div", { class: "panel" }, panelHead(`${month}${st.in_progress ? " so far" : ""}`, h("span", { class: "xs" }, "USD · excluding tax")),
+    u.rate_missing ? h("div", { class: "banner notice mb16" }, icon("alert", 18), h("div", null, "Some naira amounts are not converted: the reference NGN/USD rate is not set on your plan. Your account manager sets it each month.")) : null,
+    line("Origination", u.origination.included_in_contract ? "included in your contract" : `${u.origination.loans} loan${u.origination.loans === 1 ? "" : "s"} booked`, u.origination.included_in_contract ? "Included" : usd(u.origination.fee_usd)),
+    line("Monitoring", u.monitoring.included_in_contract ? "included in your contract" : `${int(u.monitoring.loan_days)} loan-days on the outstanding book`, u.monitoring.included_in_contract ? "Included" : usd(u.monitoring.fee_usd)),
+    line("Credits beyond the allowance", `${int(u.credits.used)} used, ${int(u.credits.included)} included${u.credits.granted_or_purchased ? `, ${int(u.credits.granted_or_purchased)} added` : ""}`, usd(u.credits.fee_usd)),
+    h("div", { class: "prow", style: "border-top:1px solid var(--hair-strong)" }, h("span", { class: "muted" }, "Usage"), h("span", { class: "mono" }, usd(u.usage_usd))),
+    annual ? [line("Annual commitment", `year from ${dateFmt(st.year_started_on)}; ${usd(st.year_usage_through_month_usd)} used so far this year`, st.upfront_usd ? usd(st.upfront_usd) : "Paid"),
+      line("Above the commitment", null, usd(st.overage_usd))]
+      : line("Commitment", st.rule, usd(st.commitment_usd)),
+    h("div", { class: "row between mt16" }, h("span", { style: "font-weight:500" }, st.in_progress ? "To invoice so far" : "To invoice"), h("span", { class: "figure-m num" }, usd(st.invoice_usd))),
+    h("div", { class: "xs mt12", style: "line-height:1.7" }, "Tiva Finance invoices your institution; no payment is taken in Lombard. Credits: an assessment 1, an out-of-schedule check 1, a stress test 1 to 8, an Ask Lombard question usually 1."));
+}
+
+function billing(bv, c) {
+  if (!bv || !bv.subscription) return credits(c, bv);
+  return h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, statementPanel(bv), creditsLedger(c))), stagger(h("div", { class: "col" }, planCard(bv), creditsUse(bv))));
+}
+
+function creditsUse(bv) {
+  const cr = bv.statement?.usage?.credits;
+  if (!cr) return null;
+  const pct = Math.min(100, (cr.used / Math.max(1, cr.included + cr.granted_or_purchased)) * 100);
+  return h("div", { class: "panel" }, panelHead("Credits this month"),
+    h("div", { class: "figure-xl num" }, counter(cr.used, (v) => int(v)), h("span", { class: "ccy", style: "font-size:20px" }, `of ${int(cr.included + cr.granted_or_purchased)}`)),
+    h("div", { class: "meter mt12" }, h("i", { style: { width: `${pct}%` } })),
+    h("div", { class: "small muted mt12", style: "line-height:1.6" }, cr.billable ? `${int(cr.billable)} beyond the allowance, billed at ${usd(cr.price_usd)} each.` : "Within the month's allowance. Credits beyond it are billed after use, so nothing is ever blocked."));
+}
+
+function creditsLedger(c) {
+  const entries = c?.entries || [];
+  return h("div", { class: "panel" }, panelHead("Credit ledger"),
+    entries.length ? h("div", { class: "feed" }, entries.slice(0, 20).map((e) => h("div", { class: "ev" }, h("i", { style: { background: e.credits >= 0 ? "var(--ok)" : "var(--champ-dim)" } }),
+      h("div", null, h("div", { class: "t" }, e.reason || e.kind), h("div", { class: "d" }, [e.loan_id, e.actor ? personName(e.actor) : null, e.reference].filter(Boolean).join(" · "))),
+      h("div", { style: "text-align:right" }, h("div", { class: `mono ${e.credits >= 0 ? "c-ok" : ""}` }, `${e.credits >= 0 ? "+" : ""}${int(e.credits)}`), h("div", { class: "w mt8" }, ago(e.created_at))))))
+      : h("div", { class: "small muted" }, "No entries yet."));
+}
+
+function credits(c, bv) {
   if (!c) return h("div", { class: "panel" }, emptyState("flask", "Credits unavailable", ""));
   const entries = c.entries || [];
   const wk = weeklyUsage(entries), mx = Math.max(...wk, 1);
@@ -157,7 +229,7 @@ function credits(c) {
       h("div", null, h("div", { class: "t" }, e.reason || e.kind), h("div", { class: "d" }, [e.loan_id, e.actor ? personName(e.actor) : null, e.reference].filter(Boolean).join(" · "))),
       h("div", { style: "text-align:right" }, h("div", { class: `mono ${e.credits >= 0 ? "c-ok" : ""}` }, `${e.credits >= 0 ? "+" : ""}${int(e.credits)}`), h("div", { class: "w mt8" }, ago(e.created_at))))))
       : h("div", { class: "small muted" }, "No entries yet."));
-  return h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, ledger)), stagger(h("div", { class: "col" }, left)));
+  return h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, ledger)), stagger(h("div", { class: "col" }, bv ? planCard(bv) : null, left)));
 }
 
 // ---------------------------------------------------------------- institution
