@@ -53,7 +53,8 @@ onwards) is read. No tuning of either planner on evaluation results.
 
 Collateral: two- to four-holding baskets within one market, drawn with a fixed seed from the
 examined instruments that have reported volume, in sizes where liquidity binds and where it
-does not. Dates: every 20th session in the examined history.
+does not. Dates: every 20th session in the examined history (every 40th day for crypto, which
+trades every day, to fit the runners' time limit; set before any run).
 
 **A. Historical replay (primary).** The product's own decision (`ttc_decision`) and monitoring
 (`v3_monitor`) run observation by observation on real daily history, as in

@@ -1406,6 +1406,34 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
             for j in range(0, len(cand), 40):
                 out.append({"kind": "replay", "symbol": x, "market": market, "dates": cand[j:j + 40],
                             "group": f"replay|{x}|{j // 40}", "labels": {"market": market, "symbol": x}})
+    if "seqreplay" in kinds or "seqsim" in kinds:
+        # Recovery sequencing comparison (docs/research/RECOVERY_SEQUENCING_PROTOCOL.md):
+        # 2-4 holding baskets drawn with a fixed seed, a loan every 20th common session; one
+        # task per basket and test.
+        import numpy as _np
+        rng = _np.random.default_rng(20261208 + {"US": 1, "NGX": 2, "CRYPTO": 3}[market])
+        uni = [y for y in market_universe(market) if bars_by_symbol.get(y)]
+        sizes = SEQ_SIZES[market]
+        for b in range(SEQ_BASKETS):
+            k = int(rng.integers(2, 5))
+            if len(uni) < k:
+                break
+            syms = sorted(rng.choice(uni, size=k, replace=False).tolist())
+            w = rng.dirichlet(_np.full(k, 2.0))
+            size = sizes[b % len(sizes)]
+            sets = [{(x.timestamp.date() if hasattr(x.timestamp, "date") else x.timestamp) for x in bars_by_symbol[y]}
+                    for y in syms]
+            dts = sorted(d for d in set.intersection(*sets) if d < LOCK_DATE)
+            cand = [dts[j] for j in range(300, len(dts) - 45, 40 if market == "CRYPTO" else 20)]
+            if not cand:
+                continue
+            weights = {y: float(v) for y, v in zip(syms, w, strict=True)}
+            for kind in ("seqreplay", "seqsim"):
+                if kind in kinds:
+                    out.append({"kind": kind, "market": market, "weights": weights, "size": size,
+                                "dates": cand if kind == "seqreplay" else cand[::2],
+                                "group": f"{kind}|{b}", "labels": {"market": market, "basket": b,
+                                                                  "symbols": syms, "size": size}})
     if "limits" in kinds and market == "NGX":
         from research.methodology_lab.real_data import NGX as NGX_ALL
         syms_l = [x for x in NGX_ALL if bars_by_symbol.get(x)]
@@ -1723,6 +1751,10 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
 
 
 REPLAY_SIZE = {"US": 2.5e5, "NGX": 5e6, "CRYPTO": 2.5e5}
+# Recovery sequencing comparison: total basket sizes (one where liquidity rarely binds, one where
+# it does) and the number of baskets per market.
+SEQ_SIZES = {"US": (5e5, 2.5e7), "NGX": (1e7, 5e8), "CRYPTO": (5e5, 2.5e7)}
+SEQ_BASKETS = 24
 TTCCAL_H = (1, 5, 10)
 
 
@@ -1786,6 +1818,42 @@ def run_replay(t: dict[str, Any]) -> dict[str, Any]:
                             spy=SPY_[m], rate=RATE[m], intraday=intraday)
     return {"group": t["group"], "labels": {**t["labels"], "intraday_observations": bool(intraday)}, "rows": rows,
             "summary": RP.summarise(rows), "seconds": time.perf_counter() - t0}
+
+
+def run_seq(t: dict[str, Any]) -> dict[str, Any]:
+    """Recovery sequencing comparison: one basket, every date, both planners."""
+    import time
+
+    import app.lab.data as labdata
+    from research.methodology_lab import replay as RP
+    from research.methodology_lab import seqcompare as SQ
+    t0 = time.perf_counter()
+    m = t["market"]
+    lab = RP._lab_with_dataset(m, os.environ.get("CRI_REPLAY_DS_DIR"))
+    rows: list[dict[str, Any]] = []
+    if t["kind"] == "seqsim":
+        for d in t["dates"]:
+            try:
+                rows.extend(SQ.sim_cases(lab, m, t["weights"], d, t["size"], rate=RATE[m]))
+            except Exception as exc:  # noqa: BLE001 - recorded per date
+                rows.append({"date": d.isoformat(), "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+    else:
+        bars = labdata.dataset(m)["bars"]
+        closes = {s: {r["date"]: float(r["close"] or r["adj_close"]) for r in bars.get(s, [])
+                      if (r["close"] or r["adj_close"])} for s in t["weights"]}
+        vols = {s: {r["date"]: float(r["volume"] or 0.0) for r in bars.get(s, [])} for s in t["weights"]}
+        sessions = sorted(set.intersection(*[set(c) for c in closes.values()]))
+        for d in t["dates"]:
+            if not all(d in c for c in closes.values()):
+                continue
+            for planner in ("incumbent", "challenger"):
+                try:
+                    rows.append(SQ.replay_basket(lab, m, t["weights"], d, sessions, closes, vols, t["size"], planner,
+                                                 rate=RATE[m], spy=SPY_[m]))
+                except Exception as exc:  # noqa: BLE001 - recorded per loan
+                    rows.append({"date": d.isoformat(), "planner": planner,
+                                 "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
 
 def run_backtest_product(t: dict[str, Any]) -> dict[str, Any]:
@@ -2012,6 +2080,8 @@ def run_method(t: dict[str, Any]) -> dict[str, Any]:
         return run_compare(t)
     if t["kind"] == "replay":
         return run_replay(t)
+    if t["kind"] in ("seqreplay", "seqsim"):
+        return run_seq(t)
     if t["kind"] == "ttccal":
         return run_ttccal(t)
     if t["kind"] == "backtest":
@@ -2404,7 +2474,7 @@ def main() -> None:
     else:
         manifest = json.loads(Path(a.manifest).read_text())
         bars, _fx = _load_replay_inputs(manifest)
-        if "replay" in os.environ.get("CRI_METHOD_TASKS", ""):
+        if any(k in os.environ.get("CRI_METHOD_TASKS", "") for k in ("replay", "seqsim")):
             # The replay values positions with the Lab: the market's research dataset built from
             # the same provider snapshot (as published for the product), cut at its boundary.
             import tempfile
