@@ -2570,7 +2570,9 @@ def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
         "SELECT loan_id, market, last_monitored_on FROM product_loans WHERE tenant_id=%s AND state IN "
         "('active','in_recovery','settling') ORDER BY CASE WHEN state='in_recovery' THEN 0 WHEN state='settling' "
         "THEN 1 ELSE 2 END, COALESCE(last_monitored_on, ''), loan_id", (p.tenant_id,))
-    done, skipped, remaining = [], [], []
+    done: list[Any] = []
+    skipped: list[Any] = []
+    remaining: list[Any] = []
     for r in loans:
         if time.perf_counter() - t0 > budget_seconds:
             remaining.append(r["loan_id"])

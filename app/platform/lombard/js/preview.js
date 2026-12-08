@@ -417,7 +417,7 @@ const fmtM = (v, ccy) => `${ccy === "USD" ? "$" : "₦"}${v >= 1e9 ? (v / 1e9).t
 const pc = (x, d = 1) => `${(x * 100).toFixed(d)}%`;
 // Plans and billing (8 Dec): the sample institution on Growth, billed monthly, NGN at a reference rate.
 const PLAN_GROWTH = { name: "Growth", monthly_commitment: 1000, annual_commitment: 10000, origination_rate: 0.001, origination_cap_usd: 25, monitoring_rate: 0.005,
-  interval_minutes: 5, duration_days: null, included_credits: 25, fixed: false, markets: "NGX, US, crypto (NGN, USD); expansion subject to data availability" };
+  interval_minutes: 5, duration_days: null, included_credits: 250, fixed: false, markets: "NGX, US, crypto (NGN, USD); expansion subject to data availability" };
 function previewBilling() {
   const fx = 1480, now = new Date(), day = now.getUTCDate();
   const usdOf = (l) => (l.market === "NGX" ? l._debt / fx : l._debt);

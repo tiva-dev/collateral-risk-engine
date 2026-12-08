@@ -8,9 +8,10 @@
 | Monitoring (annualised, on outstanding) | 2% | 1% | 0.5% | included |
 | Scheduled recalculation | 15 min | 15 min | 5 min | 1 min |
 | Duration | 90 days | ongoing | ongoing | ongoing |
-| Credits included per month | 5 | 10 | 25 | 50 |
+| Credits included per month | 50 | 100 | 250 | 500 |
 
-Credits beyond the month's allowance cost $0.25. Uses: an assessment 1, an out-of-schedule check
+Credits beyond the month's allowance cost $0.25 (allowances 10x the first draft, 8 Dec, founder's
+decision). Uses: an assessment 1, an out-of-schedule check
 1, a stress test by its formula (``credits.price``), an Ask Lombard question by its model cost.
 
 Rules (defaults where the plan is silent, each a setting):
@@ -50,19 +51,19 @@ CHECK_NOW_CREDITS = 1
 PLANS: dict[str, dict[str, Any]] = {
     "newcomer": {"name": "Newcomer", "monthly_commitment": 0.0, "annual_commitment": None,
                  "origination_rate": 0.001, "origination_cap_usd": 50.0, "monitoring_rate": 0.02,
-                 "interval_minutes": 15, "duration_days": 90, "included_credits": 5, "fixed": False,
+                 "interval_minutes": 15, "duration_days": 90, "included_credits": 50, "fixed": False,
                  "markets": "NGX, US, crypto (NGN, USD)"},
     "standard": {"name": "Standard", "monthly_commitment": 500.0, "annual_commitment": 5000.0,
                  "origination_rate": 0.001, "origination_cap_usd": 50.0, "monitoring_rate": 0.01,
-                 "interval_minutes": 15, "duration_days": None, "included_credits": 10, "fixed": False,
+                 "interval_minutes": 15, "duration_days": None, "included_credits": 100, "fixed": False,
                  "markets": "NGX, US, crypto (NGN, USD)"},
     "growth": {"name": "Growth", "monthly_commitment": 1000.0, "annual_commitment": 10000.0,
                "origination_rate": 0.001, "origination_cap_usd": 25.0, "monitoring_rate": 0.005,
-               "interval_minutes": 5, "duration_days": None, "included_credits": 25, "fixed": False,
+               "interval_minutes": 5, "duration_days": None, "included_credits": 250, "fixed": False,
                "markets": "NGX, US, crypto (NGN, USD); expansion subject to data availability"},
     "enterprise": {"name": "Enterprise", "monthly_commitment": 5000.0, "annual_commitment": 50000.0,
                    "origination_rate": 0.0, "origination_cap_usd": 0.0, "monitoring_rate": 0.0,
-                   "interval_minutes": 1, "duration_days": None, "included_credits": 50, "fixed": True,
+                   "interval_minutes": 1, "duration_days": None, "included_credits": 500, "fixed": True,
                    "markets": "unlimited; a new market on request, subject to data availability"},
 }
 CYCLES = ("monthly", "annual")
@@ -216,7 +217,9 @@ def usage(conn: Any, tenant_id: str, sub: dict[str, Any], start: date, end: date
     loans = {r["loan_id"]: dict(r) for r in conn.fetchall(
         "SELECT loan_id, market, state, updated_at FROM product_loans WHERE tenant_id=%s", (tenant_id,))}
     # Origination: each loan's first disbursement.
-    orig_lines, orig_usd, orig_missing = [], 0.0, {}
+    orig_lines: list[dict[str, Any]] = []
+    orig_usd = 0.0
+    orig_missing: dict[str, float] = {}
     first: dict[str, dict[str, Any]] = {}
     for r in conn.fetchall("SELECT loan_id, amount, created_at FROM product_ledger WHERE tenant_id=%s AND "
                            "kind='disbursement' ORDER BY created_at, entry_id", (tenant_id,)):
@@ -229,10 +232,12 @@ def usage(conn: Any, tenant_id: str, sub: dict[str, Any], start: date, end: date
         amt = abs(float(r["amount"]))
         usd = _to_usd(amt, ccy, rate)
         fee = None if usd is None else min(usd * t["origination_rate"], t["origination_cap_usd"])
-        line = {"loan_id": lid, "booked_on": d.isoformat(), "amount": amt, "currency": ccy, "fee_usd": fee}
+        line: dict[str, Any] = {"loan_id": lid, "booked_on": d.isoformat(), "amount": amt, "currency": ccy,
+                                "fee_usd": fee}
         if fee is None:
-            line["fee_local"] = amt * t["origination_rate"]
-            orig_missing[ccy] = orig_missing.get(ccy, 0.0) + line["fee_local"]
+            local_fee = amt * float(t["origination_rate"])
+            line["fee_local"] = local_fee
+            orig_missing[ccy] = orig_missing.get(ccy, 0.0) + local_fee
         else:
             orig_usd += fee
         orig_lines.append(line)
@@ -241,12 +246,13 @@ def usage(conn: Any, tenant_id: str, sub: dict[str, Any], start: date, end: date
     for r in conn.fetchall("SELECT loan_id, body, created_at FROM product_monitoring WHERE tenant_id=%s "
                            "ORDER BY created_at", (tenant_id,)):
         b = json.loads(r["body"]) if isinstance(r["body"], str) else (r["body"] or {})
-        debt = b.get("debt") if isinstance(b, dict) else None
+        debt = (b.get("outstanding", b.get("debt")) if isinstance(b, dict) else None)
         if debt is None:
             continue
         passes.setdefault(r["loan_id"], []).append((_day(r["created_at"]), float(debt)))
-    mon_usd, mon_missing, loan_days = 0.0, {}, 0
-    mon_lines = []
+    mon_usd, loan_days = 0.0, 0
+    mon_missing: dict[str, float] = {}
+    mon_lines: list[dict[str, Any]] = []
     for lid, ps in passes.items():
         if lid not in loans:
             continue
