@@ -1434,6 +1434,18 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                                 "dates": cand if kind.startswith("seqreplay") else cand[::2],
                                 "group": f"{kind}|{b}", "labels": {"market": market, "basket": b,
                                                                   "symbols": syms, "size": size}})
+    if "predict" in kinds:
+        # Predictive risk intelligence, phase 1 (docs/research/PREDICTIVE_RISK_PROTOCOL.md): one
+        # task per target; NGX also tests models trained on US data alone (transfer).
+        from research.methodology_lab import predictive as PR
+        for tg in PR.TARGETS + ("corr_breakdown",):
+            out.append({"kind": "predict", "market": market, "target": tg, "group": f"predict|{tg}",
+                        "labels": {"market": market, "target": tg}})
+        if market == "NGX":
+            for tg in PR.TARGETS:
+                out.append({"kind": "predict", "market": market, "target": tg, "transfer": "US",
+                            "group": f"predict_transfer|{tg}", "labels": {"market": market, "target": tg,
+                                                                          "trained_on": "US"}})
     if "limits" in kinds and market == "NGX":
         from research.methodology_lab.real_data import NGX as NGX_ALL
         syms_l = [x for x in NGX_ALL if bars_by_symbol.get(x)]
@@ -1820,6 +1832,31 @@ def run_replay(t: dict[str, Any]) -> dict[str, Any]:
             "summary": RP.summarise(rows), "seconds": time.perf_counter() - t0}
 
 
+def run_predict(t: dict[str, Any]) -> dict[str, Any]:
+    """One predictive-risk target for one market, walk-forward by year (examined data only)."""
+    import time
+
+    from app.learning.datasets import load_research_dataset
+    from research.methodology_lab import predictive as PR
+    t0 = time.perf_counter()
+
+    def bars_of(ds_dir: str) -> dict[str, list[dict[str, Any]]]:
+        ds = load_research_dataset(Path(ds_dir))
+        return {s: [r for r in rows if r["date"] < LOCK_DATE] for s, rows in ds.bars.items()}
+    bars = bars_of(os.environ["CRI_REPLAY_DS_DIR"])
+    pn = PR.panel(t["market"], bars)
+    rows = pn["corr"] if t["target"] == "corr_breakdown" else pn["rows"]
+    train = None
+    if t.get("transfer"):
+        train = PR.panel("US", bars_of(os.environ["CRI_PREDICT_US_DIR"]))["rows"]
+    try:
+        res = PR.walk_forward(rows, t["target"], train_rows=train)
+    except Exception as exc:  # noqa: BLE001 - recorded
+        res = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+    return {"group": t["group"], "labels": t["labels"], "instruments": pn["instruments"], "rows": len(rows),
+            "result": res, "seconds": round(time.perf_counter() - t0, 1)}
+
+
 def run_seq(t: dict[str, Any]) -> dict[str, Any]:
     """Recovery sequencing comparison: one basket, every date, both planners."""
     import time
@@ -2083,6 +2120,8 @@ def run_method(t: dict[str, Any]) -> dict[str, Any]:
         return run_replay(t)
     if t["kind"] in ("seqreplay", "seqsim", "seqreplay2", "seqsim2"):
         return run_seq(t)
+    if t["kind"] == "predict":
+        return run_predict(t)
     if t["kind"] == "ttccal":
         return run_ttccal(t)
     if t["kind"] == "backtest":
@@ -2475,7 +2514,7 @@ def main() -> None:
     else:
         manifest = json.loads(Path(a.manifest).read_text())
         bars, _fx = _load_replay_inputs(manifest)
-        if any(k in os.environ.get("CRI_METHOD_TASKS", "") for k in ("replay", "seqsim")):  # seqsim2 too
+        if any(k in os.environ.get("CRI_METHOD_TASKS", "") for k in ("replay", "seqsim", "predict")):
             # The replay values positions with the Lab: the market's research dataset built from
             # the same provider snapshot (as published for the product), cut at its boundary.
             import tempfile
@@ -2485,6 +2524,10 @@ def main() -> None:
             out_ds = Path(tempfile.mkdtemp(prefix="replay_")) / mk
             build_research_dataset(Path(a.manifest), mk, out_ds, source_run="validation", snapshot_id="validation")
             os.environ["CRI_REPLAY_DS_DIR"] = str(out_ds)
+            if mk == "NGX" and "predict" in os.environ.get("CRI_METHOD_TASKS", ""):
+                us_ds = out_ds.parent / "US"
+                build_research_dataset(Path(a.manifest), "US", us_ds, source_run="validation", snapshot_id="validation")
+                os.environ["CRI_PREDICT_US_DIR"] = str(us_ds)
     tasks, info = build_tasks(a.part, bars)
     if a.variant_set == "rc1" and not a.part.startswith(("bench", "rc2orig", "rc2matrix", "rc2v3", "rc2adm",
                                                           "procdiag", "mmv", "cert", "rvdiag", "layers")):   # own variants
