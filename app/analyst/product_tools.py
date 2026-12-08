@@ -362,7 +362,10 @@ class ProductToolset:
             Tool("run_scenario", "HYPOTHETICAL what-if over the book: any scenario expressed as a historical "
                  "window replay (each holding moves as it did; proxies by sector or market), stated price shocks "
                  "(symbol, sector, theme tag, asset type, market or all; via beta for market-wide moves) and "
-                 "volume shocks (liquidity collapse). The most specific shock applies to a holding and overrides "
+                 "volume shocks (liquidity collapse). Scope: one loan, chosen loans, a market, borrowers, a stage or "
+                 "worse, an LTV or outstanding range, loans maturing by a date, or a collateral segment (loans "
+                 "holding given symbols, sectors or tags, optionally at least min_share of their collateral); "
+                 "filters combine. The most specific shock applies to a holding and overrides "
                  "the historical move. Returns the moves applied, each loan as is and stressed (stage, LTV, "
                  "collateral value, safe waiting, uncovered debt) and totals by market. Records nothing. Sectors: "
                  + "; ".join(f"{m}: " + ", ".join(sorted({v[0] for v in d.values()})) for m, d in _sectors().items())

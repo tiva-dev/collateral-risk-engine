@@ -305,5 +305,17 @@ def test_what_if_scenarios_over_the_book(env) -> None:  # noqa: F811
         assert any("starts on" in n for n in r0["notes"])
         with pytest.raises(ProductError):
             S.run_scenario({"name": "bad", "price_shocks": [{"change": -2}]})
+        # Segments: one loan, a borrower, a collateral segment, an LTV range.
+        one = x["loan_id"]
+        r1 = S.run_scenario({"name": "one", "scope": {"loan_ids": [one]}, "price_shocks": [{"change": -0.2}]})
+        assert [y["loan_id"] for y in r1["loans"]] == [one]
+        rb2 = S.run_scenario({"name": "borrower", "scope": {"borrowers": [x["borrower"]]},
+                              "price_shocks": [{"change": -0.2}]})
+        assert {y["borrower"] for y in rb2["loans"]} == {x["borrower"]}
+        rs = S.run_scenario({"name": "S1 holders", "scope": {"collateral": {"symbols": ["S1"], "min_share": 0.01}},
+                             "price_shocks": [{"symbol": "S1", "change": -0.5}]})
+        assert rs["loans"] and all(0.01 <= y["segment_collateral_share"] < 1 for y in rs["loans"])
+        assert S.run_scenario({"name": "none", "scope": {"min_ltv": 4.9},
+                               "price_shocks": [{"change": -0.2}]})["loans_evaluated"] == 0
         # Read-only: nothing about the loans changed.
         assert {r_["loan_id"]: r_["summary"] for r_ in S.list_loans("active")} == before

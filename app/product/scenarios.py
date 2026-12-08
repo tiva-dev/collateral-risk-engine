@@ -66,8 +66,20 @@ SCHEMA: dict[str, Any] = {
         "name": {"type": "string", "maxLength": 120},
         "description": {"type": "string", "maxLength": 600},
         "scope": {"type": "object", "additionalProperties": False, "properties": {
-            "loan_ids": {"type": "array", "maxItems": MAX_LOANS, "items": {"type": "string", "maxLength": 64}},
-            "market": {"type": "string", "enum": ["US", "NGX", "CRYPTO"]}}},
+            "loan_ids": {"type": "array", "maxItems": 500, "items": {"type": "string", "maxLength": 64}},
+            "market": {"type": "string", "enum": ["US", "NGX", "CRYPTO"]},
+            "borrowers": {"type": "array", "maxItems": 200, "items": {"type": "string", "maxLength": 120}},
+            "min_stage": {"type": "integer", "minimum": 0, "maximum": 5},
+            "min_ltv": {"type": "number", "minimum": 0, "maximum": 5},
+            "max_ltv": {"type": "number", "minimum": 0, "maximum": 5},
+            "min_outstanding": {"type": "number", "minimum": 0},
+            "max_outstanding": {"type": "number", "minimum": 0},
+            "maturing_by": {"type": "string", "format": "date"},
+            "collateral": {"type": "object", "additionalProperties": False, "properties": {
+                "symbols": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 20}},
+                "sectors": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 40}},
+                "tags": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 40}},
+                "min_share": {"type": "number", "minimum": 0, "maximum": 1}}}}},
         "historical": {"type": "object", "additionalProperties": False, "required": ["start", "end"], "properties": {
             "start": {"type": "string", "format": "date"}, "end": {"type": "string", "format": "date"},
             "measure": {"type": "string", "enum": ["trough", "end"]}}},
@@ -109,6 +121,14 @@ def validate(spec: dict[str, Any]) -> dict[str, Any]:
             raise ScenarioError("scenario: via beta applies to a market, asset type or all holdings, not to a "
                                 "symbol, sector or tag (give those a direct change)")
     return spec
+
+
+def collateral_match(sel: dict[str, Any], market: str, symbol: str) -> bool:
+    """A holding belongs to a collateral segment (any of its symbols, sectors or tags)."""
+    c = classification(market, symbol)
+    return (symbol.upper() in {x.upper() for x in sel.get("symbols", [])}
+            or c["sector"] in {x.lower() for x in sel.get("sectors", [])}
+            or bool(set(c["tags"]) & {x.lower() for x in sel.get("tags", [])}))
 
 
 def classification(market: str, symbol: str) -> dict[str, Any]:

@@ -2749,6 +2749,38 @@ def run_scenario(spec: dict[str, Any]) -> dict[str, Any]:
         loans = [r for r in loans if r["loan_id"] in want]
     if scope.get("market"):
         loans = [r for r in loans if r["market"] == scope["market"]]
+    if scope.get("borrowers"):
+        names = {b.strip().lower() for b in scope["borrowers"]}
+        loans = [r for r in loans if str(r.get("borrower_ref") or "").strip().lower() in names]
+    if scope.get("min_stage") is not None:
+        loans = [r for r in loans if int(r.get("stage") or 0) >= int(scope["min_stage"])]
+
+    def sm(r: dict[str, Any], k: str) -> float | None:
+        v = (r.get("summary") or {}).get(k)
+        return float(v) if isinstance(v, (int, float)) else None
+    for key, field, lo in (("min_ltv", "ltv", True), ("max_ltv", "ltv", False),
+                           ("min_outstanding", "debt", True), ("max_outstanding", "debt", False)):
+        if scope.get(key) is not None:
+            lim = float(scope[key])
+            loans = [r for r in loans if (v := sm(r, field)) is not None and (v >= lim if lo else v <= lim)]
+    if scope.get("maturing_by"):
+        loans = [r for r in loans if (r.get("summary") or {}).get("maturity_on")
+                 and str(r["summary"]["maturity_on"]) <= scope["maturing_by"]]
+    segment_shares: dict[str, float] = {}
+    if scope.get("collateral"):
+        sel = scope["collateral"]
+        keep = []
+        for r in loans:
+            pf = get_portfolio(r["portfolio_id"])
+            held = [h for h in pf["holdings"] if h["quantity"] > 1e-9]
+            vals = compute.values(r["market"], held, clock(r["market"]), overlays(r["market"]))
+            tot = sum(vals.values()) + float(pf.get("cash") or 0.0)
+            seg = sum(v for k, v in vals.items() if SC.collateral_match(sel, r["market"], k))
+            share = seg / tot if tot > 0 else 0.0
+            if seg > 0 and share >= float(sel.get("min_share", 0.0)):
+                segment_shares[r["loan_id"]] = share
+                keep.append(r)
+        loans = keep
     loans.sort(key=lambda r: -float((r.get("summary") or {}).get("debt") or r.get("principal") or 0))
     in_scope = len(loans)
     loans = loans[:SC.MAX_LOANS]
@@ -2796,6 +2828,8 @@ def run_scenario(spec: dict[str, Any]) -> dict[str, Any]:
             owed = float(st.get("debt") or debt(loan))
             cv = float(s_["collateral_value"] or 0.0)
             results.append({"loan_id": loan["loan_id"], "borrower": r.get("borrower_ref"), "market": m,
+                            **({"segment_collateral_share": segment_shares[loan["loan_id"]]}
+                               if loan["loan_id"] in segment_shares else {}),
                             "as_of": as_of.isoformat(), "debt": owed, "base": b, "stressed": s_,
                             "uncovered_debt": max(0.0, owed - cv),
                             "stage_changed": b["stage"] != s_["stage"]})
@@ -2812,7 +2846,7 @@ def run_scenario(spec: dict[str, Any]) -> dict[str, Any]:
                      "stressed_stage_counts": {k: sum(1 for x in rs if x["stressed"]["stage_label"] == k)
                                                for k in sorted({str(x["stressed"]["stage_label"]) for x in rs})}}
     return {"label": "HYPOTHETICAL scenario (not a recorded assessment; nothing changed)",
-            "scenario": spec, "loans_in_scope": in_scope, "loans_evaluated": len(results),
+            "scenario": spec, "scope": scope or {"all": "every active loan"}, "loans_in_scope": in_scope, "loans_evaluated": len(results),
             "truncated_to_largest": in_scope > len(loans),
             "applied_moves": {m: sorted(v.values(), key=lambda x: x["symbol"]) for m, v in applied.items()},
             "totals_by_market": totals, "loans": results, "errors": errors,
