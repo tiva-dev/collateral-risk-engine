@@ -1,1 +1,1 @@
-{"parts": ["fx", "crypto"], "crypto_dataset_run": "47691094736", "note": "Data source study: crypto liquidity by venue (Coinbase, Kraken public data) and exchange-rate sources (CBN NFEM, Alpha Vantage, ECB). Research only."}
+{"parts": ["stablecoins"], "note": "Stablecoin sources (USDT, USDC): history back to 2021 through the 2022 and 2023 de-pegs, and current liquidity, before stablecoins are accepted as collateral. Research only."}

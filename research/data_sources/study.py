@@ -183,6 +183,52 @@ def fx() -> dict[str, Any]:
     return out
 
 
+STABLE = ("USDT", "USDC")
+DEPEG_WINDOWS = {"usdc_mar_2023": (date(2023, 3, 9), date(2023, 3, 15)), "usdt_may_2022": (date(2022, 5, 10), date(2022, 5, 14))}
+
+
+def _series_summary(bars: list[Any]) -> dict[str, Any]:
+    if not bars:
+        return {"bars": 0}
+    d = [b.timestamp.date() for b in bars]
+    out: dict[str, Any] = {"bars": len(bars), "first": d[0].isoformat(), "last": d[-1].isoformat(),
+                           "min_low": min(float(b.low) for b in bars), "max_high": max(float(b.high) for b in bars),
+                           "median_usd_volume_90d": _median_usd(bars, BOUNDARY - timedelta(days=89), BOUNDARY)}
+    for k, (a, z) in DEPEG_WINDOWS.items():
+        w = [float(b.low) for b in bars if a <= b.timestamp.date() <= z]
+        out[k + "_low"] = min(w) if w else None
+    return out
+
+
+def stablecoins() -> dict[str, Any]:
+    """Which sources carry USDT and USDC daily history (back to 2021, through the 2022 and 2023
+    de-pegs), and their current liquidity, before stablecoins are accepted as collateral."""
+    from app.historical_data import alpaca_crypto as AC
+    from app.historical_data import av_crypto as AV
+    from app.historical_data import crypto_venues as CV
+    lo = date(2021, 1, 1)
+    out: dict[str, Any] = {}
+    for sym in STABLE:
+        r: dict[str, Any] = {}
+        for name, fn in (("coinbase", lambda s=sym: CV.coinbase_daily(s, lo, BOUNDARY)),
+                         ("kraken", lambda s=sym: CV.kraken_daily(s)),
+                         ("alpaca", lambda s=sym: AC.fetch_daily((s,), lo, BOUNDARY)[s].bars),
+                         ("alpha_vantage", lambda s=sym: AV.fetch_daily((s,), lo, BOUNDARY)[s].bars)):
+            try:
+                r[name] = _series_summary(fn())
+            except Exception as exc:  # noqa: BLE001 - recorded
+                r[name] = {"error": str(exc)[:200]}
+        for name, fn in (("coinbase_quote", lambda s=sym: CV.coinbase_quote(s)), ("kraken_quote", lambda s=sym: CV.kraken_quote(s)),
+                         ("coinbase_book", lambda s=sym: CV.coinbase_book(s)), ("kraken_book", lambda s=sym: CV.kraken_book(s))):
+            try:
+                r[name] = fn()
+            except Exception as exc:  # noqa: BLE001 - recorded
+                r[name] = {"error": str(exc)[:200]}
+        print(f"stablecoin {sym}: " + json.dumps({k: v for k, v in r.items() if "book" not in k}, default=str)[:3000], flush=True)
+        out[sym] = r
+    return out
+
+
 def main() -> None:
     req = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else {}
     parts = req.get("parts", ["crypto", "fx"])
@@ -190,6 +236,8 @@ def main() -> None:
         emit("fx", fx())
     if "crypto" in parts:
         emit("crypto", crypto(os.environ.get("CRI_CRYPTO_DATASET_DIR")))
+    if "stablecoins" in parts:
+        emit("stablecoins", stablecoins())
 
 
 if __name__ == "__main__":
