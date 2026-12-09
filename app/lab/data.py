@@ -359,11 +359,11 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
         # Cross-currency: every price in the loan's currency at the official rate of its date.
         pair = f"{CCY[components(market)[0]]}/{lccy}"
         fx_at = _rate_lookup(fx_history, pair)
+        first = _first_rate(fx_history)
         for s_ in list(bars_all):
             if s_ in mk_of or any(s_ in PRIOR_UNIVERSE[m] for m in components(market)):
                 try:
-                    bars_all[s_] = convert_rows([r for r in bars_all[s_] if r["date"] >= _first_rate(fx_history)],
-                                                fx_at)
+                    bars_all[s_] = convert_rows([r for r in bars_all[s_] if r["date"] >= first], fx_at)
                 except LabDataError:
                     if s_ in mk_of:
                         raise
