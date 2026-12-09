@@ -171,7 +171,7 @@ def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
                          _num(req.get("volume_multiplier", 1.0), "volume_multiplier", 0.01, 100),
                          price_overlay=price_overlay, supplement=req.get("feed_supplement"),
                          quotes=req.get("quotes"), volume_multipliers=_vols(req.get("volume_multipliers")),
-                         fx_history=req.get("fx_history"))
+                         fx_history=req.get("fx_history"), currency_conversion=req.get("currency_conversion"))
     n_paths = int(_num(req.get("n_paths", 1000), "n_paths", 200, MAX_PATHS))
     seed = None if req.get("seed") in (None, "") else int(_num(req["seed"], "seed", 0, 2**62))
     return market, pos, parse_contract(req.get("contract"), market), parse_policy(req.get("policy")), n_paths, seed
@@ -437,19 +437,9 @@ def _ttc_policy(req: dict[str, Any]) -> Any:
 
 # Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
 # backtest and calibration on real history have passed; until then decisions say so.
-MARKET_QUALIFICATION = {**{f"{m}@NGN": ("provisional: a naira loan on dollar collateral, valued at the CBN official "
-                                         "rate. It passed all three pre-registered tests on 395 loans from 2021 to "
-                                         "2026 (5-session bad case exceeded 1.5%, limit 2%; 1 loan lost 1.1%; none "
-                                         "lost through the 2024 naira appreciation; the naira amount exceeded the "
-                                         "dollar amount by over 1 point on 3.8%, limit 5%) and awaits the founder's "
-                                         "approval (docs/research/CROSS_CURRENCY_RESULT_20261209.md)")
-                           for m in ("US", "CRYPTO", "US+CRYPTO")},
-                        "US+CRYPTO": "qualified (approved by the founder on 9 Dec 2026): US equities and crypto in "
-                                     "one USD loan. Replayed on 374 loans from 2021 to 2026, none lost money; the "
-                                     "5-session bad case was exceeded 0.8% of the time (limit 2%); one basket's "
-                                     "starting LTV was 6 points above both of its parts decided alone against a "
-                                     "pre-registered limit of 5, accepted at approval as a diversification credit "
-                                     "(docs/research/MULTI_MARKET_RESULT_20261209.md)",
+# Markets not listed here are qualified (US, NGX, US+CRYPTO and the naira loans on dollar
+# collateral; approvals and their evidence: docs/governance/MARKET_QUALIFICATIONS.md).
+MARKET_QUALIFICATION = {
                         "CRYPTO": "provisional: replayed on real prices from 2021 to 2026 with monitoring every 15 "
                                   "minutes, 1 of 2,278 loans lost money (3.9% of the loan, a 15-minute crash in June "
                                   "2023 after a warning 5 days earlier); in the March 2020 crash (daily prices only) "

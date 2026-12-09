@@ -228,7 +228,8 @@ def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, A
             "appetite": dict(policy.get("appetite") or {}), "n_paths": int(sim.get("paths", 1000)),
             "seed": int(sim.get("seed", 20261129)), "cash": cash, "mode": mode,
             "allow_partial_collateral": bool(policy.get("allow_partial_collateral", False)),
-            "feed_supplement": _SUPPLEMENT.get(), "quotes": _QUOTES.get(), "fx_history": fx_history(market)}
+            "feed_supplement": _SUPPLEMENT.get(), "quotes": _QUOTES.get(), "fx_history": fx_history(market),
+            "currency_conversion": policy.get("currency_conversion")}
 
 
 def fx_history(market: str) -> dict[str, float] | None:

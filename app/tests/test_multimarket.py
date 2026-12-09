@@ -86,7 +86,7 @@ def test_us_and_crypto_in_one_loan(datasets: Path) -> None:
            "as_of": "2026-11-23", "contract": {"tenor_days": 30}, "n_paths": 200}
     dec = lab.ttc_decision(req)
     assert dec.get("approved_amount", 0) > 0, dec
-    assert dec["qualification"].startswith("qualified (approved by the founder")
+    assert dec["qualification"] == "qualified"
     alone = [lab.ttc_decision({**req, "market": m, "positions": [x]}) for m, x in
              (("US", {"symbol": "S0", "market_value": 1e6}), ("CRYPTO", {"symbol": "CBTC", "market_value": 1e6}))]
     ltv = dec["approved_amount"] / 2e6
@@ -141,12 +141,21 @@ def test_naira_loan_on_dollar_collateral(datasets: Path) -> None:
     k = fx[max(d for d in fx if d <= date(2026, 11, 23))]
     assert ngn.currency == "NGN" and all(h.currency == "NGN" for h in ngn.holdings)
     assert all(abs(ngn.prices[s] / usd.prices[s] - k) < 1e-6 for s in usd.prices)
-    assert ngn.fx_settlement_days == 1 and set(ngn.fx_costs.values()) == {0.01}
+    assert ngn.fx_settlement_days == 0 and not ngn.fx_costs          # default: no conversion cost or delay
     assert ngn.data_notes["fx"]["pair"] == "USD/NGN"
+    held = [{"symbol": h.asset_id, "quantity": h.quantity} for h in usd.holdings]
+    slow = build_position("US+CRYPTO@NGN", held, date(2026, 11, 23), fx_history=fx,
+                          currency_conversion={"cost": 0.01, "settlement_days": 2})
+    assert slow.fx_settlement_days == 2 and set(slow.fx_costs.values()) == {0.01}
+    with pytest.raises(Exception, match="between 0 and 0.05"):
+        build_position("US+CRYPTO@NGN", held, date(2026, 11, 23), fx_history=fx, currency_conversion={"cost": 0.2})
     base = {"positions": [{"symbol": h.asset_id, "quantity": h.quantity} for h in usd.holdings],
             "as_of": "2026-11-23", "contract": {"tenor_days": 30, "annual_rate": 0.25}, "n_paths": 200}
     d_ngn = lab.ttc_decision({**base, "market": "US+CRYPTO@NGN", "fx_history": {d.isoformat(): r for d, r in fx.items()}})
-    assert d_ngn.get("approved_amount", 0) > 0 and d_ngn["qualification"].startswith("provisional"), d_ngn
+    assert d_ngn.get("approved_amount", 0) > 0 and d_ngn["qualification"] == "qualified", d_ngn
+    d_slow = lab.ttc_decision({**base, "market": "US+CRYPTO@NGN", "fx_history": {d.isoformat(): r for d, r in fx.items()},
+                               "currency_conversion": {"cost": 0.02, "settlement_days": 3}})
+    assert d_slow["approved_amount"] <= d_ngn["approved_amount"]          # cost and delay lend less
     with pytest.raises(Exception, match="no USD/NGN|exchange-rate history"):
         lab.ttc_decision({**base, "market": "US+CRYPTO@NGN"})
     with pytest.raises(Exception, match="not a supported market|must be one of"):

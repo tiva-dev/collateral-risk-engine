@@ -7,6 +7,8 @@ import os
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import pytest
+
 import app.lab.data as labdata
 from app.platform.context import Principal, reset_principal, set_principal
 from app.product import service as S
@@ -87,8 +89,13 @@ def test_naira_loan_on_dollar_collateral_in_the_product(env: dict) -> None:  # n
         finally:
             reset_principal(t)
     pol = {**MIX, "label": "naira loans on dollar collateral (test)", "market": "US+CRYPTO@NGN",
-           "contract": {**MIX["contract"], "annual_rate": 0.25}}
+           "contract": {**MIX["contract"], "annual_rate": 0.25},
+           "currency_conversion": {"cost": 0.005, "settlement_days": 1}}
     with as_(env, "op"):
+        with pytest.raises(S.ProductError, match="settlement_days"):
+            S.create_policy("bad-fx", {**pol, "currency_conversion": {"cost": 0.0, "settlement_days": 9}})
+        with pytest.raises(S.ProductError, match="only to a loan in another currency"):
+            S.create_policy("bad-fx2", {**MIX, "currency_conversion": {"cost": 0.0}})
         S.create_policy("mixngn", pol)
     with as_(env, "ap1"):
         S.approve_policy("mixngn", 1, "approved for the naira-loan test")
@@ -106,4 +113,4 @@ def test_naira_loan_on_dollar_collateral_in_the_product(env: dict) -> None:  # n
         v = S.loan_view("loan-ngn")
         a = v["assessment"]
         assert a is not None, {k: v.get(k) for k in ("state", "jobs", "last_job", "error")} | {"j": str(v)[:1500]}
-        assert a["recommended_amount"] > 0 and a["qualification"].startswith("provisional"), a
+        assert a["recommended_amount"] > 0 and a["qualification"] == "qualified", a

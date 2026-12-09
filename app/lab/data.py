@@ -48,8 +48,33 @@ GRID = {"US+CRYPTO": "US"}
 # naira loans only; prices are converted at the official rate of each date, conversion costs 1.0%
 # and one settlement day. Naira collateral against dollar loans (2b) is not supported yet.
 CROSS_CURRENCY = {"NGN": ("US", "CRYPTO", "US+CRYPTO")}
-FX_CONVERSION_COST = 0.01
-FX_SETTLEMENT_DAYS = 1
+# Converting sale proceeds into the loan's currency is set by each institution's policy
+# ("currency_conversion": cost and days, 9 Dec 2026): an institution with treasury systems that
+# convert at once, or that keeps the proceeds in dollars, sets 0. Defaults: no cost, no delay.
+FX_CONVERSION_COST = 0.0
+FX_SETTLEMENT_DAYS = 0
+FX_LIMITS = {"cost": (0.0, 0.05), "settlement_days": (0, 5)}
+
+
+def conversion_terms(d: Any) -> tuple[float, int]:
+    """The policy's currency-conversion terms: (cost as a fraction of proceeds, days)."""
+    d = dict(d or {})
+    bad = sorted(set(d) - set(FX_LIMITS))
+    if bad:
+        raise LabDataError(f"currency_conversion: unknown fields {bad}")
+    try:
+        cost = float(d.get("cost", FX_CONVERSION_COST))
+        days = d.get("settlement_days", FX_SETTLEMENT_DAYS)
+        if isinstance(days, bool) or float(days) != int(float(days)):
+            raise ValueError
+        days = int(float(days))
+    except (TypeError, ValueError) as exc:
+        raise LabDataError("currency_conversion: cost must be a number and settlement_days a whole number") from exc
+    if not FX_LIMITS["cost"][0] <= cost <= FX_LIMITS["cost"][1]:
+        raise LabDataError("currency_conversion.cost must be between 0 and 0.05 (0% to 5%)")
+    if not FX_LIMITS["settlement_days"][0] <= days <= FX_LIMITS["settlement_days"][1]:
+        raise LabDataError("currency_conversion.settlement_days must be between 0 and 5")
+    return cost, days
 
 
 def split_market(market: str) -> tuple[str, str | None]:
@@ -310,7 +335,7 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                    supplement: dict[str, list[dict[str, Any]]] | None = None,
                    quotes: dict[str, dict[str, Any]] | None = None,
                    volume_multipliers: dict[str, float] | None = None,
-                   fx_history: Any = None) -> Position:
+                   fx_history: Any = None, currency_conversion: Any = None) -> Position:
     """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}] (a composite market's legs
     may give their "market"). decision_date None: the latest session common to every leg.
     ``price_overlay``: sandbox price multipliers by symbol (see ``apply_overlay``).
@@ -355,6 +380,7 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
             if m_ != grid:
                 bars_all[s_] = aggregate_to_grid(bars_all[s_], sessions)
     fx_at = None
+    fx_cost, fx_days = conversion_terms(currency_conversion)
     if lccy is not None:
         # Cross-currency: every price in the loan's currency at the official rate of its date.
         pair = f"{CCY[components(market)[0]]}/{lccy}"
@@ -465,11 +491,12 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
     if fx_at is not None:
         notes["fx"] = {"pair": f"{CCY[components(market)[0]]}/{lccy}", "rate_on_decision_date": fx_at(d),
                        "basis": "official rate (CBN NFEM, else CBN central) of each date, carried forward",
-                       "conversion_cost": FX_CONVERSION_COST, "settlement_days_added": FX_SETTLEMENT_DAYS}
+                       "conversion_cost": fx_cost, "settlement_days_added": fx_days,
+                       "conversion_terms_source": "the institution's policy" if currency_conversion else "default"}
     return Position(holdings=holdings, bars=bars, prices=prices, decision_date=elig_date,
                     priors=priors, currency=loan_currency(market), grid_market=grid,
-                    fx_costs={s: FX_CONVERSION_COST for s in syms} if fx_at is not None else {},
-                    fx_settlement_days=FX_SETTLEMENT_DAYS if fx_at is not None else 0,
+                    fx_costs={s: fx_cost for s in syms} if fx_at is not None and fx_cost else {},
+                    fx_settlement_days=fx_days if fx_at is not None else 0,
                     data_notes={**notes, "live_quotes": {s: {k: lq.get(k) for k in ("bid", "ask", "quoted_at", "source")}
                                                          for s, lq in live.items()} or None},
                     quotes={s: {"bid": float(lq["bid"]), "ask": float(lq["ask"]), "quoted_at": lq.get("quoted_at"),

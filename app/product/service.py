@@ -309,7 +309,7 @@ def _symbols(market: str) -> set[str]:
 _POLICY_KEYS = {"label", "market", "lender_policy", "contract", "monitoring", "borrower", "economics", "appetite",
                 "simulation", "recovery", "allow_partial_collateral", "institutional_restrictions",
                 "monitoring_cadence", "decision_method", "time_to_cash", "book_appetite", "stress_test",
-                "recovery_target"}
+                "recovery_target", "currency_conversion"}
 
 
 def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
@@ -413,6 +413,18 @@ def validate_policy(body: dict[str, Any]) -> dict[str, Any]:
             raise ProductError(f"recovery.{k} must be one of {list(allowed)}")
     if "allow_partial_collateral" in body and not isinstance(body["allow_partial_collateral"], bool):
         raise ProductError("allow_partial_collateral must be true or false")
+    if "currency_conversion" in body:
+        # Naira loans on dollar collateral: what converting the sale proceeds costs this
+        # institution and how long it takes (0 and 0 when its treasury converts at once or it
+        # keeps the dollars).
+        from app.lab.data import conversion_terms, split_market
+        if split_market(market)[1] is None:
+            raise ProductError("currency_conversion applies only to a loan in another currency than its collateral")
+        try:
+            cost, days = conversion_terms(body["currency_conversion"])
+        except LabDataError as exc:
+            raise ProductError(str(exc)) from exc
+        body = {**body, "currency_conversion": {"cost": cost, "settlement_days": days}}
     rec.setdefault("borrower_cures_calls", False)
     rec.setdefault("borrower_at_maturity", "repay")
     out = {**{k: v for k, v in body.items() if k in _POLICY_KEYS}, "market": market, "simulation": sim,
