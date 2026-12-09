@@ -669,7 +669,9 @@ def _naira_loan(run: Run) -> dict[str, Any]:
         return {"skipped": "the official USD/NGN history is not loaded yet", "detail": str(fx)[:200]}
     pol = {**FAST, "label": "SRC-1 naira loan on dollar collateral", "market": m,
            "contract": {**FAST["contract"], "annual_rate": 0.25},
-           "lender_policy": {"listed_equity_ltv": 0.55, "etf_ltv": 0.55, "crypto_ltv": 0.35}}
+           "lender_policy": {"listed_equity_ltv": 0.55, "etf_ltv": 0.55, "crypto_ltv": 0.35},
+           # the lender's own conversion terms: its treasury takes the dollars, so no cost or delay
+           "currency_conversion": {"cost": 0.0, "settlement_days": 0}}
     nid = f"ngn-{run.tag}"
     run.call("op", "POST", "/product/policies", {"policy_id": nid, "body": pol})
     run.call("ap1", "POST", f"/product/policies/{nid}/1/approve", {"reason": "approved for the naira-loan demonstration"})
@@ -688,7 +690,8 @@ def _naira_loan(run: Run) -> dict[str, Any]:
     job = run.wait_job("op", prop["job"]["job_id"])
     loan = run.call("op", "GET", f"/product/loans/{loan_id}")
     asm = loan.get("assessment") or {}
-    return {"as_of": clk["as_of"], "usd_ngn": fx, "holdings": pf["holdings"], "valuation": pf["valuation"],
+    return {"as_of": clk["as_of"], "usd_ngn": fx, "currency_conversion": pol["currency_conversion"],
+            "holdings": pf["holdings"], "valuation": pf["valuation"],
             "evaluation": job["status"], "state": loan["state"], "recommended_amount": loan.get("recommended_amount"),
             "assessment": {k: asm.get(k) for k in ("decision_status", "approved_ltv", "binding_constraint",
                                                    "qualification", "explanation")}}

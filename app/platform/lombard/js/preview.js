@@ -26,8 +26,21 @@ const INSTR = {
     BTC: [92450, 92438, 0.032, 2.4e4, "Bitcoin"], ETH: [3380, 3379.2, 0.041, 3.1e5, "Ether"], SOL: [168.2, 168.15, 0.055, 3.2e6, "Solana"],
   },
 };
-const MKT = { NGX: { ccy: "NGN", call: 0.776, notice: 0.74, sell: 0.85, cap: 0.6 }, US: { ccy: "USD", call: 0.77, notice: 0.735, sell: 0.84, cap: 0.6 }, CRYPTO: { ccy: "USD", call: 0.70, notice: 0.66, sell: 0.78, cap: 0.4 } };
-const SPY = { NGX: 252, US: 252, CRYPTO: 365 };
+const MKT = { NGX: { ccy: "NGN", call: 0.776, notice: 0.74, sell: 0.85, cap: 0.6 }, US: { ccy: "USD", call: 0.77, notice: 0.735, sell: 0.84, cap: 0.6 }, CRYPTO: { ccy: "USD", call: 0.70, notice: 0.66, sell: 0.78, cap: 0.4 },
+  // Multi-market collateral and naira loans on dollar collateral (9 Dec 2026).
+  "US+CRYPTO": { ccy: "USD", call: 0.74, notice: 0.705, sell: 0.815, cap: 0.5 }, "US@NGN": { ccy: "NGN", call: 0.75, notice: 0.715, sell: 0.82, cap: 0.55 },
+  "CRYPTO@NGN": { ccy: "NGN", call: 0.68, notice: 0.64, sell: 0.76, cap: 0.35 }, "US+CRYPTO@NGN": { ccy: "NGN", call: 0.72, notice: 0.685, sell: 0.795, cap: 0.45 } };
+const SPY = { NGX: 252, US: 252, CRYPTO: 365, "US+CRYPTO": 252, "US@NGN": 252, "CRYPTO@NGN": 365, "US+CRYPTO@NGN": 252 };
+const USD_NGN = 1393.67;   // sample official rate for preview runs
+const baseOf = (m) => String(m).split("@")[0];
+const partsOf = (m) => baseOf(m).split("+");
+const symMarket = (m, sym) => partsOf(m).find((x) => INSTR[x]?.[sym]) || partsOf(m)[0];
+// An instrument as the loan sees it: prices in the loan's currency (naira loans convert dollars).
+function ins(m, sym) {
+  const i = INSTR[symMarket(m, sym)]?.[sym]; if (!i) return undefined;
+  const k = String(m).endsWith("@NGN") ? USD_NGN : 1;
+  return k === 1 ? i : [i[0] * k, i[1] * k, i[2], i[3], i[4]];
+}
 
 // ---------------------------------------------------------------- sample figures (illustrative only; not Lombard's method)
 const erf = (x) => { const t = 1 / (1 + 0.3275911 * Math.abs(x)); const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x >= 0 ? y : -y; };
@@ -35,18 +48,18 @@ const Phi = (x) => 0.5 * (1 + erf(x / Math.SQRT2));
 function pHit(fall, sigma, n) { if (fall <= 0) return 1; if (n <= 0) return 0; const z = Math.log(1 - Math.min(fall, 0.999)) / (sigma * Math.sqrt(n)); return Math.min(1, 2 * Phi(z)); }
 function portfolioSigma(hs, market) {
   let v = 0, tot = 0;
-  for (const [sym, q] of hs) { const i = INSTR[market][sym]; const w = q * i[0]; v += w * i[2]; tot += w; }
+  for (const [sym, q] of hs) { const i = ins(market, sym); const w = q * i[0]; v += w * i[2]; tot += w; }
   return tot ? (v / tot) * 0.85 : 0.02; // diversification haircut
 }
 function holdingsView(hs, market) {
   return hs.map(([sym, q]) => {
-    const i = INSTR[market][sym]; const mv = q * i[0];
+    const i = ins(market, sym); const mv = q * i[0]; const sm = symMarket(market, sym);
     const sessions = Math.max(0.1, q / (i[3] * 0.10));
-    return { holding: `${market}:${sym}:${MKT[market].ccy}:${market === "CRYPTO" ? "CRYPTO" : "LISTED_EQUITY"}`, market_value: mv, sessions_to_sell: +sessions.toFixed(1),
+    return { holding: `${sm}:${sym}:${MKT[market].ccy}:${sm === "CRYPTO" ? "CRYPTO" : "LISTED_EQUITY"}`, market_value: mv, sessions_to_sell: +sessions.toFixed(1),
       _days: Math.ceil(sessions) + 2, _cost: 0.0025 + 0.002 * Math.min(3, sessions) };
   });
 }
-const value = (hs, market) => hs.reduce((s, [sym, q]) => s + q * INSTR[market][sym][0], 0);
+const value = (hs, market) => hs.reduce((s, [sym, q]) => s + q * ins(market, sym)[0], 0);
 
 function outlook(ltv, call, sigma, sessions) {
   const fall = 1 - ltv / call;
@@ -64,7 +77,8 @@ function assess(pf, policy, requested) {
   const call = Math.min(0.95, 1 / (1 + bad + cost + 0.008));
   const cushion = 1.28 * sigma * Math.sqrt(21);
   const cri_ltv = call * (1 - cushion);
-  const cap = policy.body.lender_policy?.[m === "CRYPTO" ? "crypto_ltv" : "listed_equity_ltv"] ?? MKT[m].cap;
+  const lp = policy.body.lender_policy || {};
+  const cap = (baseOf(m) === "CRYPTO" ? lp.crypto_ltv : baseOf(m) === "US+CRYPTO" ? Math.min(lp.listed_equity_ltv ?? 1, lp.crypto_ltv ?? 1) : lp.listed_equity_ltv) ?? MKT[m].cap;
   const cri = Math.floor((v * cri_ltv) / 1000) * 1000, inst = Math.floor((v * cap) / 1000) * 1000;
   const rec = Math.min(cri, inst);
   const sessions = Math.round((policy.body.contract?.tenor_days || 91) * (SPY[m] / 365));
@@ -122,12 +136,15 @@ function seed() {
     hooks: [{ endpoint_id: "whe_preview01", url: "https://risk-events.example.com/lombard/events", event_types: ["*"], active: true, created_at: at(60 * 24 * 60) }] };
   const pol = (id, v, status, market, label, ltvKey, ltv, extra = {}) => S.policies.push({ policy_id: id, version: v, status, created_by: "Tunde Bakare", created_at: at(60 * 24 * (status === "approved" ? 40 : 1)),
     approved_by: status === "approved" ? "Gilchrist Emeremgini" : null, approved_at: status === "approved" ? at(60 * 24 * 39) : null,
-    body: { label, market, lender_policy: { [ltvKey]: ltv }, contract: { tenor_days: 91, annual_rate: market === "NGX" ? 0.245 : 0.095, margin_call_grace_sessions: 1, settlement_days: market === "CRYPTO" ? 0 : market === "US" ? 1 : 2, amortisation: "bullet", interest_treatment: "capitalised" },
+    body: { label, market, lender_policy: { [ltvKey]: ltv }, contract: { tenor_days: 91, annual_rate: MKT[market].ccy === "NGN" ? 0.245 : 0.095, margin_call_grace_sessions: 1, settlement_days: market === "CRYPTO" ? 0 : market === "NGX" ? 2 : 1, amortisation: "bullet", interest_treatment: "capitalised" },
       recovery: { approvals_required: 2, borrower_at_maturity: "repay", borrower_cures_calls: true }, monitoring: { monitoring: "cri", restore_to: "escalation_clear" }, recovery_target: "notice",
       time_to_cash: { first_month_call_share: 0.1 }, stress_test: { loans_in_trouble: true, rotation_sessions: 21 }, ...extra } });
   pol("ngx-margin", 3, "approved", "NGX", "NGX margin lending", "listed_equity_ltv", 0.6);
   pol("us-margin", 2, "approved", "US", "US securities-backed lending", "listed_equity_ltv", 0.6);
   pol("crypto-lombard", 1, "approved", "CRYPTO", "Crypto-backed lending", "crypto_ltv", 0.4);
+  pol("us-crypto", 1, "approved", "US+CRYPTO", "US shares and crypto, one dollar loan", "listed_equity_ltv", 0.6, { lender_policy: { listed_equity_ltv: 0.6, etf_ltv: 0.6, crypto_ltv: 0.4 } });
+  pol("naira-on-dollar", 1, "approved", "US+CRYPTO@NGN", "Naira loans on US shares and crypto", "listed_equity_ltv", 0.55,
+    { lender_policy: { listed_equity_ltv: 0.55, etf_ltv: 0.55, crypto_ltv: 0.35 }, currency_conversion: { cost: 0, settlement_days: 0 } });
   pol("ngx-margin", 4, "draft", "NGX", "NGX margin lending", "listed_equity_ltv", 0.55, { recovery_target: "notice_1in10" });
 
   const L = [
@@ -149,6 +166,8 @@ function seed() {
     ["LN-20395", "Alder & Finch", "CRYPTO", [["ETH", 140]], 0.36, 63, "crypto-lombard"],
     ["LN-20380", "Aisha Bello", "NGX", [["DANGCEM", 210000]], 0.46, 71, "ngx-margin"],
     ["LN-20366", "Westmere Group", "US", [["JPM", 52000], ["KO", 140000], ["SPY", 9000]], 0.5, 84, "us-margin"],
+    ["LN-20521", "Meridian Ventures LLC", "US+CRYPTO", [["AAPL", 9000], ["SPY", 2500], ["BTC", 14]], 0.47, 5, "us-crypto"],
+    ["LN-20526", "Chukwuma Okoro", "US+CRYPTO@NGN", [["MSFT", 2400], ["ETH", 260]], 0.42, 3, "naira-on-dollar"],
   ];
   for (const [id, borrower, market, hs, ltv, daysAgo, policyId] of L) {
     const pid = `PF-${id.slice(3)}`;
@@ -194,7 +213,8 @@ function planFor(loan) {
   const sorted = [...pf.holdings].sort((a, b) => holdingsView([[a.symbol, a.quantity]], m)[0].sessions_to_sell - holdingsView([[b.symbol, b.quantity]], m)[0].sessions_to_sell);
   for (const hd of sorted) {
     if (left <= 0) break;
-    const i = INSTR[m][hd.symbol], bid = i[1], q = Math.min(hd.quantity, Math.ceil(left / bid / (m === "CRYPTO" ? 0.01 : 1000)) * (m === "CRYPTO" ? 0.01 : 1000));
+    const lot = symMarket(m, hd.symbol) === "CRYPTO" ? 0.01 : 1000;
+    const i = ins(m, hd.symbol), bid = i[1], q = Math.min(hd.quantity, Math.ceil(left / bid / lot) * lot);
     order[hd.symbol] = +q.toFixed(m === "CRYPTO" ? 2 : 0); left -= q * bid;
     params[hd.symbol] = { price: bid, limit_price: +(bid * 0.998).toFixed(m === "CRYPTO" ? 2 : 2), spread: (i[0] - bid) * 2 / i[0], participation: 0.1, shares_per_session: i[3] * 0.1, settlement_sessions: m === "CRYPTO" ? 0 : m === "US" ? 1 : 2, selling_cost: 0.004 };
   }
@@ -225,7 +245,7 @@ function loanView(id) {
     evaluation_job_id: l._job || null, monitoring_history: l._mon ? [{ as_of: iso(today), stage: l.stage, status: "MONITORED", recommended_action: l._mon.recommended_action }] : [],
     recommendations: recs, simulated: true, advisory_only: true, borrower_ref: S.portfolios[l.portfolio_id]?.borrower_ref,
     call_opened_on: l.call_open ? (l._callOn || addDays(0)) : null,
-    terms: { tenor_days: 91, annual_rate: l.market === "NGX" ? 0.245 : 0.095, margin_call_grace_sessions: 1, settlement_days: l.market === "CRYPTO" ? 0 : l.market === "US" ? 1 : 2 } };
+    terms: { tenor_days: 91, annual_rate: MKT[l.market].ccy === "NGN" ? 0.245 : 0.095, margin_call_grace_sessions: 1, settlement_days: l.market === "CRYPTO" ? 0 : l.market === "NGX" ? 2 : 1 } };
 }
 function summary(l) {
   const m = l._mon, a = l._assessment || {};
@@ -247,7 +267,7 @@ function jobView(j) {
 const routes = [
   ["GET", /^\/whoami$/, () => preview.who],
   ["GET", /^\/members$/, () => ({ members: S.members.filter((x) => x.status === "active").concat(S.invites.filter((i) => i.status === "confirmed").map((i) => ({ email: i.email, display_name: i.display_name, access: i.access, status: "active", last_signin_at: null }))) })],
-  ["GET", /^\/scope$/, () => ({ scope: { version: "preview", markets: { NGX: { currency: "NGN" }, US: { currency: "USD" }, CRYPTO: { currency: "USD" } }, cross_currency: "unsupported" }, engine: "rc2-v0.6.2 (preview)", product: "lombard-preview" })],
+  ["GET", /^\/scope$/, () => ({ scope: { version: "preview", markets: { NGX: { currency: "NGN" }, US: { currency: "USD" }, CRYPTO: { currency: "USD" }, "US+CRYPTO": { currency: "USD" }, "US@NGN": { currency: "NGN" }, "CRYPTO@NGN": { currency: "NGN" }, "US+CRYPTO@NGN": { currency: "NGN" } }, cross_currency: "naira loans on dollar collateral" }, engine: "rc2-v0.6.2 (preview)", product: "lombard-preview" })],
   ["GET", /^\/policies$/, () => ({ policies: S.policies })],
   ["GET", /^\/policy-guide$/, () => GUIDE],
   ["POST", /^\/policies$/, (m, b) => {
@@ -265,12 +285,12 @@ const routes = [
   ["GET", /^\/portfolios\/([^/]+)$/, (m) => { const p = S.portfolios[m[1]]; if (!p) throw err(404, "portfolio not found"); return pfView(p); }],
   ["POST", /^\/portfolios$/, (m, b) => {
     if (S.portfolios[b.portfolio_id]) throw err(409, "portfolio exists");
-    for (const hd of b.holdings) if (!INSTR[b.market]?.[hd.symbol]) throw err(422, `${hd.symbol} is not an eligible ${b.market} instrument`);
+    for (const hd of b.holdings) if (!ins(b.market, hd.symbol)) throw err(422, `${hd.symbol} is not an eligible ${b.market} instrument`);
     S.portfolios[b.portfolio_id] = { ...b, status: "open", created_at: new Date().toISOString(), version: 1 }; return pfView(S.portfolios[b.portfolio_id]);
   }],
   ["PUT", /^\/portfolios\/([^/]+)$/, (m, b) => {
     const p = S.portfolios[m[1]]; if (!p) throw err(404, "portfolio not found");
-    for (const hd of b.holdings) if (!INSTR[p.market]?.[hd.symbol]) throw err(422, `${hd.symbol} is not an eligible ${p.market} instrument`);
+    for (const hd of b.holdings) if (!ins(p.market, hd.symbol)) throw err(422, `${hd.symbol} is not an eligible ${p.market} instrument`);
     p.holdings = b.holdings; p.cash = b.cash || 0; p.version++; return pfView(p);
   }],
   ["GET", /^\/loans(\?state=(\w+))?$/, (m) => ({ loans: Object.values(S.loans).filter((l) => !m[2] || l.state === m[2]).sort((a, b) => (a.opened_on < b.opened_on ? -1 : 1)).map((l) => ({
@@ -385,9 +405,9 @@ routes.push(
     const pf = S.portfolios[l.portfolio_id], mk = l.market;
     const noise = walk(l.loan_id.length * 131, pf.holdings.length);
     return { loan_id: l.loan_id, market: mk, as_of: iso(today), simulated_prices: true, holdings: pf.holdings.map((hd, i) => {
-      const ins = INSTR[mk][hd.symbol], ask = +(2 * ins[0] - ins[1]).toFixed(4);
-      return { symbol: hd.symbol, quantity: hd.quantity, price: ins[0], value: hd.quantity * ins[0], change: (l.stage >= 3 ? -0.03 : 0) + noise[i] * 0.04,
-        bid: ins[1], ask, spread: (ask - ins[1]) / ins[0], quoted_at: at(1), value_at_bid: hd.quantity * ins[1] }; }) };
+      const iv = ins(mk, hd.symbol), ask = +(2 * iv[0] - iv[1]).toFixed(4);
+      return { symbol: hd.symbol, market: symMarket(mk, hd.symbol), quantity: hd.quantity, price: iv[0], value: hd.quantity * iv[0], change: (l.stage >= 3 ? -0.03 : 0) + noise[i] * 0.04,
+        bid: iv[1], ask, spread: (ask - iv[1]) / iv[0], quoted_at: at(1), value_at_bid: hd.quantity * iv[1] }; }) };
   }],
   ["GET", /^\/members\/invitations$/, () => ({ invitations: S.invites.filter((i) => i.status === "pending") })],
   ["POST", /^\/members\/invitations$/, (m, b) => {
@@ -482,7 +502,7 @@ routes.push(["POST", /^\/analyst\/ask$/, (m, b) => {
 function latestApproved(id) { return S.policies.filter((p) => p.policy_id === id && p.status === "approved").sort((a, b) => b.version - a.version)[0]; }
 function pfView(p) {
   const m = p.market, hs = p.holdings.map((h) => [h.symbol, h.quantity]);
-  const by = Object.fromEntries(hs.map(([s, q]) => [s, q * INSTR[m][s][0]]));
+  const by = Object.fromEntries(hs.map(([s, q]) => [s, q * ins(m, s)[0]]));
   return { ...p, valuation: { as_of: iso(today), by_instrument: by, securities_value: value(hs, m), cash: p.cash || 0, total: value(hs, m) + (p.cash || 0) },
     eligibility: hs.map(([s]) => ({ instrument: s, market: m, eligible: true, reasons: [] })), loans: Object.values(S.loans).filter((l) => l.portfolio_id === p.portfolio_id).map((l) => l.loan_id) };
 }

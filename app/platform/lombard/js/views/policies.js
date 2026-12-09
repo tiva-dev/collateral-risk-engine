@@ -79,7 +79,9 @@ function render(all, guide, ctx, refresh, extra) {
         row("Approvals for a sale", "recovery.approvals_required", r.approvals_required, "Distinct people confirm in Lombard, or automatic release to your systems. Lombard never places orders."),
         row("Stop selling when", "recovery_target", b.recovery_target || "notice", target?.meaning),
         row("First-month margin calls", "time_to_cash.first_month_call_share", b.time_to_cash?.first_month_call_share ?? 0.1, guide["time_to_cash.first_month_call_share"]?.meaning),
-        row("Scheduled stress tests", "stress_test", b.stress_test, "Daily for loans with a warning or worse, and optionally every N sessions for every loan. Paid in credits.")));
+        row("Scheduled stress tests", "stress_test", b.stress_test, "Daily for loans with a warning or worse, and optionally every N sessions for every loan. Paid in credits."),
+        String(b.market).includes("@") ? row("Currency conversion after a sale", "currency_conversion", b.currency_conversion || {},
+          "What converting sale proceeds into the loan currency costs you and how long it takes. Zero if your treasury takes the dollars or the loan is settled in dollars.") : null));
   }
   // ---------------------------------------------------------------- sub-pages
   function pendingNote(draft) {
@@ -125,14 +127,16 @@ function render(all, guide, ctx, refresh, extra) {
     const b = p.body || {}, m = b.market, ms = extra.scope?.scope?.markets?.[m] || {};
     const r = b.institutional_restrictions || {}, ex = Object.entries(r.excluded_instruments || {});
     const types = (ms.asset_types || []).map((t) => ({ listed_equity: "Listed shares", etf: "Exchange-traded funds", crypto: "Crypto" }[t] || t)).join(", ");
-    const ccy = ms.currency || (m === "NGX" ? "NGN" : "USD");
+    const bm = String(m).split("@")[0], cross = String(m).includes("@");
+    const ccy = ms.currency || (m === "NGX" || cross ? "NGN" : "USD");
     return h("div", { class: "col" },
       pageCard(p, "Markets & currencies", null,
-        prow("Collateral market", m === "CRYPTO" ? "Spot crypto, trading 24/7" : m === "US" ? "NYSE and Nasdaq" : m === "US+CRYPTO" ? "NYSE and Nasdaq with spot crypto, on the NYSE session calendar" : "Nigerian Exchange", val(m === "US+CRYPTO" ? "US + Crypto" : m)),
-        prow("Eligible collateral", null, h("span", null, types || (m === "CRYPTO" ? "Crypto" : m === "US" ? "Listed shares, exchange-traded funds" : m === "US+CRYPTO" ? "Listed shares, exchange-traded funds, crypto" : "Listed shares"))),
-        prow("Loan currency", "Loans and collateral share a currency", val(ccy)),
-        prow("Settlement of sales", null, val(`T+${b.contract?.settlement_days ?? (m === "CRYPTO" ? 0 : m === "US" ? 1 : 2)}`)),
-        prow("Cross-currency lending", "Not offered until independently validated", fixedTag("Off"))),
+        prow("Collateral market", bm === "CRYPTO" ? "Spot crypto, trading 24/7" : bm === "US" ? "NYSE and Nasdaq" : bm === "US+CRYPTO" ? "NYSE and Nasdaq with spot crypto, on the NYSE session calendar" : "Nigerian Exchange", val(bm === "US+CRYPTO" ? "US + Crypto" : bm)),
+        prow("Eligible collateral", null, h("span", null, types || (bm === "CRYPTO" ? "Crypto" : bm === "US" ? "Listed shares, exchange-traded funds" : bm === "US+CRYPTO" ? "Listed shares, exchange-traded funds, crypto" : "Listed shares"))),
+        prow("Loan currency", cross ? "Collateral is valued in naira at the CBN official rate of each day" : "Loans and collateral share a currency", val(ccy)),
+        prow("Settlement of sales", null, val(`T+${b.contract?.settlement_days ?? (bm === "CRYPTO" ? 0 : bm === "NGX" ? 2 : 1)}`)),
+        cross ? prow("Currency conversion after a sale", "Your cost and delay in turning dollar proceeds into naira. Zero if your treasury takes dollars or the loan is settled in dollars.", val(fmtVal("currency_conversion", b.currency_conversion || {})))
+          : prow("Cross-currency lending", "Naira loans on US shares and crypto are offered as separate markets", fixedTag("Same currency"))),
       h("div", { class: "panel" }, panelHead("Your restrictions"),
         prow("Largest collateral per borrower", null, val(r.max_collateral_value ? `${Number(r.max_collateral_value).toLocaleString("en-US")} ${ccy}` : "No limit")),
         h("div", { class: "overline mt16", style: "margin-bottom:10px;color:var(--t3)" }, "Instruments you don't lend against"),
@@ -173,13 +177,16 @@ function render(all, guide, ctx, refresh, extra) {
       grace: num(b.contract?.margin_call_grace_sessions ?? 1, 1), approvals: h("select", null, MODES.map(([n, t]) => h("option", { value: n, selected: (b.recovery?.approvals_required ?? 2) === n }, t))),
       cadence: h("select", null, [1, 5, 15].map((n) => h("option", { value: n, selected: (b.monitoring_cadence?.interval_minutes ?? 5) === n }, `Every ${n} min`))),
       target: h("select", null, ["notice", "notice_1in10", "escalation"].map((o) => h("option", { value: o, selected: (b.recovery_target || "notice") === o }, (guide.recovery_target?.options || []).find((x) => x.value === o)?.label || fmtVal("recovery_target", o)))),
-      share: num(((b.time_to_cash?.first_month_call_share ?? 0.1) * 100).toFixed(1), 0.5), rotation: num(b.stress_test?.rotation_sessions ?? "", 1) };
+      share: num(((b.time_to_cash?.first_month_call_share ?? 0.1) * 100).toFixed(1), 0.5), rotation: num(b.stress_test?.rotation_sessions ?? "", 1),
+      convCost: num(+((b.currency_conversion?.cost ?? 0) * 100).toFixed(3), 0.05), convDays: num(b.currency_conversion?.settlement_days ?? 0, 1) };
     let trouble = b.stress_test?.loans_in_trouble !== false, idTouched = !isNew;
     const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
     f.label.addEventListener("input", () => { if (!idTouched) f.id.value = slug(f.label.value); });
     f.id.addEventListener("input", () => (idTouched = true));
     const cryptoCapField = field("Maximum LTV, crypto", f.capCrypto, "%", "Multi-market policies: crypto holdings");
-    const showCrypto = () => cryptoCapField.classList.toggle("hide", !String(isNew ? f.market.value : b.market).startsWith("US+CRYPTO"));
+    const convFields = [field("Conversion cost", f.convCost, "%", "Turning sale proceeds into naira; 0 if your treasury takes dollars"), field("Conversion delay", f.convDays, "days", "Extra days before naira is in hand; 0 for same-day")];
+    const showCrypto = () => { const m = String(isNew ? f.market.value : b.market);
+      cryptoCapField.classList.toggle("hide", !m.startsWith("US+CRYPTO")); convFields.forEach((x) => x.classList.toggle("hide", !m.includes("@"))); };
     f.market.addEventListener("change", () => { const d = defaults[f.market.value]; if (d) { f.cap.value = d[0]; f.rate.value = d[1]; } showCrypto(); });
     const err = h("div", { class: "banner sale hide mt16" });
     const body = h("div", { class: "grid", style: "grid-template-columns:1fr 1fr;gap:14px;max-height:62vh;overflow:auto;padding-right:4px" },
@@ -187,7 +194,7 @@ function render(all, guide, ctx, refresh, extra) {
       isNew ? field("Policy ID", f.id, null, "Letters, numbers, dots, dashes") : null, isNew ? field("Collateral market", f.market) : null,
       field("Maximum LTV", f.cap, "%"), cryptoCapField, field("Tenor", f.tenor, "days"), field("Interest", f.rate, "% p.a."), field("Grace after a call", f.grace, "sessions"),
       field("Approvals for a sale", f.approvals), field("Re-check loans", f.cadence), field("First-month calls", f.share, "% of loans"), h("div", { style: "grid-column:1/-1" }, field("Stop selling when", f.target)),
-      field("Rotation stress test", f.rotation, "sessions", "Blank: only loans in trouble"),
+      ...convFields, field("Rotation stress test", f.rotation, "sessions", "Blank: only loans in trouble"),
       h("div", { class: "field" }, h("label", null, "Daily stress tests"), h("div", { class: "row small", style: "gap:10px;height:48px" }, toggle(trouble, (v) => (trouble = v)), "For loans with a warning or worse")));
     showCrypto();
     modal({ title: isNew ? "New lending policy" : `New version of ${b.label || p.policy_id}`, width: "640px",
@@ -212,6 +219,11 @@ function render(all, guide, ctx, refresh, extra) {
         b.time_to_cash = { ...(b.time_to_cash || {}), first_month_call_share: n(f.share, 100) };
         b.stress_test = { loans_in_trouble: trouble, ...(n(f.rotation) ? { rotation_sessions: n(f.rotation) } : {}) };
         b.monitoring ||= { monitoring: "cri", restore_to: "escalation_clear" };
+        if (String(market).includes("@")) {
+          const cc = n(f.convCost, 100) ?? 0, cd = n(f.convDays) ?? 0;
+          if (cc < 0 || cc > 0.05 || cd < 0 || cd > 5 || !Number.isInteger(cd)) { err.textContent = "Conversion cost is 0–5% and the delay 0–5 whole days."; err.classList.remove("hide"); return false; }
+          b.currency_conversion = { cost: cc, settlement_days: cd };
+        } else delete b.currency_conversion;
         delete b.schema;
         try {
           const out = await api.post("/policies", { policy_id: id, body: b });
@@ -236,6 +248,7 @@ function fmtVal(path, v) {
   if (path.endsWith("grace_sessions")) return `${v} session${v === 1 ? "" : "s"}`;
   if (typeof v === "boolean") return v ? "Yes" : "No";
   if (path === "recovery_target") return { notice: "Safe for a very bad week", notice_1in10: "Safe for a bad week", escalation: "Just below warning" }[v] || v;
+  if (path === "currency_conversion") { const c = +(v.cost || 0), d = +(v.settlement_days || 0); return c || d ? `${(c * 100).toFixed(2)}% · ${d} day${d === 1 ? "" : "s"}` : "None"; }
   if (path === "stress_test") return [v.loans_in_trouble !== false ? "loans in trouble daily" : null, v.rotation_sessions ? `all every ${v.rotation_sessions}` : null].filter(Boolean).join(" · ") || "on request";
   return String(v);
 }
