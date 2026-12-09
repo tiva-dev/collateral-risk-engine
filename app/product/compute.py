@@ -134,13 +134,16 @@ def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
     from app.lab.service import LabDataError
     from app.rc2.eligibility import check_instrument
     try:
-        pos = labdata.build_position(market, [{"symbol": h["symbol"], "quantity": h["quantity"]} for h in holdings],
-                                     on, price_overlay=overlay or None)
+        pos = labdata.build_position(market, [{"symbol": h["symbol"], "quantity": h["quantity"],
+                                               **({"market": h["market"]} if h.get("market") else {})}
+                                              for h in holdings], on, price_overlay=overlay or None)
     except LabDataError as exc:
         return [{"instrument": h["symbol"], "eligible": False, "reasons": [{"code": "no_data", "detail": str(exc)}]}
                 for h in holdings]
-    return [check_instrument(h.asset_id, market, pos.bars.get(data_key(h), []), pos.decision_date, h.currency,
-                             pos.currency).as_dict() for h in pos.holdings]
+    from app.markets.rc2_profiles import profile_for_exchange
+    return [check_instrument(h.asset_id, getattr(profile_for_exchange(h.exchange), "code", None) or market,
+                             pos.bars.get(data_key(h), []), pos.decision_date, h.currency, pos.currency,
+                             calendar_market=pos.grid_market).as_dict() for h in pos.holdings]
 
 
 # The ingested market-data sessions of the request being computed (F11), set by

@@ -15,6 +15,7 @@ import numpy as np
 
 from app.lab.data import (
     CCY,
+    COMPOSITES,
     DATASETS,
     LabDataError,
     build_position,
@@ -157,8 +158,8 @@ def _vols(v: Any) -> dict[str, float] | None:
 def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
             ) -> tuple[str, Any, ContractTerms, LenderPolicy, int, int | None]:
     market = str(req.get("market", "")).upper()
-    if market not in DATASETS:
-        raise LabDataError(f"market must be one of {sorted(DATASETS)}")
+    if market not in DATASETS and market not in COMPOSITES:
+        raise LabDataError(f"market must be one of {sorted(DATASETS) + sorted(COMPOSITES)}")
     va = str(req.get("volume_assumption", "observed_only"))
     if va != "observed_only" and not (va.startswith("assume_") and va.endswith("d")
                                        and va[7:-1].isdigit() and 1 <= int(va[7:-1]) <= 250):
@@ -222,9 +223,11 @@ def admission(req: dict[str, Any], pos: Any) -> dict[str, Any]:
     if va != "observed_only" or vm != 1.0:
         return {"admissible": False, "mode": "hypothetical_stress",
                 "reason": f"volume assumption {va}, multiplier {vm}: hypothetical inputs, not evidence"}
+    from app.markets.rc2_profiles import profile_for_exchange
     market = str(req.get("market", "")).upper()
-    el = [check_instrument(h.asset_id, market, pos.bars.get(data_key(h), []), pos.decision_date, h.currency,
-                           pos.currency).as_dict() for h in pos.holdings]
+    el = [check_instrument(h.asset_id, getattr(profile_for_exchange(h.exchange), "code", None) or market,
+                           pos.bars.get(data_key(h), []), pos.decision_date, h.currency, pos.currency,
+                           calendar_market=pos.grid_market).as_dict() for h in pos.holdings]
     return {"admissible": all(e["eligible"] for e in el), "mode": "admissible", "eligibility": el}
 
 
@@ -428,7 +431,10 @@ def _ttc_policy(req: dict[str, Any]) -> Any:
 
 # Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
 # backtest and calibration on real history have passed; until then decisions say so.
-MARKET_QUALIFICATION = {"CRYPTO": "provisional: replayed on real prices from 2021 to 2026 with monitoring every 15 "
+MARKET_QUALIFICATION = {"US+CRYPTO": "provisional: US equities and crypto in one USD loan (9 Dec 2026); its "
+                                     "pre-registered validation (docs/research/MULTI_MARKET_PROTOCOL.md) is "
+                                     "running, and the result will be stated here",
+                        "CRYPTO": "provisional: replayed on real prices from 2021 to 2026 with monitoring every 15 "
                                   "minutes, 1 of 2,278 loans lost money (3.9% of the loan, a 15-minute crash in June "
                                   "2023 after a warning 5 days earlier); in the March 2020 crash (daily prices only) "
                                   "6 of 480 did; a side-by-side with a fixed 50% lender under the same monitoring is "

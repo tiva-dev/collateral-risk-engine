@@ -34,7 +34,57 @@ from app.rc2.bars import engine_bars, volume_evidence
 DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-4715f9503c941403",
             # Crypto (USD pairs, Alpaca): published by the research-dataset-publish workflow.
             "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-23afd5d4f95684a5")}
-CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD"}
+CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD", "US+CRYPTO": "USD"}
+# Multi-market collateral, step 1 (9 Dec 2026; docs/research/MULTI_MARKET_PROTOCOL.md): markets
+# of one currency in one loan. Crypto is aggregated onto the exchange's session calendar (the
+# grid): weekend and holiday moves and volume count at the next session. Cross-currency
+# collateral stays unsupported until separately validated.
+COMPOSITES = {"US+CRYPTO": ("US", "CRYPTO")}
+GRID = {"US+CRYPTO": "US"}
+
+
+def components(market: str) -> tuple[str, ...]:
+    return COMPOSITES.get(market, (market,))
+
+
+def market_of_symbol(market: str, symbol: str) -> str:
+    """The component market whose dataset holds ``symbol`` (symbols are unique across a
+    composite's markets)."""
+    s = symbol.upper()
+    hits = [m for m in components(market) if s in dataset(m)["bars"]]
+    if len(hits) != 1:
+        raise LabDataError(f"{s} is not in the {' or '.join(components(market))} datasets" if not hits else
+                           f"{s} is listed in several markets of {market}: give the market")
+    return hits[0]
+
+
+def aggregate_to_grid(rows: list[dict[str, Any]], sessions: list[date]) -> list[dict[str, Any]]:
+    """Daily rows (every calendar day) onto exchange sessions: the close on or before each
+    session, the high and low since the previous session, and the volume summed over it
+    (volume is reported only when every day in the span reported it)."""
+    out: list[dict[str, Any]] = []
+    k, n = 0, len(rows)
+    for g in sessions:
+        span = []
+        while k < n and rows[k]["date"] <= g:
+            span.append(rows[k])
+            k += 1
+        if not span:
+            continue
+        last = span[-1]
+        highs = [float(r["high"]) for r in span if r.get("high")]
+        lows = [float(r["low"]) for r in span if r.get("low")]
+        rep = all(bool(r.get("volume_reported", r.get("volume") is not None)) for r in span)
+        out.append({**last, "date": g, "open": span[0].get("open") or last.get("open"),
+                    "high": max(highs) if highs else last.get("high"), "low": min(lows) if lows else last.get("low"),
+                    "volume": float(sum(float(r.get("volume") or 0.0) for r in span)), "volume_reported": rep,
+                    "aggregated_days": len(span)})
+    return out
+
+
+def grid_sessions(grid: str, lo: date, hi: date) -> list[date]:
+    from app.rc2.v3.market import calendar_for
+    return list(calendar_for(grid, lo, hi).sessions(lo, hi))
 EXCH = {"US": "NYSE", "NGX": "NGX", "CRYPTO": "CRYPTO"}
 US_ETF = {"SPY", "QQQ", "IWM", "TLT", "HYG"}
 NGX_VOLUME_FROM = date(2025, 8, 1)
@@ -191,16 +241,45 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                    supplement: dict[str, list[dict[str, Any]]] | None = None,
                    quotes: dict[str, dict[str, Any]] | None = None,
                    volume_multipliers: dict[str, float] | None = None) -> Position:
-    """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}]. decision_date None:
-    the latest session common to every leg. ``price_overlay``: sandbox price multipliers by
-    symbol (see ``apply_overlay``). ``supplement``: ingested sessions (``merge_supplement``)."""
-    ds = dataset(market)
-    bars_all = merge_supplement(ds["bars"], supplement)
-    if price_overlay:
-        bars_all = {s: apply_overlay(rows, price_overlay.get(s)) for s, rows in bars_all.items()}
+    """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}] (a composite market's legs
+    may give their "market"). decision_date None: the latest session common to every leg.
+    ``price_overlay``: sandbox price multipliers by symbol (see ``apply_overlay``).
+    ``supplement``: ingested sessions (``merge_supplement``)."""
     if not legs:
         raise LabDataError("at least one security is required")
     syms = [str(x["symbol"]).upper() for x in legs]
+    if market in COMPOSITES:
+        mk_of = {}
+        for s_, x in zip(syms, legs, strict=True):
+            m_ = str(x.get("market") or "").upper() or market_of_symbol(market, s_)
+            if m_ not in COMPOSITES[market]:
+                raise LabDataError(f"{s_}: market {m_} is not part of {market}")
+            mk_of[s_] = m_
+    else:
+        mk_of = {s_: market for s_ in syms}
+    bars_all: dict[str, list[dict[str, Any]]] = {}
+    metas = {}
+    for m_ in components(market):
+        ds_m = dataset(m_)
+        metas[m_] = ds_m["meta"]
+        sup_m = {k: v for k, v in (supplement or {}).items() if k in ds_m["bars"]} if supplement else None
+        merged = merge_supplement(ds_m["bars"], sup_m)
+        for k, v in merged.items():
+            if market not in COMPOSITES or mk_of.get(k, m_) == m_ or k in PRIOR_UNIVERSE[m_]:
+                bars_all.setdefault(k, v)
+    ds = {"meta": metas[components(market)[0]]}
+    if price_overlay:
+        bars_all = {s: apply_overlay(rows, price_overlay.get(s)) for s, rows in bars_all.items()}
+    grid = GRID.get(market)
+    if grid:
+        # Daily (every-day) markets onto the exchange's sessions.
+        lo = min(rows[0]["date"] for s_, rows in bars_all.items() if rows)
+        hi = max(rows[-1]["date"] for s_, rows in bars_all.items() if rows)
+        sessions = grid_sessions(grid, lo, hi)
+        for s_ in list(bars_all):
+            m_ = mk_of.get(s_) or next((m for m in components(market) if s_ in PRIOR_UNIVERSE[m]), grid)
+            if m_ != grid:
+                bars_all[s_] = aggregate_to_grid(bars_all[s_], sessions)
     for s in syms:
         if s not in bars_all:
             raise LabDataError(f"{s} is not in the {market} dataset")
@@ -242,7 +321,7 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
         qty[s] = q * value_scale
     assume = None if volume_assumption == "observed_only" else int(volume_assumption.removeprefix("assume_")
                                                                          .removesuffix("d"))
-    holdings = [Holding(s, asset_type(market, s), qty[s], CCY[market], EXCH[market]) for s in syms]
+    holdings = [Holding(s, asset_type(mk_of[s], s), qty[s], CCY[mk_of[s]], EXCH[mk_of[s]]) for s in syms]
     bars: dict[str, list[dict[str, Any]]] = {}
     notes: dict[str, Any] = {"source": f"examined dataset {ds['meta'].get('dataset_id')}",
                              "price_overlay": ({k: [[d0.isoformat(), m] for d0, m in
@@ -255,7 +334,7 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
     for h in holdings:
         rows = [r for r in bars_all[h.asset_id] if r["date"] <= d]
         vm = volume_multiplier * float((volume_multipliers or {}).get(h.asset_id, 1.0))   # scenario: per instrument
-        b = engine_bars(market, rows, assume, qty[h.asset_id] * prices[h.asset_id], vm)
+        b = engine_bars(mk_of[h.asset_id], rows, assume, qty[h.asset_id] * prices[h.asset_id], vm)
         bars[data_key(h)] = b
         last60 = b[-60:]
         obs = [x for x in last60 if x["volume_source"] == "observed"]
@@ -283,9 +362,16 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
     notes["requested_decision_date"] = decision_date.isoformat() if decision_date else None
     elig_date = decision_date if decision_date is not None else d
     notes["decision_date"] = elig_date.isoformat()
+    priors: dict[str, Any] = {}
+    for m_ in sorted(set(mk_of.values())):
+        priors.update(_priors(m_, {s: bars_all[s] for s in PRIOR_UNIVERSE[m_] if s in bars_all}, d))
+    if grid:
+        notes["grid"] = {"market": market, "calendar": grid, "aggregated": sorted(s for s in syms if mk_of[s] != grid),
+                         "rule": "every-day markets aggregated onto the exchange's sessions (close on or before the "
+                                 "session; high, low and volume since the previous session)"}
+        notes["markets"] = mk_of
     return Position(holdings=holdings, bars=bars, prices=prices, decision_date=elig_date,
-                    priors=_priors(market, {s: bars_all[s] for s in PRIOR_UNIVERSE[market] if s in bars_all}, d),
-                    currency=CCY[market],
+                    priors=priors, currency=CCY[market], grid_market=grid,
                     data_notes={**notes, "live_quotes": {s: {k: lq.get(k) for k in ("bid", "ask", "quoted_at", "source")}
                                                          for s, lq in live.items()} or None},
                     quotes={s: {"bid": float(lq["bid"]), "ask": float(lq["ask"]), "quoted_at": lq.get("quoted_at"),

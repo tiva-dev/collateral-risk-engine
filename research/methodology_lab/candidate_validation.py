@@ -1434,6 +1434,17 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                                 "dates": cand if kind.startswith("seqreplay") else cand[::2],
                                 "group": f"{kind}|{b}", "labels": {"market": market, "basket": b,
                                                                   "symbols": syms, "size": size}})
+    if ("mixcal" in kinds or "mixreplay" in kinds) and market == "US":
+        # Multi-market collateral, step 1 (docs/research/MULTI_MARKET_PROTOCOL.md): US and crypto
+        # in one USD loan; one decision date every 10 US sessions from 2021, 4 dates per task.
+        days = sorted({(b.timestamp.date() if hasattr(b.timestamp, "date") else b.timestamp)
+                       for rows in bars_by_symbol.values() for b in rows})
+        days = [d for d in days if date(2021, 1, 4) <= d <= LOCK_DATE - timedelta(days=45)][::10]
+        for kind in ("mixcal", "mixreplay"):
+            if kind in kinds:
+                for j in range(0, len(days), 4):
+                    out.append({"kind": kind, "market": "US", "dates": days[j:j + 4], "k0": j,
+                                "group": f"{kind}|{j:04d}", "labels": {"market": "US+CRYPTO", "task": kind}})
     if "predict" in kinds:
         # Predictive risk intelligence, phase 1 (docs/research/PREDICTIVE_RISK_PROTOCOL.md): one
         # task per target; NGX also tests models trained on US data alone (transfer).
@@ -1832,6 +1843,26 @@ def run_replay(t: dict[str, Any]) -> dict[str, Any]:
             "summary": RP.summarise(rows), "seconds": time.perf_counter() - t0}
 
 
+_MIX_LAB: list[Any] = []
+
+
+def run_mix(t: dict[str, Any]) -> dict[str, Any]:
+    """Multi-market collateral (US+CRYPTO): calibration or replay for a few decision dates."""
+    import time
+
+    import app.lab.data as labdata
+    from research.methodology_lab import multimarket as MM
+    t0 = time.perf_counter()
+    if not _MIX_LAB:
+        _MIX_LAB.append(MM.setup_lab(os.environ["CRI_REPLAY_DS_DIR"], os.environ["CRI_MIX_CRYPTO_DIR"]))
+    lab = _MIX_LAB[0]
+    us = sorted(labdata.dataset("US")["bars"])
+    cr = sorted(labdata.dataset("CRYPTO")["bars"])
+    rows = (MM.mixcal(t["dates"], us, cr, t["k0"]) if t["kind"] == "mixcal"
+            else MM.mixreplay(lab, t["dates"], us, cr, t["k0"]))
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": round(time.perf_counter() - t0, 1)}
+
+
 def run_predict(t: dict[str, Any]) -> dict[str, Any]:
     """One predictive-risk target for one market, walk-forward by year (examined data only)."""
     import time
@@ -2122,6 +2153,8 @@ def run_method(t: dict[str, Any]) -> dict[str, Any]:
         return run_seq(t)
     if t["kind"] == "predict":
         return run_predict(t)
+    if t["kind"] in ("mixcal", "mixreplay"):
+        return run_mix(t)
     if t["kind"] == "ttccal":
         return run_ttccal(t)
     if t["kind"] == "backtest":
@@ -2514,7 +2547,7 @@ def main() -> None:
     else:
         manifest = json.loads(Path(a.manifest).read_text())
         bars, _fx = _load_replay_inputs(manifest)
-        if any(k in os.environ.get("CRI_METHOD_TASKS", "") for k in ("replay", "seqsim", "predict")):
+        if any(k in os.environ.get("CRI_METHOD_TASKS", "") for k in ("replay", "seqsim", "predict", "mix")):
             # The replay values positions with the Lab: the market's research dataset built from
             # the same provider snapshot (as published for the product), cut at its boundary.
             import tempfile
@@ -2524,6 +2557,8 @@ def main() -> None:
             out_ds = Path(tempfile.mkdtemp(prefix="replay_")) / mk
             build_research_dataset(Path(a.manifest), mk, out_ds, source_run="validation", snapshot_id="validation")
             os.environ["CRI_REPLAY_DS_DIR"] = str(out_ds)
+            if mk == "US" and "mix" in os.environ.get("CRI_METHOD_TASKS", ""):
+                os.environ["CRI_MIX_CRYPTO_DIR"] = os.environ["CRI_CRYPTO_DATASET_DIR"]
             if mk == "NGX" and "predict" in os.environ.get("CRI_METHOD_TASKS", ""):
                 us_ds = out_ds.parent / "US"
                 build_research_dataset(Path(a.manifest), "US", us_ds, source_run="validation", snapshot_id="validation")

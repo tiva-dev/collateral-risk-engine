@@ -156,6 +156,8 @@ class Model:
     session_days: np.ndarray | None = None
     # v0.5.3: per-instrument recovery representation for multi-instrument collateral.
     portfolio: Any = None
+    # Multi-market collateral (9 Dec): the exchange whose sessions are the model's steps.
+    grid_market: str | None = None
 
     @property
     def mv(self) -> float:
@@ -371,7 +373,8 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
     for h in p.holdings:
         prof = profile_for_exchange(h.exchange)
         mk = prof.code if prof else str(h.exchange)
-        e = check_instrument(h.asset_id, mk, p.bars.get(data_key(h), []), p.decision_date, h.currency, p.currency)
+        e = check_instrument(h.asset_id, mk, p.bars.get(data_key(h), []), p.decision_date, h.currency, p.currency,
+                             calendar_market=getattr(p, "grid_market", None))
         elig.append(e)
         (keep if (e.eligible or mode != "admissible") else excluded).append(h)
     if excluded:
@@ -387,7 +390,9 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
             raise ValueError(f"{h.asset_id}: exchange {h.exchange} has no market profile")
         mk = prof.code
         bars = p.bars.get(data_key(h), [])
-        kept, audit, cls = classify(mk, bars, prof.daily_price_limit)
+        # Multi-market collateral: sessions are judged on the grid exchange's calendar (every-day
+        # markets are aggregated onto it by the data layer).
+        kept, audit, cls = classify(getattr(p, "grid_market", None) or mk, bars, prof.daily_price_limit)
         est_all = _estimate_shared(data_key(h), kept, p.decision_date, p.priors.get(prof.code), prof.spread_floor,
                                    prof.spread_fallback, cfg)
         # Return model on sessions with confirmed trading where there are enough of them
@@ -496,7 +501,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
 
         from app.rc2.v3.market import calendar_for as _calendar_for
         d0 = p.decision_date
-        cal = _calendar_for(mk, d0, d0 + _td(days=int(H * 7 / 5) + 60))
+        cal = _calendar_for(getattr(p, "grid_market", None) or mk, d0, d0 + _td(days=int(H * 7 / 5) + 60))
         ses = [x for x in cal.sessions(d0 + _td(days=1), d0 + _td(days=int(H * 7 / 5) + 60))][:H]
         m.session_days = np.array([0.0] + [float((x - d0).days) for x in ses])
     except Exception:  # noqa: BLE001 - recorded; the approximation is then used and stated
@@ -504,6 +509,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
     # Surface grids cover the support of the model's own scenarios (no clamping inside it).
     m.surface_args["grids"] = support_grids(sc, ins, m.sigma0, m.sd_x)
     m.market_value = float(sum(h.quantity * p.prices[h.asset_id] for h in p.holdings) + cash)
+    m.grid_market = getattr(p, "grid_market", None)
     m.eligibility = [e.as_dict() for e in elig]
     m.excluded = [e.as_dict() for e in elig if not e.eligible] if mode == "admissible" else []
     m.mode = mode

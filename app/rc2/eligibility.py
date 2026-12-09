@@ -99,9 +99,11 @@ def _sessions(market: str, start: date, end: date) -> list[date]:
 
 
 def check_instrument(instrument: str, market: str, bars: list[dict[str, Any]], decision_date: date,
-                     collateral_currency: str | None = None, loan_currency: str | None = None) -> InstrumentEligibility:
+                     collateral_currency: str | None = None, loan_currency: str | None = None,
+                     calendar_market: str | None = None) -> InstrumentEligibility:
     """``bars``: engine bars (``app.rc2.bars.engine_bars``), any dates (only those on or before
-    the decision date are used)."""
+    the decision date are used). ``calendar_market``: multi-market collateral judges sessions on
+    the grid exchange's calendar (every-day markets are aggregated onto it)."""
     res = InstrumentEligibility(instrument, market, decision_date.isoformat(), True)
 
     def fail(code: str, **detail: Any) -> None:
@@ -120,7 +122,7 @@ def check_instrument(instrument: str, market: str, bars: list[dict[str, Any]], d
         fail("no_price_history")
         return res
     start = date(decision_date.year - 2, 1, 1)
-    sess = [d for d in _sessions(market, start, decision_date) if d <= decision_date]
+    sess = [d for d in _sessions(calendar_market or market, start, decision_date) if d <= decision_date]
     if not sess:
         fail("no_venue_sessions")
         return res

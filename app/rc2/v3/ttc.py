@@ -156,7 +156,12 @@ TAIL_CALIBRATION: dict[str, dict[str, Any]] = {
 
 
 def _market_code(m: Any) -> str | None:
+    """The market whose bad-case calibration applies. Multi-market collateral containing crypto
+    takes crypto's (conservative for the exchange part; MULTI_MARKET_PROTOCOL.md)."""
     from app.markets.rc2_profiles import profile_for_exchange
+    if getattr(m, "grid_market", None):
+        codes = {getattr(profile_for_exchange(str(i.key).split(":")[0]), "code", None) for i in getattr(m, "ins", [])}
+        return "CRYPTO" if "CRYPTO" in codes else str(m.grid_market)
     for ins in getattr(m, "ins", []):
         prof = profile_for_exchange(str(ins.key).split(":")[0])
         if prof is not None:
@@ -172,6 +177,8 @@ def _level(p: Prepared, q: float) -> float:
 def market_sessions_per_year(m: Any) -> int:
     """Sessions per year of the model's market (365 for crypto, 252 for exchanges)."""
     from app.markets.rc2_profiles import profile_for_exchange, sessions_per_year
+    if getattr(m, "grid_market", None):
+        return sessions_per_year(str(m.grid_market))
     for ins in getattr(m, "ins", []):
         prof = profile_for_exchange(str(ins.key).split(":")[0])
         if prof is not None:

@@ -97,6 +97,9 @@ class Position:
     currency: str = "USD"
     data_notes: dict[str, Any] = field(default_factory=dict)
     quotes: dict[str, dict[str, Any]] = field(default_factory=dict)   # live bid/ask by asset (7 Dec)
+    # Multi-market collateral (9 Dec): the exchange whose sessions are the time grid; holdings of
+    # every-day markets are aggregated onto it. None: each holding's own market (one market).
+    grid_market: str | None = None
 
 
 def _hash(x: Any) -> str:
