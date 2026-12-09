@@ -1,0 +1,29 @@
+{
+ "verdict": {
+  "calibration": {
+   "decisions": 374,
+   "exceedance_5_sessions": 0.008021390374331552,
+   "errors": 76,
+   "pass": true
+  },
+  "replay": {
+   "loans": 374,
+   "errors": 76,
+   "loans_losing": 0,
+   "loss_share": 0.0,
+   "max_loss": 0.0,
+   "mean_ltv0": 0.7167379679144386,
+   "called_or_sold": 0.1657754010695187,
+   "weekend_sales": 23,
+   "pass": true
+  },
+  "consistency": {
+   "checked": 374,
+   "within": 373,
+   "pass": false
+  },
+  "qualified": false
+ },
+ "calibration_rows": 450,
+ "replay_rows": 450
+}

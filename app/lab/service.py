@@ -431,9 +431,11 @@ def _ttc_policy(req: dict[str, Any]) -> Any:
 
 # Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
 # backtest and calibration on real history have passed; until then decisions say so.
-MARKET_QUALIFICATION = {"US+CRYPTO": "provisional: US equities and crypto in one USD loan (9 Dec 2026); its "
-                                     "pre-registered validation (docs/research/MULTI_MARKET_PROTOCOL.md) is "
-                                     "running, and the result will be stated here",
+MARKET_QUALIFICATION = {"US+CRYPTO": "provisional: US equities and crypto in one USD loan. Replayed on 374 loans "
+                                     "from 2021 to 2026, none lost money; the 5-session bad case was exceeded 0.8% of "
+                                     "the time (limit 2%); one basket's starting LTV was 6 points above both of its "
+                                     "parts decided alone (the pre-registered limit is 5), so it awaits the founder's "
+                                     "decision (docs/research/MULTI_MARKET_RESULT_20261209.md)",
                         "CRYPTO": "provisional: replayed on real prices from 2021 to 2026 with monitoring every 15 "
                                   "minutes, 1 of 2,278 loans lost money (3.9% of the loan, a 15-minute crash in June "
                                   "2023 after a warning 5 days earlier); in the March 2020 crash (daily prices only) "
