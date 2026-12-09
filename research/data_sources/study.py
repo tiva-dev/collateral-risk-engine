@@ -1,0 +1,196 @@
+"""Data-source study (9 Dec 2026): crypto liquidity by venue, and exchange-rate sources.
+
+Crypto: for each instrument, the median daily USD volume over the last 90 days before the
+examined-through boundary under each source (the published Alpha Vantage dataset, Alpaca's
+venue, Coinbase, Kraken), the days needed to sell a position at CRI's 10% participation under
+each, and today's order books on Coinbase and Kraken (depth near the mid and the cost of selling
+at once). FX: the CBN NFEM rate (official), Alpha Vantage FX_DAILY and the ECB reference rates,
+compared where they overlap. Prints ``DATASRC <section> <base64 gzip json>`` lines.
+
+Research only; nothing here is used by the product.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import os
+import re
+import statistics
+import sys
+import urllib.request
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+BOUNDARY = date(2026, 11, 25)
+SIZES_USD = (500_000.0, 2_500_000.0, 10_000_000.0)
+PARTICIPATION = 0.10
+
+
+def emit(section: str, obj: Any) -> None:
+    blob = base64.b64encode(gzip.compress(json.dumps(obj, default=str).encode())).decode()
+    print(f"DATASRC {section} {blob}", flush=True)
+
+
+def _median_usd(bars: list[Any], lo: date, hi: date) -> float | None:
+    v = [float(b.close) * float(b.volume) for b in bars if lo <= b.timestamp.date() <= hi and b.volume]
+    return statistics.median(v) if len(v) >= 20 else None
+
+
+def crypto(av_dir: str | None) -> dict[str, Any]:
+    from app.historical_data import alpaca_crypto as AC
+    from app.historical_data import crypto_venues as CV
+    lo, hi = BOUNDARY - timedelta(days=89), BOUNDARY
+    av: dict[str, list[Any]] = {}
+    if av_dir and Path(av_dir, "DATASET.json").exists():
+        from app.learning.datasets import load_research_dataset
+
+        class _B:
+            def __init__(self, r: dict[str, Any]) -> None:
+                from datetime import UTC, datetime
+                self.timestamp = datetime(r["date"].year, r["date"].month, r["date"].day, tzinfo=UTC)
+                self.close, self.volume = r["close"], r["volume"]
+        ds = load_research_dataset(Path(av_dir))
+        av = {s: [_B(r) for r in rows] for s, rows in ds.bars.items()}
+    try:
+        alp = {k: v.bars for k, v in AC.fetch_daily(AC.UNIVERSE, lo, hi).items()}
+    except Exception as exc:  # noqa: BLE001 - recorded
+        alp, alp_err = {}, str(exc)[:200]
+    else:
+        alp_err = None
+    out: dict[str, Any] = {"window": [lo, hi], "participation": PARTICIPATION, "alpaca_error": alp_err,
+                           "instruments": {}}
+    for s in AC.UNIVERSE:
+        rec: dict[str, Any] = {}
+        try:
+            cb = CV.coinbase_daily(s, date(2015, 1, 1), BOUNDARY)
+            rec["coinbase_history"] = {"bars": len(cb), "first": cb[0].timestamp.date() if cb else None}
+        except Exception as exc:  # noqa: BLE001
+            cb, rec["coinbase_error"] = [], str(exc)[:200]
+        try:
+            kr = CV.kraken_daily(s)
+            rec["kraken_history"] = {"bars": len(kr), "first": kr[0].timestamp.date() if kr else None}
+        except Exception as exc:  # noqa: BLE001
+            kr, rec["kraken_error"] = [], str(exc)[:200]
+        adv = {"alpha_vantage": _median_usd(av.get(s, []), lo, hi), "alpaca_venue": _median_usd(alp.get(s, []), lo, hi),
+               "coinbase": _median_usd(cb, lo, hi), "kraken": _median_usd(kr, lo, hi)}
+        if adv["coinbase"] and adv["kraken"]:
+            adv["coinbase_plus_kraken"] = adv["coinbase"] + adv["kraken"]
+        rec["median_daily_usd_volume"] = adv
+        rec["days_to_sell"] = {src: ({str(int(z)): z / (PARTICIPATION * v) for z in SIZES_USD} if v else None)
+                               for src, v in adv.items()}
+        # Daily price agreement (Coinbase against the published dataset): a check that the
+        # venues describe the same market.
+        if av.get(s) and cb:
+            a = {b.timestamp.date(): float(b.close) for b in av[s] if lo <= b.timestamp.date() <= hi}
+            c = {b.timestamp.date(): float(b.close) for b in cb if lo <= b.timestamp.date() <= hi}
+            common = sorted(set(a) & set(c))
+            if common:
+                diffs = [abs(c[d] / a[d] - 1) for d in common]
+                rec["close_vs_alpha_vantage"] = {"days": len(common), "median_abs_diff": statistics.median(diffs),
+                                                 "max_abs_diff": max(diffs)}
+        for fn in (CV.coinbase_book, CV.kraken_book):
+            try:
+                b = fn(s)
+                rec[f"{b['venue']}_book"] = b
+            except Exception as exc:  # noqa: BLE001
+                rec[f"{fn.__name__}_error"] = str(exc)[:200]
+        for fn in (CV.coinbase_quote, CV.kraken_quote):
+            try:
+                q = fn(s)
+                rec[f"{q['venue']}_quote"] = q
+            except Exception as exc:  # noqa: BLE001
+                rec[f"{fn.__name__}_error"] = str(exc)[:200]
+        out["instruments"][s] = rec
+        print(f"crypto {s}: " + json.dumps({k: (round(v) if v else v) for k, v in adv.items()}), flush=True)
+    # Alpaca's Kraken feed (locations us-1 / eu-1), reachable with the existing key?
+    try:
+        from app.historical_data.alpaca import AlpacaTradingHistoricalProvider
+        prov = AlpacaTradingHistoricalProvider()
+        for loc in ("us-1", "eu-1"):
+            try:
+                p = prov._request_json(prov.config.alpaca_base_url.rstrip("/")
+                                       + f"/v1beta3/crypto/{loc}/latest/quotes?symbols=BTC/USD,ETH/USD")
+                out[f"alpaca_{loc}"] = p
+            except Exception as exc:  # noqa: BLE001
+                out[f"alpaca_{loc}"] = {"error": str(exc)[:200]}
+    except Exception as exc:  # noqa: BLE001
+        out["alpaca_kraken_feed"] = {"error": str(exc)[:200]}
+    return out
+
+
+def _http(url: str, accept: str = "*/*") -> tuple[int, str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "tiva-cri/1.0 (research)", "Accept": accept})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as r:  # nosec B310 - fixed research URLs
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")[:2000]
+    except Exception as exc:  # noqa: BLE001
+        return -1, f"{type(exc).__name__}: {exc}"[:400]
+
+
+def fx() -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    # CBN: the rates pages load their tables from an API; find it from the page's scripts.
+    pages = ["https://www.cbn.gov.ng/rates/ExchRateByCurrency.html", "https://www.cbn.gov.ng/rates/exrate.html",
+             "https://www.cbn.gov.ng/rates/"]
+    found: set[str] = set()
+    probes: dict[str, Any] = {}
+    for p in pages:
+        code, body = _http(p)
+        probes[p] = {"status": code, "bytes": len(body),
+                     "scripts": re.findall(r'<script[^>]+src="([^"]+)"', body)[:20],
+                     "api_refs": sorted(set(re.findall(r'["\'](/?api/[A-Za-z0-9_/\-?=&.]+)["\']', body)))[:20]}
+        for src in probes[p]["scripts"]:
+            u = src if src.startswith("http") else "https://www.cbn.gov.ng" + ("" if src.startswith("/") else "/rates/") + src
+            if "cbn.gov.ng" not in u:
+                continue
+            c2, js = _http(u)
+            refs = sorted(set(re.findall(r'["\'`](https?://[^"\'`]*api[^"\'`]*|/?api/[A-Za-z0-9_/\-]+)["\'`]', js)))
+            probes.setdefault("scripts", {})[u] = {"status": c2, "bytes": len(js), "api_refs": refs[:30]}
+            found |= set(refs)
+    cands = {u if u.startswith("http") else "https://www.cbn.gov.ng/" + u.lstrip("/") for u in found}
+    cands |= {"https://www.cbn.gov.ng/api/GetAllExchangeRates", "https://www.cbn.gov.ng/api/GetAllNFEMRates",
+              "https://www.cbn.gov.ng/api/GetNFEMRates", "https://www.cbn.gov.ng/api/GetExchangeRates"}
+    tries = {}
+    for u in sorted(cands)[:25]:
+        c3, b3 = _http(u, "application/json")
+        tries[u] = {"status": c3, "bytes": len(b3), "head": b3[:600]}
+    out["cbn"] = {"probes": probes, "api_tries": tries}
+    # ECB reference rates (per EUR): USD, GBP, ZAR among others; no NGN.
+    c4, b4 = _http("https://data-api.ecb.europa.eu/service/data/EXR/D.USD+GBP+ZAR.EUR.SP00.A"
+                   f"?startPeriod={(BOUNDARY - timedelta(days=30)).isoformat()}&format=csvdata")
+    out["ecb"] = {"status": c4, "head": b4[:1500], "lines": b4.count("\n")}
+    # Alpha Vantage FX_DAILY (free), USD to NGN, ZAR, GBP, EUR.
+    key = os.environ.get("ALPHA_VANTAGE_API_KEY")
+    av: dict[str, Any] = {}
+    if key:
+        from app.historical_data.alpha_vantage import AlphaVantageHistoricalProvider
+        prov = AlphaVantageHistoricalProvider()
+        for to in ("NGN", "ZAR", "GBP", "EUR"):
+            try:
+                ser = prov.fetch_fx_history("USD", to, BOUNDARY - timedelta(days=120), BOUNDARY, force_refresh=True)
+                rates = getattr(ser, "rates", None) or getattr(ser, "observations", None) or []
+                av[to] = {"points": len(rates), "warnings": getattr(ser, "warnings", []),
+                          "last": [(str(getattr(r, "date", getattr(r, "timestamp", ""))), getattr(r, "rate", None))
+                                   for r in rates[-5:]]}
+            except Exception as exc:  # noqa: BLE001
+                av[to] = {"error": str(exc)[:200]}
+    out["alpha_vantage_fx"] = av
+    return out
+
+
+def main() -> None:
+    req = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else {}
+    parts = req.get("parts", ["crypto", "fx"])
+    if "fx" in parts:
+        emit("fx", fx())
+    if "crypto" in parts:
+        emit("crypto", crypto(os.environ.get("CRI_CRYPTO_DATASET_DIR")))
+
+
+if __name__ == "__main__":
+    main()

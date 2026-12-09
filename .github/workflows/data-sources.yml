@@ -1,0 +1,42 @@
+name: Data Source Study
+
+# RESEARCH ONLY. Compares data sources before any is used by the product: crypto liquidity by
+# venue (Alpha Vantage dataset, Alpaca venue, Coinbase, Kraken; public exchange data needs no
+# account) and exchange-rate sources (CBN NFEM, Alpha Vantage FX_DAILY, ECB). Results are printed
+# as DATASRC lines in the log. Credentials come from repository secrets and are never printed.
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: ["infra/requests/data_sources.json"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - id: cry
+        run: echo "run_id=$(jq -r '.crypto_dataset_run // ""' infra/requests/data_sources.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.cry.outputs.run_id != ''
+        with:
+          name: crypto-research-dataset
+          run-id: ${{ steps.cry.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: crypto_ds
+      - name: Study
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
+          CRI_CRYPTO_DATASET_DIR: ${{ steps.cry.outputs.run_id != '' && 'crypto_ds' || '' }}
+        run: python -m research.data_sources.study infra/requests/data_sources.json
