@@ -770,7 +770,7 @@ def _collateral_changes(run: Run, loan_id: str, acct: str) -> dict[str, Any]:
 
     def brief(t: dict[str, Any]) -> dict[str, Any]:
         a = t.get("assessment") or {}
-        return {"status": t.get("status"), "params": t.get("params"), "reason": a.get("reason"),
+        return {"status": t.get("status"), "params": t.get("params"), "reason": a.get("reason") or a.get("error"),
                 **{k: a.get(k) for k in ("ltv_after", "capacity_after", "collateral_value_after", "obligation_before",
                                          "obligation_after", "call_outlook_after")}}
     after = run.call("integ-cc", "POST", "/product/integrations/custodian-sim/pre-trade-check",

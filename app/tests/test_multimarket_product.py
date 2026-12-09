@@ -67,6 +67,14 @@ def test_us_and_crypto_loan_end_to_end(env: dict) -> None:  # noqa: F811
                              "price_shocks": [{"market": "CRYPTO", "change": -0.5}]})
         moves = {m["symbol"]: m["price_change"] for ms in sc["applied_moves"].values() for m in ms}
         assert moves == {"S0": 0.0, "CBTC": -0.5}
+        # Part 3: converting crypto into crypto inside a multi-market loan is assessed.
+        tx = S.propose_transaction("loan-mix", "portfolio_trade", {"convert": {"from": "CBTC", "to": "CETH", "quantity": 10.0}},
+                                   "convert some CBTC into CETH")
+    _run_jobs(env)
+    with as_(env, "op"):
+        t_ = next(x for x in S.loan_view("loan-mix")["transactions"] if x["tx_id"] == tx["tx_id"])
+        assert t_["status"] in ("authorized", "declined"), t_
+        assert t_["assessment"]["ltv_after"] > 0
 
 
 def test_naira_loan_on_dollar_collateral_in_the_product(env: dict) -> None:  # noqa: F811

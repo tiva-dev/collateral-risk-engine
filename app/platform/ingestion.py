@@ -280,8 +280,12 @@ def stored_series(db: Database, keys: list[str], limit: int = 320) -> dict[str, 
 
 
 def product_crypto_symbols(db: Database) -> list[str]:
-    """Crypto held by active product loans (all institutions; operations read)."""
-    return product_symbols(db, "CRYPTO")
+    """Crypto held by active product loans (all institutions; operations read), plus every
+    eligible crypto instrument (9 Dec 2026): a borrower may convert into any of them, so each
+    needs current prices and quotes before it is held. Crypto market data is public and free."""
+    from app.historical_data import alpaca_crypto as AC
+    from app.historical_data import crypto_venues as CV
+    return sorted(set(product_symbols(db, "CRYPTO")) | set(AC.UNIVERSE) | set(CV.STABLECOINS))
 
 
 def product_symbols(db: Database, market: str) -> list[str]:

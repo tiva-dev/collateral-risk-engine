@@ -486,8 +486,16 @@ def assess_transaction(req: dict[str, Any]) -> dict[str, Any]:
     overlay = parse_overlay(req.get("overlay"))
     lr = _lab_request(pol, req["market"], held, float(req.get("cash_after", 0.0)), date.fromisoformat(req["as_of"]),
                       "hypothetical_stress" if overlay else "admissible")
-    (_mk, pos, c, lp, n_paths, seed, mode, borrower, policy, econ, liq, cash, partial) = lab._v3_inputs(lr,
-                                                                                                    overlay or None)
+    try:
+        (_mk, pos, c, lp, n_paths, seed, mode, borrower, policy, econ, liq, cash, partial) = lab._v3_inputs(
+            lr, overlay or None)
+    except (UnsupportedData, ValueError) as exc:
+        # The resulting collateral cannot be valued (for example an instrument with no current
+        # price): the change is declined with the reason, never assumed safe.
+        return {**base, "authorized": False, "risk_increasing": kind in RISK_INCREASING,
+                "assessment_outcome": {"code": "INSUFFICIENT_EVIDENCE", "reason": str(exc)[:300]},
+                "reason": f"the resulting collateral cannot be valued: {str(exc)[:200]}",
+                "seconds": time.perf_counter() - t0}
     if req.get("remaining_days"):
         c = replace(c, tenor_days=max(1, int(req["remaining_days"])))
     if str(pol.get("decision_method", "time_to_cash")) == "time_to_cash":
