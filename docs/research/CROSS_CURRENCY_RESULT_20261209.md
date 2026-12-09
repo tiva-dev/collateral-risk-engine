@@ -59,8 +59,14 @@ Summary: `cross_currency_summary_00_20261209.json`.*
 
 ## Status
 
-Approved by the founder on 9 December 2026 on the run at 1% and 1 day. At the default of no
-conversion cost or delay, the currency-effect test fails narrowly, so `US@NGN`, `CRYPTO@NGN` and
-`US+CRYPTO@NGN` say **provisional** again, stating this result, until the founder decides whether to
-accept the exception (as was done for US + Crypto's consistency band) or to require that a naira
-loan never lend more than the same collateral would as a dollar loan.
+Approved by the founder on 9 December 2026 on the run at 1% and 1 day, and confirmed the same
+evening at the default of no conversion cost or delay, accepting the currency-effect exception: the
+test assumed exchange-rate risk can only lower the amount lent, but for a naira lender holding dollar
+collateral a weaker naira raises the collateral's value, so a naira amount above the dollar amount
+is not wrong in itself, and the safety tests are unchanged. No cap on the naira amount is applied.
+`US@NGN`, `CRYPTO@NGN` and `US+CRYPTO@NGN` are **qualified**.
+
+**Limit of this replay:** it checks prices once a day. The one loss (XRP alone, February 2026) came
+from a one-day fall of about 19% the day after the margin call. The product monitors crypto loans
+every 1, 5 or 15 minutes (the policy's choice) on live venue quotes; a replay of naira crypto loans
+on 15-minute prices has not been run.

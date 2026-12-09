@@ -445,13 +445,6 @@ MARKET_QUALIFICATION = {
                                   "2023 after a warning 5 days earlier); in the March 2020 crash (daily prices only) "
                                   "6 of 480 did; a side-by-side with a fixed 50% lender under the same monitoring is "
                                   "pending"}
-# Naira loans on dollar collateral: approved on tests run at a 1% conversion cost and one extra day;
-# re-run at the default of no conversion cost or delay, one of the three tests fails narrowly
-# (docs/research/CROSS_CURRENCY_RESULT_20261209.md). Provisional until the founder decides.
-_NGN = ("provisional: re-tested with no conversion cost or delay, 1 of 395 replayed loans lost money (1.2% of "
-        "the loan) and none through the 2024 naira appreciation; on 25 of 395 decisions (6.3%, limit 5%) the "
-        "naira loan lent more than 1 point above the same collateral as a dollar loan, by at most 5.4 points")
-MARKET_QUALIFICATION.update({"US@NGN": _NGN, "CRYPTO@NGN": _NGN, "US+CRYPTO@NGN": _NGN})
 
 
 def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
