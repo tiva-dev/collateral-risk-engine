@@ -219,12 +219,16 @@ def session_after(market: str, d: date, k: int) -> date:
 
 
 def overlays(market: str) -> dict[str, list[tuple[date, float]]]:
+    """Sandbox price overlays of the market (for multi-market collateral, of each component
+    market: an overlay on a symbol applies wherever it is held)."""
     p = require_principal()
     if p.tenant_kind != "sandbox":
         return {}
+    from app.lab.data import components
+    ms = components(market)
     rows = current_connection().fetchall(
-        "SELECT symbol, effective_on, multiplier FROM product_market_overlays WHERE tenant_id=%s AND market=%s "
-        "AND active=1", (p.tenant_id, market))
+        "SELECT symbol, effective_on, multiplier FROM product_market_overlays WHERE tenant_id=%s AND market IN ("
+        + ",".join(["%s"] * len(ms)) + ") AND active=1", (p.tenant_id, *ms))  # nosec B608 - placeholders only
     return compute.overlay_map(rows)
 
 
@@ -296,8 +300,8 @@ def _market(market: str) -> None:
 
 
 def _symbols(market: str) -> set[str]:
-    from app.lab.data import dataset
-    return set(dataset(market)["bars"])
+    from app.lab.data import components, dataset
+    return {x for m in components(market) for x in dataset(m)["bars"]}
 
 
 # ------------------------------------------------------------------ policies
@@ -520,7 +524,9 @@ def create_portfolio(portfolio_id: str, borrower_ref: str, market: str, holdings
         if isinstance(q, bool) or not isinstance(q, (int, float)) or not (q > 0 and math.isfinite(q)):
             raise ProductError(f"{s}: quantity must be a positive number")
         seen.add(s)
-        norm.append({"symbol": s, "quantity": float(q)})
+        # Multi-market collateral: each holding records its market (symbols are unique across them).
+        norm.append({"symbol": s, "quantity": float(q),
+                     **({"market": compute.sym_market(market, s)} if "+" in market else {})})
     if isinstance(cash, bool) or not (0 <= float(cash) < 1e13):
         raise ProductError("cash must be a non-negative number")
     conn = current_connection()
@@ -892,7 +898,8 @@ def _feed_supplement(req: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         out: dict[str, list[dict[str, Any]]] = {}
         from app.product import datasources
         for sym in syms:
-            rows = datasources.supplement_rows(conn, str(req["market"]), sym, str(req["as_of"]))
+            rows = datasources.supplement_rows(conn, compute.sym_market(str(req["market"]), sym), sym,
+                                               str(req["as_of"]))
             if rows:
                 out[sym] = rows
         return out
@@ -1481,7 +1488,7 @@ def collateral_detail(loan_id: str) -> dict[str, Any]:
         v = now_v.get(sym)
         price = v / q if v is not None and q else None
         pv = prev_v.get(sym)
-        quote = datasources.latest_quote(conn, m, sym)
+        quote = datasources.latest_quote(conn, compute.sym_market(m, sym), sym)
         out.append({"symbol": sym, "quantity": q, "price": price, "value": v,
                     "change": (v / pv - 1) if v is not None and pv else None,
                     "bid": quote["bid"] if quote else None, "ask": quote["ask"] if quote else None,
@@ -2535,7 +2542,8 @@ def _quotes_version(loan: dict[str, Any]) -> str | None:
         pf = get_portfolio(loan["portfolio_id"])
         conn = current_connection()
         ts = [q["quoted_at"] for h in pf["holdings"] if h.get("quantity", 0) > 1e-9
-              for q in [datasources.latest_quote(conn, loan["market"], str(h["symbol"]))] if q]
+              for q in [datasources.latest_quote(conn, compute.sym_market(loan["market"], str(h["symbol"])),
+                                                 str(h["symbol"]))] if q]
         return max(ts) if ts else None
     except Exception:  # noqa: BLE001 - no quotes table (older schema): daily closes only
         return None
@@ -2771,7 +2779,8 @@ def run_scenario(spec: dict[str, Any]) -> dict[str, Any]:
             held = [h for h in pf["holdings"] if h["quantity"] > 1e-9]
             vals = compute.values(r["market"], held, clock(r["market"]), overlays(r["market"]))
             tot = sum(vals.values()) + float(pf.get("cash") or 0.0)
-            seg = sum(v for k, v in vals.items() if SC.collateral_match(sel, r["market"], k))
+            seg = sum(v for k, v in vals.items()
+                      if SC.collateral_match(sel, compute.sym_market(r["market"], k), k))
             share = seg / tot if tot > 0 else 0.0
             if seg > 0 and share >= float(sel.get("min_share", 0.0)):
                 segment_shares[r["loan_id"]] = share
@@ -2792,9 +2801,14 @@ def run_scenario(spec: dict[str, Any]) -> dict[str, Any]:
             pf = get_portfolio(loan["portfolio_id"])
             held = [h for h in pf["holdings"] if h["quantity"] > 1e-9]
             syms = [h["symbol"].upper() for h in held]
-            res_ = SC.resolve(spec, m, syms, as_of)
-            for sym, rec in res_.items():
-                applied.setdefault(m, {})[sym] = rec
+            groups: dict[str, list[str]] = {}
+            for sym in syms:                       # multi-market collateral: each holding's own market
+                groups.setdefault(compute.sym_market(m, sym), []).append(sym)
+            res_ = {}
+            for gm, gs in groups.items():
+                for sym, rec in SC.resolve(spec, gm, gs, as_of).items():
+                    res_[sym] = rec
+                    applied.setdefault(gm, {})[sym] = rec
             c = loan["body"]["policy"]["contract"]
             remaining = int(c["tenor_days"]) - (as_of - date.fromisoformat(loan["opened_on"])).days
             base_req = {"policy": loan["body"]["policy"], "market": m, "holdings": held, "cash": float(pf["cash"]),
@@ -3397,7 +3411,7 @@ def _feed_quotes(req: dict[str, Any]) -> dict[str, dict[str, Any]]:
     try:
         out = {}
         for sym in syms:
-            q = datasources.latest_quote(current_connection(), str(req["market"]), sym)
+            q = datasources.latest_quote(current_connection(), compute.sym_market(str(req["market"]), sym), sym)
             if q is not None and (not req.get("as_of") or q["quoted_at"][:10] >= str(req["as_of"])[:10]):
                 out[sym] = q
         return out

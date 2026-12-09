@@ -5,7 +5,7 @@ import { pageHead, panelHead, btn, busy } from "./common.js";
 
 // One assessment draft per tab session, so navigating away and back keeps the work.
 const draft = (globalThis.__lombardDraft ||= { borrower: "", market: "NGX", policy: "", holdings: [{ symbol: "", quantity: "" }], amount: "", purpose: "", portfolio: null, valued: null });
-const MARKET_LABEL = { NGX: "NGX · Nigerian equities", US: "US · equities & ETFs", CRYPTO: "Crypto · spot" };
+const MARKET_LABEL = { NGX: "NGX · Nigerian equities", US: "US · equities & ETFs", CRYPTO: "Crypto · spot", "US+CRYPTO": "US + Crypto · one USD loan" };
 const newId = (p) => `${p}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
 
 export async function mount(root, params, ctx) {
@@ -14,6 +14,9 @@ export async function mount(root, params, ctx) {
   const policies = (polR.policies || []).filter((p) => p.status === "approved");
   const symbols = Object.fromEntries(["NGX", "US", "CRYPTO"].map((m, i) => [m, Object.keys(feeds[i]?.symbols || {}).sort()]));
   const names = Object.fromEntries(["NGX", "US", "CRYPTO"].map((m, i) => [m, Object.fromEntries(Object.entries(feeds[i]?.quotes || {}).map(([s, q]) => [s, q.name]))]));
+  // Multi-market collateral: US shares and crypto in one USD loan.
+  symbols["US+CRYPTO"] = [...symbols.US, ...symbols.CRYPTO].sort();
+  names["US+CRYPTO"] = { ...names.US, ...names.CRYPTO };
   const marketsWithPolicy = [...new Set(policies.map((p) => p.body?.market))].filter(Boolean);
   if (!marketsWithPolicy.length) {
     root.replaceChildren(h("div", null, pageHead("New assessment", ["needs an approved lending policy"], [], "#/overview"),
@@ -32,7 +35,7 @@ export async function mount(root, params, ctx) {
     h("div", { class: "grid g-main" }, left, right), dl));
 
   const policy = () => policies.find((p) => p.policy_id === draft.policy && p.body?.market === draft.market);
-  const cap = () => { const lp = policy()?.body?.lender_policy || {}; return draft.market === "CRYPTO" ? lp.crypto_ltv : lp.listed_equity_ltv; };
+  const cap = () => { const lp = policy()?.body?.lender_policy || {}; return draft.market === "CRYPTO" ? lp.crypto_ltv : draft.market === "US+CRYPTO" ? Math.min(lp.listed_equity_ltv ?? 1, lp.crypto_ltv ?? 1) : lp.listed_equity_ltv; };
   const ccy = () => ccyOf(draft.market);
 
   // ---------------- borrower
@@ -65,7 +68,7 @@ export async function mount(root, params, ctx) {
     dl.replaceChildren(...symbols[draft.market].map((s) => h("option", { value: s }, names[draft.market]?.[s] || "")));
     const val = draft.valued;
     tbody.replaceChildren(...draft.holdings.map((hd, i) => {
-      const sym = h("input", { value: hd.symbol, placeholder: draft.market === "CRYPTO" ? "BTC" : draft.market === "US" ? "AAPL" : "ZENITHBANK", list: "sym-list", style: "text-transform:uppercase", "aria-label": "Instrument" });
+      const sym = h("input", { value: hd.symbol, placeholder: draft.market === "CRYPTO" ? "BTC" : draft.market === "US" ? "AAPL" : draft.market === "US+CRYPTO" ? "AAPL or BTC" : "ZENITHBANK", list: "sym-list", style: "text-transform:uppercase", "aria-label": "Instrument" });
       const qty = h("input", { value: hd.quantity, placeholder: "0", inputMode: "decimal", style: "text-align:right", "aria-label": "Quantity" });
       sym.addEventListener("input", () => { hd.symbol = sym.value.toUpperCase().trim(); stale(); });
       qty.addEventListener("input", () => { hd.quantity = qty.value.replace(/[^0-9.]/g, ""); stale(); });

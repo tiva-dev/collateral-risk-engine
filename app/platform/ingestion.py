@@ -288,15 +288,18 @@ def product_symbols(db: Database, market: str) -> list[str]:
     """Instruments of ``market`` held by active product loans (all institutions)."""
     try:
         with db.transaction("*") as conn:
-            rows = conn.fetchall("SELECT p.holdings AS h FROM product_loans l JOIN product_portfolios p ON "
-                                 "p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id WHERE l.market=%s "
-                                 "AND l.state IN ('active','in_recovery','settling')", (market,))
+            rows = conn.fetchall("SELECT l.market AS m, p.holdings AS h FROM product_loans l JOIN product_portfolios p "
+                                 "ON p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id WHERE (l.market=%s OR "
+                                 "l.market LIKE %s) AND l.state IN ('active','in_recovery','settling')",
+                                 (market, "%+%"))
     except Exception:  # noqa: BLE001 - no product tables in this deployment
         return []
     syms: set[str] = set()
     for r in rows:
         try:
-            syms |= {str(h["symbol"]).upper() for h in json.loads(r["h"] or "[]")}
+            # Multi-market collateral: only the holdings of this market (each records its own).
+            syms |= {str(h["symbol"]).upper() for h in json.loads(r["h"] or "[]")
+                     if str(h.get("market") or r["m"]) == market}
         except (ValueError, TypeError, KeyError):
             continue
     return sorted(syms)

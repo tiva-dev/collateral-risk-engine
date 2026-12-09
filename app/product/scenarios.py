@@ -67,7 +67,7 @@ SCHEMA: dict[str, Any] = {
         "description": {"type": "string", "maxLength": 600},
         "scope": {"type": "object", "additionalProperties": False, "properties": {
             "loan_ids": {"type": "array", "maxItems": 500, "items": {"type": "string", "maxLength": 64}},
-            "market": {"type": "string", "enum": ["US", "NGX", "CRYPTO"]},
+            "market": {"type": "string", "enum": ["US", "NGX", "CRYPTO", "US+CRYPTO"]},
             "borrowers": {"type": "array", "maxItems": 200, "items": {"type": "string", "maxLength": 120}},
             "min_stage": {"type": "integer", "minimum": 0, "maximum": 5},
             "min_ltv": {"type": "number", "minimum": 0, "maximum": 5},

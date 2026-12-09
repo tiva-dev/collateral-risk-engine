@@ -241,7 +241,7 @@ function institution(who, scope, members) {
     row("Environment", who.tenant_kind === "sandbox" ? chip("info", "Sandbox · simulated loans") : chip("ok", "Live")),
     row("Members", `${members.filter((m) => m.status === "active").length}`), row("Sign-in", "Google Workspace")))),
   stagger(h("div", { class: "col" }, h("div", { class: "panel" }, panelHead("Markets & data"),
-    row("Markets", mk.length ? mk.map((m) => (m === "CRYPTO" ? "Crypto" : m)).join(" · ") : "—"),
+    row("Markets", mk.length ? mk.map((m) => (m === "CRYPTO" ? "Crypto" : m === "US+CRYPTO" ? "US + Crypto" : m)).join(" · ") : "—"),
     row("Loan currencies", [...new Set(mk.map((m) => scope.scope.markets[m].currency || (m === "NGX" ? "NGN" : "USD")))].join(" · ") || "—"),
     row("Cross-currency lending", "Not offered"), row("Role of Lombard", "Advises; your institution decides and executes")))));
 }

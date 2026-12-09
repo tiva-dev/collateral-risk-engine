@@ -39,6 +39,10 @@ SCOPE: dict[str, MarketScope] = {
     # Crypto assets priced in US dollars (Alpaca data; 24/7 trading, no price limit, T+0).
     # USD loans only: cross-currency lending stays unsupported until independently validated.
     "CRYPTO": MarketScope(currency="USD", asset_types=("crypto",)),
+    # Multi-market collateral, step 1 (9 Dec 2026): US equities and crypto in one USD loan, on the
+    # NYSE session grid (docs/research/MULTI_MARKET_PROTOCOL.md). Provisional until its
+    # pre-registered validation passes and the founder approves.
+    "US+CRYPTO": MarketScope(currency="USD", asset_types=("listed_equity", "etf", "crypto")),
 }
 
 # Contract structures the successor's single accounting and lifecycle model implements

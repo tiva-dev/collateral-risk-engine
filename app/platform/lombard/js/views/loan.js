@@ -105,7 +105,7 @@ function clearCall(loan, mon, ccy) {
   if (loan.call_opened_on) {
     end = new Date(`${loan.call_opened_on}T00:00:00`);
     let k = 0; while (k < grace) { end.setDate(end.getDate() + 1); if (loan.market === "CRYPTO" || end.getDay() % 6) k++; }
-    const [hh, mm] = { NGX: [14, 30], US: [21, 0], CRYPTO: [23, 59] }[loan.market] || [17, 0];
+    const [hh, mm] = { NGX: [14, 30], US: [21, 0], CRYPTO: [23, 59], "US+CRYPTO": [21, 0] }[loan.market] || [17, 0];
     end.setHours(hh, mm, 0, 0);
   }
   const need = restore && debt > restore;
@@ -114,7 +114,7 @@ function clearCall(loan, mon, ccy) {
     need ? h("div", null,
       h("div", { class: "small muted" }, `Bring the LTV back to ${pct(restore / value)} with either:`),
       opt("Pay down", "cash to the loan account", debt - restore),
-      opt("Add collateral", `of eligible ${loan.market === "CRYPTO" ? "crypto" : loan.market} holdings`, value * (debt / restore - 1)))
+      opt("Add collateral", `of eligible ${loan.market === "CRYPTO" ? "crypto" : loan.market === "US+CRYPTO" ? "US or crypto" : loan.market} holdings`, value * (debt / restore - 1)))
       : h("div", { class: "small muted" }, "The loan is back within its limits; the call can be cancelled."),
     h("div", { class: "row small muted mt16", style: "gap:8px;align-items:flex-start" }, icon("info", 15),
       recovery ? "A sale advisory is open: it sells the least collateral that restores the loan, easiest to sell first." : "If neither arrives in time, or waiting becomes unsafe, Lombard advises selling the least collateral that restores the loan, and nothing more."));

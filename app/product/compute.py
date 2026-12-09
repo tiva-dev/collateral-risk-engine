@@ -48,8 +48,20 @@ def _feed(market: str, symbol: str, on: date, exact: bool) -> dict[str, Any] | N
         return None
 
 
+def sym_market(market: str, symbol: str) -> str:
+    """The market of one holding: the loan's market, or for multi-market collateral the
+    component market listing the symbol."""
+    if market in labdata.COMPOSITES:
+        try:
+            return labdata.market_of_symbol(market, symbol)
+        except labdata.LabDataError:
+            return labdata.GRID[market]
+    return market
+
+
 def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, float]]] | None
         ) -> dict[str, Any] | None:
+    market = sym_market(market, symbol)
     fb = _feed(market, symbol, on, exact=True)
     if fb is not None:
         mult = 1.0
@@ -81,6 +93,9 @@ def calendar(market: str) -> list[date]:
     observations never compress notice periods, grace or settlement); valuation then uses
     the last actual close and the data gate judges its freshness."""
     from app.historical_data.calendars import ngx_calendar, nyse_calendar
+    if market in labdata.COMPOSITES:
+        # Multi-market collateral runs on the grid exchange's sessions.
+        return calendar(labdata.GRID[market])
     bars = labdata.dataset(market)["bars"]
     data = {r["date"] for rows in bars.values() for r in rows}
     if not data:
@@ -107,14 +122,15 @@ def values(market: str, holdings: list[dict[str, Any]], on: date,
     out = {}
     for h in holdings:
         b = None
-        rows = labdata.dataset(market)["bars"].get(str(h["symbol"]).upper()) or []
+        mk_ = sym_market(market, str(h["symbol"]).upper())
+        rows = labdata.dataset(mk_)["bars"].get(str(h["symbol"]).upper()) or []
         rows = labdata.apply_overlay(rows, (overlay or {}).get(str(h["symbol"]).upper()))
         for r in rows:
             if r["date"] <= on:
                 b = r
             else:
                 break
-        fb = _feed(market, str(h["symbol"]).upper(), on, exact=False)
+        fb = _feed(mk_, str(h["symbol"]).upper(), on, exact=False)
         if fb is not None and (b is None or date.fromisoformat(fb["bar_date"]) >= b["date"]):
             mult = 1.0
             for d_, m_ in sorted((overlay or {}).get(str(h["symbol"]).upper(), [])):

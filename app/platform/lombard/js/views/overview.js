@@ -3,11 +3,12 @@ import { withData, go } from "../main.js";
 import { pageHead, panelHead, stat, loanRow, isLive, ltvCell, btn } from "./common.js";
 import { api } from "../api.js";
 
-const MARKETS = ["NGX", "US", "CRYPTO"];
+const MARKETS = ["NGX", "US", "CRYPTO", "US+CRYPTO"];
+const FEEDS = ["NGX", "US", "CRYPTO"];          // data feeds (a multi-market loan uses its markets' feeds)
 let filter = "all";
 
 export async function mount(root, params, ctx) {
-  const paths = ["/loans", "/recommendations?status=open", "/credits", ...MARKETS.map((m) => `/market-data/status?market=${m}`)];
+  const paths = ["/loans", "/recommendations?status=open", "/credits", ...FEEDS.map((m) => `/market-data/status?market=${m}`)];
   await withData(root, ctx, paths, (loans, recs, credits, ...feeds) => render(loans, recs, credits, feeds, ctx), { optional: paths.slice(2), poll: 30000 });
 }
 
@@ -16,7 +17,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
   const wrap = h("div");
   const body = h("div");
   const markets = [...new Set(all.map((l) => l.market))];
-  const seg = segmented([{ value: "all", label: "All markets" }, ...MARKETS.map((m) => ({ value: m, label: m === "CRYPTO" ? "Crypto" : m }))], filter, (v) => { filter = v; paint(); });
+  const seg = segmented([{ value: "all", label: "All markets" }, ...MARKETS.map((m) => ({ value: m, label: m === "CRYPTO" ? "Crypto" : m === "US+CRYPTO" ? "US + Crypto" : m }))], filter, (v) => { filter = v; paint(); });
   const now = new Date();
   wrap.append(pageHead("Book overview", [
     h("span", { class: "row", style: "gap:8px" }, h("span", { class: "live-dot" }), api.mode() === "preview" ? "Preview" : "Live"),
@@ -56,7 +57,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
     const outstanding = h("div", { class: "panel" },
       panelHead("Outstanding lending", grew != null && isFinite(grew) ? chip(grew >= 0 ? "ok" : "notice", `${grew >= 0 ? "+" : ""}${pct(grew)} in 90 days`) : null),
       h("div", { class: "figure-xl num" }, h("span", { class: "ccy" }, SYM[main]), counter(debt, (v) => int(v))),
-      h("div", { class: "muted mt12", style: "font-size:14px" }, `${live.length} active loan${live.length === 1 ? "" : "s"}${markets.length > 1 && filter === "all" ? ` across ${markets.map((m) => (m === "CRYPTO" ? "crypto" : m)).join(", ")} collateral` : ""}`,
+      h("div", { class: "muted mt12", style: "font-size:14px" }, `${live.length} active loan${live.length === 1 ? "" : "s"}${markets.length > 1 && filter === "all" ? ` across ${markets.map((m) => (m === "CRYPTO" ? "crypto" : m === "US+CRYPTO" ? "US + crypto" : m)).join(", ")} collateral` : ""}`,
         other.length ? h("span", { class: "faint" }, `  ·  plus ${money(otherDebt, other[0].ccy, { compact: true })} in ${other[0].ccy} loans (not converted)`) : null),
       h("div", { class: "mt20" }, areaChart(series, { labels, height: 120, fmt: (v) => money(v, main, { compact: true }), knots: [series.length - 1] })),
       h("div", { class: "divider" }),
@@ -115,7 +116,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
       h("div", { class: "row between xs mt8" }, h("span", null, "tomorrow"), h("span", null, fmtD(days[days.length - 1].date))),
       h("p", { class: "small", style: "margin:16px 0 0;line-height:1.6" }, sentence));
 
-    const feedRows = MARKETS.map((m, i) => [m, feeds[i]]).filter(([m, f]) => f && (markets.includes(m) || Object.keys(f.symbols || {}).length));
+    const feedRows = FEEDS.map((m, i) => [m, feeds[i]]).filter(([m, f]) => f && (markets.some((x) => x.split("+").includes(m)) || Object.keys(f.symbols || {}).length));
     const feedsPanel = h("div", { class: "panel" }, panelHead("Markets & data", (() => {
       const stale = feedRows.some(([, f]) => Object.values(f.symbols || {}).some((s) => !s.fresh));
       return chip(stale ? "notice" : "ok", stale ? "Some data delayed" : "All feeds current");
