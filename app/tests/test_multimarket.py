@@ -152,7 +152,7 @@ def test_naira_loan_on_dollar_collateral(datasets: Path) -> None:
     base = {"positions": [{"symbol": h.asset_id, "quantity": h.quantity} for h in usd.holdings],
             "as_of": "2026-11-23", "contract": {"tenor_days": 30, "annual_rate": 0.25}, "n_paths": 200}
     d_ngn = lab.ttc_decision({**base, "market": "US+CRYPTO@NGN", "fx_history": {d.isoformat(): r for d, r in fx.items()}})
-    assert d_ngn.get("approved_amount", 0) > 0 and d_ngn["qualification"] == "qualified", d_ngn
+    assert d_ngn.get("approved_amount", 0) > 0 and d_ngn["qualification"].startswith("provisional"), d_ngn
     d_slow = lab.ttc_decision({**base, "market": "US+CRYPTO@NGN", "fx_history": {d.isoformat(): r for d, r in fx.items()},
                                "currency_conversion": {"cost": 0.02, "settlement_days": 3}})
     assert d_slow["approved_amount"] <= d_ngn["approved_amount"]          # cost and delay lend less

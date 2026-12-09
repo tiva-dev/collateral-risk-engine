@@ -113,4 +113,4 @@ def test_naira_loan_on_dollar_collateral_in_the_product(env: dict) -> None:  # n
         v = S.loan_view("loan-ngn")
         a = v["assessment"]
         assert a is not None, {k: v.get(k) for k in ("state", "jobs", "last_job", "error")} | {"j": str(v)[:1500]}
-        assert a["recommended_amount"] > 0 and a["qualification"] == "qualified", a
+        assert a["recommended_amount"] > 0 and a["qualification"].startswith("provisional"), a

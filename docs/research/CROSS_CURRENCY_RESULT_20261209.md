@@ -37,7 +37,30 @@ December 2001; examined market data before the RC1 locked period. Summary:
   easy direction. Naira collateral against dollar loans (step 2b) needs the reverse conversion and
   NGX volume history through the devaluations, and stays unsupported.
 
+## Re-run at no conversion cost or delay (9 December 2026)
+
+*Run 48371745720 (commit 3cc358c). Same protocol, same dates and instruments; the only change is the
+conversion terms, now 0% and 0 days, the default each institution can change in its policy.
+Summary: `cross_currency_summary_00_20261209.json`.*
+
+| Test | Rule | At 1% and 1 day | At 0% and 0 days |
+|---|---|---|---|
+| Bad-case calibration (5 sessions) | exceeded at most 2.0% | 1.5% | **Passes:** 1.5% (6 of 395) |
+| Replay of the product's monitoring | at most 0.5% lose; none above 10%; none through the 2024 appreciation | 1 of 395 lost 1.1% | **Passes:** 1 of 395 lost 1.2% (crypto, January 2026); the 14 loans through the 2024 appreciation lost nothing |
+| Currency effect | naira LTV above the dollar LTV by more than 1 point on at most 5% | 3.8% | **Fails:** 25 of 395 (6.3%); median 1.9 points, at most 5.4 |
+
+- **Safety is unchanged.** Removing the conversion cost and delay did not add a single loss.
+- **The failing test is a consistency check, not a loss.** Without the cost and the extra day, 25
+  naira decisions lent slightly more than the same collateral would get as a dollar loan. All 25
+  were made between December 2024 and July 2026, a period of a stable-to-firmer naira; none of the
+  25 loans lost money. Average starting LTVs stay below the dollar figures (US 76% against 83%,
+  crypto 52% against 55%, US + crypto 67% against 72%).
+- Per the protocol, nothing was tuned.
+
 ## Status
 
-The markets `US@NGN`, `CRYPTO@NGN` and `US+CRYPTO@NGN` are deployed as **provisional**, stating this
-result, until the founder approves them as qualified.
+Approved by the founder on 9 December 2026 on the run at 1% and 1 day. At the default of no
+conversion cost or delay, the currency-effect test fails narrowly, so `US@NGN`, `CRYPTO@NGN` and
+`US+CRYPTO@NGN` say **provisional** again, stating this result, until the founder decides whether to
+accept the exception (as was done for US + Crypto's consistency band) or to require that a naira
+loan never lend more than the same collateral would as a dollar loan.

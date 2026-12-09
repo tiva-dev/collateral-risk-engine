@@ -8,9 +8,10 @@ approvals; the decisions themselves don't carry them.
 | Market | Approved | Evidence |
 |---|---|---|
 | US + Crypto, one USD loan (`US+CRYPTO`) | 9 Dec 2026, founder | `docs/research/MULTI_MARKET_RESULT_20261209.md`. Two of three tests passed. The consistency exception (a 6-point diversification credit against a 5-point band) was accepted at approval. |
-| Naira loans on US shares (`US@NGN`), crypto (`CRYPTO@NGN`) and US + Crypto (`US+CRYPTO@NGN`) | 9 Dec 2026, founder | `docs/research/CROSS_CURRENCY_RESULT_20261209.md`. All three tests passed. |
+| Naira loans on US shares (`US@NGN`), crypto (`CRYPTO@NGN`) and US + Crypto (`US+CRYPTO@NGN`) | 9 Dec 2026, founder, at 1% and 1 day. **Provisional again at the 0/0 default** pending the founder's decision | `docs/research/CROSS_CURRENCY_RESULT_20261209.md`. All three tests passed at 1% and 1 day; at 0% and 0 days the currency-effect test fails (6.3% against 5%), the two safety tests pass. |
 
-Still provisional: crypto alone (`CRYPTO`), with its evidence stated in every decision. Naira
+Still provisional: crypto alone (`CRYPTO`) and, at the 0/0 default, the naira markets, each with its
+evidence stated in every decision. Naira
 collateral against dollar loans is not supported (step 2b).
 
 ## Conversion terms (9 Dec 2026, founder)
@@ -19,4 +20,5 @@ The cost and the time of converting sale proceeds into the loan's currency are s
 institution's policy (`currency_conversion`: cost 0% to 5%, settlement 0 to 5 days). The default is
 0 and 0. An institution whose treasury converts at once, or that keeps the dollars, needs nothing
 more. The approval rested on tests run at 1% and 1 day; the same tests were re-run at the new
-defaults (see the result document).
+defaults: the safety tests still pass and the currency-effect test fails narrowly (see the result
+document), so the naira markets say provisional until the founder decides.
