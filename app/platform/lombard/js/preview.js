@@ -24,6 +24,7 @@ const INSTR = {
   },
   CRYPTO: {
     BTC: [92450, 92438, 0.032, 2.4e4, "Bitcoin"], ETH: [3380, 3379.2, 0.041, 3.1e5, "Ether"], SOL: [168.2, 168.15, 0.055, 3.2e6, "Solana"],
+    USDT: [0.9997, 0.99965, 0.0006, 5.2e7, "Tether USD (stablecoin)"],
   },
 };
 const MKT = { NGX: { ccy: "NGN", call: 0.776, notice: 0.74, sell: 0.85, cap: 0.6 }, US: { ccy: "USD", call: 0.77, notice: 0.735, sell: 0.84, cap: 0.6 }, CRYPTO: { ccy: "USD", call: 0.70, notice: 0.66, sell: 0.78, cap: 0.4 },
