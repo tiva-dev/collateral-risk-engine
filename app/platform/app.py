@@ -1111,6 +1111,11 @@ def build_internal_router(p: Platform) -> APIRouter:
         if quotes:
             with p.db.transaction("*"):
                 p.services.market_data_cache.merge(quotes, {}, "cri_ingestion", started)
+        if not want_crypto:
+            try:
+                ingestion.push_us_quotes(p.db, ingestion.product_symbols(p.db, "US"))
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "alpaca:us_latest_quotes", "error": str(exc)[:300]})
         if want_crypto:
             try:
                 ingestion.push_crypto_quotes(p.db, sorted({i.symbol.upper() for i in instruments}))

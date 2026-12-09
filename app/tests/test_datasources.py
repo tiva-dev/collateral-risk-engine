@@ -153,3 +153,18 @@ def test_public_data_parsers() -> None:
     assert m["ok"] and m["bid_depth_usd_within_bps"]["10"] == 500.0 and m["sell_cost_bps"]["100000"] is None
     assert m["sell_cost_bps"]["500"] == pytest.approx(1e4 * (1 - 100.0 / 100.1))
     assert CV.kraken_pair("BTC") == "XBTUSD" and CV.kraken_pair("ETH") == "ETHUSD"
+
+
+def test_us_quotes_parse_and_the_feed_is_one_setting(monkeypatch: Any) -> None:
+    from app.platform import ingestion
+    qs = ingestion.parse_us_quotes({"quotes": {
+        "AAPL": {"bp": 229.9, "ap": 230.1, "t": "2026-12-09T15:00:00Z", "bs": 1, "as": 2},
+        "MSFT": {"bp": 0, "ap": 410.0, "t": "2026-12-09T15:00:00Z"},          # one-sided: dropped
+        "NVDA": {"bp": 140.2, "ap": 140.1, "t": "2026-12-09T15:00:00Z"}}})     # crossed: dropped
+    assert qs == [{"market": "US", "symbol": "AAPL", "bid": 229.9, "ask": 230.1, "quoted_at": "2026-12-09T15:00:00Z"}]
+    monkeypatch.delenv("CRI_ALPACA_STOCK_FEED", raising=False)
+    assert ingestion.us_stock_feed() == "iex"
+    monkeypatch.setenv("CRI_ALPACA_STOCK_FEED", "SIP")
+    assert ingestion.us_stock_feed() == "sip"
+    monkeypatch.setenv("CRI_ALPACA_STOCK_FEED", "other")
+    assert ingestion.us_stock_feed() == "iex"

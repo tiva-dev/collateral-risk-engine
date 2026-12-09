@@ -113,11 +113,19 @@ def quote_from_bars(identity: InstrumentIdentity, bars: list[Any], provider: str
     )
 
 
+def us_stock_feed() -> str:
+    """Alpaca's US stock feed: ``iex`` (free plan, one exchange) or ``sip`` (the paid plan's
+    consolidated feed of every US exchange). Upgrading is this one setting."""
+    import os
+    f = os.environ.get("CRI_ALPACA_STOCK_FEED", "iex").strip().lower()
+    return f if f in ("iex", "sip") else "iex"
+
+
 def _alpaca_latest_trades(symbols: list[str]) -> dict[str, tuple[float, datetime]]:
     from app.historical_data.alpaca import AlpacaTradingHistoricalProvider
 
     prov = AlpacaTradingHistoricalProvider()
-    url = (prov.config.alpaca_base_url.rstrip("/") + "/v2/stocks/trades/latest?feed=iex&symbols="
+    url = (prov.config.alpaca_base_url.rstrip("/") + f"/v2/stocks/trades/latest?feed={us_stock_feed()}&symbols="
            + ",".join(symbols))
     payload = prov._request_json(url)
     out = {}
@@ -156,7 +164,11 @@ def fetch_quotes(instruments: list[InstrumentIdentity], today: date | None = Non
             errors.append({"instrument": "alpaca:latest_trades", "error": str(exc)[:300]})
         for ident in us:
             try:
-                series = prov.fetch_equity_history(ident.symbol, start, today, force_refresh=True, feed="iex")
+                # Daily bars from the consolidated SIP feed (free beyond the 15-minute embargo,
+                # handled by sip_safe_end): the same feed as the examined dataset the models were
+                # validated on. The IEX feed's volume covers one venue (a few percent of the
+                # market) and understated US liquidity after ingestion (fixed 9 Dec 2026).
+                series = prov.fetch_equity_history(ident.symbol, start, today, force_refresh=True, feed="sip")
                 lp = latest.get(ident.symbol)
                 quotes[ident.stable_key] = quote_from_bars(ident, series.bars, "alpaca",
                                                            lp[0] if lp else None, lp[1] if lp else None)
@@ -269,11 +281,16 @@ def stored_series(db: Database, keys: list[str], limit: int = 320) -> dict[str, 
 
 def product_crypto_symbols(db: Database) -> list[str]:
     """Crypto held by active product loans (all institutions; operations read)."""
+    return product_symbols(db, "CRYPTO")
+
+
+def product_symbols(db: Database, market: str) -> list[str]:
+    """Instruments of ``market`` held by active product loans (all institutions)."""
     try:
         with db.transaction("*") as conn:
             rows = conn.fetchall("SELECT p.holdings AS h FROM product_loans l JOIN product_portfolios p ON "
-                                 "p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id WHERE l.market='CRYPTO' "
-                                 "AND l.state IN ('active','in_recovery','settling')")
+                                 "p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id WHERE l.market=%s "
+                                 "AND l.state IN ('active','in_recovery','settling')", (market,))
     except Exception:  # noqa: BLE001 - no product tables in this deployment
         return []
     syms: set[str] = set()
@@ -283,6 +300,40 @@ def product_crypto_symbols(db: Database) -> list[str]:
         except (ValueError, TypeError, KeyError):
             continue
     return sorted(syms)
+
+
+def parse_us_quotes(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Alpaca latest stock quotes as product quote records; one-sided or crossed quotes are
+    dropped (IEX often has no bid or no ask for a moment)."""
+    out = []
+    for sym, q in (payload.get("quotes") or {}).items():
+        try:
+            bid, ask, t = float(q["bp"]), float(q["ap"]), str(q["t"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if bid > 0 and ask > bid:
+            out.append({"market": "US", "symbol": sym.upper(), "bid": bid, "ask": ask, "quoted_at": t})
+    return out
+
+
+def push_us_quotes(db: Database, symbols: list[str]) -> dict[str, Any]:
+    """Alpaca's latest US bid/ask (IEX on the free plan, the consolidated SIP quote on the paid
+    plan) into the product's live-quote store, stored under the feed's name."""
+    if not symbols:
+        return {"added": 0}
+    from app.historical_data.alpaca import AlpacaTradingHistoricalProvider
+    from app.product import marketfeed
+    prov = AlpacaTradingHistoricalProvider()
+    feed = us_stock_feed()
+    qs: list[dict[str, Any]] = []
+    for k in range(0, len(symbols), 100):
+        url = (prov.config.alpaca_base_url.rstrip("/") + f"/v2/stocks/quotes/latest?feed={feed}&symbols="
+               + ",".join(symbols[k:k + 100]))
+        qs += parse_us_quotes(prov._request_json(url))
+    if not qs:
+        return {"added": 0, "feed": feed}
+    with db.transaction("*") as conn:
+        return {**marketfeed.ingest_quotes(conn, qs, f"alpaca_{feed}", "cri_ingestion"), "feed": feed}
 
 
 def push_crypto_quotes(db: Database, symbols: list[str]) -> dict[str, Any]:
