@@ -40,8 +40,8 @@ SCOPE: dict[str, MarketScope] = {
     # USD loans only: cross-currency lending stays unsupported until independently validated.
     "CRYPTO": MarketScope(currency="USD", asset_types=("crypto",)),
     # Multi-market collateral, step 1 (9 Dec 2026): US equities and crypto in one USD loan, on the
-    # NYSE session grid (docs/research/MULTI_MARKET_PROTOCOL.md). Provisional until its
-    # pre-registered validation passes and the founder approves.
+    # NYSE session grid (docs/research/MULTI_MARKET_PROTOCOL.md). Qualified: approved by the
+    # founder on 9 Dec 2026 on the result in docs/research/MULTI_MARKET_RESULT_20261209.md.
     "US+CRYPTO": MarketScope(currency="USD", asset_types=("listed_equity", "etf", "crypto")),
 }
 

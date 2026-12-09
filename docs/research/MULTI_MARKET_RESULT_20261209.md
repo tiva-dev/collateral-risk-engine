@@ -4,7 +4,11 @@
 US equities and crypto in one USD loan, examined data before the RC1 locked period. Summary:
 `multi_market_summary_20261209.json`.*
 
-## Verdict: two of the three pre-registered tests pass. By the rule, US + Crypto stays provisional.
+## Verdict: two of the three pre-registered tests pass. By the rule, US + Crypto stayed provisional.
+
+**Decision (9 December 2026): the founder approved US + Crypto as qualified on this evidence** (option 1
+below). The one consistency exception, a 6-point diversification credit against the 5-point band, was
+accepted at approval. Every decision states the market's qualification and this result.
 
 | Test | Rule | Result |
 |---|---|---|

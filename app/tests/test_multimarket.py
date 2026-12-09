@@ -86,7 +86,7 @@ def test_us_and_crypto_in_one_loan(datasets: Path) -> None:
            "as_of": "2026-11-23", "contract": {"tenor_days": 30}, "n_paths": 200}
     dec = lab.ttc_decision(req)
     assert dec.get("approved_amount", 0) > 0, dec
-    assert dec["qualification"].startswith("provisional")
+    assert dec["qualification"].startswith("qualified (approved by the founder")
     alone = [lab.ttc_decision({**req, "market": m, "positions": [x]}) for m, x in
              (("US", {"symbol": "S0", "market_value": 1e6}), ("CRYPTO", {"symbol": "CBTC", "market_value": 1e6}))]
     ltv = dec["approved_amount"] / 2e6
