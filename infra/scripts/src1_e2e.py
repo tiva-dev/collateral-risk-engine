@@ -307,6 +307,9 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     run.call("admin", "POST", f"/admin/product/tenants/{TENANT}/credits",
              {"credits": 20, "kind": "grant", "reason": "SRC-1 demonstration: assistant questions"})
     st["analyst"] = _analyst(run, loan_id, st["partial_restoration"].get("loan_id"))
+    # 8b'. Multi-market collateral (9 Dec): US shares and crypto in one USD loan, provisional and
+    # stated as such; assessed, booked and monitored like any other loan.
+    st["multi_market"] = _multi_market(run)
     # 8d. Intelligence governance: the scheduled workflow (federated cure / slippage / recovery
     # duration on synthetic institutions), registry, signed transcript, privacy ledger.
     # The cycle now evaluates learned recovery duration through rebuilt surfaces (F41): it can
@@ -652,6 +655,50 @@ def _successor_workload(run: Run, policy_id: str) -> dict[str, Any]:
                      {"amount": round(float(v.get("debt") or v["recommended_amount"]) * 1.05, 2),
                       "reason": "simulated repayment after the workload"}, ok=(200, 409))
     out["wall_seconds"] = time.perf_counter() - t_start
+    return out
+
+
+def _multi_market(run: Run) -> dict[str, Any]:
+    """A US + crypto loan in the sandbox: policy (four-eyes), portfolio, assessment, booking and a
+    monitoring pass; the decision's provisional qualification is recorded."""
+    m = "US+CRYPTO"
+    q = "US%2BCRYPTO"
+    pol = {**FAST, "label": "SRC-1 US and crypto in one USD loan", "market": m,
+           "contract": {**FAST["contract"], "annual_rate": 0.10},
+           "lender_policy": {"listed_equity_ltv": 0.6, "etf_ltv": 0.6, "crypto_ltv": 0.4}}
+    mid = f"mix-{run.tag}"
+    run.call("op", "POST", "/product/policies", {"policy_id": mid, "body": pol})
+    run.call("ap1", "POST", f"/product/policies/{mid}/1/approve", {"reason": "approved for the multi-market demonstration"})
+    clk = run.call("op", "GET", f"/product/sandbox/clock?market={q}")
+    start = date.fromisoformat(clk["history_ends"]) - timedelta(days=60)
+    if date.fromisoformat(clk["as_of"]) < start:
+        clk = run.call("op", "PUT", "/product/sandbox/clock", {"market": m, "as_of": start.isoformat()})
+    pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"pf-mix-{run.tag}",
+                                                        "borrower_ref": f"borrower-M-{run.tag}", "market": m,
+                                                        "holdings": [{"symbol": "AAPL", "quantity": 2000},
+                                                                     {"symbol": "BTC", "quantity": 5}]})
+    loan_id = f"loan-mix-{run.tag}"
+    prop = run.call("op", "POST", "/product/loans", {"loan_id": loan_id, "portfolio_id": pf["portfolio_id"],
+                                                     "policy_id": mid,
+                                                     "requested_amount": 0.3 * pf["valuation"]["total"]})
+    job = run.wait_job("op", prop["job"]["job_id"])
+    loan = run.call("op", "GET", f"/product/loans/{loan_id}")
+    asm = loan.get("assessment") or {}
+    out: dict[str, Any] = {"as_of": clk["as_of"], "holdings": pf["holdings"], "valuation": pf["valuation"],
+                           "eligibility": pf.get("eligibility"), "evaluation": job["status"], "state": loan["state"],
+                           "recommended_amount": loan.get("recommended_amount"),
+                           "assessment": {k: asm.get(k) for k in ("decision_status", "approved_ltv", "binding_constraint",
+                                                                  "qualification", "explanation")}}
+    if loan["state"] == "evaluated" and float(loan.get("recommended_amount") or 0) > 0:
+        run.call("op", "POST", f"/product/loans/{loan_id}/book", {"amount": loan["recommended_amount"],
+                                                                 "reason": "simulated drawdown (multi-market)"})
+        run.call("admin", "POST", f"/admin/product/tenants/{TENANT}/credits",
+                 {"credits": 2, "kind": "grant", "reason": "SRC-1 demonstration: a multi-market check"})
+        mon = run.call("op", "POST", f"/product/loans/{loan_id}/monitor", {})
+        lv = run.call("op", "GET", f"/product/loans/{loan_id}")
+        out.update({"booked": True, "monitoring": {k: (mon.get("monitoring") or mon).get(k) for k in
+                                                   ("status", "stage", "recommended_action")},
+                    "summary": (lv.get("summary") or {})})
     return out
 
 
