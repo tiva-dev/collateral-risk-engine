@@ -24,8 +24,8 @@ percentage point beyond the band fixed in advance. Per the protocol, nothing was
   where needed, before the US market reopened.
 - **Not covered:** 76 of 450 planned decisions had no result. 72 of them fell in early 2021,
   where the instruments lacked two years of history (`UNSUPPORTED_DATA`), as for single-market
-  loans. 4 failed to find a common session on dates around US holidays. That is a data-alignment
-  case to fix before general availability.
+  loans. 4 found no common session for the basket on that date, most likely because one holding had
+  no prices yet. That is reported as an error instead of as unsupported data, and will be checked.
 
 ## What it means for the product
 
