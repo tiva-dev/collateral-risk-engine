@@ -118,7 +118,12 @@ def validate(bar: dict[str, Any]) -> dict[str, Any]:
             "published_at": _ts(bar.get("published_at"), "published_at")}
 
 
-def ingest(conn: Any, bars: list[dict[str, Any]], source: str, actor: str) -> dict[str, Any]:
+def ingest(conn: Any, bars: list[dict[str, Any]], source: str, actor: str,
+           tenant_id: str | None = None) -> dict[str, Any]:
+    """Bars into Lombard's store or, with ``tenant_id``, into that institution's own store
+    (its connected data source, used only for its account; ``app.product.datasources``)."""
+    tb, tw, tv = (("product_client_bars", "tenant_id=%s AND ", (tenant_id,)) if tenant_id
+                  else ("product_market_bars", "", ()))
     if not isinstance(source, str) or not 1 <= len(source) <= 64:
         raise ValueError("source must be a short identifier")
     if not isinstance(bars, list) or not 1 <= len(bars) <= 5000:
@@ -134,14 +139,14 @@ def ingest(conn: Any, bars: list[dict[str, Any]], source: str, actor: str) -> di
         payload = {k: b[k] for k in ("open", "high", "low", "close", "volume", "volume_status", "trading_status")}
         h = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         conn.advisory_lock(f"bars:{b['market']}:{b['symbol']}")
-        cur = conn.fetchone("SELECT revision, payload_sha256 FROM product_market_bars WHERE market=%s AND symbol=%s AND "
-                            "bar_date=%s ORDER BY revision DESC LIMIT 1", (b["market"], b["symbol"], b["bar_date"]))
+        cur = conn.fetchone(f"SELECT revision, payload_sha256 FROM {tb} WHERE {tw}market=%s AND symbol=%s AND "  # nosec B608
+                            "bar_date=%s ORDER BY revision DESC LIMIT 1", (*tv, b["market"], b["symbol"], b["bar_date"]))
         if cur is not None and cur["payload_sha256"] == h:
             out["duplicates"] += 1
             continue
         flags = []
-        last = conn.fetchone("SELECT MAX(bar_date) AS d FROM product_market_bars WHERE market=%s AND symbol=%s",
-                             (b["market"], b["symbol"]))
+        last = conn.fetchone(f"SELECT MAX(bar_date) AS d FROM {tb} WHERE {tw}market=%s AND symbol=%s",  # nosec B608
+                             (*tv, b["market"], b["symbol"]))
         if last and last["d"] and b["bar_date"] < last["d"]:
             flags.append("backfill")
             out["backfills"] += 1
@@ -153,22 +158,28 @@ def ingest(conn: Any, bars: list[dict[str, Any]], source: str, actor: str) -> di
         if rev > 1:
             flags.append("correction")
             out["corrections"] += 1
-        conn.execute("INSERT INTO product_market_bars (market, symbol, bar_date, revision, open, high, low, close, volume, "
-                     "volume_status, trading_status, source, observed_at, published_at, ingested_at, ingested_by, "
-                     "payload_sha256, flags) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                     (b["market"], b["symbol"], b["bar_date"], rev, b["open"], b["high"], b["low"], b["close"],
+        conn.execute(f"INSERT INTO {tb} ({'tenant_id, ' if tenant_id else ''}market, symbol, bar_date, revision, "  # nosec B608
+                     "open, high, low, close, volume, volume_status, trading_status, source, observed_at, published_at, "
+                     f"ingested_at, ingested_by, payload_sha256, flags) VALUES ({'%s,' if tenant_id else ''}"
+                     "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                     (*tv, b["market"], b["symbol"], b["bar_date"], rev, b["open"], b["high"], b["low"], b["close"],
                       b["volume"], b["volume_status"], b["trading_status"], source, b["observed_at"],
                       b["published_at"], _now(), actor, h, json.dumps(flags)))
         out["inserted"] += 1
     return out
 
 
-def latest(conn: Any, market: str, symbol: str, on: date, exact: bool = True) -> dict[str, Any] | None:
+def latest(conn: Any, market: str, symbol: str, on: date, exact: bool = True, tenant_id: str | None = None,
+           source: str | None = None) -> dict[str, Any] | None:
     """The latest revision of the session ``on`` (``exact``) or of the last session on or
-    before ``on``."""
+    before ``on``: from Lombard's store, or an institution's own (``tenant_id``); optionally
+    from one source only."""
     op = "=" if exact else "<="
-    r = conn.fetchone(f"SELECT * FROM product_market_bars WHERE market=%s AND symbol=%s AND bar_date {op} %s "  # nosec B608
-                      "ORDER BY bar_date DESC, revision DESC LIMIT 1", (market, symbol.upper(), on.isoformat()))
+    tb, tw, tv = (("product_client_bars", "tenant_id=%s AND ", (tenant_id,)) if tenant_id
+                  else ("product_market_bars", "", ()))
+    sw, sv = ("source=%s AND ", (source,)) if source else ("", ())
+    r = conn.fetchone(f"SELECT * FROM {tb} WHERE {tw}{sw}market=%s AND symbol=%s AND bar_date {op} %s "  # nosec B608
+                      "ORDER BY bar_date DESC, revision DESC LIMIT 1", (*tv, *sv, market, symbol.upper(), on.isoformat()))
     return dict(r) if r else None
 
 
@@ -237,7 +248,10 @@ def validate_quote(q: dict[str, Any]) -> dict[str, Any]:
     return {"market": m, "symbol": sym, "quoted_at": at, "bid": bid, "ask": ask, "last": last}
 
 
-def ingest_quotes(conn: Any, quotes: list[dict[str, Any]], source: str, actor: str) -> dict[str, Any]:
+def ingest_quotes(conn: Any, quotes: list[dict[str, Any]], source: str, actor: str,
+                  tenant_id: str | None = None) -> dict[str, Any]:
+    tb, tw, tv = (("product_client_quotes", "tenant_id=%s AND ", (tenant_id,)) if tenant_id
+                  else ("product_market_quotes", "", ()))
     if not isinstance(quotes, list) or not quotes:
         raise ValueError("quotes must be a non-empty list")
     if len(quotes) > 5000:
@@ -249,21 +263,28 @@ def ingest_quotes(conn: Any, quotes: list[dict[str, Any]], source: str, actor: s
         except ValueError as exc:
             rejected.append({"index": k, "reason": str(exc)})
             continue
-        if conn.fetchone("SELECT 1 AS x FROM product_market_quotes WHERE market=%s AND symbol=%s AND quoted_at=%s "
-                         "AND source=%s", (q["market"], q["symbol"], q["quoted_at"], source)):
+        if conn.fetchone(f"SELECT 1 AS x FROM {tb} WHERE {tw}market=%s AND symbol=%s AND quoted_at=%s "  # nosec B608
+                         "AND source=%s", (*tv, q["market"], q["symbol"], q["quoted_at"], source)):
             dup += 1
             continue
-        conn.execute("INSERT INTO product_market_quotes (market, symbol, quoted_at, source, bid, ask, last, "
-                     "ingested_at, ingested_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                     (q["market"], q["symbol"], q["quoted_at"], source, q["bid"], q["ask"], q["last"], _now(), actor))
+        conn.execute(f"INSERT INTO {tb} ({'tenant_id, ' if tenant_id else ''}market, symbol, quoted_at, source, "  # nosec B608
+                     f"bid, ask, last, ingested_at, ingested_by) VALUES ({'%s,' if tenant_id else ''}"
+                     "%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                     (*tv, q["market"], q["symbol"], q["quoted_at"], source, q["bid"], q["ask"], q["last"], _now(),
+                      actor))
         added += 1
     return {"added": added, "duplicates": dup, "rejected": rejected}
 
 
-def latest_quote(conn: Any, market: str, symbol: str, now: datetime | None = None) -> dict[str, Any] | None:
-    """The latest quote if it is fresh enough to act on (QUOTE_MAX_AGE_SECONDS), else None."""
-    r = conn.fetchone("SELECT quoted_at, source, bid, ask, last FROM product_market_quotes WHERE market=%s AND "
-                      "symbol=%s ORDER BY quoted_at DESC LIMIT 1", (market.upper(), symbol.upper()))
+def latest_quote(conn: Any, market: str, symbol: str, now: datetime | None = None, tenant_id: str | None = None,
+                 source: str | None = None) -> dict[str, Any] | None:
+    """The latest quote if it is fresh enough to act on (QUOTE_MAX_AGE_SECONDS), else None:
+    from Lombard's store or an institution's own (``tenant_id``); optionally one source only."""
+    tb, tw, tv = (("product_client_quotes", "tenant_id=%s AND ", (tenant_id,)) if tenant_id
+                  else ("product_market_quotes", "", ()))
+    sw, sv = ("source=%s AND ", (source,)) if source else ("", ())
+    r = conn.fetchone(f"SELECT quoted_at, source, bid, ask, last FROM {tb} WHERE {tw}{sw}market=%s AND "  # nosec B608
+                      "symbol=%s ORDER BY quoted_at DESC LIMIT 1", (*tv, *sv, market.upper(), symbol.upper()))
     if not r:
         return None
     t = datetime.fromisoformat(str(r["quoted_at"]))

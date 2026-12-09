@@ -890,15 +890,11 @@ def _feed_supplement(req: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     conn = current_connection()
     try:
         out: dict[str, list[dict[str, Any]]] = {}
+        from app.product import datasources
         for sym in syms:
-            rows = conn.fetchall("SELECT bar_date, revision, open, high, low, close, volume, volume_status, trading_status "
-                                 "FROM product_market_bars WHERE market=%s AND symbol=%s AND bar_date <= %s "
-                                 "ORDER BY bar_date, revision", (req["market"], sym, req["as_of"]))
-            latest: dict[str, dict[str, Any]] = {}
-            for r in rows:
-                latest[r["bar_date"]] = dict(r)
-            if latest:
-                out[sym] = [latest[d] for d in sorted(latest)][-400:]
+            rows = datasources.supplement_rows(conn, str(req["market"]), sym, str(req["as_of"]))
+            if rows:
+                out[sym] = rows
         return out
     except Exception:  # noqa: BLE001 - no feed table (older schema): the examined dataset applies
         return {}
@@ -1467,7 +1463,7 @@ def loan_history(loan_id: str, limit: int = 120) -> dict[str, Any]:
 def collateral_detail(loan_id: str) -> dict[str, Any]:
     """The pledged holdings now: quantity, price, change on the previous session, the live quote
     (bid, ask, spread) when one is fresh, and the value at the bid."""
-    from app.product import marketfeed
+    from app.product import datasources
     p = require_principal()
     loan = _loan(loan_id)
     pf = get_portfolio(loan["portfolio_id"])
@@ -1485,7 +1481,7 @@ def collateral_detail(loan_id: str) -> dict[str, Any]:
         v = now_v.get(sym)
         price = v / q if v is not None and q else None
         pv = prev_v.get(sym)
-        quote = marketfeed.latest_quote(conn, m, sym)
+        quote = datasources.latest_quote(conn, m, sym)
         out.append({"symbol": sym, "quantity": q, "price": price, "value": v,
                     "change": (v / pv - 1) if v is not None and pv else None,
                     "bid": quote["bid"] if quote else None, "ask": quote["ask"] if quote else None,
@@ -2534,12 +2530,12 @@ def _minutes_since(ts: str | None) -> float:
 
 def _quotes_version(loan: dict[str, Any]) -> str | None:
     """The newest fresh live quote among the loan's holdings (None without live quotes)."""
-    from app.product import marketfeed
+    from app.product import datasources
     try:
         pf = get_portfolio(loan["portfolio_id"])
         conn = current_connection()
         ts = [q["quoted_at"] for h in pf["holdings"] if h.get("quantity", 0) > 1e-9
-              for q in [marketfeed.latest_quote(conn, loan["market"], str(h["symbol"]))] if q]
+              for q in [datasources.latest_quote(conn, loan["market"], str(h["symbol"]))] if q]
         return max(ts) if ts else None
     except Exception:  # noqa: BLE001 - no quotes table (older schema): daily closes only
         return None
@@ -3397,16 +3393,97 @@ def _feed_quotes(req: dict[str, Any]) -> dict[str, dict[str, Any]]:
     syms = sorted({str(h["symbol"]).upper() for h in (req.get("holdings") or req.get("holdings_after") or [])})
     if not syms or not req.get("market"):
         return {}
-    from app.product import marketfeed
+    from app.product import datasources
     try:
         out = {}
         for sym in syms:
-            q = marketfeed.latest_quote(current_connection(), str(req["market"]), sym)
+            q = datasources.latest_quote(current_connection(), str(req["market"]), sym)
             if q is not None and (not req.get("as_of") or q["quoted_at"][:10] >= str(req["as_of"])[:10]):
                 out[sym] = q
         return out
     except Exception:  # noqa: BLE001 - no quotes table (older schema): closes and estimated spreads apply
         return {}
+
+
+# ------------------------------------------------------------------ data sources (9 Dec 2026)
+
+def data_sources() -> dict[str, Any]:
+    """The institution's data source per market and data type, with Lombard's defaults."""
+    from app.product import datasources
+    p = require_principal()
+    return {"tenant_id": p.tenant_id, "sources": datasources.overview(current_connection(), p.tenant_id),
+            "choices": ["lombard", "client", "venue:<name>"],
+            "note": ("client: the institution's own data pushed through the API, used for its account only; "
+                     "fallback: Lombard's data when the chosen source has nothing fresh")}
+
+
+def set_data_source(market: str, data_type: str, source: str, fallback: bool, label: str | None,
+                    reason: str | None) -> dict[str, Any]:
+    """Change the institution's source for one market and data type (approver; audited,
+    append-only). Loans in that market are reassessed at the next tick."""
+    from app.product import datasources
+    p = require("approver")
+    try:
+        out = datasources.set_choice(current_connection(), p.tenant_id, market, data_type, source, fallback, label,
+                                     reason, p.actor)
+    except ValueError as exc:
+        raise ProductError(str(exc)) from exc
+    append_audit("data_source_changed", out)
+    if out["market"] != "FX":
+        current_connection().execute("UPDATE product_loans SET last_monitored_on=NULL WHERE tenant_id=%s AND market=%s "
+                                     "AND state IN ('active','in_recovery','settling')", (p.tenant_id, out["market"]))
+    return out
+
+
+def ingest_client_bars(bars: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    """The institution's own price bars, for its account only (operator)."""
+    from app.product import marketfeed
+    p = require("operator")
+    try:
+        out = marketfeed.ingest(current_connection(), bars, source, p.actor, tenant_id=p.tenant_id)
+    except ValueError as exc:
+        raise ProductError(str(exc)) from exc
+    append_audit("client_market_data_ingested", {"source": source, "inserted": out["inserted"],
+                                                 "rejected": len(out["rejected"])})
+    return out
+
+
+def ingest_client_quotes(quotes: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    """The institution's own live quotes, for its account only (operator)."""
+    from app.product import marketfeed
+    p = require("operator")
+    try:
+        out = marketfeed.ingest_quotes(current_connection(), quotes, source, p.actor, tenant_id=p.tenant_id)
+    except ValueError as exc:
+        raise ProductError(str(exc)) from exc
+    append_audit("client_market_quotes_ingested", {"source": source, "added": out["added"],
+                                                   "rejected": len(out["rejected"])})
+    return out
+
+
+def ingest_fx_rates(rates: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    """Exchange rates: operations (admin) write Lombard's; an institution's operator writes its
+    own (used only for its account, when its FX source is ``client``)."""
+    from app.product import datasources
+    p = require_principal()
+    tenant = datasources.LOMBARD if p.role == "admin" else require("operator").tenant_id
+    try:
+        out = datasources.ingest_fx(current_connection(), rates, source, p.actor, tenant_id=tenant)
+    except ValueError as exc:
+        raise ProductError(str(exc)) from exc
+    append_audit("fx_rates_ingested", {"source": source, "scope": tenant, "added": out["added"],
+                                       "rejected": len(out["rejected"])})
+    return out
+
+
+def fx_rate(base: str, quote: str, on: str | None = None) -> dict[str, Any]:
+    from app.product import datasources
+    require_principal()
+    d = date.fromisoformat(on) if on else datetime.now(UTC).date()
+    r = datasources.fx_rate(current_connection(), base, quote, d)
+    if r is None:
+        raise ProductError(f"no {base.upper()}/{quote.upper()} rate within 7 days of {d.isoformat()}")
+    return {"base": base.upper(), "quote": quote.upper(), "on": d.isoformat(), **r}
 
 
 def market_data_status(market: str) -> dict[str, Any]:

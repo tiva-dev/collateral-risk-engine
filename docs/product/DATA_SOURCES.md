@@ -1,0 +1,75 @@
+# Data sources
+
+*9 December 2026. Implemented: `app/product/datasources.py` (migration 22), `app/historical_data/crypto_venues.py`,
+`app/historical_data/fx_sources.py`. Study: `docs/research/DATA_SOURCE_STUDY_20261209.md`.*
+
+## Principle
+
+Lombard has a **default source** for each market and data type, shared by every institution. Any
+institution can replace it for its own account with:
+
+- **its own data** (`client`), pushed through the API and used only for that institution; or
+- **one venue's data** that Lombard collects (`venue:<name>`, for example `venue:coinbase`).
+
+Each choice has a **fallback** setting. With fallback on, Lombard's data fills anything the chosen
+source lacks. With fallback off, a missing value stays missing, and the engine says it is missing
+instead of substituting.
+
+Every value read carries its source (`client:<feed>`, the venue's name, or Lombard's provider). Changes
+of source are append-only and audited, so the source behind any past assessment can be reconstructed.
+An institution's own data is stored per institution under row-level security.
+
+## Lombard's defaults
+
+| Market / data | Default | Cost | Notes |
+|---|---|---|---|
+| US prices, quotes | Alpaca | free (IEX); $99/month for every US exchange (optional) | The upgrade adds consolidated real-time quotes. History does not need it |
+| NGX prices | NGX market data feed | existing subscription | Upgrade the subscription for volume history and live quotes |
+| Crypto prices and volume | **Coinbase Exchange** public candles (from 9 Dec) | free, no account | Identical to the Alpha Vantage series it replaces, without the 25-a-day limit |
+| Crypto live quotes | Alpaca (Coinbase quotes stored as `venue:coinbase`) | free | Alpaca's key also reaches Kraken's feed (locations `us-1`, `eu-1`) |
+| Exchange rates | **CBN NFEM** (official USD/NGN), CBN central rates, ECB reference rates | free, no account | Alpha Vantage FX_DAILY is a cross-check (existing key) |
+
+The source preference for exchange rates is CBN NFEM, then CBN central, then ECB, then Alpha Vantage.
+A rate is used only within 7 days of the date asked. A pair that nobody publishes is crossed through
+one pivot currency (EUR, NGN or USD), and the answer says so.
+
+## API
+
+| Call | Who | What |
+|---|---|---|
+| `GET /product/data-sources` | any member | The institution's choice per market and data type, with Lombard's default |
+| `PUT /product/data-sources` | approver | Choose `lombard`, `client` or `venue:<name>`, with fallback on or off. Loans in that market are reassessed at the next tick |
+| `POST /product/data-sources/bars`, `/quotes`, `/fx` | operator | The institution's own prices, live quotes or exchange rates (its account only) |
+| `GET /product/fx?base=&quote=&on=` | any member | A rate from the institution's chosen source, with its source and date |
+| `POST /admin/product/market-data/fx` | operations | Lombard's rates (the ingestion job writes these three times a day) |
+
+## New markets (London, Johannesburg and others): designed, not yet built
+
+Connecting a data source for a market Lombard already supports takes effect immediately. A new
+market is different, because lending against it needs more than prices:
+
+1. **Market profile:** trading calendar, settlement cycle, currency, price limits, and the
+   execution assumptions (participation, fees).
+2. **History:** at least two years of daily prices and volume for the instruments to be accepted,
+   from the institution's source.
+3. **Automated qualification:** data-quality checks, then the same calibration and backtest gates
+   the existing markets passed (volatility and time-to-cash calibration on that market's history).
+4. **Human approval:** enabling lending on a new market is a model promotion. It needs a person's
+   approval (the institution's risk officer and Tiva). No automated step may promote it alone.
+
+Until then, the market is available for that institution in **monitoring-only** mode: valuation and
+alerts, with no new loans. Steps 1 to 3 can be automated as an onboarding job running on the
+institution's own data, so a well-supplied market qualifies in about a day.
+
+## Terms of use
+
+Coinbase and Kraken public market data, and the CBN and ECB rates, are free to use. Each has terms:
+
+- Coinbase: Market Data Terms of Use.
+- Kraken: its API terms.
+- CBN: reuse with attribution.
+- ECB: free reuse with attribution.
+
+Lombard uses this data in its own risk calculations and shows derived values. It does not resell or
+redistribute raw feeds. **Someone should review the commercial-use clauses before general
+availability.**

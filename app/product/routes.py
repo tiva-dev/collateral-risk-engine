@@ -119,6 +119,20 @@ class BarsIn(BaseModel):
     bars: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
 
 
+class DataSourceIn(BaseModel):
+    market: str = Field(min_length=2, max_length=8)
+    data_type: str = Field(min_length=2, max_length=8)
+    source: str = Field(min_length=3, max_length=40)
+    fallback: bool = True
+    label: str | None = Field(default=None, max_length=120)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class FxIn(BaseModel):
+    source: str = Field(min_length=1, max_length=64)
+    rates: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
+
+
 class QuotesIn(BaseModel):
     source: str = Field(min_length=1, max_length=64)
     quotes: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
@@ -397,6 +411,36 @@ def build_product_router(platform: Any) -> APIRouter:
     def market_data_status(market: str) -> dict[str, Any]:
         return _call(S.market_data_status, market.upper())
 
+    @r.get("/data-sources")
+    def data_sources() -> dict[str, Any]:
+        """The institution's data source per market and data type (Lombard's default or its own)."""
+        return _call(S.data_sources)
+
+    @r.put("/data-sources")
+    def set_data_source(req: DataSourceIn) -> dict[str, Any]:
+        """Choose the source for one market and data type: lombard, client or venue:<name>."""
+        return _call(S.set_data_source, req.market, req.data_type, req.source, req.fallback, req.label, req.reason)
+
+    @r.post("/data-sources/bars", status_code=201)
+    def client_bars(req: BarsIn) -> dict[str, Any]:
+        """The institution's own price bars (used for its account only)."""
+        return _call(S.ingest_client_bars, req.bars, req.source)
+
+    @r.post("/data-sources/quotes", status_code=201)
+    def client_quotes(req: QuotesIn) -> dict[str, Any]:
+        """The institution's own live quotes (used for its account only)."""
+        return _call(S.ingest_client_quotes, req.quotes, req.source)
+
+    @r.post("/data-sources/fx", status_code=201)
+    def client_fx(req: FxIn) -> dict[str, Any]:
+        """The institution's own exchange rates (used for its account only)."""
+        return _call(S.ingest_fx_rates, req.rates, req.source)
+
+    @r.get("/fx")
+    def fx(base: str, quote: str, on: str | None = None) -> dict[str, Any]:
+        """The exchange rate from the institution's chosen source, with its source and date."""
+        return _call(S.fx_rate, base, quote, on)
+
     @r.post("/integrations/{source}/events")
     def external_event(source: str, ev: dict[str, Any]) -> dict[str, Any]:
         """Authenticated, idempotent external notification from a custodian/broker adapter
@@ -577,6 +621,11 @@ def build_product_admin_router() -> APIRouter:
     def ingest_bars(req: BarsIn) -> dict[str, Any]:
         """Provider-independent ingestion of market bars (F11)."""
         return _call(S.ingest_market_bars, req.bars, req.source)
+
+    @r.post("/market-data/fx", status_code=201)
+    def ingest_fx(req: FxIn) -> dict[str, Any]:
+        """Lombard's exchange rates (operations): official CBN, ECB reference and others."""
+        return _call(S.ingest_fx_rates, req.rates, req.source)
 
     @r.post("/market-data/quotes", status_code=201)
     def ingest_quotes(req: QuotesIn) -> dict[str, Any]:

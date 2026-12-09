@@ -41,9 +41,9 @@ def _feed(market: str, symbol: str, on: date, exact: bool) -> dict[str, Any] | N
     from app.platform.db import current_connection, has_transaction
     if not has_transaction():
         return None
-    from app.product import marketfeed
     try:
-        return marketfeed.latest(current_connection(), market, symbol, on, exact=exact)
+        from app.product import datasources
+        return datasources.latest_bar(current_connection(), market, symbol, on, exact=exact)
     except Exception:  # noqa: BLE001 - no feed table (older schema): the examined dataset applies
         return None
 

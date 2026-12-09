@@ -150,28 +150,32 @@ def test_alpha_vantage_crypto_bars_carry_the_markets_volume(tmp_path: Path, monk
 
 
 def test_crypto_ingestion_uses_daily_market_bars_and_the_live_price(monkeypatch: Any) -> None:
+    """Daily bars come from Coinbase Exchange's public candles (9 Dec 2026; identical to the
+    Alpha Vantage series they replace) at most once a day; the live price is Alpaca's trade."""
     from datetime import UTC, datetime
 
     from app.historical_data import alpaca_crypto as AC
-    from app.historical_data import av_crypto as AV
+    from app.historical_data import crypto_venues as CV
     from app.platform import ingestion
-    ts = {(date(2026, 9, 1) + timedelta(days=k)).isoformat(): {"1. open": "100", "2. high": "102", "3. low": "99",
-                                                               "4. close": str(100 + k % 3), "5. volume": "5000"}
-          for k in range(90)}
-    monkeypatch.setattr(AV, "_get", lambda s: {AV.SERIES_KEY: ts})
-    monkeypatch.setattr(AV, "SPACING_SECONDS", 0.0)
+    candles = [[int(datetime(2026, 9, 1, tzinfo=UTC).timestamp()) + 86400 * k, 99, 102, 100, 100 + k % 3, 5000]
+               for k in range(90)]
+    calls: list[str] = []
+
+    def fake_get(venue: str, url: str) -> Any:
+        calls.append(url)
+        return list(reversed(candles)) if "candles" in url else []
+    monkeypatch.setattr(CV, "_get", fake_get)
     monkeypatch.setattr(AC, "latest_trades", lambda syms: {"ETH": (123.0, datetime(2026, 12, 6, 12, tzinfo=UTC))})
     ident = AC.identity("ETH")
     bars: dict[str, Any] = {}
     q, err = ingestion.fetch_quotes([ident], today=date(2026, 12, 6), bars_out=bars)
     assert not err and q[ident.stable_key].local_price == 123.0 and q[ident.stable_key].average_daily_volume == 5000
-    assert len(bars[ident.stable_key]) == 90
-    called: list[str] = []
-    monkeypatch.setattr(AV, "_get", lambda s: called.append(s) or {})
+    assert len(bars[ident.stable_key]) == 90 and q[ident.stable_key].provider_name == "coinbase_exchange"
+    calls.clear()
     bars2: dict[str, Any] = {}
     q2, _ = ingestion.fetch_quotes([ident], today=date(2026, 12, 6), bars_out=bars2, crypto_daily=False,
                                    stored={ident.stable_key: bars[ident.stable_key]})
-    assert not called and ident.stable_key in q2 and not bars2      # no Alpha Vantage request between daily fetches
+    assert not calls and ident.stable_key in q2 and not bars2      # no daily request between daily fetches
 
 
 def test_live_quotes_are_stored_checked_for_freshness_and_rejected_when_inconsistent(tmp_path: Path) -> None:

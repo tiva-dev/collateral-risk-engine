@@ -16,6 +16,7 @@ from app.platform import console_auth as _console
 from app.platform.db import Database
 from app.product import billing as _billing
 from app.product import credits as _credits
+from app.product import datasources as _sources
 from app.product import marketfeed as _feed
 from app.product import store as _product
 
@@ -420,6 +421,10 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (21, "plans and billing: append-only history of each institution's plan, billing cycle and reference FX rate",
      {"postgres": _billing.M21 + _billing.rls() + _grants() + _intel.revoke() + _credits.revoke() + _billing.revoke(),
       "sqlite": _billing.M21}),
+    (22, ("data sources: each institution's choice of source per market and data type, its own prices and "
+          "quotes (its account only) and exchange rates with their source"),
+     {"postgres": _sources.M22 + _sources.rls() + _grants() + _intel.revoke() + _credits.revoke()
+      + _billing.revoke() + _sources.revoke(), "sqlite": _sources.M22}),
 ]
 
 

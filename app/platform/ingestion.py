@@ -177,14 +177,15 @@ def fetch_quotes(instruments: list[InstrumentIdentity], today: date | None = Non
             except Exception as exc:  # noqa: BLE001
                 errors.append({"instrument": ident.stable_key, "error": str(exc)[:300]})
     if cry:
-        # Crypto: daily bars (prices and the market's volume) from Alpha Vantage at most once a
-        # day (its key allows 25 requests a day); otherwise the stored bars. The live price is
-        # Alpaca's latest crypto trade.
+        # Crypto: daily bars (prices and volume) from Coinbase Exchange's public data (9 Dec 2026;
+        # the data-source study found Alpha Vantage's crypto series identical to Coinbase's, so
+        # the values are unchanged and the 25-request limit no longer applies); otherwise the
+        # stored bars. The live price is Alpaca's latest crypto trade.
         from app.historical_data import alpaca_crypto as AC
-        from app.historical_data import av_crypto as AV
+        from app.historical_data import crypto_venues as CV
         cbars: dict[str, list[Any]] = {}
         if crypto_daily:
-            for sym, ser in AV.fetch_daily([i.symbol for i in cry], start, today).items():
+            for sym, ser in CV.fetch_daily([i.symbol for i in cry], start, today).items():
                 if ser.bars:
                     cbars[sym] = list(ser.bars)
                 else:
@@ -201,7 +202,7 @@ def fetch_quotes(instruments: list[InstrumentIdentity], today: date | None = Non
             if not crow:
                 continue
             lp = latest.get(ident.symbol.upper())
-            quotes[ident.stable_key] = quote_from_bars(ident, crow, "alpha_vantage_crypto",
+            quotes[ident.stable_key] = quote_from_bars(ident, crow, "coinbase_exchange",
                                                        lp[0] if lp else None, lp[1] if lp else None)
             if bars_out is not None and crypto_daily:
                 bars_out[ident.stable_key] = crow
@@ -297,7 +298,52 @@ def push_crypto_quotes(db: Database, symbols: list[str]) -> dict[str, Any]:
         return marketfeed.ingest_quotes(conn, qs, "alpaca_crypto", "cri_ingestion")
 
 
-CRYPTO_DAILY_WINDOWS_UTC = (1, 7)   # hours: the daily Alpha Vantage fetch is tried at most twice a day
+def push_venue_quotes(db: Database, symbols: list[str], venue: str = "coinbase") -> dict[str, Any]:
+    """One venue's public bid/ask (Coinbase), stored under the venue's name so institutions
+    that choose ``venue:coinbase`` value on it; Lombard's default quotes are unchanged."""
+    if not symbols:
+        return {"added": 0}
+    from app.historical_data import crypto_venues as CV
+    from app.product import marketfeed
+    qs = CV.quotes(symbols, venue)
+    if not qs:
+        return {"added": 0}
+    with db.transaction("*") as conn:
+        return marketfeed.ingest_quotes(conn, qs, venue, "cri_ingestion")
+
+
+FX_WINDOWS_UTC = (9, 13, 17)         # hours: Lombard's exchange rates are refreshed up to three times a day
+
+
+def fx_needs_refresh(db: Database, now: datetime | None = None) -> bool:
+    t = now or datetime.now(UTC)
+    if t.hour not in FX_WINDOWS_UTC or t.minute >= 5:
+        return False
+    with db.transaction("*") as conn:
+        try:
+            r = conn.fetchone("SELECT MAX(ingested_at) AS at FROM product_fx_rates WHERE tenant_id='lombard'")
+        except Exception:  # noqa: BLE001 - older schema
+            return False
+    if not r or not r["at"]:
+        return True
+    return (t - datetime.fromisoformat(str(r["at"]))).total_seconds() > 3 * 3600
+
+
+def ingest_fx(db: Database) -> dict[str, Any]:
+    """Lombard's exchange rates: CBN NFEM (official USD/NGN), CBN central rates and ECB
+    reference rates, each stored with its source (duplicates skipped)."""
+    from app.historical_data import fx_sources
+    from app.product import datasources
+    got, errors = fx_sources.daily_lombard()
+    added = {}
+    with db.transaction("*") as conn:
+        for source, rates in got.items():
+            if rates:
+                added[source] = datasources.ingest_fx(conn, rates[-2000:], source, "cri_ingestion")["added"]
+    return {"added": added, "errors": errors}
+
+
+CRYPTO_DAILY_WINDOWS_UTC = (1, 7)   # hours: the daily crypto bars are fetched at most twice a day
 
 
 def crypto_needs_daily(db: Database, keys: list[str], today: date | None = None,

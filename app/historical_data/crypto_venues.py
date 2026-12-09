@@ -113,7 +113,7 @@ def kraken_pair(symbol: str) -> str:
 
 def kraken_book(symbol: str) -> dict[str, Any]:
     r = _get("kraken", f"{KRAKEN}/Depth?" + urllib.parse.urlencode({"pair": kraken_pair(symbol), "count": 500}))
-    v = next(iter(r.values()), {}) if r else {}
+    v: dict[str, Any] = next(iter(r.values()), {}) if r else {}
     out = book_metrics([(float(p), float(q)) for p, q, *_ in v.get("bids", [])],
                        [(float(p), float(q)) for p, q, *_ in v.get("asks", [])])
     return {"venue": "kraken", "symbol": symbol.upper(), "at": datetime.now(UTC).isoformat(), **out}
@@ -133,7 +133,7 @@ def coinbase_quote(symbol: str) -> dict[str, Any]:
 
 def kraken_quote(symbol: str) -> dict[str, Any]:
     r = _get("kraken", f"{KRAKEN}/Ticker?" + urllib.parse.urlencode({"pair": kraken_pair(symbol)}))
-    v = next(iter(r.values()), {}) if r else {}
+    v: dict[str, Any] = next(iter(r.values()), {}) if r else {}
     vwap = float(v["p"][1])
     return {"venue": "kraken", "symbol": symbol.upper(), "bid": float(v["b"][0]), "ask": float(v["a"][0]),
             "last": float(v["c"][0]), "quoted_at": datetime.now(UTC).isoformat(),
@@ -142,12 +142,16 @@ def kraken_quote(symbol: str) -> dict[str, Any]:
 
 def quotes(symbols: list[str] | tuple[str, ...], venue: str = "coinbase") -> list[dict[str, Any]]:
     """Latest bid and ask per symbol as product quote records (failures are skipped)."""
-    fn = coinbase_quote if venue == "coinbase" else kraken_quote
+    def cb_ticker(sym: str) -> dict[str, Any]:
+        t = _get("coinbase", f"{COINBASE}/products/{sym.upper()}-{QUOTE_CCY}/ticker")
+        return {"symbol": sym.upper(), "bid": float(t["bid"]), "ask": float(t["ask"]),
+                "quoted_at": str(t.get("time") or datetime.now(UTC).isoformat())}
+    fn = cb_ticker if venue == "coinbase" else kraken_quote
     out = []
     for s in symbols:
         try:
             q = fn(s)
-        except ProviderError:
+        except (ProviderError, KeyError, TypeError, ValueError):
             continue
         out.append({"market": "CRYPTO", "symbol": q["symbol"], "bid": q["bid"], "ask": q["ask"],
                     "quoted_at": q["quoted_at"]})
