@@ -64,7 +64,7 @@ function render(all, guide, ctx, refresh, extra) {
     const diff = (path, v) => { if (!base) return null; const old = path.split(".").reduce((o, k) => o?.[k], base.body); return JSON.stringify(old) !== JSON.stringify(v) ? h("span", { class: "chip notice plain", style: "height:22px;font-size:11.5px;margin-left:8px" }, `was ${fmtVal(path, old)}`) : null; };
     const row = (label, path, v, help) => h("div", { class: "ev", style: "grid-template-columns:1fr auto;padding:16px 0" }, h("div", null, h("div", { class: "t" }, label), help ? h("div", { class: "d", style: "font-family:var(--sans);font-size:12.5px;line-height:1.5" }, help) : null),
       h("div", { class: "row", style: "gap:0;justify-content:flex-end" }, h("span", { class: "mono" }, fmtVal(path, v)), diff(path, v)));
-    const capKey = b.market === "CRYPTO" ? "crypto_ltv" : "listed_equity_ltv";   // US+CRYPTO: shares' cap (crypto's shown with it)
+    const capKey = String(b.market).split("@")[0] === "CRYPTO" ? "crypto_ltv" : "listed_equity_ltv";   // US+CRYPTO: shares' cap (crypto's shown with it)
     const approveBtn = isDraft ? btn("Approve version", { kind: "primary", onclick: () => reasonModal({ title: `Approve ${b.label || p.policy_id} v${p.version}?`, lead: "Approval applies this version to new assessments. Existing loans keep the version they were booked under. The author of a version can't approve it.", confirm: "Approve",
       run: async (reason) => { await api.post(`/policies/${encodeURIComponent(p.policy_id)}/${p.version}/approve`, { reason }); toast(`v${p.version} approved`, "ok", b.label || p.policy_id); await refresh(); } }) }) : null;
     const editBtn = !isDraft ? btn("New version", { icon: "plus", onclick: () => edit(p) }) : null;
@@ -161,12 +161,12 @@ function render(all, guide, ctx, refresh, extra) {
     const isNew = !p;
     const b = structuredClone(p?.body || { market: "NGX", monitoring: { monitoring: "cri", restore_to: "escalation_clear" } });
     const num = (v, step) => h("input", { type: "number", value: v ?? "", step: step || "any" });
-    const defaults = { NGX: [50, 24.5], US: [50, 9.5], CRYPTO: [20, 12], "US+CRYPTO": [50, 9.5] };
-    const capKeyOf = (m) => (m === "CRYPTO" ? "crypto_ltv" : "listed_equity_ltv");
+    const defaults = { NGX: [50, 24.5], US: [50, 9.5], CRYPTO: [20, 12], "US+CRYPTO": [50, 9.5], "US@NGN": [45, 24.5], "CRYPTO@NGN": [20, 25], "US+CRYPTO@NGN": [45, 24.5] };
+    const capKeyOf = (m) => (String(m).split("@")[0] === "CRYPTO" ? "crypto_ltv" : "listed_equity_ltv");
     const capNow = b.lender_policy?.[capKeyOf(b.market)];
     const f = { label: h("input", { value: b.label || "", placeholder: "e.g. NGX margin lending" }),
       id: h("input", { value: p?.policy_id || "", placeholder: "ngx-margin", pattern: "[A-Za-z0-9._-]{1,80}" }),
-      market: h("select", null, ["NGX", "US", "CRYPTO", "US+CRYPTO"].map((m) => h("option", { value: m, selected: b.market === m }, m === "CRYPTO" ? "Crypto" : m === "US+CRYPTO" ? "US + Crypto (one USD loan)" : m))),
+      market: h("select", null, ["NGX", "US", "CRYPTO", "US+CRYPTO", "US@NGN", "CRYPTO@NGN", "US+CRYPTO@NGN"].map((m) => h("option", { value: m, selected: b.market === m }, { CRYPTO: "Crypto", "US+CRYPTO": "US + Crypto (one USD loan)", "US@NGN": "US shares, naira loan", "CRYPTO@NGN": "Crypto, naira loan", "US+CRYPTO@NGN": "US + Crypto, naira loan" }[m] || m))),
       capCrypto: num(b.lender_policy?.crypto_ltv != null ? +(b.lender_policy.crypto_ltv * 100).toFixed(2) : 20, 0.5),
       cap: num(capNow != null ? +(capNow * 100).toFixed(2) : defaults[b.market]?.[0], 0.5), tenor: num(b.contract?.tenor_days ?? 91, 1),
       rate: num(b.contract?.annual_rate != null ? +(b.contract.annual_rate * 100).toFixed(3) : defaults[b.market]?.[1], 0.05),
@@ -179,7 +179,7 @@ function render(all, guide, ctx, refresh, extra) {
     f.label.addEventListener("input", () => { if (!idTouched) f.id.value = slug(f.label.value); });
     f.id.addEventListener("input", () => (idTouched = true));
     const cryptoCapField = field("Maximum LTV, crypto", f.capCrypto, "%", "Multi-market policies: crypto holdings");
-    const showCrypto = () => cryptoCapField.classList.toggle("hide", (isNew ? f.market.value : b.market) !== "US+CRYPTO");
+    const showCrypto = () => cryptoCapField.classList.toggle("hide", !String(isNew ? f.market.value : b.market).startsWith("US+CRYPTO"));
     f.market.addEventListener("change", () => { const d = defaults[f.market.value]; if (d) { f.cap.value = d[0]; f.rate.value = d[1]; } showCrypto(); });
     const err = h("div", { class: "banner sale hide mt16" });
     const body = h("div", { class: "grid", style: "grid-template-columns:1fr 1fr;gap:14px;max-height:62vh;overflow:auto;padding-right:4px" },
@@ -202,7 +202,7 @@ function render(all, guide, ctx, refresh, extra) {
         if (isNew && ids.includes(id)) { err.textContent = "A policy with this ID exists; add a new version to it instead."; err.classList.remove("hide"); return false; }
         b.label = f.label.value.trim(); b.market = market;
         b.lender_policy = { ...(isNew ? {} : b.lender_policy || {}), [capKeyOf(market)]: n(f.cap, 100),
-          ...(market === "US+CRYPTO" ? { etf_ltv: n(f.cap, 100), crypto_ltv: n(f.capCrypto, 100) } : {}) };
+          ...(String(market).startsWith("US+CRYPTO") ? { etf_ltv: n(f.cap, 100), crypto_ltv: n(f.capCrypto, 100) } : {}) };
         const c = { ...(b.contract || {}), tenor_days: n(f.tenor), annual_rate: n(f.rate, 100), margin_call_grace_sessions: n(f.grace) };
         delete c.immediate_recovery_allowed;
         b.contract = c;

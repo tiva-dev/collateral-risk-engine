@@ -43,6 +43,11 @@ SCOPE: dict[str, MarketScope] = {
     # NYSE session grid (docs/research/MULTI_MARKET_PROTOCOL.md). Qualified: approved by the
     # founder on 9 Dec 2026 on the result in docs/research/MULTI_MARKET_RESULT_20261209.md.
     "US+CRYPTO": MarketScope(currency="USD", asset_types=("listed_equity", "etf", "crypto")),
+    # Cross-currency, step 2a (9 Dec 2026): naira loans on dollar collateral, valued at the official
+    # USD/NGN rate (docs/research/CROSS_CURRENCY_PROTOCOL.md). Provisional until validated and approved.
+    "US@NGN": MarketScope(currency="NGN", asset_types=("listed_equity", "etf")),
+    "CRYPTO@NGN": MarketScope(currency="NGN", asset_types=("crypto",)),
+    "US+CRYPTO@NGN": MarketScope(currency="NGN", asset_types=("listed_equity", "etf", "crypto")),
 }
 
 # Contract structures the successor's single accounting and lifecycle model implements

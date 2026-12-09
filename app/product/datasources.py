@@ -351,6 +351,29 @@ def _rate(conn: Any, tenant: str, b: str, q: str, on: date, max_age_days: int) -
     return None
 
 
+def fx_series(conn: Any, base: str, quote: str) -> dict[str, float]:
+    """The full daily history of base->quote by ISO date for valuing cross-currency collateral:
+    the institution's own rates when it chose them (Lombard's filling gaps when fallback is on),
+    else Lombard's; on each date the preferred source wins (official before reference)."""
+    t = _tenant()
+    c = choice(conn, t, "FX", "fx")
+
+    def load(tenant: str) -> dict[str, float]:
+        best: dict[str, tuple[int, float]] = {}
+        for r in conn.fetchall("SELECT rate_date, source, rate FROM product_fx_rates WHERE tenant_id=%s AND base=%s "
+                               "AND quote=%s", (tenant, base.upper(), quote.upper())):
+            pref = SOURCE_PREFERENCE.index(r["source"]) if r["source"] in SOURCE_PREFERENCE else 99
+            if r["rate_date"] not in best or pref < best[r["rate_date"]][0]:
+                best[r["rate_date"]] = (pref, float(r["rate"]))
+        return {d: v for d, (_p, v) in best.items()}
+    own = load(t) if (c["choice"] == "client" and t) else {}
+    if c["choice"] == "client" and not c["fallback"]:
+        return dict(sorted(own.items()))
+    out = load(LOMBARD)
+    out.update(own)
+    return dict(sorted(out.items()))
+
+
 def fx_rate(conn: Any, base: str, quote: str, on: date, max_age_days: int = 7) -> dict[str, Any] | None:
     """The rate for base->quote on or before ``on`` from the institution's chosen source (its
     own rates, else Lombard's by source preference), inverting or crossing through one pivot

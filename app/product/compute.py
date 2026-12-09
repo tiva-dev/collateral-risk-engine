@@ -60,8 +60,32 @@ def sym_market(market: str, symbol: str) -> str:
     return base
 
 
+def fx_rate(market: str, on: date) -> float:
+    """1, or for a loan in another currency the official rate on or before ``on``."""
+    if labdata.split_market(market)[1] is None:
+        return 1.0
+    hist = fx_history(market)
+    if not hist:
+        raise labdata.LabDataError(f"{market}: no official exchange-rate history")
+    prior = [k for k in hist if k <= on.isoformat()]
+    if not prior:
+        raise labdata.LabDataError(f"{market}: no official exchange rate on or before {on.isoformat()}")
+    return float(hist[max(prior)])
+
+
 def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, float]]] | None
         ) -> dict[str, Any] | None:
+    """A session's bar; for a loan in another currency, prices in the loan's currency."""
+    k = fx_rate(market, on)
+    b = _bar(market, symbol, on, overlay)
+    if b is None or k == 1.0:
+        return b
+    return {**b, **{f: float(b[f]) * k for f in ("open", "high", "low", "close", "adj_close")
+                    if b.get(f) not in (None, "")}, "fx_rate": k}
+
+
+def _bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, float]]] | None
+         ) -> dict[str, Any] | None:
     market = sym_market(market, symbol)
     fb = _feed(market, symbol, on, exact=True)
     if fb is not None:
@@ -123,6 +147,14 @@ _CAL_CACHE: dict[tuple[Any, ...], list[date]] = {}
 
 def values(market: str, holdings: list[dict[str, Any]], on: date,
            overlay: dict[str, list[tuple[date, float]]] | None) -> dict[str, float]:
+    """Holding values at ``on`` in the loan's currency (converted at the official rate when the
+    loan is in another currency)."""
+    k = fx_rate(market, on)
+    return {s_: v * k for s_, v in _values(market, holdings, on, overlay).items()}
+
+
+def _values(market: str, holdings: list[dict[str, Any]], on: date,
+            overlay: dict[str, list[tuple[date, float]]] | None) -> dict[str, float]:
     out = {}
     for h in holdings:
         b = None
@@ -156,7 +188,8 @@ def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
     try:
         pos = labdata.build_position(market, [{"symbol": h["symbol"], "quantity": h["quantity"],
                                                **({"market": h["market"]} if h.get("market") else {})}
-                                              for h in holdings], on, price_overlay=overlay or None)
+                                              for h in holdings], on, price_overlay=overlay or None,
+                                     fx_history=fx_history(market))
     except LabDataError as exc:
         return [{"instrument": h["symbol"], "eligible": False, "reasons": [{"code": "no_data", "detail": str(exc)}]}
                 for h in holdings]
@@ -170,16 +203,19 @@ def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
 # ``with_supplement`` around a job's computation.
 _SUPPLEMENT: ContextVar[dict[str, Any] | None] = ContextVar("cri_feed_supplement", default=None)
 _QUOTES: ContextVar[dict[str, Any] | None] = ContextVar("cri_feed_quotes", default=None)
+_FX: ContextVar[dict[str, Any] | None] = ContextVar("cri_fx_history", default=None)
 
 
 def with_supplement(req: dict[str, Any], fn: Any) -> Any:
     tok = _SUPPLEMENT.set(req.get("feed_supplement") or None)
     tq = _QUOTES.set(req.get("feed_quotes") or None)
+    tf = _FX.set(req.get("fx_history") or None)
     try:
         return fn(req)
     finally:
         _SUPPLEMENT.reset(tok)
         _QUOTES.reset(tq)
+        _FX.reset(tf)
 
 
 def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, Any]], cash: float, as_of: date,
@@ -192,7 +228,23 @@ def _lab_request(policy: dict[str, Any], market: str, holdings: list[dict[str, A
             "appetite": dict(policy.get("appetite") or {}), "n_paths": int(sim.get("paths", 1000)),
             "seed": int(sim.get("seed", 20261129)), "cash": cash, "mode": mode,
             "allow_partial_collateral": bool(policy.get("allow_partial_collateral", False)),
-            "feed_supplement": _SUPPLEMENT.get(), "quotes": _QUOTES.get()}
+            "feed_supplement": _SUPPLEMENT.get(), "quotes": _QUOTES.get(), "fx_history": fx_history(market)}
+
+
+def fx_history(market: str) -> dict[str, float] | None:
+    """A loan in another currency: the official rate history of its currency pair (the
+    institution's chosen exchange-rate source, else Lombard's), by ISO date. None otherwise."""
+    lccy = labdata.split_market(market)[1]
+    if lccy is None:
+        return None
+    if _FX.get():
+        return _FX.get()            # bound into a job's request
+    try:
+        from app.platform.db import current_connection
+        from app.product import datasources
+        return datasources.fx_series(current_connection(), labdata.CCY[labdata.components(market)[0]], lccy) or None
+    except Exception:  # noqa: BLE001 - the Lab then says the rate history is missing
+        return None
 
 
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:

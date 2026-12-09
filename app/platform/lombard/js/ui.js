@@ -60,9 +60,9 @@ export function icon(name, size = 18, sw = 1.6) {
 }
 
 // ---------------------------------------------------------------- formatting
-export const CCY = { NGX: "NGN", US: "USD", CRYPTO: "USD", "US+CRYPTO": "USD" };
+export const CCY = { NGX: "NGN", US: "USD", CRYPTO: "USD", "US+CRYPTO": "USD", "US@NGN": "NGN", "CRYPTO@NGN": "NGN", "US+CRYPTO@NGN": "NGN" };
 // Market names for people (multi-market collateral, 9 Dec 2026).
-export const marketName = (m) => ({ CRYPTO: "Crypto", "US+CRYPTO": "US + Crypto" }[m] || m);
+export const marketName = (m) => ({ CRYPTO: "Crypto", "US+CRYPTO": "US + Crypto", "US@NGN": "US, naira loan", "CRYPTO@NGN": "Crypto, naira loan", "US+CRYPTO@NGN": "US + Crypto, naira loan" }[m] || m);
 // Markets that trade every day (weekends count), alone or as part of a multi-market loan.
 export const tradesDaily = (m) => m === "CRYPTO";
 export const SYM = { NGN: "₦", USD: "$" };

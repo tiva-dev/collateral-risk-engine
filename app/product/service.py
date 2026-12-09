@@ -526,7 +526,7 @@ def create_portfolio(portfolio_id: str, borrower_ref: str, market: str, holdings
         seen.add(s)
         # Multi-market collateral: each holding records its market (symbols are unique across them).
         norm.append({"symbol": s, "quantity": float(q),
-                     **({"market": compute.sym_market(market, s)} if "+" in market else {})})
+                     **({"market": compute.sym_market(market, s)} if ("+" in market or "@" in market) else {})})
     if isinstance(cash, bool) or not (0 <= float(cash) < 1e13):
         raise ProductError("cash must be a non-negative number")
     conn = current_connection()
@@ -877,6 +877,12 @@ def create_job(kind: str, loan_id: str | None, req: dict[str, Any]) -> dict[str,
     fq = _feed_quotes(req)
     if fq:
         req = {**req, "feed_quotes": fq}
+    if "@" in str(req.get("market") or ""):
+        # A loan in another currency: the official rate history is part of the request (and of its
+        # hash), so the result is bound to the exact rates it used.
+        fxh = compute.fx_history(str(req["market"]))
+        if fxh:
+            req = {**req, "fx_history": fxh}
     text = _dump(req)
     current_connection().execute(
         "INSERT INTO product_jobs (tenant_id, job_id, kind, loan_id, status, request, request_sha256, engine, "
@@ -2646,7 +2652,8 @@ def book_risk(market: str, proposed_loan_id: str | None = None, paths: int = 100
     from app.lab import data as labdata
     from app.rc2.assess import LenderPolicy
     from app.rc2.contract import ContractTerms
-    pos = labdata.build_position(market, [{"symbol": s_, "quantity": agg[s_]} for s_ in syms], as_of)
+    pos = labdata.build_position(market, [{"symbol": s_, "quantity": agg[s_]} for s_ in syms], as_of,
+                                 fx_history=compute.fx_history(market))
     from app.lab.data import loan_currency
     model = V3.build(pos, ContractTerms(annual_rate=0.25 if loan_currency(market) == "NGN" else 0.10), LenderPolicy(),
                      paths=int(paths), build_surfaces=False)

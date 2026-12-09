@@ -3,7 +3,7 @@ import { withData, go } from "../main.js";
 import { pageHead, panelHead, stat, loanRow, isLive, ltvCell, btn } from "./common.js";
 import { api } from "../api.js";
 
-const MARKETS = ["NGX", "US", "CRYPTO", "US+CRYPTO"];
+const MARKETS = ["NGX", "US", "CRYPTO", "US+CRYPTO", "US@NGN", "CRYPTO@NGN", "US+CRYPTO@NGN"];
 const FEEDS = ["NGX", "US", "CRYPTO"];          // data feeds (a multi-market loan uses its markets' feeds)
 let filter = "all";
 
@@ -17,7 +17,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
   const wrap = h("div");
   const body = h("div");
   const markets = [...new Set(all.map((l) => l.market))];
-  const seg = segmented([{ value: "all", label: "All markets" }, ...MARKETS.map((m) => ({ value: m, label: m === "CRYPTO" ? "Crypto" : m === "US+CRYPTO" ? "US + Crypto" : m }))], filter, (v) => { filter = v; paint(); });
+  const seg = segmented([{ value: "all", label: "All markets" }, ...MARKETS.map((m) => ({ value: m, label: { CRYPTO: "Crypto", "US+CRYPTO": "US + Crypto", "US@NGN": "US, naira loans", "CRYPTO@NGN": "Crypto, naira loans", "US+CRYPTO@NGN": "US + Crypto, naira loans" }[m] || m }))], filter, (v) => { filter = v; paint(); });
   const now = new Date();
   wrap.append(pageHead("Book overview", [
     h("span", { class: "row", style: "gap:8px" }, h("span", { class: "live-dot" }), api.mode() === "preview" ? "Preview" : "Live"),
@@ -116,7 +116,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
       h("div", { class: "row between xs mt8" }, h("span", null, "tomorrow"), h("span", null, fmtD(days[days.length - 1].date))),
       h("p", { class: "small", style: "margin:16px 0 0;line-height:1.6" }, sentence));
 
-    const feedRows = FEEDS.map((m, i) => [m, feeds[i]]).filter(([m, f]) => f && (markets.some((x) => x.split("+").includes(m)) || Object.keys(f.symbols || {}).length));
+    const feedRows = FEEDS.map((m, i) => [m, feeds[i]]).filter(([m, f]) => f && (markets.some((x) => x.split("@")[0].split("+").includes(m)) || Object.keys(f.symbols || {}).length));
     const feedsPanel = h("div", { class: "panel" }, panelHead("Markets & data", (() => {
       const stale = feedRows.some(([, f]) => Object.values(f.symbols || {}).some((s) => !s.fresh));
       return chip(stale ? "notice" : "ok", stale ? "Some data delayed" : "All feeds current");

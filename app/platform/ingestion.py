@@ -290,8 +290,8 @@ def product_symbols(db: Database, market: str) -> list[str]:
         with db.transaction("*") as conn:
             rows = conn.fetchall("SELECT l.market AS m, p.holdings AS h FROM product_loans l JOIN product_portfolios p "
                                  "ON p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id WHERE (l.market=%s OR "
-                                 "l.market LIKE %s) AND l.state IN ('active','in_recovery','settling')",
-                                 (market, "%+%"))
+                                 "l.market LIKE %s OR l.market LIKE %s) AND l.state IN ('active','in_recovery','settling')",
+                                 (market, "%+%", "%@%"))
     except Exception:  # noqa: BLE001 - no product tables in this deployment
         return []
     syms: set[str] = set()
@@ -299,7 +299,7 @@ def product_symbols(db: Database, market: str) -> list[str]:
         try:
             # Multi-market collateral: only the holdings of this market (each records its own).
             syms |= {str(h["symbol"]).upper() for h in json.loads(r["h"] or "[]")
-                     if str(h.get("market") or r["m"]) == market}
+                     if str(h.get("market") or str(r["m"]).split("@")[0]) == market}
         except (ValueError, TypeError, KeyError):
             continue
     return sorted(syms)
@@ -381,6 +381,31 @@ def fx_needs_refresh(db: Database, now: datetime | None = None) -> bool:
     if not r or not r["at"]:
         return True
     return (t - datetime.fromisoformat(str(r["at"]))).total_seconds() > 3 * 3600
+
+
+def backfill_fx(db: Database) -> dict[str, Any]:
+    """Once: the full official USD/NGN history (CBN central rates and NFEM) that values naira loans
+    on dollar collateral; later refreshes add the latest days."""
+    from app.historical_data import fx_sources
+    from app.product import datasources
+    with db.transaction("*") as conn:
+        try:
+            r = conn.fetchone("SELECT COUNT(*) AS n FROM product_fx_rates WHERE tenant_id='lombard' AND base='USD' "
+                              "AND quote='NGN'")
+            n = r["n"] if r else 0
+        except Exception:  # noqa: BLE001 - older schema
+            return {"skipped": "schema"}
+    if int(n or 0) >= 1000:
+        return {"skipped": "present", "rows": int(n)}
+    got = {"cbn_central": [r for r in fx_sources.cbn_central() if r["base"] == "USD"],
+           "cbn_nfem": [{k: v for k, v in r.items() if k != "detail"} for r in fx_sources.cbn_nfem()]}
+    added = {}
+    for source, rates in got.items():
+        added[source] = 0
+        for k in range(0, len(rates), 2000):
+            with db.transaction("*") as conn:
+                added[source] += datasources.ingest_fx(conn, rates[k:k + 2000], source, "cri_ingestion")["added"]
+    return {"added": added}
 
 
 def ingest_fx(db: Database) -> dict[str, Any]:

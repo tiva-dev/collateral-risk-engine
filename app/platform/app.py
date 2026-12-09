@@ -1127,6 +1127,7 @@ def build_internal_router(p: Platform) -> APIRouter:
                 errors.append({"instrument": "coinbase:crypto_quotes", "error": str(exc)[:300]})
             if ingestion.fx_needs_refresh(p.db):
                 try:
+                    ingestion.backfill_fx(p.db)
                     fxr = ingestion.ingest_fx(p.db)
                     errors += fxr["errors"]
                 except Exception as exc:  # noqa: BLE001 - reported with the run
