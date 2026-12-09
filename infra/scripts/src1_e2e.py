@@ -738,6 +738,54 @@ def _multi_market(run: Run) -> dict[str, Any]:
         out.update({"booked": True, "monitoring": {k: (mon.get("monitoring") or mon).get(k) for k in
                                                    ("status", "stage", "recommended_action")},
                     "summary": (lv.get("summary") or {})})
+        out["collateral_changes"] = _collateral_changes(run, loan_id, f"SIM:borrower-M-{run.tag}")
+    return out
+
+
+def _collateral_changes(run: Run, loan_id: str, acct: str) -> dict[str, Any]:
+    """Part 3 (9 Dec 2026): a conversion (BTC into USDT when USDT is eligible, else ETH) and an
+    unsafe withdrawal are tested before they happen; the custodian's pre-trade check is blocked
+    until Lombard authorises the change and allowed after; the authorised conversion is applied."""
+    if "integ-cc" not in run.keys:
+        ki = run.call("admin", "POST", f"/admin/tenants/{TENANT}/keys", {"role": "client", "label": "src1-custodian-check",
+                                                                          "person": "sandbox-test-custodian"})
+        run.keys["integ-cc"] = (ki["key_id"], ki["api_key"])
+        run.call("admin", "POST", f"/admin/product/tenants/{TENANT}/keys/{ki['key_id']}/roles",
+                 {"product_role": "integration"})
+    syms = run.call("op", "GET", "/product/market-data/status?market=CRYPTO").get("symbols") or {}
+    to = "USDT" if "USDT" in syms else "ETH"
+    before = run.call("integ-cc", "POST", "/product/integrations/custodian-sim/pre-trade-check",
+                      {"custody_account": acct, "sell": [{"symbol": "BTC", "quantity": 2}]})
+    conv = run.call("op", "POST", f"/product/loans/{loan_id}/transactions",
+                    {"kind": "portfolio_trade", "params": {"convert": {"from": "BTC", "to": to, "quantity": 2}},
+                     "reason": f"borrower asked to convert 2 BTC into {to}"})
+    wd = run.call("op", "POST", f"/product/loans/{loan_id}/transactions",
+                  {"kind": "collateral_withdrawal", "params": {"remove": [{"symbol": "AAPL", "quantity": 1900}]},
+                   "reason": "borrower asked to withdraw most of the shares"})
+    for t in (conv, wd):
+        run.wait_job("op", t["job"]["job_id"])
+    lv = run.call("op", "GET", f"/product/loans/{loan_id}")
+    txs = {t["tx_id"]: t for t in lv.get("transactions") or []}
+    c, w = txs.get(conv["tx_id"], {}), txs.get(wd["tx_id"], {})
+
+    def brief(t: dict[str, Any]) -> dict[str, Any]:
+        a = t.get("assessment") or {}
+        return {"status": t.get("status"), "params": t.get("params"), "reason": a.get("reason"),
+                **{k: a.get(k) for k in ("ltv_after", "capacity_after", "collateral_value_after", "obligation_before",
+                                         "obligation_after", "call_outlook_after")}}
+    after = run.call("integ-cc", "POST", "/product/integrations/custodian-sim/pre-trade-check",
+                     {"custody_account": acct, "sell": [{"symbol": "BTC", "quantity": 2}]})
+    wd_check = run.call("integ-cc", "POST", "/product/integrations/custodian-sim/pre-trade-check",
+                        {"custody_account": acct, "withdraw": [{"symbol": "AAPL", "quantity": 1900}]})
+    out: dict[str, Any] = {"converted_into": to, "conversion": brief(c), "withdrawal": brief(w),
+                           "pre_trade_before_assessment": {k: before.get(k) for k in ("allowed", "reason")},
+                           "pre_trade_after_assessment": {k: after.get(k) for k in ("allowed", "reason", "tx_id")},
+                           "pre_trade_withdrawal": {k: wd_check.get(k) for k in ("allowed", "reason")}}
+    if c.get("status") == "authorized":
+        run.call("op", "POST", f"/product/loans/{loan_id}/transactions/{conv['tx_id']}/execute",
+                 {"reason": "apply the conversion Lombard allowed"})
+        pf = run.call("op", "GET", f"/product/portfolios/pf-mix-{run.tag}")
+        out["holdings_after_applying"] = pf.get("holdings")
     return out
 
 

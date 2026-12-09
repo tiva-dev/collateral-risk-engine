@@ -32,8 +32,9 @@ from app.rc2.assess import Position
 from app.rc2.bars import engine_bars, volume_evidence
 
 DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-4715f9503c941403",
-            # Crypto (USD pairs, Alpaca): published by the research-dataset-publish workflow.
-            "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-23afd5d4f95684a5")}
+            # Crypto (USD): published by the research-dataset-publish workflow; 9 Dec 2026: the same 12
+            # instruments (31,678 rows, unchanged) plus USDT from Coinbase (2,032 rows from May 2021).
+            "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-650b764776a76b6c")}
 CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD", "US+CRYPTO": "USD"}
 # Multi-market collateral, step 1 (9 Dec 2026; docs/research/MULTI_MARKET_PROTOCOL.md): markets
 # of one currency in one loan. Crypto is aggregated onto the exchange's session calendar (the
