@@ -450,9 +450,10 @@ MARKET_QUALIFICATION = {
 # Instruments accepted before their own validation is approved: any decision holding one says
 # "provisional" with this evidence (9 Dec 2026; docs/research/STABLECOIN_PROTOCOL.md).
 INSTRUMENT_QUALIFICATION = {
-    "USDT": ("provisional: USDT (a dollar stablecoin) accepted as crypto collateral on 9 Dec 2026; its "
-             "pre-registered validation (the bad-case check, and a replay of USDT loans through the May 2022 "
-             "de-peg to $0.94) has not been approved yet")}
+    "USDT": ("provisional: USDT (a dollar stablecoin) failed one of its two pre-registered tests on 9 Dec 2026: "
+             "its real 5-session low fell below the model's 1-in-100 low on 3.2% of 344 dates (limit 2%), so the "
+             "model understates how far it can fall in a de-peg; a replay of 169 USDT loans on daily closes lost "
+             "nothing, but daily closes miss intraday de-pegs (May 2022 low $0.941)")}
 
 
 def qualification(market: str, symbols: list[str]) -> str:
