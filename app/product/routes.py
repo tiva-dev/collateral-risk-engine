@@ -441,6 +441,12 @@ def build_product_router(platform: Any) -> APIRouter:
         """The exchange rate from the institution's chosen source, with its source and date."""
         return _call(S.fx_rate, base, quote, on)
 
+    @r.post("/integrations/{source}/pre-trade-check")
+    def pre_trade_check(source: str, body: dict[str, Any]) -> dict[str, Any]:
+        """A custodian's or broker's check before it moves pledged units (integration
+        credentials only): allowed only if no lien is touched or Lombard authorised the change."""
+        return _call(S.pre_trade_check, source, body)
+
     @r.post("/integrations/{source}/events")
     def external_event(source: str, ev: dict[str, Any]) -> dict[str, Any]:
         """Authenticated, idempotent external notification from a custodian/broker adapter

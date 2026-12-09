@@ -468,7 +468,8 @@ def assess_transaction(req: dict[str, Any]) -> dict[str, Any]:
     pol = req["policy"]
     kind = req["kind"]
     ob = float(req["obligation_after"])
-    base = {"kind": kind, "obligation_after": ob, "holdings_after": req["holdings_after"],
+    base = {"kind": kind, "obligation_after": ob, "obligation_before": req.get("obligation_before"),
+            "holdings_after": req["holdings_after"],
             "cash_after": float(req.get("cash_after", 0.0)), "as_of": req["as_of"], "engine": V3.ENGINE}
     if kind == "release":
         ok = ob <= 1e-6
@@ -557,6 +558,17 @@ def _ttc_transaction(base: dict[str, Any], kind: str, ob: float, pos: Any, c: An
                      current_capacity_as_of="resulting state (time-to-cash)", recoverable_fn=rec_fn)
     within = ob <= t["starting_amount"] + 1e-6
     confirmed = bool(t["independent_rerun"]["confirmed"])
+    # The loan after the change, as the lender reads it: LTV, how far the collateral could fall
+    # before a margin call, and the chance of one over the rest of the term.
+    value_after = float(t.get("value") or 0.0)
+    after: dict[str, Any] = {"collateral_value_after": value_after, "capacity_after": float(t["starting_amount"]),
+                             "ltv_after": ob / value_after if value_after > 0 else None, "call_ltv": t.get("call_ltv")}
+    try:
+        co = T.call_outlook(prep, ob, float(t["call_ltv"]))
+        after["call_outlook_after"] = {k: co.get(k) for k in ("ltv_now", "fall_to_call", "p_call_during_term",
+                                                               "p_call_within", "sessions")}
+    except Exception as exc:  # noqa: BLE001 - the decision stands without the outlook
+        after["call_outlook_after"] = {"error": str(exc)[:200]}
     stage = int(mon.get("stage", 9))
     authorized = (within and confirmed and stage == 0) if risk_up else True
     why = []
@@ -573,7 +585,7 @@ def _ttc_transaction(base: dict[str, Any], kind: str, ob: float, pos: Any, c: An
                        "risk-reducing transaction: processed; resulting state reported" if not risk_up else
                        "; ".join(why)),
             "time_to_cash": t, "monitoring_stage": stage, "monitoring_stage_label": mon.get("stage_label"),
-            "explanation_lines": T.explain(t), "seconds": time.perf_counter() - t0}
+            "explanation_lines": T.explain(t), **after, "seconds": time.perf_counter() - t0}
 
 
 def what_if(req: dict[str, Any]) -> dict[str, Any]:

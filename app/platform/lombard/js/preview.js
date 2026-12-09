@@ -105,7 +105,7 @@ function assess(pf, policy, requested) {
 function monitoring(loan) {
   const pf = S.portfolios[loan.portfolio_id], m = loan.market;
   const hs = pf.holdings.map((h) => [h.symbol, h.quantity]);
-  const v = value(hs, m), sigma = portfolioSigma(hs, m), mk = MKT[m];
+  const v = value(hs, m) + (pf.cash || 0), sigma = portfolioSigma(hs, m), mk = MKT[m];
   const debt = loan._debt, ltv = debt / v;
   const sessions = Math.max(1, Math.round((Date.parse(loan._maturity) - Date.now()) / 86400000 * (SPY[m] / 365)));
   const stage = ltv >= mk.sell ? 4 : ltv >= mk.call ? 3 : ltv >= mk.notice ? 1 : 0;
@@ -241,7 +241,7 @@ function loanView(id) {
     requested_amount: l.requested_amount, recommended_amount: l.recommended_amount, decision_status: l.decision_status, principal: l.state === "active" || l.state === "in_recovery" ? l.principal : null,
     opened_on: l.opened_on, maturity_on: l._maturity, closed_on: l.closed_on || null, stage: l.stage || 0, call_open: !!l.call_open,
     last_monitored_on: l._mon ? iso(today) : null, debt: l._mon ? l._debt : null, assessment: l._assessment || null, order: l._order || null,
-    conditional_risk: l._cr || null, stress_test: l._st || null, latest_monitoring: l._mon || null, transactions: [], liens: [],
+    conditional_risk: l._cr || null, stress_test: l._st || null, latest_monitoring: l._mon || null, transactions: l._tx || [], liens: [],
     evaluation_job_id: l._job || null, monitoring_history: l._mon ? [{ as_of: iso(today), stage: l.stage, status: "MONITORED", recommended_action: l._mon.recommended_action }] : [],
     recommendations: recs, simulated: true, advisory_only: true, borrower_ref: S.portfolios[l.portfolio_id]?.borrower_ref,
     call_opened_on: l.call_open ? (l._callOn || addDays(0)) : null,
@@ -323,6 +323,60 @@ const routes = [
     if (b.amount > l.recommended_amount + 1e-6) throw err(422, "amount must be positive and at most the recommendation");
     l.state = "active"; l.principal = b.amount; l._debt = b.amount; l.opened_on = iso(today); l._mon = monitoring(l); l.stage = l._mon.stage;
     ev("loan.booked", l.loan_id, { amount: b.amount, maturity_on: l._maturity }, "info", 0); return loanView(l.loan_id);
+  }],
+  // Collateral changes (sample check): the loan re-checked with the holdings after the change.
+  ["POST", /^\/loans\/([^/]+)\/transactions$/, (m, b) => {
+    const l = S.loans[m[1]]; if (!l) throw err(404, "loan not found");
+    if (l.state !== "active") throw err(409, `a ${b.kind} needs a loan in state active (state ${l.state})`);
+    if (!b.reason || b.reason.trim().length < 10) throw err(422, "a reason of at least 10 characters is required");
+    const pf = S.portfolios[l.portfolio_id], mk = l.market, cost = 0.002;
+    const q = Object.fromEntries(pf.holdings.map((x) => [x.symbol, x.quantity]));
+    let cash = pf.cash || 0; const params = { ...(b.params || {}) };
+    const need = (sym) => { if (!ins(mk, sym)) throw err(422, `invalid holding {'symbol': '${sym}'}: not eligible in ${mk}`); };
+    const take = (sym, n) => { if ((q[sym] || 0) + 1e-9 < n) throw err(422, `cannot remove ${n} ${sym}: only ${q[sym] || 0} pledged`); q[sym] -= n; };
+    if (params.convert) {
+      const c = params.convert, from = String(c.from).toUpperCase(), to = String(c.to).toUpperCase(), n = Number(c.quantity);
+      need(from); need(to); if (from === to) throw err(422, "params.convert names two different instruments");
+      const got = n * ins(mk, from)[0] * (1 - cost) / (ins(mk, to)[0] * (1 + cost));
+      take(from, n); q[to] = (q[to] || 0) + got;
+      Object.assign(params, { convert: { from, to, quantity: n }, sell: [{ symbol: from, quantity: n }], buy: [{ symbol: to, quantity: got }] });
+    } else {
+      for (const x of params.sell || []) { need(x.symbol); take(x.symbol, x.quantity); cash += x.quantity * ins(mk, x.symbol)[0] * (1 - cost); }
+      for (const x of params.add || []) { need(x.symbol); q[x.symbol] = (q[x.symbol] || 0) + x.quantity; }
+      for (const x of params.remove || []) { need(x.symbol); take(x.symbol, x.quantity); }
+    }
+    const after = Object.entries(q).filter(([, n]) => n > 1e-9).map(([symbol, quantity]) => ({ symbol, quantity }));
+    const tx = { tx_id: rid("tx"), kind: b.kind, params, reason: b.reason, status: "assessing", requested_at: new Date().toISOString(),
+      holdings_after: after, cash_after: cash, obligation_after: l._debt, obligation_before: l._debt };
+    (l._tx ||= []).push(tx);
+    setTimeout(() => {
+      const hs = after.map((x) => [x.symbol, x.quantity]), v1 = value(hs, mk) + cash, mkt = MKT[mk];
+      const pol = S.policies.find((x) => x.policy_id === l.policy_id && x.version === l.policy_version);
+      const a = hs.length ? assess({ market: mk, holdings: after }, pol, null) : { recommended_ltv: 0, collateral_value: 0 };
+      const cap = a.recommended_amount != null ? a.recommended_amount + cash : cash;
+      const ltv1 = l._debt / v1, sigma = hs.length ? portfolioSigma(hs, mk) : 0.0001;
+      const sessions = Math.max(1, Math.round((Date.parse(l._maturity) - Date.now()) / 864e5 * (SPY[mk] / 365)));
+      const co = outlook(ltv1, mkt.call, sigma, sessions);
+      const reducing = b.kind === "collateral_addition";
+      const ok = reducing || (l._debt <= cap + 1e-6 && ltv1 < mkt.notice);
+      Object.assign(tx, { status: ok ? "authorized" : "declined", assessed_at: new Date().toISOString(), assessment: {
+        authorized: ok, risk_increasing: !reducing, obligation_before: l._debt, obligation_after: l._debt, collateral_value_after: v1, ltv_after: ltv1,
+        capacity_after: cap, call_ltv: mkt.call, call_outlook_after: { ltv_now: ltv1, fall_to_call: co.fall_to_call, p_call_during_term: co.p_call_during_term, p_call_within: co.p_call_within },
+        reason: ok ? (reducing ? "risk-reducing transaction: processed; resulting state reported" : "within the time-to-cash starting amount of the resulting collateral; performing")
+          : `the resulting obligation ${Math.round(l._debt).toLocaleString("en-US")} exceeds the time-to-cash starting amount ${Math.round(cap).toLocaleString("en-US")} of the resulting collateral` } });
+      ev("loan.transaction_assessed", l.loan_id, { tx_id: tx.tx_id, kind: tx.kind, status: tx.status }, ok ? "info" : "warning", 0);
+    }, 2200);
+    return { tx_id: tx.tx_id, status: "assessing", holdings_after: after, obligation_after: l._debt, job: { job_id: rid("job"), status: "queued" } };
+  }],
+  ["POST", /^\/loans\/([^/]+)\/transactions\/([^/]+)\/execute$/, (m) => {
+    const l = S.loans[m[1]]; const tx = (l?._tx || []).find((x) => x.tx_id === m[2]); if (!tx) throw err(404, "transaction not found");
+    if (tx.status !== "authorized") throw err(409, `the transaction is ${tx.status}, not authorized`);
+    const pf = S.portfolios[l.portfolio_id]; pf.holdings = tx.holdings_after.map((x) => ({ ...x })); pf.cash = tx.cash_after; pf.version += 1;
+    tx.status = "executed"; tx.executed_at = new Date().toISOString();
+    for (const o of l._tx) if (o !== tx && o.status === "authorized") o.status = "stale";
+    l._mon = monitoring(l); l.stage = l._mon.stage;
+    ev("loan.collateral_changed", l.loan_id, { tx_id: tx.tx_id, kind: tx.kind }, "info", 0);
+    return loanView(l.loan_id);
   }],
   ["POST", /^\/loans\/([^/]+)\/withdraw$/, (m) => { const l = S.loans[m[1]]; l.state = "declined"; l.decision_status = "WITHDRAWN"; ev("loan.withdrawn", l.loan_id, {}, "info", 0); return loanView(l.loan_id); }],
   ["POST", /^\/loans\/([^/]+)\/conditional-risk$/, (m) => {

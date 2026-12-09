@@ -71,7 +71,7 @@ def test_alpaca_crypto_bars_parse_and_the_dataset_is_cut_at_the_boundary(tmp_pat
         return {s: HistoricalSeries(s, AC.parse(s, raw) if s == "BTC" else [], "alpaca_crypto", None, start, end)
                 for s in symbols}
     monkeypatch.setattr(AC, "fetch_daily", fake_fetch)
-    meta = DS.build_crypto_dataset(tmp_path / "ds", symbols=("BTC", "NOPE"), source="alpaca")
+    meta = DS.build_crypto_dataset(tmp_path / "ds", symbols=("BTC", "NOPE"), source="alpaca", coinbase_extra=())
     assert meta["market"] == "CRYPTO" and meta["last_date"] == "2026-11-25"
     assert meta["rows_removed_after_boundary"] == 4 and meta["excluded_other_market_symbols"] == ["NOPE"]
     ds = DS.load_research_dataset(tmp_path / "ds")
@@ -144,7 +144,7 @@ def test_alpha_vantage_crypto_bars_carry_the_markets_volume(tmp_path: Path, monk
     assert bars[0].instrument_identity.stable_key == "CRYPTO:ETH:USD:CRYPTO"
     monkeypatch.setattr(AV, "_get", lambda s: payload if s == "ETH" else {"Information": "rate limited"})
     monkeypatch.setattr(AV, "SPACING_SECONDS", 0.0)
-    meta = DS.build_crypto_dataset(tmp_path / "av", symbols=("ETH", "BTC"))
+    meta = DS.build_crypto_dataset(tmp_path / "av", symbols=("ETH", "BTC"), coinbase_extra=())
     assert meta["excluded_other_market_symbols"] == ["BTC"] and "Alpha Vantage" in meta["source"]["provider"]
     assert meta["rows"] == 6 and meta["source"]["warnings"]["BTC"]
 

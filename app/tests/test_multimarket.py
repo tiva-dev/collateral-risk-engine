@@ -178,3 +178,12 @@ def test_cross_currency_harness_runs(datasets: Path) -> None:
         assert set(CC.verdict(cal, [rep])) >= {"calibration", "replay", "currency_effect", "qualified"}
     finally:
         lab_service._ttc_policy = orig
+
+
+def test_a_provisional_instrument_marks_the_decision_provisional() -> None:
+    from app.lab.service import qualification
+    assert qualification("US+CRYPTO", ["US:AAPL:USD", "CRYPTO:BTC:USD"]) == "qualified"
+    q = qualification("US+CRYPTO", ["US:AAPL:USD", "CRYPTO:USDT:USD"])
+    assert q.startswith("provisional") and "USDT" in q
+    c = qualification("CRYPTO", ["USDT"])
+    assert c.count("provisional") == 2 and "1 of 2,278" in c

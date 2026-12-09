@@ -181,20 +181,29 @@ def crypto_rows(series: dict[str, Any], boundary: date) -> tuple[list[list[Any]]
 
 
 def build_crypto_dataset(out: Path, *, start: date = date(2018, 1, 1), boundary: date = EXAMINED_THROUGH,
-                         symbols: tuple[str, ...] | None = None, source: str = "alpha_vantage") -> dict[str, Any]:
+                         symbols: tuple[str, ...] | None = None, source: str = "alpha_vantage",
+                         coinbase_extra: tuple[str, ...] | None = None) -> dict[str, Any]:
     """The crypto research dataset (daily USD bars), cut at the examined-through boundary like
     the US and NGX datasets. Source ``alpha_vantage`` (default): prices and the market's daily
     volume; ``alpaca``: Alpaca's own venue (its volume understates the market thousands of
     times, so it is not used for liquidity)."""
     from app.historical_data import alpaca_crypto as AC
     from app.historical_data import av_crypto as AV
+    from app.historical_data import crypto_venues as CV
     syms = tuple(symbols or AC.UNIVERSE)
     series = (AV if source == "alpha_vantage" else AC).fetch_daily(syms, start, boundary)
+    # Stablecoins (9 Dec 2026): Coinbase Exchange daily bars (Alpha Vantage's USDT series starts in
+    # December 2024 and would miss the May 2022 de-peg).
+    extra = tuple(CV.STABLECOINS if coinbase_extra is None else coinbase_extra)
+    if extra:
+        series.update(CV.fetch_daily(extra, start, boundary))
+        syms = syms + tuple(x for x in extra if x not in syms)
     rows, cut = crypto_rows(series, boundary)
     label = ("Alpha Vantage DIGITAL_CURRENCY_DAILY (USD)" if source == "alpha_vantage"
              else "Alpaca crypto v1beta3 daily bars")
     return _write_dataset("CRYPTO", out, rows, cut, {
-        "provider": label, "requested_symbols": list(syms), "start": start.isoformat(),
+        "provider": label + (f"; {', '.join(extra)}: Coinbase Exchange daily candles (USD)" if extra else ""),
+        "requested_symbols": list(syms), "start": start.isoformat(),
         "volume_scope": ("Alpha Vantage reported daily volume (venues not documented; a fraction of worldwide "
                          "trading)" if source == "alpha_vantage" else "Alpaca crypto venue only"),
         "warnings": {k: v.warnings for k, v in series.items() if v.warnings}}, boundary,

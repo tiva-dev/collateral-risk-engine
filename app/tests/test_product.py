@@ -935,3 +935,55 @@ def test_what_if_shows_what_changes_with_the_ltv(env) -> None:
             S.what_if("loan-wi", [2.0])
         guide = __import__("app.product.policy_guide", fromlist=["guide"]).guide()
         assert {o["value"] for o in guide["recovery_target"]["options"]} == {"notice", "notice_1in10", "escalation"}
+
+
+def test_conversion_is_assessed_and_custodian_trades_are_blocked_unless_authorised(env) -> None:
+    """Part 3 (9 Dec 2026): converting one pledged asset into another is assessed before it
+    happens (LTV and margin-call chance after the change); a custodian's pre-trade check is
+    blocked for pledged units unless Lombard authorised that change and it is still valid."""
+    if "integ3" not in env["keys"]:
+        _new_key(env, "integ3", ["integration"])
+    with as_(env, "op"):
+        S.create_portfolio("pf-cv", "borrower-cv", "NGX", [{"symbol": "S0", "quantity": 200_000.0}], 0.0)
+        S.propose_loan("loan-cv", "pf-cv", "margin", None)
+    _run_jobs(env)
+    with as_(env, "op"):
+        rec = S.loan_view("loan-cv")["recommended_amount"]
+        S.book_loan("loan-cv", rec, "simulated drawdown for the conversion test")
+        with pytest.raises(S.ProductError, match="different"):
+            S.propose_transaction("loan-cv", "portfolio_trade", {"convert": {"from": "S0", "to": "S0", "quantity": 1.0}},
+                                  "converting an asset into itself")
+        with pytest.raises(S.ProductError, match="portfolio trade"):
+            S.propose_transaction("loan-cv", "substitution", {"convert": {"from": "S0", "to": "S1", "quantity": 1.0}},
+                                  "convert only applies to a trade")
+        tx = S.propose_transaction("loan-cv", "portfolio_trade", {"convert": {"from": "S0", "to": "S1", "quantity": 50_000.0}},
+                                   "convert a quarter of S0 into S1")
+        after = {h["symbol"]: h["quantity"] for h in tx["holdings_after"]}
+        assert after["S0"] == pytest.approx(150_000.0) and after["S1"] > 0
+        acct = "SIM:borrower-cv"
+    with as_(env, "integ3"):
+        blocked = S.pre_trade_check("custodian-sim", {"custody_account": acct, "sell": [{"symbol": "S0", "quantity": 50_000.0}]})
+        assert not blocked["allowed"] and blocked["loan_id"] == "loan-cv", blocked      # not yet assessed
+        free = S.pre_trade_check("custodian-sim", {"custody_account": "SIM:nobody", "sell": [{"symbol": "S0", "quantity": 5.0}]})
+        assert free["allowed"]
+    _run_jobs(env)
+    with as_(env, "op"):
+        t = next(x for x in S.loan_view("loan-cv")["transactions"] if x["tx_id"] == tx["tx_id"])
+        a = t["assessment"]
+        assert t["status"] in ("authorized", "declined"), t
+        assert a["ltv_after"] > 0 and a["collateral_value_after"] > 0 and "call_outlook_after" in a, a
+        assert a["obligation_before"] == pytest.approx(a["obligation_after"])
+        assert any(e["type"] == "loan.trade_blocked" for e in S.list_events("loan-cv"))
+    with as_(env, "integ3"):
+        res = S.pre_trade_check("custodian-sim", {"custody_account": acct, "sell": [{"symbol": "S0", "quantity": 50_000.0}],
+                                                  "buy": [{"symbol": "S1", "quantity": 1.0}]})
+        assert res["allowed"] == (t["status"] == "authorized"), res
+        if res["allowed"]:
+            assert res["tx_id"] == tx["tx_id"]
+            more = S.pre_trade_check("custodian-sim", {"custody_account": acct, "sell": [{"symbol": "S0", "quantity": 60_000.0}]})
+            assert not more["allowed"]                                   # beyond what was authorised
+    with as_(env, "op"):
+        if t["status"] == "authorized":
+            S.execute_transaction("loan-cv", tx["tx_id"], "apply the authorised conversion")
+            hs = {h["symbol"]: h["quantity"] for h in S.get_portfolio("pf-cv")["holdings"]}
+            assert hs["S0"] == pytest.approx(150_000.0) and hs.get("S1", 0) > 0

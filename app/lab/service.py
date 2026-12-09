@@ -447,6 +447,24 @@ MARKET_QUALIFICATION = {
                                   "pending"}
 
 
+# Instruments accepted before their own validation is approved: any decision holding one says
+# "provisional" with this evidence (9 Dec 2026; docs/research/STABLECOIN_PROTOCOL.md).
+INSTRUMENT_QUALIFICATION = {
+    "USDT": ("provisional: USDT (a dollar stablecoin) accepted as crypto collateral on 9 Dec 2026; its "
+             "pre-registered validation (the bad-case check, and a replay of USDT loans through the May 2022 "
+             "de-peg to $0.94) has not been approved yet")}
+
+
+def qualification(market: str, symbols: list[str]) -> str:
+    """The decision's qualification: the market's, or an instrument's provisional evidence."""
+    q = MARKET_QUALIFICATION.get(market, "qualified")
+    extra = [INSTRUMENT_QUALIFICATION[s_.split(":")[1] if ":" in s_ else s_] for s_ in symbols
+             if (s_.split(":")[1] if ":" in s_ else s_) in INSTRUMENT_QUALIFICATION]
+    if not extra:
+        return q
+    return "; ".join(dict.fromkeys(([q] if q != "qualified" else []) + extra))
+
+
 def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     """CRI's lending decision by time-to-cash (adopted 6 Dec 2026): the starting amount and
     the margin-call level from the time the collateral takes to turn into cash, the bad-case
@@ -499,7 +517,7 @@ def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = Non
         "low_ltv_explanation": T.explain(t, CCY.get(market, "")) if start / max(m.mv, 1e-12) < 0.3 else None,
         "eligibility": getattr(m, "eligibility", None), "excluded_collateral": getattr(m, "excluded", None),
         "position": pos.data_notes, "advisory": "advisory research only: no lending, no liquidation",
-        "qualification": MARKET_QUALIFICATION.get(market, "qualified")}
+        "qualification": qualification(market, [h.asset_id for h in pos.holdings])}
     if requested not in (None, ""):
         out["requested_amount"] = _num(requested, "requested_amount", 0, 1e13)
     # The lender's view of margin calls over the term: at the approved amount, at the requested

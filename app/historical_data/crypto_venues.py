@@ -36,6 +36,10 @@ KRAKEN = "https://api.kraken.com/0/public"
 HOSTS = {"api.exchange.coinbase.com", "api.kraken.com"}
 USER_AGENT = "tiva-cri/1.0 (collateral risk research)"
 KRAKEN_PAIR = {"BTC": "XBTUSD", "DOGE": "XDGUSD"}
+# Stablecoins accepted as crypto collateral (9 Dec 2026). USDT: Coinbase daily history from May
+# 2021, through the May 2022 de-peg. USDC is not listed: Coinbase quotes no USDC-USD market and
+# the free histories elsewhere start after its March 2023 de-peg (docs/research/STABLECOIN_PROTOCOL.md).
+STABLECOINS = ("USDT",)
 SPACING_SECONDS = {"coinbase": 0.15, "kraken": 1.05}     # public rate limits: Coinbase ~10/s, Kraken ~1/s
 DEPTH_BPS = (10, 50, 100, 200, 500)
 _last: dict[str, float] = {}

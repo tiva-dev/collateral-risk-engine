@@ -1304,6 +1304,9 @@ VOLCAL_METHODS = ("stacked", "central|carry0.33", "central|carry0.25")
 
 
 def market_universe(market: str) -> list[str]:
+    only = [x.strip().upper() for x in os.environ.get("CRI_METHOD_SYMBOLS", "").split(",") if x.strip()]
+    if only and market == "CRYPTO":
+        return only                      # e.g. a new instrument's own validation (stablecoins, 9 Dec 2026)
     if market == "CRYPTO":
         from app.historical_data.alpaca_crypto import UNIVERSE
         return list(UNIVERSE)

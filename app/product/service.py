@@ -1697,6 +1697,30 @@ def propose_transaction(loan_id: str, kind: str, params: dict[str, Any], reason:
             if loan["state"] == "active" else float(drawdown(c, float(lim)).obligation)
     else:
         ob_after = cur_debt
+    conv = params.get("convert")
+    if conv is not None:
+        # Convert one pledged asset into another (ETH into USDT, one share into another): the
+        # proceeds of the sale, less the policy's spread cost, buy the other asset at the
+        # session's prices; no cash is left over.
+        if kind != "portfolio_trade":
+            raise ProductError("params.convert applies to a portfolio trade")
+        if not isinstance(conv, dict):
+            raise ProductError("params.convert is {from, quantity, to}")
+        src, dst, q_ = str(conv.get("from", "")).upper(), str(conv.get("to", "")).upper(), conv.get("quantity")
+        if not src or not dst or src == dst:
+            raise ProductError("params.convert names two different instruments")
+        if isinstance(q_, bool) or not isinstance(q_, (int, float)) or not (q_ > 0 and math.isfinite(q_)):
+            raise ProductError("params.convert.quantity must be a positive number")
+        _norm_holdings(loan["market"], [{"symbol": src, "quantity": q_}, {"symbol": dst, "quantity": 1.0}])
+        ov_ = overlays(loan["market"])
+        cost_ = float((loan["body"]["policy"].get("lender_policy") or {}).get("liquidation_spread", 0.002) or 0.002)
+        vs_ = compute.values(loan["market"], [{"symbol": src, "quantity": float(q_)}], as_of, ov_)
+        unit_ = compute.values(loan["market"], [{"symbol": dst, "quantity": 1.0}], as_of, ov_)
+        if src not in vs_ or dst not in unit_ or unit_[dst] <= 0:
+            raise ProductError("no actual close for a converted instrument at the current session")
+        buy_q = vs_[src] * (1 - cost_) / (unit_[dst] * (1 + cost_))
+        params = {**{k: v for k, v in params.items() if k != "convert"}, "convert": {"from": src, "to": dst, "quantity": float(q_)},
+                  "sell": [{"symbol": src, "quantity": float(q_)}], "buy": [{"symbol": dst, "quantity": buy_q}]}
     add = _norm_holdings(loan["market"], params.get("add") or params.get("buy"))
     rem = _norm_holdings(loan["market"], params.get("remove") or params.get("sell"))
     if kind == "collateral_addition" and (not add or rem):
@@ -1739,6 +1763,7 @@ def propose_transaction(loan_id: str, kind: str, params: dict[str, Any], reason:
     fp = state_fingerprint(loan_id)
     txs = loan["body"].setdefault("transactions", {})
     txs[tx_id] = {"tx_id": tx_id, "kind": kind, "params": params, "reason": reason, "status": "assessing",
+                  "holdings_before": holdings, "cash_before": float(pf["cash"]), "obligation_before": cur_debt,
                   "obligation_after": ob_after, "holdings_after": holdings_after, "cash_after": cash,
                   "trade_cash": trade_cash, "remaining_days_after": remaining, "as_of": as_of.isoformat(),
                   "state_fingerprint": fp, "requested_by": p.actor, "requested_at": _now()}
@@ -1749,6 +1774,90 @@ def propose_transaction(loan_id: str, kind: str, params: dict[str, Any], reason:
                                                   "obligation_after": ob_after})
     return {"tx_id": tx_id, "status": "assessing", "job": job, "obligation_after": ob_after,
             "holdings_after": holdings_after}
+
+
+def _matches(tx: dict[str, Any], sell: dict[str, float], withdraw: dict[str, float]) -> bool:
+    """Whether an authorised transaction covers a requested change: the requested sales and
+    withdrawals of pledged units are no more than the transaction authorised, instrument by
+    instrument (a smaller part of an authorised trade is covered; anything else is not)."""
+    prm = tx.get("params") or {}
+    kind = tx.get("kind")
+    out = {h["symbol"]: float(h["quantity"]) for h in (prm.get("sell") or prm.get("remove") or [])
+           if isinstance(h, dict) and "symbol" in h}
+    if kind == "release":
+        out = {h["symbol"]: float(h["quantity"]) for h in tx.get("holdings_before") or []} or {"*": float("inf")}
+    ask = {k: sell.get(k, 0.0) + withdraw.get(k, 0.0) for k in set(sell) | set(withdraw)}
+    if "*" in out:
+        return True
+    return all(q <= out.get(k, 0.0) * (1 + 1e-6) + 1e-9 for k, q in ask.items() if q > 0)
+
+
+def pre_trade_check(source: str, body: dict[str, Any]) -> dict[str, Any]:
+    """A custodian's or broker's question before it moves pledged units: is this sale,
+    conversion or withdrawal on this account allowed? Allowed when it touches only units no
+    CRI-assessed loan holds a lien on, or when Lombard has authorised that change for the loan
+    and the authorisation is still valid (same loan state and session). Otherwise it is
+    blocked, the lender is notified, and the change must be assessed in Lombard first."""
+    p = require_fn("integration")
+    acct = body.get("custody_account")
+    if not isinstance(acct, str) or not acct:
+        raise ProductError("custody_account is required")
+
+    def legs(k: str) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for h in body.get(k) or []:
+            q = h.get("quantity") if isinstance(h, dict) else None
+            sym = str((h or {}).get("symbol", "")).upper() if isinstance(h, dict) else ""
+            if not sym or isinstance(q, bool) or not isinstance(q, (int, float)) or not (q > 0 and math.isfinite(q)):
+                raise ProductError(f"invalid {k} leg {h}")
+            out[sym] = out.get(sym, 0.0) + float(q)
+        return out
+    sell, withdraw, buy = legs("sell"), legs("withdraw"), legs("buy")
+    if not (sell or withdraw or buy):
+        raise ProductError("name at least one sell, withdraw or buy leg")
+    conn = current_connection()
+    rows = conn.fetchall("SELECT loan_id, symbol, quantity FROM product_collateral_liens WHERE tenant_id=%s AND "
+                         "custody_account=%s AND status IN ('reserved','pledged')", (p.tenant_id, acct))
+    pos = {r["symbol"]: float(r["quantity"]) for r in conn.fetchall(
+        "SELECT symbol, quantity FROM product_custody_positions WHERE tenant_id=%s AND custody_account=%s",
+        (p.tenant_id, acct))}
+    enc: dict[str, float] = {}
+    loans_: set[str] = set()
+    for r in rows:
+        enc[r["symbol"]] = enc.get(r["symbol"], 0.0) + float(r["quantity"])
+        loans_.add(r["loan_id"])
+    # Units that leave the account beyond what is free of liens.
+    touched = {k: max(0.0, (sell.get(k, 0.0) + withdraw.get(k, 0.0)) - max(0.0, pos.get(k, 0.0) - enc.get(k, 0.0)))
+               for k in set(sell) | set(withdraw)}
+    touched = {k: v for k, v in touched.items() if v > 1e-9 and enc.get(k)}
+    base = {"custody_account": acct, "source": source, "checked_at": _now(),
+            "request": {"sell": sell, "withdraw": withdraw, "buy": buy}}
+    if not touched:
+        out = {**base, "allowed": True, "loan_id": None, "tx_id": None,
+               "reason": "no pledged units are affected" if not rows else "only units free of any lien are affected"}
+        append_audit("product_pre_trade_check", out)
+        return out
+    for lid in sorted(loans_):
+        loan = _loan(lid)
+        as_of = clock(loan["market"], p).isoformat()
+        fp = state_fingerprint(lid)
+        for tx in (loan["body"].get("transactions") or {}).values():
+            if tx.get("status") == "authorized" and tx.get("as_of") == as_of and tx.get("state_fingerprint") == fp \
+                    and tx.get("kind") in ("portfolio_trade", "substitution", "collateral_withdrawal", "transfer",
+                                           "release") and _matches(tx, sell, withdraw):
+                out = {**base, "allowed": True, "loan_id": lid, "tx_id": tx["tx_id"],
+                       "reason": f"authorised by Lombard ({tx['kind'].replace('_', ' ')}, assessed {tx.get('assessed_at')})"}
+                append_audit("product_pre_trade_check", out)
+                return out
+    only = min(loans_) if len(loans_) == 1 else None
+    out = {**base, "allowed": False, "loan_id": only, "tx_id": None, "pledged": touched,
+           "reason": ("these units are pledged to a loan and Lombard has not authorised this change (or the "
+                      "authorisation is out of date): assess it in Lombard first")}
+    append_audit("product_pre_trade_check", out)
+    for l_ in sorted(loans_):
+        emit("loan.trade_blocked", l_, {"custody_account": acct, "pledged": touched, "source": source}, "warning",
+             clock(_loan(l_)["market"], p).isoformat())
+    return out
 
 
 def execute_transaction(loan_id: str, tx_id: str, reason: str) -> dict[str, Any]:

@@ -2,6 +2,7 @@ import { h, icon, money, price, pct, int, odds, ccyOf, SYM, counter, ladder, toa
 import { api } from "../api.js";
 import { withData, go } from "../main.js";
 import { pageHead, panelHead, stat, btn, busy, levels, eventInfo, recKind, runStress, stressResult, STRESS_WHAT } from "./common.js";
+import { changePanel } from "./change.js";
 
 export async function mount(root, [loanId], ctx) {
   const id = encodeURIComponent(loanId);
@@ -91,10 +92,18 @@ function render(loan, events, ledger, col, ctx, refresh) {
     h("div", { class: "pagehead" }, h("button", { class: "back", "aria-label": "Back", onclick: () => go("#/loans") }, icon("back", 18)),
       h("div", { class: "titles" }, title, h("div", { class: "meta" }, [loan.loan_id, loan.market, `${loan.policy_id} v${loan.policy_version}`, `opened ${dateFmt(loan.opened_on)}`, `matures ${dateFmt(loan.maturity_on)}`].flatMap((m, i) => (i ? [h("span", { class: "sep" }, "·"), m] : [m])))),
       h("div", { class: "actions" }, monBtn)),
-    h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, position, h("div", { class: "panel" }, panelHead("Collateral"), holdings), ledgerPanel)), stagger(h("div", { class: "col" }, right1, stressPanel, activity))));
+    h("div", { class: "grid g-main" }, stagger(h("div", { class: "col" }, position, h("div", { class: "panel" }, panelHead("Collateral"), holdings),
+      changePanel(loan, ctx, refresh, symbolsFor), ledgerPanel)), stagger(h("div", { class: "col" }, right1, stressPanel, activity))));
 
   function stress() { runStress(loan.loan_id, title.textContent || loan.loan_id, () => ctx.alive() && refresh()); }
   return el;
+}
+// Eligible instruments for a loan's market: the collateral markets' instruments (a naira loan on
+// dollar collateral uses its collateral market's list).
+async function symbolsFor(market) {
+  const parts = String(market).split("@")[0].split("+");
+  const feeds = await Promise.all(parts.map((m) => api.get(`/market-data/status?market=${m}`).catch(() => null)));
+  return [...new Set(feeds.flatMap((f) => Object.keys(f?.symbols || {})))].sort();
 }
 // For a margin-called loan: what clears the call (cash or more collateral) and the deadline.
 function clearCall(loan, mon, ccy) {
