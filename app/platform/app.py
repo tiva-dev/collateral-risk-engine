@@ -1125,9 +1125,12 @@ def build_internal_router(p: Platform) -> APIRouter:
                 ingestion.push_venue_quotes(p.db, ingestion.product_crypto_symbols(p.db))
             except Exception as exc:  # noqa: BLE001 - reported with the run
                 errors.append({"instrument": "coinbase:crypto_quotes", "error": str(exc)[:300]})
+            try:
+                ingestion.backfill_fx(p.db)        # once; afterwards a single count per run
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "fx:backfill", "error": str(exc)[:300]})
             if ingestion.fx_needs_refresh(p.db):
                 try:
-                    ingestion.backfill_fx(p.db)
                     fxr = ingestion.ingest_fx(p.db)
                     errors += fxr["errors"]
                 except Exception as exc:  # noqa: BLE001 - reported with the run

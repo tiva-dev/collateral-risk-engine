@@ -437,9 +437,12 @@ def _ttc_policy(req: dict[str, Any]) -> Any:
 
 # Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
 # backtest and calibration on real history have passed; until then decisions say so.
-MARKET_QUALIFICATION = {**{f"{m}@NGN": ("provisional: a naira loan on dollar collateral (9 Dec 2026); its "
-                                         "pre-registered validation (docs/research/CROSS_CURRENCY_PROTOCOL.md) is "
-                                         "running, and the result will be stated here")
+MARKET_QUALIFICATION = {**{f"{m}@NGN": ("provisional: a naira loan on dollar collateral, valued at the CBN official "
+                                         "rate. It passed all three pre-registered tests on 395 loans from 2021 to "
+                                         "2026 (5-session bad case exceeded 1.5%, limit 2%; 1 loan lost 1.1%; none "
+                                         "lost through the 2024 naira appreciation; the naira amount exceeded the "
+                                         "dollar amount by over 1 point on 3.8%, limit 5%) and awaits the founder's "
+                                         "approval (docs/research/CROSS_CURRENCY_RESULT_20261209.md)")
                            for m in ("US", "CRYPTO", "US+CRYPTO")},
                         "US+CRYPTO": "qualified (approved by the founder on 9 Dec 2026): US equities and crypto in "
                                      "one USD loan. Replayed on 374 loans from 2021 to 2026, none lost money; the "

@@ -310,6 +310,7 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     # 8b'. Multi-market collateral (9 Dec): US shares and crypto in one USD loan, provisional and
     # stated as such; assessed, booked and monitored like any other loan.
     st["multi_market"] = _multi_market(run)
+    st["naira_loan_on_dollar_collateral"] = _naira_loan(run)
     # 8d. Intelligence governance: the scheduled workflow (federated cure / slippage / recovery
     # duration on synthetic institutions), registry, signed transcript, privacy ledger.
     # The cycle now evaluates learned recovery duration through rebuilt surfaces (F41): it can
@@ -656,6 +657,41 @@ def _successor_workload(run: Run, policy_id: str) -> dict[str, Any]:
                       "reason": "simulated repayment after the workload"}, ok=(200, 409))
     out["wall_seconds"] = time.perf_counter() - t_start
     return out
+
+
+def _naira_loan(run: Run) -> dict[str, Any]:
+    """A naira loan on US + crypto collateral (provisional; valued at the CBN official rate). The
+    rate history is loaded by the ingestion job after a deploy; until then this is recorded as
+    not yet available rather than failing the demonstration."""
+    m, q = "US+CRYPTO@NGN", "US%2BCRYPTO%40NGN"
+    fx = run.call("op", "GET", "/product/fx?base=USD&quote=NGN", ok=(200, 400, 404, 409, 422))
+    if not isinstance(fx, dict) or "rate" not in fx:
+        return {"skipped": "the official USD/NGN history is not loaded yet", "detail": str(fx)[:200]}
+    pol = {**FAST, "label": "SRC-1 naira loan on dollar collateral", "market": m,
+           "contract": {**FAST["contract"], "annual_rate": 0.25},
+           "lender_policy": {"listed_equity_ltv": 0.55, "etf_ltv": 0.55, "crypto_ltv": 0.35}}
+    nid = f"ngn-{run.tag}"
+    run.call("op", "POST", "/product/policies", {"policy_id": nid, "body": pol})
+    run.call("ap1", "POST", f"/product/policies/{nid}/1/approve", {"reason": "approved for the naira-loan demonstration"})
+    clk = run.call("op", "GET", f"/product/sandbox/clock?market={q}")
+    start = date.fromisoformat(clk["history_ends"]) - timedelta(days=60)
+    if date.fromisoformat(clk["as_of"]) < start:
+        clk = run.call("op", "PUT", "/product/sandbox/clock", {"market": m, "as_of": start.isoformat()})
+    pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"pf-ngn-{run.tag}",
+                                                        "borrower_ref": f"borrower-N-{run.tag}", "market": m,
+                                                        "holdings": [{"symbol": "MSFT", "quantity": 1000},
+                                                                     {"symbol": "ETH", "quantity": 50}]})
+    loan_id = f"loan-ngn-{run.tag}"
+    prop = run.call("op", "POST", "/product/loans", {"loan_id": loan_id, "portfolio_id": pf["portfolio_id"],
+                                                     "policy_id": nid,
+                                                     "requested_amount": 0.3 * pf["valuation"]["total"]})
+    job = run.wait_job("op", prop["job"]["job_id"])
+    loan = run.call("op", "GET", f"/product/loans/{loan_id}")
+    asm = loan.get("assessment") or {}
+    return {"as_of": clk["as_of"], "usd_ngn": fx, "holdings": pf["holdings"], "valuation": pf["valuation"],
+            "evaluation": job["status"], "state": loan["state"], "recommended_amount": loan.get("recommended_amount"),
+            "assessment": {k: asm.get(k) for k in ("decision_status", "approved_ltv", "binding_constraint",
+                                                   "qualification", "explanation")}}
 
 
 def _multi_market(run: Run) -> dict[str, Any]:
