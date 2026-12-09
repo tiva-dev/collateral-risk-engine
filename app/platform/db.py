@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import os
 import re
 import sqlite3
 import threading
@@ -82,8 +83,15 @@ class Database:
             self.dialect = "postgres"
             from psycopg_pool import ConnectionPool
 
+            # Pool size by service (9 Dec 2026): the API serves 8 requests at once per instance and
+            # also runs short background work, so 8 connections could run out under bursts
+            # (PoolTimeout after 30 s, seen twice in the SRC-1 workload); the worker serves 4.
+            # Staging: 3 API x 12 + 2 workers x 6 = 48 at most, within the small database's default of
+            # about 50 connections (db-g1-small). Override with CRI_DB_POOL_MAX.
+            role = os.environ.get("CRI_SERVICE_ROLE", "")
+            size = int(os.environ.get("CRI_DB_POOL_MAX") or {"api": 12, "worker": 6}.get(role, 8))
             self._pool = ConnectionPool(
-                url, min_size=1, max_size=8, kwargs={"autocommit": False}, open=True
+                url, min_size=1, max_size=size, kwargs={"autocommit": False}, open=True
             )
         else:
             raise ValueError("CRI_DATABASE_URL must be a sqlite:/// or postgresql:// URL")
