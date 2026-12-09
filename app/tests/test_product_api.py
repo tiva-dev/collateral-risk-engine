@@ -212,3 +212,22 @@ def test_analyst_on_the_successor_engine_is_grounded_read_only_isolated_and_audi
                  json={"decision": "approve", "token": {"approver": "me"}, "signature": "0" * 128, "reason": "auto"},
                  headers=h(api["admin"], "md1"))
     assert bad.status_code in (403, 409)
+
+
+def test_an_integration_credential_can_ask_the_pre_trade_check_and_nothing_else(api) -> None:
+    c = api["c"]
+    with api["db"].transaction("*") as conn:
+        kid, key = issue_key(conn, "sbx", "client", "custodian", PEPPER, "test", person="test-custodian")
+    g = c.post(f"/admin/product/tenants/sbx/keys/{kid}/roles", json={"product_role": "integration"},
+               headers=h(api["admin"], "grant-integ"))
+    assert g.status_code in (200, 201), g.text
+    r = c.post("/product/integrations/custodian-x/pre-trade-check", json={"custody_account": "SIM:nobody",
+                                                                          "sell": [{"symbol": "S0", "quantity": 5}]},
+               headers=h(key, "ptc-1"))
+    assert r.status_code == 200 and r.json()["allowed"] is True, r.text
+    assert c.get("/product/loans", headers=h(key)).status_code == 403
+    assert c.post("/product/integrations/custodian-x/pre-trade-check", json={"custody_account": "SIM:x"},
+                  headers=h(key, "ptc-2")).status_code == 422                      # no legs
+    assert c.post("/product/integrations/custodian-x/pre-trade-check", json={"custody_account": "SIM:nobody",
+                                                                            "sell": [{"symbol": "S0", "quantity": 5}]},
+                  headers=h(api["op"], "ptc-3")).status_code == 403                # operators cannot

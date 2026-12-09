@@ -100,7 +100,7 @@ def require_fn(fn: str, borrower_ref: str | None = None) -> Principal:
             raise Forbidden("external events need an integration credential")
         return p
     if "integration" in r:
-        raise Forbidden("an integration credential can only submit external events")
+        raise Forbidden("an integration credential can only submit external events and pre-trade checks")
     fns = {x[3:] for x in r if x.startswith("fn:")}
     if fns and fn not in fns:
         raise Forbidden(f"this credential is not permitted the {fn} function (permitted: {sorted(fns)})")

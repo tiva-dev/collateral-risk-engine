@@ -177,9 +177,10 @@ def _is_integration() -> bool:
 
 def _call(fn: Any, *a: Any, **k: Any) -> Any:
     try:
-        if fn is not S.ingest_external_event and _is_integration():
-            # F45: an integration credential (custodian/broker adapter) only submits events.
-            raise S.Forbidden("an integration credential can only submit external events")
+        if fn not in (S.ingest_external_event, S.pre_trade_check) and _is_integration():
+            # F45: an integration credential (custodian/broker adapter) only submits events and
+            # asks the pre-trade check (9 Dec 2026).
+            raise S.Forbidden("an integration credential can only submit external events and pre-trade checks")
         return fn(*a, **k)
     except S.ProductError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
