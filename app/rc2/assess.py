@@ -100,6 +100,10 @@ class Position:
     # Multi-market collateral (9 Dec): the exchange whose sessions are the time grid; holdings of
     # every-day markets are aggregated onto it. None: each holding's own market (one market).
     grid_market: str | None = None
+    # Cross-currency (9 Dec): conversion cost per holding added to its selling cost, and days
+    # added to settlement for converting the sale proceeds into the loan's currency.
+    fx_costs: dict[str, float] = field(default_factory=dict)
+    fx_settlement_days: int = 0
 
 
 def _hash(x: Any) -> str:

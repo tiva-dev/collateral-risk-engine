@@ -423,6 +423,7 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
         # Point-in-time settlement (app.rc2.settlement): the cycle in force on the decision
         # date, never the profile's static configuration.
         settle = max(settle, settlement_days(mk, p.decision_date))
+    settle += int(getattr(p, "fx_settlement_days", 0) or 0)     # converting proceeds (cross-currency)
     if settlement_override is not None:          # attribution only (e.g. the stale static T+2)
         settle = int(settlement_override)
     pooled = pool_models(vols)
@@ -455,7 +456,8 @@ def build(p: Position, c: ContractTerms, lp: LenderPolicy, paths: int = 1000, se
         else:
             spread = est.spread
             px, spread_source = p.prices[h.asset_id] * (1 - spread / 2), est.spread_source
-        extra = spread / 2 * (cfg.spread_stress_multiplier - 1) + EXECUTION_FEE
+        extra = (spread / 2 * (cfg.spread_stress_multiplier - 1) + EXECUTION_FEE
+                 + float((getattr(p, "fx_costs", None) or {}).get(h.asset_id, 0.0)))    # cross-currency conversion
         ins.append(Instrument(data_key(h), est, vm, prof.daily_price_limit, p_s, s_mean, px, spread, extra, part))
         evidence[h.asset_id] = {"volume_model": vm.summary(), "sessions": a.as_dict(),
                                 "return_model": {"basis": return_basis, **_sigma_parts(est),

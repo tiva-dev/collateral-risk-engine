@@ -91,7 +91,8 @@ def _num(x: Any, name: str, lo: float, hi: float) -> float:
 
 def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
     d = dict(d or {})
-    base: dict[str, Any] = {"annual_rate": 0.25 if market == "NGX" else 0.10}
+    ngn = market == "NGX" or market.endswith("@NGN")          # naira loans
+    base: dict[str, Any] = {"annual_rate": 0.25 if ngn else 0.10}
     if d.get("template"):
         if d["template"] not in CONTRACT_TEMPLATES:
             raise LabDataError(f"template must be one of {sorted(CONTRACT_TEMPLATES)}")
@@ -158,8 +159,10 @@ def _vols(v: Any) -> dict[str, float] | None:
 def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
             ) -> tuple[str, Any, ContractTerms, LenderPolicy, int, int | None]:
     market = str(req.get("market", "")).upper()
-    if market not in DATASETS and market not in COMPOSITES:
-        raise LabDataError(f"market must be one of {sorted(DATASETS) + sorted(COMPOSITES)}")
+    from app.lab.data import is_market
+    if not is_market(market):
+        raise LabDataError(f"market must be one of {sorted(DATASETS) + sorted(COMPOSITES)}, or a dollar market with "
+                           "@NGN for a naira loan")
     va = str(req.get("volume_assumption", "observed_only"))
     if va != "observed_only" and not (va.startswith("assume_") and va.endswith("d")
                                        and va[7:-1].isdigit() and 1 <= int(va[7:-1]) <= 250):
@@ -167,7 +170,8 @@ def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
     pos = build_position(market, list(req.get("positions") or []), _date(req.get("as_of")), va,
                          _num(req.get("volume_multiplier", 1.0), "volume_multiplier", 0.01, 100),
                          price_overlay=price_overlay, supplement=req.get("feed_supplement"),
-                         quotes=req.get("quotes"), volume_multipliers=_vols(req.get("volume_multipliers")))
+                         quotes=req.get("quotes"), volume_multipliers=_vols(req.get("volume_multipliers")),
+                         fx_history=req.get("fx_history"))
     n_paths = int(_num(req.get("n_paths", 1000), "n_paths", 200, MAX_PATHS))
     seed = None if req.get("seed") in (None, "") else int(_num(req["seed"], "seed", 0, 2**62))
     return market, pos, parse_contract(req.get("contract"), market), parse_policy(req.get("policy")), n_paths, seed
@@ -359,7 +363,9 @@ def _v3_inputs(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
     try:
         borrower = SCH.borrower(req.get("borrower"))
         policy = SCH.policy(req.get("monitoring"), admissible=(mode == "admissible"))
-        econ = SCH.economics(req.get("economics") or {"funding_rate": 0.20 if market == "NGX" else 0.05})
+        from app.lab.data import loan_currency
+        econ = SCH.economics(req.get("economics") or {"funding_rate": 0.20 if loan_currency(market) == "NGN"
+                                                      else 0.05})
     except SCH.InputError as exc:
         raise LabDataError(str(exc)) from exc
     liquidity = {str(k).upper(): _num(v, f"liquidity[{k}]", 1, 1e13) for k, v in (req.get("liquidity") or {}).items()}
@@ -431,7 +437,11 @@ def _ttc_policy(req: dict[str, Any]) -> Any:
 
 # Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
 # backtest and calibration on real history have passed; until then decisions say so.
-MARKET_QUALIFICATION = {"US+CRYPTO": "qualified (approved by the founder on 9 Dec 2026): US equities and crypto in "
+MARKET_QUALIFICATION = {**{f"{m}@NGN": ("provisional: a naira loan on dollar collateral (9 Dec 2026); its "
+                                         "pre-registered validation (docs/research/CROSS_CURRENCY_PROTOCOL.md) is "
+                                         "running, and the result will be stated here")
+                           for m in ("US", "CRYPTO", "US+CRYPTO")},
+                        "US+CRYPTO": "qualified (approved by the founder on 9 Dec 2026): US equities and crypto in "
                                      "one USD loan. Replayed on 374 loans from 2021 to 2026, none lost money; the "
                                      "5-session bad case was exceeded 0.8% of the time (limit 2%); one basket's "
                                      "starting LTV was 6 points above both of its parts decided alone against a "

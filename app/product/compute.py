@@ -51,12 +51,13 @@ def _feed(market: str, symbol: str, on: date, exact: bool) -> dict[str, Any] | N
 def sym_market(market: str, symbol: str) -> str:
     """The market of one holding: the loan's market, or for multi-market collateral the
     component market listing the symbol."""
-    if market in labdata.COMPOSITES:
+    base = labdata.split_market(market)[0]
+    if base in labdata.COMPOSITES:
         try:
-            return labdata.market_of_symbol(market, symbol)
+            return labdata.market_of_symbol(base, symbol)
         except labdata.LabDataError:
-            return labdata.GRID[market]
-    return market
+            return labdata.GRID[base]
+    return base
 
 
 def bar(market: str, symbol: str, on: date, overlay: dict[str, list[tuple[date, float]]] | None
@@ -93,6 +94,9 @@ def calendar(market: str) -> list[date]:
     observations never compress notice periods, grace or settlement); valuation then uses
     the last actual close and the data gate judges its freshness."""
     from app.historical_data.calendars import ngx_calendar, nyse_calendar
+    base = labdata.split_market(market)[0]
+    if base != market:                       # a loan in another currency: its collateral's calendar
+        return calendar(base)
     if market in labdata.COMPOSITES:
         # Multi-market collateral runs on the grid exchange's sessions.
         return calendar(labdata.GRID[market])

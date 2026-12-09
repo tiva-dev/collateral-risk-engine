@@ -125,3 +125,47 @@ def _harness(MM: Any, lab: Any) -> None:
     assert "loss" in rep and rep["parts_ltv0"] and all(p is not None for p in rep["parts_ltv0"]), rep
     v = MM.verdict(cal, [rep])
     assert set(v) == {"calibration", "replay", "consistency", "qualified"}
+
+
+def test_naira_loan_on_dollar_collateral(datasets: Path) -> None:
+    """Cross-currency, step 2a: prices converted at each date's official rate, a 1% conversion
+    cost and one settlement day; naira collateral against dollar loans is refused."""
+    import app.lab.service as lab
+    from app.lab.data import build_position
+    fx = {date(2022, 1, 1) + timedelta(days=i): 450.0 * (1.0 + (i > 600) * 0.4 + (i > 760) * 0.9)
+          for i in range(1800)}
+    leg = [{"symbol": "S0", "market_value": 1e6}, {"symbol": "CBTC", "market_value": 1e6}]
+    usd = build_position("US+CRYPTO", leg, date(2026, 11, 23))
+    ngn = build_position("US+CRYPTO@NGN", [{"symbol": h.asset_id, "quantity": h.quantity} for h in usd.holdings],
+                         date(2026, 11, 23), fx_history=fx)
+    k = fx[max(d for d in fx if d <= date(2026, 11, 23))]
+    assert ngn.currency == "NGN" and all(h.currency == "NGN" for h in ngn.holdings)
+    assert all(abs(ngn.prices[s] / usd.prices[s] - k) < 1e-6 for s in usd.prices)
+    assert ngn.fx_settlement_days == 1 and set(ngn.fx_costs.values()) == {0.01}
+    assert ngn.data_notes["fx"]["pair"] == "USD/NGN"
+    base = {"positions": [{"symbol": h.asset_id, "quantity": h.quantity} for h in usd.holdings],
+            "as_of": "2026-11-23", "contract": {"tenor_days": 30, "annual_rate": 0.25}, "n_paths": 200}
+    d_ngn = lab.ttc_decision({**base, "market": "US+CRYPTO@NGN", "fx_history": {d.isoformat(): r for d, r in fx.items()}})
+    assert d_ngn.get("approved_amount", 0) > 0 and d_ngn["qualification"].startswith("provisional"), d_ngn
+    with pytest.raises(Exception, match="no USD/NGN|exchange-rate history"):
+        lab.ttc_decision({**base, "market": "US+CRYPTO@NGN"})
+    with pytest.raises(Exception, match="not a supported market|must be one of"):
+        lab.ttc_decision({**base, "market": "NGX@USD"})
+
+
+def test_cross_currency_harness_runs(datasets: Path) -> None:
+    import app.lab.service as lab_service
+    from research.methodology_lab import crosscurrency as CC
+    from research.methodology_lab import multimarket as MM
+    fx = {(date(2022, 1, 1) + timedelta(days=i)).isoformat(): 450.0 + 0.5 * i for i in range(1800)}
+    orig = lab_service._ttc_policy
+    try:
+        lab = MM.setup_lab(str(datasets / "US"), str(datasets / "CRYPTO"))
+        cal = CC.fxcal([date(2026, 9, 1)], ["S0", "S1"], ["CBTC", "CETH"], 0, fx)
+        assert {r["market"] for r in cal if "exceeded" in r} == set(CC.MARKETS), cal
+        rep = CC.replay(lab, "US+CRYPTO@NGN", CC.legs("US+CRYPTO@NGN", 0, ["S0", "S1"], ["CBTC", "CETH"]),
+                        date(2026, 9, 1), fx)
+        assert "loss" in rep and rep["usd_loan_ltv0"] is not None, rep
+        assert set(CC.verdict(cal, [rep])) >= {"calibration", "replay", "currency_effect", "qualified"}
+    finally:
+        lab_service._ttc_policy = orig

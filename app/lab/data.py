@@ -43,8 +43,77 @@ COMPOSITES = {"US+CRYPTO": ("US", "CRYPTO")}
 GRID = {"US+CRYPTO": "US"}
 
 
+# Cross-currency, step 2a (9 Dec 2026; docs/research/CROSS_CURRENCY_PROTOCOL.md): a loan in
+# another currency is written "<collateral market>@<loan currency>". Dollar collateral against
+# naira loans only; prices are converted at the official rate of each date, conversion costs 1.0%
+# and one settlement day. Naira collateral against dollar loans (2b) is not supported yet.
+CROSS_CURRENCY = {"NGN": ("US", "CRYPTO", "US+CRYPTO")}
+FX_CONVERSION_COST = 0.01
+FX_SETTLEMENT_DAYS = 1
+
+
+def split_market(market: str) -> tuple[str, str | None]:
+    """("US+CRYPTO@NGN") -> ("US+CRYPTO", "NGN"); a loan in the collateral's own currency -> (m, None)."""
+    if "@" in market:
+        b, c = market.split("@", 1)
+        return b, c
+    return market, None
+
+
+def is_market(market: str) -> bool:
+    b, c = split_market(market)
+    if b not in DATASETS and b not in COMPOSITES:
+        return False
+    return c is None or b in CROSS_CURRENCY.get(c, ())
+
+
+def loan_currency(market: str) -> str:
+    b, c = split_market(market)
+    return c or CCY[b]
+
+
 def components(market: str) -> tuple[str, ...]:
-    return COMPOSITES.get(market, (market,))
+    b = split_market(market)[0]
+    return COMPOSITES.get(b, (b,))
+
+
+def grid_of(market: str) -> str | None:
+    return GRID.get(split_market(market)[0])
+
+
+def _rate_lookup(fx_history: Any, pair: str) -> Any:
+    """A function date -> official rate on or before that date, from ``fx_history``
+    ([{"date", "rate"}] or {iso date: rate}); raises when no rate exists that early."""
+    import bisect
+    items = (fx_history.items() if isinstance(fx_history, dict)
+             else ((x["date"], x["rate"]) for x in (fx_history or [])))
+    pts = sorted((d if isinstance(d, date) else date.fromisoformat(str(d)[:10]), float(r)) for d, r in items
+                 if r and float(r) > 0)
+    if not pts:
+        raise LabDataError(f"no {pair} exchange-rate history: a loan in another currency needs the official rates")
+    ds_ = [x[0] for x in pts]
+
+    def at(d: date) -> float:
+        k = bisect.bisect_right(ds_, d) - 1
+        if k < 0:
+            raise LabDataError(f"no {pair} rate on or before {d.isoformat()}")
+        return pts[k][1]
+    return at
+
+
+def _first_rate(fx_history: Any) -> date:
+    items = fx_history.keys() if isinstance(fx_history, dict) else (x["date"] for x in fx_history or [])
+    return min(d if isinstance(d, date) else date.fromisoformat(str(d)[:10]) for d in items)
+
+
+def convert_rows(rows: list[dict[str, Any]], at: Any) -> list[dict[str, Any]]:
+    """Prices in the loan's currency at each date's official rate (volumes in units unchanged)."""
+    out = []
+    for r in rows:
+        k = at(r["date"])
+        out.append({**r, **{f: (float(r[f]) * k if r.get(f) not in (None, "") else r.get(f))
+                            for f in ("open", "high", "low", "close", "adj_close")}, "fx_rate": k})
+    return out
 
 
 def market_of_symbol(market: str, symbol: str) -> str:
@@ -240,7 +309,8 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                    value_scale: float = 1.0, price_overlay: dict[str, Any] | None = None,
                    supplement: dict[str, list[dict[str, Any]]] | None = None,
                    quotes: dict[str, dict[str, Any]] | None = None,
-                   volume_multipliers: dict[str, float] | None = None) -> Position:
+                   volume_multipliers: dict[str, float] | None = None,
+                   fx_history: Any = None) -> Position:
     """legs: [{"symbol", "quantity"} | {"symbol", "market_value"}] (a composite market's legs
     may give their "market"). decision_date None: the latest session common to every leg.
     ``price_overlay``: sandbox price multipliers by symbol (see ``apply_overlay``).
@@ -248,15 +318,19 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
     if not legs:
         raise LabDataError("at least one security is required")
     syms = [str(x["symbol"]).upper() for x in legs]
-    if market in COMPOSITES:
+    if not is_market(market):
+        raise LabDataError(f"{market}: not a supported market (naira collateral against dollar loans is not "
+                           "supported yet)" if "@" in market else f"unknown market {market}")
+    base, lccy = split_market(market)
+    if base in COMPOSITES:
         mk_of = {}
         for s_, x in zip(syms, legs, strict=True):
-            m_ = str(x.get("market") or "").upper() or market_of_symbol(market, s_)
-            if m_ not in COMPOSITES[market]:
-                raise LabDataError(f"{s_}: market {m_} is not part of {market}")
+            m_ = str(x.get("market") or "").upper() or market_of_symbol(base, s_)
+            if m_ not in COMPOSITES[base]:
+                raise LabDataError(f"{s_}: market {m_} is not part of {base}")
             mk_of[s_] = m_
     else:
-        mk_of = {s_: market for s_ in syms}
+        mk_of = {s_: base for s_ in syms}
     bars_all: dict[str, list[dict[str, Any]]] = {}
     metas = {}
     for m_ in components(market):
@@ -265,12 +339,12 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
         sup_m = {k: v for k, v in (supplement or {}).items() if k in ds_m["bars"]} if supplement else None
         merged = merge_supplement(ds_m["bars"], sup_m)
         for k, v in merged.items():
-            if market not in COMPOSITES or mk_of.get(k, m_) == m_ or k in PRIOR_UNIVERSE[m_]:
+            if base not in COMPOSITES or mk_of.get(k, m_) == m_ or k in PRIOR_UNIVERSE[m_]:
                 bars_all.setdefault(k, v)
     ds = {"meta": metas[components(market)[0]]}
     if price_overlay:
         bars_all = {s: apply_overlay(rows, price_overlay.get(s)) for s, rows in bars_all.items()}
-    grid = GRID.get(market)
+    grid = GRID.get(base)
     if grid:
         # Daily (every-day) markets onto the exchange's sessions.
         lo = min(rows[0]["date"] for s_, rows in bars_all.items() if rows)
@@ -280,6 +354,20 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
             m_ = mk_of.get(s_) or next((m for m in components(market) if s_ in PRIOR_UNIVERSE[m]), grid)
             if m_ != grid:
                 bars_all[s_] = aggregate_to_grid(bars_all[s_], sessions)
+    fx_at = None
+    if lccy is not None:
+        # Cross-currency: every price in the loan's currency at the official rate of its date.
+        pair = f"{CCY[components(market)[0]]}/{lccy}"
+        fx_at = _rate_lookup(fx_history, pair)
+        for s_ in list(bars_all):
+            if s_ in mk_of or any(s_ in PRIOR_UNIVERSE[m] for m in components(market)):
+                try:
+                    bars_all[s_] = convert_rows([r for r in bars_all[s_] if r["date"] >= _first_rate(fx_history)],
+                                                fx_at)
+                except LabDataError:
+                    if s_ in mk_of:
+                        raise
+                    bars_all.pop(s_)
     for s in syms:
         if s not in bars_all:
             raise LabDataError(f"{s} is not in the {market} dataset")
@@ -306,6 +394,9 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
         lq = (quotes or {}).get(s)
         if (lq and float(lq.get("bid") or 0) > 0 and float(lq.get("ask") or 0) >= float(lq["bid"])
                 and str(lq.get("quoted_at", ""))[:10] >= d.isoformat()):
+            if fx_at is not None:
+                k = fx_at(date.fromisoformat(str(lq["quoted_at"])[:10]))
+                lq = {**lq, "bid": float(lq["bid"]) * k, "ask": float(lq["ask"]) * k, "fx_rate": k}
             live[s] = lq
             prices[s] = (float(lq["bid"]) + float(lq["ask"])) / 2
     qty = {}
@@ -321,7 +412,8 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
         qty[s] = q * value_scale
     assume = None if volume_assumption == "observed_only" else int(volume_assumption.removeprefix("assume_")
                                                                          .removesuffix("d"))
-    holdings = [Holding(s, asset_type(mk_of[s], s), qty[s], CCY[mk_of[s]], EXCH[mk_of[s]]) for s in syms]
+    # Converted holdings are carried in the loan's currency (their prices were converted above).
+    holdings = [Holding(s, asset_type(mk_of[s], s), qty[s], lccy or CCY[mk_of[s]], EXCH[mk_of[s]]) for s in syms]
     bars: dict[str, list[dict[str, Any]]] = {}
     notes: dict[str, Any] = {"source": f"examined dataset {ds['meta'].get('dataset_id')}",
                              "price_overlay": ({k: [[d0.isoformat(), m] for d0, m in
@@ -370,8 +462,14 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                          "rule": "every-day markets aggregated onto the exchange's sessions (close on or before the "
                                  "session; high, low and volume since the previous session)"}
         notes["markets"] = mk_of
+    if fx_at is not None:
+        notes["fx"] = {"pair": f"{CCY[components(market)[0]]}/{lccy}", "rate_on_decision_date": fx_at(d),
+                       "basis": "official rate (CBN NFEM, else CBN central) of each date, carried forward",
+                       "conversion_cost": FX_CONVERSION_COST, "settlement_days_added": FX_SETTLEMENT_DAYS}
     return Position(holdings=holdings, bars=bars, prices=prices, decision_date=elig_date,
-                    priors=priors, currency=CCY[market], grid_market=grid,
+                    priors=priors, currency=loan_currency(market), grid_market=grid,
+                    fx_costs={s: FX_CONVERSION_COST for s in syms} if fx_at is not None else {},
+                    fx_settlement_days=FX_SETTLEMENT_DAYS if fx_at is not None else 0,
                     data_notes={**notes, "live_quotes": {s: {k: lq.get(k) for k in ("bid", "ask", "quoted_at", "source")}
                                                          for s, lq in live.items()} or None},
                     quotes={s: {"bid": float(lq["bid"]), "ask": float(lq["ask"]), "quoted_at": lq.get("quoted_at"),

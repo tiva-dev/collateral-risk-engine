@@ -2647,7 +2647,8 @@ def book_risk(market: str, proposed_loan_id: str | None = None, paths: int = 100
     from app.rc2.assess import LenderPolicy
     from app.rc2.contract import ContractTerms
     pos = labdata.build_position(market, [{"symbol": s_, "quantity": agg[s_]} for s_ in syms], as_of)
-    model = V3.build(pos, ContractTerms(annual_rate=0.25 if market == "NGX" else 0.10), LenderPolicy(),
+    from app.lab.data import loan_currency
+    model = V3.build(pos, ContractTerms(annual_rate=0.25 if loan_currency(market) == "NGN" else 0.10), LenderPolicy(),
                      paths=int(paths), build_surfaces=False)
     key_of = {i.key.split(":")[1]: i.key for i in model.ins}
     keys = [i.key for i in model.ins]
