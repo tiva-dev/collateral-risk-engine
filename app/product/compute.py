@@ -151,7 +151,8 @@ def calendar(market: str) -> list[date]:
 _CAL_CACHE: dict[tuple[Any, ...], list[date]] = {}
 
 
-FEED_COVERAGE = 0.5     # a session counts once at least half the market's eligible instruments have it
+FEED_COVERAGE = 0.5         # a session counts once at least half the priced instruments have it
+FEED_MIN_REFERENCE = 10
 
 
 _FEED_CACHE: dict[tuple[str, date, int], tuple[float, list[date]]] = {}
@@ -183,7 +184,12 @@ def _feed_sessions_uncached(market: str, after: date, instruments: int) -> list[
     except Exception:  # noqa: BLE001 - no database in this context (research, tests): the dataset alone
         return []
     today = datetime.now(UTC).date()
-    need = max(1.0, FEED_COVERAGE * instruments)
+    # Half of the instruments the feed actually prices (its busiest session since the dataset),
+    # not of every instrument in the dataset: with every NGX-listed company (10 Dec 2026) many
+    # thinly traded names have no bar on a normal day. At least FEED_MIN_REFERENCE instruments
+    # (or the whole dataset when smaller) set the bar, so one held stock cannot move the date.
+    busiest = max((int(r["n"]) for r in rows), default=0)
+    need = max(1.0, FEED_COVERAGE * min(instruments, max(busiest, FEED_MIN_REFERENCE)))
     return sorted(d for d in (date.fromisoformat(str(r["bar_date"])[:10]) for r in rows if int(r["n"]) >= need)
                   if d <= today)
 

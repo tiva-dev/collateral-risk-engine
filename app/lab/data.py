@@ -31,7 +31,7 @@ from app.core.models import Holding
 from app.rc2.assess import Position
 from app.rc2.bars import engine_bars, volume_evidence
 
-DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-4715f9503c941403",
+DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-753361f5cbc2bb22",
             # Crypto (USD): published by the research-dataset-publish workflow; 9 Dec 2026: the same 12
             # instruments (31,678 rows, unchanged) plus USDT from Coinbase (2,032 rows from May 2021); 10 Dec:
             # plus USDC and USDG (Bitstamp) and OUSD (Kraken), 36,454 rows in all.

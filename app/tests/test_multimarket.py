@@ -187,3 +187,13 @@ def test_a_provisional_instrument_marks_the_decision_provisional() -> None:
     assert q.startswith("provisional") and "USDT" in q
     c = qualification("CRYPTO", ["USDT"])
     assert c.count("provisional") == 2 and "1 of 2,278" in c
+
+
+def test_instruments_added_after_testing_say_the_method_was_applied(monkeypatch) -> None:
+    from app.lab import data as D
+    from app.lab.service import qualification
+    def ds(m: str) -> dict:
+        return {"bars": {}, "meta": {"extends": {"added": {"S1": {}}}} if m == "NGX" else {}}
+    monkeypatch.setattr(D, "dataset", ds)
+    assert qualification("NGX", ["NGX:S0"]) == "qualified"
+    assert qualification("NGX", ["NGX:S0", "NGX:S1"]).startswith("method applied: S1")
