@@ -239,3 +239,27 @@ def test_crypto_uses_its_calibrated_bad_case(crypto_model: Any) -> None:
     assert T.assess(m)["bad_case_basis"]["simulated_level_for_1_in_100"] == 0.003
     q = T.prepare(m, sampling="iid")
     assert q.tail_level is None and T.decide(q)["starting_ltv"] > T.decide(p)["starting_ltv"]
+
+
+def test_stablecoins_come_from_the_venue_that_quotes_them(monkeypatch) -> None:
+    """10 Dec 2026: Coinbase quotes only USDT against USD; USDC and USDG come from Bitstamp, OUSD
+    from Kraken."""
+    from datetime import date
+
+    from app.historical_data import crypto_venues as CV
+    seen: list[str] = []
+
+    def fake_get(venue: str, url: str) -> object:
+        seen.append(venue)
+        if venue == "bitstamp":
+            return {"data": {"ohlc": [{"timestamp": "1764547200", "open": "1", "high": "1.001", "low": "0.999",
+                                       "close": "1", "volume": "5000"}]}}
+        if venue == "kraken":
+            return {"OUSDUSD": [[1764547200, "1", "1.001", "0.999", "1", "1", "7000", 3]], "last": 0}
+        return [[1764547200, 0.999, 1.001, 1, 1, 9000]]
+    monkeypatch.setattr(CV, "_get", fake_get)
+    out = CV.fetch_daily(("USDT", "USDC", "USDG", "OUSD"), date(2025, 11, 1), date(2025, 12, 31))
+    assert {k: v.provider_name for k, v in out.items()} == {"USDT": "coinbase_exchange", "USDC": "bitstamp",
+                                                            "USDG": "bitstamp", "OUSD": "kraken"}
+    assert all(len(v.bars) == 1 and v.bars[0].close == 1.0 for v in out.values())
+    assert set(CV.STABLECOINS) == {"USDT", "USDC", "USDG", "OUSD"}

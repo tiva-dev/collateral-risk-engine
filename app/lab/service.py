@@ -450,10 +450,15 @@ MARKET_QUALIFICATION = {
 # Instruments accepted before their own validation is approved: any decision holding one says
 # "provisional" with this evidence (9 Dec 2026; docs/research/STABLECOIN_PROTOCOL.md).
 INSTRUMENT_QUALIFICATION = {
-    "USDT": ("provisional: USDT (a dollar stablecoin) failed one of its two pre-registered tests on 9 Dec 2026: "
-             "its real 5-session low fell below the model's 1-in-100 low on 3.2% of 344 dates (limit 2%), so the "
-             "model understates how far it can fall in a de-peg; a replay of 169 USDT loans on daily closes lost "
-             "nothing, but daily closes miss intraday de-pegs (May 2022 low $0.941)")}
+    "USDT": ("provisional: USDT (a dollar stablecoin) failed the engine's own bad-case check on 9 Dec 2026 (its "
+             "real 5-session low beat the model's 1-in-100 on 3.2% of dates, limit 2%); a de-peg method tested on "
+             "15-minute prices on 10 Dec 2026 passed for USDT, and awaits approval and building into the engine"),
+    "USDG": ("provisional: USDG (Paxos Global Dollar) passed the de-peg method's tests on 15-minute prices on "
+             "10 Dec 2026 (55 dates, 247 loans, none lost) on 15 months of history with no de-peg of its own; the "
+             "method awaits approval and building into the engine, which still uses its own bad case"),
+    "USDC": ("provisional: USDC failed the de-peg method's replay on 15-minute prices on 10 Dec 2026: a loan "
+             "opened during its March 2023 de-peg lost 9.3% (1 of 1,944 loans)"),
+    "OUSD": ("provisional: OUSD (Open USD, launched 30 Sep 2026) has too little price history to be tested")}
 
 
 def qualification(market: str, symbols: list[str]) -> str:

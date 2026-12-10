@@ -33,14 +33,17 @@ from .providers import ProviderError, validate_provider_url
 
 COINBASE = "https://api.exchange.coinbase.com"
 KRAKEN = "https://api.kraken.com/0/public"
-HOSTS = {"api.exchange.coinbase.com", "api.kraken.com"}
+BITSTAMP = "https://www.bitstamp.net/api/v2"
+HOSTS = {"api.exchange.coinbase.com", "api.kraken.com", "www.bitstamp.net"}
 USER_AGENT = "tiva-cri/1.0 (collateral risk research)"
 KRAKEN_PAIR = {"BTC": "XBTUSD", "DOGE": "XDGUSD"}
-# Stablecoins accepted as crypto collateral (9 Dec 2026). USDT: Coinbase daily history from May
-# 2021, through the May 2022 de-peg. USDC is not listed: Coinbase quotes no USDC-USD market and
-# the free histories elsewhere start after its March 2023 de-peg (docs/research/STABLECOIN_PROTOCOL.md).
-STABLECOINS = ("USDT",)
-SPACING_SECONDS = {"coinbase": 0.15, "kraken": 1.05}     # public rate limits: Coinbase ~10/s, Kraken ~1/s
+# Stablecoins accepted as crypto collateral: USDT (9 Dec 2026); USDC, USDG and OUSD (Open USD)
+# (10 Dec 2026). Coinbase quotes only USDT against USD, so the others come from Bitstamp (USDC from
+# 2021, through its March 2023 de-peg; USDG from August 2025) and Kraken (OUSD, launched 30 September
+# 2026: too little history for the data contract yet). docs/research/STABLECOIN_DEPEG_PROTOCOL.md.
+STABLECOINS = ("USDT", "USDC", "USDG", "OUSD")
+DAILY_VENUE = {"USDC": "bitstamp", "USDG": "bitstamp", "OUSD": "kraken"}     # default: coinbase
+SPACING_SECONDS = {"coinbase": 0.15, "kraken": 1.05, "bitstamp": 0.25}    # public rate limits
 DEPTH_BPS = (10, 50, 100, 200, 500)
 _last: dict[str, float] = {}
 
@@ -201,18 +204,42 @@ def kraken_daily(symbol: str) -> list[HistoricalBar]:
     return out
 
 
+def bitstamp_daily(symbol: str, start: date, end: date) -> list[HistoricalBar]:
+    """Bitstamp daily UTC candles against USD (volume in base units), oldest first."""
+    sym = symbol.upper()
+    rows: dict[date, HistoricalBar] = {}
+    t = int(datetime(start.year, start.month, start.day, tzinfo=UTC).timestamp())
+    stop = int(datetime(end.year, end.month, end.day, tzinfo=UTC).timestamp()) + 86400
+    while t < stop:
+        q = urllib.parse.urlencode({"step": 86400, "limit": 1000, "start": t})
+        data = ((_get("bitstamp", f"{BITSTAMP}/ohlc/{sym.lower()}usd/?{q}") or {}).get("data") or {}).get("ohlc") or []
+        for r in data:
+            d = datetime.fromtimestamp(int(r["timestamp"]), UTC).date()
+            if start <= d <= end and float(r["close"]) > 0:
+                rows[d] = _bar(sym, d, float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]),
+                               float(r["volume"]), "bitstamp")
+        nxt = (max(int(r["timestamp"]) for r in data) + 86400) if data else 0
+        t = nxt if nxt > t else t + 1000 * 86400          # always forward, even if a page repeats
+    return [rows[d] for d in sorted(rows)]
+
+
 def fetch_daily(symbols: list[str] | tuple[str, ...], start: date, end: date) -> dict[str, HistoricalSeries]:
-    """Coinbase daily history per symbol (the crypto research dataset's ``coinbase`` source)."""
+    """Daily history per symbol: Coinbase (the crypto research dataset's ``coinbase`` source), or
+    the venue listed in DAILY_VENUE for a stablecoin Coinbase does not quote against USD."""
     out: dict[str, HistoricalSeries] = {}
     for s in symbols:
         sym = s.upper()
+        venue = DAILY_VENUE.get(sym, "coinbase")
         try:
-            bars = coinbase_daily(sym, start, end)
-            warn: list[str] = [] if bars else [f"No Coinbase daily bars for {sym}"]
+            bars = (bitstamp_daily(sym, start, end) if venue == "bitstamp" else
+                    [b for b in kraken_daily(sym) if start <= b.timestamp.date() <= end] if venue == "kraken" else
+                    coinbase_daily(sym, start, end))
+            warn: list[str] = [] if bars else [f"No {venue} daily bars for {sym}"]
         except ProviderError as exc:
             bars, warn = [], [str(exc)]
-        out[sym] = HistoricalSeries(sym, bars, "coinbase_exchange", datetime.now(UTC), start, end, "1d",
+        name = {"coinbase": "coinbase_exchange"}.get(venue, venue)
+        out[sym] = HistoricalSeries(sym, bars, name, datetime.now(UTC), start, end, "1d",
                                     warnings=warn, data_quality_summary={
-                                        "bar_count": len(bars), "volume_scope": "Coinbase Exchange reported volume"},
+                                        "bar_count": len(bars), "volume_scope": f"{name} reported volume"},
                                     instrument_identity=identity(sym))
     return out
