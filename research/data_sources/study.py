@@ -238,7 +238,7 @@ def _http(url: str, timeout: float = 20.0) -> tuple[int, bytes]:
     import urllib.error
     req = urllib.request.Request(url, headers={"User-Agent": "cri-data-source-study/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed public hosts
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()[:300]
