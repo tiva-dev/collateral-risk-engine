@@ -467,13 +467,22 @@ def method_applied(market: str, symbols: list[str]) -> list[str]:
     10 Dec 2026: test on a subset, apply across stocks and markets); decisions say so instead of
     calling them tested."""
     from app.lab.data import components, dataset
-    added: set[str] = set()
+    added: dict[str, set[str]] = {}
     for m_ in components(market):
         try:
-            added |= set(((dataset(m_).get("meta") or {}).get("extends") or {}).get("added") or {})
+            added[m_] = set(((dataset(m_).get("meta") or {}).get("extends") or {}).get("added") or {})
         except Exception:  # noqa: BLE001, S112 - no dataset for this market on this service
             continue
-    return sorted({(x.split(":")[1] if ":" in x else x) for x in symbols} & added)
+    out: set[str] = set()
+    for x in symbols:
+        exch, _, sym = x.rpartition(":")
+        # the holding's market from its exchange (crypto "BTC" is not the US trust "BTC")
+        hm = ("CRYPTO" if exch.upper() in ("CRYPTO", "ALPACA_CRYPTO") else "NGX" if exch.upper() == "NGX"
+              else "US" if exch else None)
+        cands = [hm] if hm else list(added)
+        if any(sym in added.get(c, set()) for c in cands):
+            out.add(sym)
+    return sorted(out)
 
 
 def qualification(market: str, symbols: list[str]) -> str:

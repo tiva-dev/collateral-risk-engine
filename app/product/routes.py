@@ -189,14 +189,6 @@ def _call(fn: Any, *a: Any, **k: Any) -> Any:
 def build_product_router(platform: Any) -> APIRouter:
     r = APIRouter(prefix="/product", tags=["product"])
 
-    def _ensure_prices(market: str, holdings: list[dict[str, Any]]) -> None:
-        """Current prices for stocks nobody has pledged yet, fetched on demand (never fatal)."""
-        try:
-            from app.platform import ingestion
-            ingestion.ensure_prices(platform.db, market, holdings)
-        except Exception:  # noqa: BLE001, S110 - the data checks say so if a price is still stale
-            pass
-
     def _start(job: dict[str, Any] | None) -> dict[str, Any] | None:
         """Start a queued job on the Cloud Run job runner when configured; otherwise the
         worker sweep (/internal/product/run-pending) picks it up."""
@@ -309,14 +301,11 @@ def build_product_router(platform: Any) -> APIRouter:
     # portfolios
     @r.post("/portfolios", status_code=201)
     def create_portfolio(req: PortfolioIn) -> dict[str, Any]:
-        _ensure_prices(req.market.upper(), [h.model_dump() for h in req.holdings])
         return _call(S.create_portfolio, req.portfolio_id, req.borrower_ref, req.market.upper(),
                      [h.model_dump() for h in req.holdings], req.cash)
 
     @r.put("/portfolios/{portfolio_id}")
     def update_portfolio(portfolio_id: str, req: PortfolioUpdate) -> dict[str, Any]:
-        pf = _call(S.get_portfolio, portfolio_id)
-        _ensure_prices(str(pf.get("market") or ""), [h.model_dump() for h in req.holdings])
         return _call(S.update_portfolio, portfolio_id, [h.model_dump() for h in req.holdings], req.cash)
 
     @r.get("/portfolios")

@@ -213,3 +213,14 @@ def test_a_symbol_added_in_another_market_does_not_take_the_original(monkeypatch
     assert D.market_of_symbol("US+CRYPTO", "AAPL") == "US"
     from app.product import compute as C
     assert C.holding_market("US+CRYPTO", {"symbol": "BTC", "market": "US"}) == "US"
+
+
+def test_crypto_btc_is_not_labelled_as_the_added_us_trust(monkeypatch) -> None:
+    from app.lab import data as D
+    from app.lab.service import method_applied
+
+    def ds(m: str) -> dict:
+        return {"bars": {}, "meta": {"extends": {"added": {"BTC": {}, "PLTR": {}}}} if m == "US" else {}}
+    monkeypatch.setattr(D, "dataset", ds)
+    assert method_applied("US+CRYPTO", ["NYSE:AAPL", "CRYPTO:BTC"]) == []
+    assert method_applied("US+CRYPTO", ["NYSE:PLTR", "CRYPTO:BTC"]) == ["PLTR"]

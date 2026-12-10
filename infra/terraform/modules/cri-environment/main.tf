@@ -964,6 +964,11 @@ locals {
       secrets = {
         CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
         CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
+        # Prices on demand (10 Dec 2026): an evaluation fetches recent bars for a stock nobody
+        # has pledged yet before it computes (read-only market data keys).
+        ALPACA_API_KEY    = ["provider", "alpaca-api-key"]
+        ALPACA_SECRET_KEY = ["provider", "alpaca-secret-key"]
+        NGNMARKET_API_KEY = ["provider", "ngnmarket-api-key"]
       }
     }
   }

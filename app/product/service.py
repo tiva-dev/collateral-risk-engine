@@ -1133,6 +1133,7 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
                          ((now + JOB_LEASE).isoformat(), now.isoformat(), tenant_id, job_id))
             job = {**r, "request": _load(r["request"])}
             fence = int(r["attempts"]) + 1             # this worker's claim generation
+        _prices_on_demand(db, tenant_id, job)
         result: dict[str, Any] | None = None
         error: str | None = None
         import time as _time
@@ -1159,6 +1160,29 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
                                              "failed" if error else "succeeded"), "error": error}
     finally:
         reset_principal(token)
+
+
+def _prices_on_demand(db: Any, tenant_id: str, job: dict[str, Any]) -> None:
+    """Before computing (10 Dec 2026): a stock nobody has pledged yet has no recent bar in
+    Lombard's store; its recent bars are fetched now and the request's ingested sessions are
+    read again, so the evaluation uses current prices. Only where provider keys are available
+    (the job runner and the worker, not the API); never fatal."""
+    import os
+    req = job.get("request") or {}
+    holdings = req.get("holdings") or req.get("holdings_after")
+    if not holdings or not req.get("market") or not (os.environ.get("ALPACA_API_KEY")
+                                                    or os.environ.get("NGNMARKET_API_KEY")):
+        return
+    try:
+        from app.platform import ingestion
+        got = ingestion.ensure_prices(db, str(req["market"]), list(holdings))
+        if got.get("fetched") and "feed_supplement" in req:
+            with db.transaction(tenant_id):
+                req["feed_supplement"] = _feed_supplement(req)
+        print(json.dumps({"product_job": job["job_id"], "event": "prices_on_demand", **got}), flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(json.dumps({"product_job": job["job_id"], "event": "prices_on_demand_failed",
+                          "error": str(exc)[:300]}), flush=True)
 
 
 def _compute(job: dict[str, Any]) -> dict[str, Any]:

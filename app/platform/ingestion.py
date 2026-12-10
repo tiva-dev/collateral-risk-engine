@@ -289,13 +289,18 @@ def product_crypto_symbols(db: Database) -> list[str]:
 
 
 def product_symbols(db: Database, market: str) -> list[str]:
-    """Instruments of ``market`` held by active product loans (all institutions)."""
+    """Instruments of ``market`` held by active product loans (all institutions), and those of
+    portfolios created in the last three days (a borrower being evaluated)."""
+    since = (datetime.now(UTC) - timedelta(days=3)).isoformat()
     try:
         with db.transaction("*") as conn:
             rows = conn.fetchall("SELECT l.market AS m, p.holdings AS h FROM product_loans l JOIN product_portfolios p "
                                  "ON p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id WHERE (l.market=%s OR "
                                  "l.market LIKE %s OR l.market LIKE %s) AND l.state IN ('active','in_recovery','settling')",
                                  (market, "%+%", "%@%"))
+            rows += conn.fetchall("SELECT market AS m, holdings AS h FROM product_portfolios WHERE status='active' AND "
+                                  "created_at >= %s AND (market=%s OR market LIKE %s OR market LIKE %s)",
+                                  (since, market, "%+%", "%@%"))
     except Exception:  # noqa: BLE001 - no product tables in this deployment
         return []
     syms: set[str] = set()
