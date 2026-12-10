@@ -476,3 +476,8 @@ pre.json { font: 400 12px/1.6 var(--mono); color: var(--t2); background: rgba(0,
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0ms !important; transition-duration: .01ms !important; }
 }
+
+/* Lombard^MARKETS: the Lombard lockup with MARKETS in the blue accent (10 Dec 2026) */
+.wordmark .mk { font: 500 10px/1 var(--mono); letter-spacing: .14em; color: var(--mark); margin-left: 5px; vertical-align: super; position: relative; top: -.35em; }
+.markets-cta { color: var(--mark); border-color: color-mix(in srgb, var(--mark) 45%, transparent); }
+.markets-cta:hover { background: color-mix(in srgb, var(--mark) 12%, transparent); }

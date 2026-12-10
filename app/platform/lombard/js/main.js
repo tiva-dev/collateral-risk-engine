@@ -5,13 +5,14 @@ import { eventInfo } from "./views/common.js";
 
 const NAV = [
   ["overview", "Overview"], ["originate", "Originate"], ["loans", "Loans"], ["calls", "Margin calls"],
-  ["stress", "Stress tests"], ["policies", "Policies"], ["integrations", "Integrations"],
+  ["stress", "Stress tests"], ["policies", "Policies"], ["markets", "Markets"], ["integrations", "Integrations"],
 ];
 const VIEWS = {
   signin: () => import("./views/signin.js"), overview: () => import("./views/overview.js"), originate: () => import("./views/originate.js"),
   decision: () => import("./views/decision.js"), loans: () => import("./views/loans.js"), loan: () => import("./views/loan.js"),
   calls: () => import("./views/calls.js"), stress: () => import("./views/stress.js"), policies: () => import("./views/policies.js"),
   integrations: () => import("./views/integrations.js"), settings: () => import("./views/settings.js"),
+  markets: () => import("./views/markets.js"),
 };
 // #/loans/LN-1 -> view "loan"; #/decision/LN-1; #/calls/rec_x; #/policies/id
 function parse(hash) {
