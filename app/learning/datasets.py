@@ -295,6 +295,110 @@ def extend_ngx_dataset(existing: Path, out: Path, *, start: date = date(2018, 1,
     return meta
 
 
+US_LISTING_EXCHANGES = ("NASDAQ", "NYSE", "ARCA", "BATS", "AMEX")
+
+
+def _alpaca_get(url: str) -> Any:
+    import os
+    import urllib.request
+    hdr = {"APCA-API-KEY-ID": os.environ.get("ALPACA_API_KEY", ""),
+           "APCA-API-SECRET-KEY": os.environ.get("ALPACA_SECRET_KEY", ""), "Accept": "application/json"}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=120) as r:  # nosec B310 - fixed hosts
+        return json.loads(r.read().decode())
+
+
+def us_listed_assets() -> list[dict[str, Any]]:
+    """Active, tradable US-listed stocks and ETFs on the national exchanges (no OTC)."""
+    assets = _alpaca_get("https://paper-api.alpaca.markets/v2/assets?status=active&asset_class=us_equity")
+    return sorted((a for a in assets if a.get("tradable") and a.get("exchange") in US_LISTING_EXCHANGES),
+                  key=lambda a: a["symbol"])
+
+
+def alpaca_daily_bars(symbols: list[str], start: date, end: date, adjustment: str,
+                      pace: float = 0.35) -> dict[str, list[dict[str, Any]]]:
+    """Daily SIP bars for many symbols in one paged request."""
+    import time
+    out: dict[str, list[dict[str, Any]]] = {}
+    token = None
+    base = ("https://data.alpaca.markets/v2/stocks/bars?timeframe=1Day&feed=sip&limit=10000"
+            f"&adjustment={adjustment}&start={start.isoformat()}&end={end.isoformat()}"
+            f"&symbols={urllib.parse.quote(','.join(symbols), safe=',')}")
+    for _ in range(10000):
+        for attempt in range(5):
+            time.sleep(pace)                     # Alpaca's 200 requests a minute
+            try:
+                page = _alpaca_get(base + (f"&page_token={urllib.parse.quote(token)}" if token else ""))
+                break
+            except Exception as exc:
+                if attempt == 4:
+                    raise
+                time.sleep(15 * (attempt + 1) if "429" in str(exc) else 3)
+        for sym, bars in (page.get("bars") or {}).items():
+            out.setdefault(sym, []).extend(bars)
+        token = page.get("next_page_token")
+        if not token:
+            break
+    return out
+
+
+def _us_asset_type(a: dict[str, Any]) -> str:
+    name = f" {str(a.get('name') or '').upper()} "
+    return "etf" if any(k in name for k in (" ETF ", " ETF,", " ETN ", " ETF-", " FUND ETF")) else "listed_equity"
+
+
+def build_us_all(existing: Path, out: Path, *, start: date = date(2018, 1, 1), boundary: date = EXAMINED_THROUGH,
+                 batch: int = 100, limit: int | None = None) -> dict[str, Any]:
+    """Every US-listed stock and ETF as a sharded dataset (10 Dec 2026, founder: the method tested
+    on a subset is applied to every stock with data). The existing US dataset's instruments are
+    kept with their rows unchanged; every other active, tradable stock and ETF on the national
+    exchanges is added from Alpaca's consolidated (SIP) daily bars: traded prices for valuation,
+    split- and dividend-adjusted closes for returns. Asset type: ETF when Alpaca's name says
+    ETF or ETN (Alpaca has no ETF flag), otherwise listed equity."""
+    w = ShardedWriter("US", out)
+    base = load_research_dataset(existing)
+    kept = sorted(base.bars)
+    for sym in kept:
+        w.add(sym, [[sym, r["date"].isoformat(), r["open"], r["high"], r["low"], r["close"], r["adj_close"],
+                     r["volume"], "" if r["value_traded"] is None else r["value_traded"], r["currency"],
+                     r["trade_status"], int(r["range_reported"]), int(r["volume_reported"]), r["quality"]]
+                    for r in base.bars[sym]], asset_type=("etf" if sym in {"SPY", "QQQ", "IWM", "TLT", "HYG"}
+                                                          else "listed_equity"))
+    assets = [a for a in us_listed_assets() if a["symbol"] not in set(kept)]
+    if limit:
+        assets = assets[:limit]
+    added: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    for i in range(0, len(assets), batch):
+        chunk = assets[i:i + batch]
+        syms = [a["symbol"] for a in chunk]
+        raw = alpaca_daily_bars(syms, start, boundary, "raw")
+        adj = alpaca_daily_bars(syms, start, boundary, "all")
+        for a in chunk:
+            sym = a["symbol"]
+            adj_by = {str(b["t"])[:10]: float(b["c"]) for b in adj.get(sym, [])}
+            rows = []
+            seen = set()
+            for b in raw.get(sym, []):
+                d = str(b["t"])[:10]
+                if d in seen or date.fromisoformat(d) > boundary:
+                    continue
+                seen.add(d)
+                rows.append([sym, d, float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"]),
+                             adj_by.get(d, float(b["c"])), float(b.get("v") or 0.0), "", "USD", "traded", 1, 1, 1.0])
+            if not rows:
+                missing.append(sym)
+                continue
+            vol_days = sum(1 for r in rows if r[7] > 0)
+            w.add(sym, rows, asset_type=_us_asset_type(a), name=a.get("name"), exchange=a.get("exchange"),
+                  last_close=rows[-1][5], volume_reported_sessions=vol_days)
+            added[sym] = {"sessions": len(rows), "exchange": a.get("exchange")}
+    return w.finish(existing / "fx.csv.gz", {
+        "source": {"provider": "Alpaca SIP daily bars (raw for prices, adjustment=all for returns); listing "
+                               "from Alpaca's active, tradable us_equity assets on " + ", ".join(US_LISTING_EXCHANGES)},
+        "extends": {"dataset_id": base.meta["dataset_id"], "instruments_kept_unchanged": kept,
+                    "added": added, "not_added": missing, "listed": len(assets) + len(kept)}}, boundary)
+
+
 @dataclass
 class ResearchDataset:
     meta: dict[str, Any]
@@ -478,19 +582,25 @@ def main() -> None:
     e = sub.add_parser("extend-ngx")
     e.add_argument("existing")
     e.add_argument("--out", required=True)
+    u = sub.add_parser("build-us-all")
+    u.add_argument("existing")
+    u.add_argument("--out", required=True)
+    u.add_argument("--limit", type=int, default=None)
     v = sub.add_parser("verify")
     v.add_argument("dir")
     a = ap.parse_args()
     if a.cmd == "build":
         meta = build_research_dataset(Path(a.manifest), a.market, Path(a.out), source_run=a.source_run,
                                       snapshot_id=a.snapshot_id)
+    elif a.cmd == "build-us-all":
+        meta = build_us_all(Path(a.existing), Path(a.out), limit=a.limit)
     elif a.cmd == "extend-ngx":
         meta = extend_ngx_dataset(Path(a.existing), Path(a.out))
     elif a.cmd == "build-crypto":
         meta = build_crypto_dataset(Path(a.out), source=a.source)
     else:
         meta = load_research_dataset(Path(a.dir)).meta
-    print(json.dumps({k: meta[k] for k in ("dataset_id", "market", "rows", "instruments", "first_date",
+    print(json.dumps({k: meta.get(k) for k in ("dataset_id", "market", "rows", "instruments", "first_date",
                                             "last_date", "boundary", "rows_removed_after_boundary")}))
 
 

@@ -69,3 +69,27 @@ def test_lab_reads_a_sharded_market(tmp_path: Path, monkeypatch) -> None:
     ins = {i["symbol"]: i for i in D.instruments("US")}
     assert ins["ETFX"]["asset_type"] == "etf" and ins["AAA"]["sessions"] == 30
     assert D.dataset("US")["bars"]._cache == {}                      # the index alone, no rows read
+
+
+def test_every_us_stock_build_keeps_existing_instruments_and_adds_listed_ones(tmp_path: Path, monkeypatch) -> None:
+    from app.tests.test_intelligence import write_dataset
+    old = tmp_path / "old"
+    write_dataset(old, market="US", n_sym=2, start=date(2024, 1, 2), seed=5)
+    monkeypatch.setattr(DS, "us_listed_assets", lambda: [{"symbol": "S0", "exchange": "NYSE"},
+                                                         {"symbol": "NEWX", "exchange": "NASDAQ", "name": "New X Inc"},
+                                                         {"symbol": "FUNDY", "exchange": "ARCA", "name": "Fundy ETF"},
+                                                         {"symbol": "GONE", "exchange": "NYSE"}])
+
+    def bars(symbols, start, end, adjustment, pace=0.0):  # type: ignore[no-untyped-def]
+        k = 0.5 if adjustment == "all" else 1.0
+        return {s: [{"t": f"{(date(2025, 1, 2) + timedelta(days=i)).isoformat()}T05:00:00Z", "o": 10, "h": 11, "l": 9,
+                     "c": 10 + i * k, "v": 100 + i} for i in range(40)] for s in symbols if s != "GONE"}
+    monkeypatch.setattr(DS, "alpaca_daily_bars", bars)
+    meta = DS.build_us_all(old, tmp_path / "new", boundary=date(2026, 11, 25))
+    ds = DS.load_research_dataset(tmp_path / "new")
+    base = DS.load_research_dataset(old)
+    assert set(ds.bars) == {"S0", "S1", "NEWX", "FUNDY"}
+    assert ds.bars["S1"] == base.bars["S1"]                         # existing instruments unchanged
+    assert set(meta["extends"]["added"]) == {"NEWX", "FUNDY"} and meta["extends"]["not_added"] == ["GONE"]
+    assert ds.bars["NEWX"][-1]["close"] == 49.0 and ds.bars["NEWX"][-1]["adj_close"] == 29.5
+    assert ds.bars.index["FUNDY"]["asset_type"] == "etf" and ds.bars.index["NEWX"]["asset_type"] == "listed_equity"
