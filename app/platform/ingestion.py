@@ -520,10 +520,13 @@ def ngx_stream_snapshot(symbols: list[str], api_key: str, timeout: float = 20.0)
     """One snapshot from NGNMarket's prices channel (wss://api.ngnmarket.com/v1/ws/prices): connect
     with the symbol list, read the first message, close. Refused for too many symbols, the list is
     retried in chunks of 10 (the smallest plan's limit), one connection at a time."""
+    import importlib
     import urllib.parse
 
-    from websockets.exceptions import InvalidStatus  # type: ignore[import-not-found,unused-ignore]
-    from websockets.sync.client import connect  # type: ignore[import-not-found,unused-ignore]
+    # websockets comes with uvicorn[standard] (pinned in requirements.txt); imported by name so the
+    # module loads where it is absent (tests, research).
+    connect = importlib.import_module("websockets.sync.client").connect
+    InvalidStatus = importlib.import_module("websockets.exceptions").InvalidStatus
 
     def one(chunk: list[str]) -> str:
         q = urllib.parse.urlencode({"api_key": api_key, "symbols": ",".join(chunk)})
