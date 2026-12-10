@@ -2700,8 +2700,14 @@ def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
     t0 = time.perf_counter()
     # One pass at a time per institution (10 Dec 2026): two passes lock the same loans in
     # different orders (the order follows last_monitored_on, which each pass updates), which
-    # deadlocked in the SRC-1 workload. The second pass waits, then skips what is unchanged.
-    current_connection().advisory_lock(f"monitor_all:{p.tenant_id}")
+    # deadlocked in the SRC-1 workload. A second pass waits up to a minute for the running one
+    # (the job runner's pass can take minutes), then returns and leaves the loans to it.
+    t_lock = time.perf_counter()
+    while not current_connection().try_advisory_lock(f"monitor_all:{p.tenant_id}"):
+        if time.perf_counter() - t_lock > 60:
+            return {"skipped": "another monitoring pass for this institution is running", "monitored": [],
+                    "deferred": [], "remaining": []}
+        time.sleep(1.0)
     loans = current_connection().fetchall(
         "SELECT loan_id, market, last_monitored_on FROM product_loans WHERE tenant_id=%s AND state IN "
         "('active','in_recovery','settling') ORDER BY CASE WHEN state='in_recovery' THEN 0 WHEN state='settling' "

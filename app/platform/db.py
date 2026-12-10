@@ -63,6 +63,13 @@ class Connection:
         if self.dialect == "postgres":
             self.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
 
+    def try_advisory_lock(self, key: str) -> bool:
+        """Take the transaction-scoped lock if it is free; never wait."""
+        if self.dialect != "postgres":
+            return True
+        r = self.fetchone("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS ok", (key,))
+        return bool(r and r["ok"])
+
 
 class Database:
     def __init__(self, url: str) -> None:
