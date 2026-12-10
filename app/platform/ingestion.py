@@ -468,7 +468,9 @@ def feed_ngx_daily(db: Database, now: datetime | None = None) -> dict[str, Any]:
     today = now.date()
     since = feed_since()
     have = feed_last_dates(db, "NGX", "ngnmarket")
-    after_close = now.weekday() < 5 and now.time() >= time(14, 30)
+    # Once after the close (the 14:30 UTC run), not every later run: today's bar for every listed
+    # company also comes from the company list (``feed_ngx_list``), and the REST quota is monthly.
+    after_close = now.weekday() < 5 and time(14, 30) <= now.time() < time(14, 45)
     want = [s for s in feed_symbols(db, "NGX") if s not in have or (after_close and have[s] < today.isoformat())
             or have[s] < (today - timedelta(days=4)).isoformat()]
     if not want:
@@ -553,9 +555,44 @@ def feed_ngx_intraday(db: Database, now: datetime | None = None) -> dict[str, An
     from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
     key = NGNMarketHistoricalProvider()._api_key()
     recs: list[dict[str, Any]] = []
-    for msg in ngx_stream_snapshot(feed_symbols(db, "NGX"), key):
+    syms = sorted(set(product_symbols(db, "NGX")) | set(FEED_UNIVERSE["NGX"]))[:NGX_STREAM_MAX]
+    for msg in ngx_stream_snapshot(syms, key):
         recs += parse_ngx_stream(msg, now)
     return {**push_feed(db, recs, "ngnmarket_stream"), "traded_today": len(recs)}
+
+
+NGX_STREAM_MAX = 30     # NGNMarket Hobby plan: 30 symbols per WebSocket connection
+
+
+def ngx_list_due(now: datetime) -> bool:
+    """When the company-list feed runs (the ingest schedule fires every 15 minutes): every 30
+    minutes during the NGX session and twice after the close; about 45 list calls a day."""
+    if now.weekday() >= 5:
+        return False
+    t = now.time()
+    if NGX_SESSION_UTC[0] <= t < NGX_SESSION_UTC[1]:
+        return now.minute < 15 or 30 <= now.minute < 45
+    return (t.hour == 14 and 30 <= now.minute < 45) or (t.hour == 16 and now.minute < 15)
+
+
+def parse_ngx_list(companies: list[dict[str, Any]], now: datetime | None = None) -> list[dict[str, Any]]:
+    """NGNMarket's company list (price, day high and low, volume and the update time for every
+    listed company) as today's NGX bars; the same reading as the price stream's snapshot."""
+    return parse_ngx_stream(json.dumps({"type": "snapshot", "prices": companies}), now)
+
+
+def feed_ngx_list(db: Database, now: datetime | None = None) -> dict[str, Any]:
+    """Today's bar for every NGX-listed company from NGNMarket's company list (four calls for all
+    of them), so every stock Lombard can value is priced during the day and after the close."""
+    now = now or datetime.now(UTC)
+    if not ngx_list_due(now):
+        return {"skipped": "not a list window"}
+    from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
+    prov = NGNMarketHistoricalProvider()
+    comps = prov.fetch_company_list(force_refresh=True)
+    recs = parse_ngx_list(comps, now)
+    return {**push_feed(db, recs, "ngnmarket_list"), "listed": len(comps), "traded_today": len(recs),
+            "quota": {k: v for k, v in prov.quota_metadata.items() if k in ("plan", "calls_used", "calls_remaining")}}
 
 
 def feed_crypto(db: Database, bars: dict[str, list[Any]]) -> dict[str, Any]:

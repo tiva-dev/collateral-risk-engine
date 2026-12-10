@@ -11,10 +11,10 @@ on:
   workflow_dispatch:
     inputs:
       market:
-        description: "US, NGX, both (US and NGX) or CRYPTO"
+        description: "US, NGX, both (US and NGX), CRYPTO or NGX_ALL (every NGX-listed company added to the NGX dataset)"
         default: both
         type: choice
-        options: [both, US, NGX, CRYPTO]
+        options: [both, US, NGX, CRYPTO, NGX_ALL]
 
 permissions:
   actions: read
@@ -201,3 +201,65 @@ jobs:
           echo "published gs://$bucket/$prefix"
           echo "### CRYPTO research dataset" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat build.json >> "$GITHUB_STEP_SUMMARY"; echo "gs://$bucket/$prefix" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # Every NGX-listed company (10 Dec 2026): the current NGX dataset's rows and rates are kept
+  # unchanged and each listed company not in it is added from NGNMarket, cut at the same boundary.
+  publish-ngx-all:
+    if: ${{ inputs.market == 'NGX_ALL' }}
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      NGNMARKET_API_KEY: ${{ secrets.NGNMARKET_API_KEY }}
+      CURRENT: examined/NGX/ngx-4715f9503c941403
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - id: cfg
+        run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Fetch the current NGX dataset
+        run: |
+          mkdir -p cur
+          for f in bars.csv.gz fx.csv.gz DATASET.json; do
+            gcloud storage cp "gs://tiva-cri-stg-cda9-research-data/$CURRENT/$f" "cur/$f"
+          done
+          python -m app.learning.datasets verify cur
+      - name: Add every listed company (cut at the examined-through boundary)
+        id: build
+        run: |
+          python -m app.learning.datasets extend-ngx cur --out ds | tee build.json
+          python -m app.learning.datasets verify ds
+          echo "id=$(python -c 'import json;print(json.load(open("ds/DATASET.json"))["dataset_id"])')" >> "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import json
+          m = json.load(open("ds/DATASET.json"))["extends"]
+          print("listed:", m["listed_companies"], "kept:", len(m["instruments_kept_unchanged"]),
+                "added:", len(m["added"]), "not added:", len(m["not_added"]))
+          print("NOT_ADDED", json.dumps(m["not_added"]))
+          short = {k: v for k, v in m["added"].items() if v["sessions"] < 300}
+          print("ADDED_UNDER_300_SESSIONS", len(short), json.dumps(short)[:3000])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngx-all-research-dataset
+          path: ds/
+          retention-days: 90
+      - name: Publish (create-only; existing versions are never overwritten)
+        run: |
+          prefix="examined/NGX/${{ steps.build.outputs.id }}"
+          for f in bars.csv.gz fx.csv.gz DATASET.json; do
+            gcloud storage cp --no-clobber "ds/$f" "gs://tiva-cri-stg-cda9-research-data/$prefix/$f"
+          done
+          echo "published gs://tiva-cri-stg-cda9-research-data/$prefix"
+          echo "### NGX (every listed company) research dataset" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; cat build.json >> "$GITHUB_STEP_SUMMARY"; echo "gs://tiva-cri-stg-cda9-research-data/$prefix" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"

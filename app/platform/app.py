@@ -1120,7 +1120,7 @@ def build_internal_router(p: Platform) -> APIRouter:
             # Lombard's price store (10 Dec 2026): US daily bars every run, NGX daily bars after
             # each close, and today's NGX prices from NGNMarket's stream during the session.
             for name, fn in (("US", ingestion.feed_us), ("NGX", ingestion.feed_ngx_daily),
-                             ("NGX_stream", ingestion.feed_ngx_intraday)):
+                             ("NGX_list", ingestion.feed_ngx_list), ("NGX_stream", ingestion.feed_ngx_intraday)):
                 try:
                     r_ = fn(p.db)
                     errors += r_.pop("errors", [])

@@ -210,6 +210,76 @@ def build_crypto_dataset(out: Path, *, start: date = date(2018, 1, 1), boundary:
         sorted(s for s in syms if not series.get(s) or not series[s].bars))
 
 
+def extend_ngx_dataset(existing: Path, out: Path, *, start: date = date(2018, 1, 1),
+                       boundary: date = EXAMINED_THROUGH, symbols: list[str] | None = None) -> dict[str, Any]:
+    """Every NGX-listed company (10 Dec 2026, founder: the method tested on a subset is applied to
+    every stock with data). The existing dataset's rows and exchange rates are kept unchanged, so
+    the instruments already in Lombard keep their results; each listed company not yet in it is
+    added with the history NGNMarket returns under Tiva's plan, cut at the same boundary. No
+    instrument is screened out here: the data checks run at every valuation (rc2-eligibility)."""
+    import csv
+
+    from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
+    with gzip.open(existing / "bars.csv.gz", "rt", newline="") as f:
+        base = list(csv.reader(f))
+    if base[0] != BAR_FIELDS:
+        raise DatasetError("the existing dataset's columns differ")
+    rows: list[list[Any]] = base[1:]
+    have = {r[0] for r in rows}
+    prov = NGNMarketHistoricalProvider()
+    listed = symbols or sorted({str(c.get("symbol") or "").upper() for c in prov.fetch_company_list(force_refresh=True)
+                                if c.get("symbol")})
+    added: dict[str, dict[str, Any]] = {}
+    failed: dict[str, str] = {}
+    cut = 0
+    for sym in listed:
+        if sym in have:
+            continue
+        try:
+            ser = prov.fetch_equity_history(sym, start, boundary, force_refresh=True)
+        except Exception as exc:  # noqa: BLE001 - one company's failure is recorded, not fatal
+            failed[sym] = str(exc)[:200]
+            continue
+        seen: set[date] = set()
+        n = 0
+        for b in sorted(ser.bars, key=lambda x: _d(x.timestamp)):
+            d = _d(b.timestamp)
+            if d > boundary:
+                cut += 1
+                continue
+            if d in seen or (b.currency or "NGN") != "NGN":
+                continue
+            seen.add(d)
+            prov_f = b.field_provenance or {}
+            rows.append([sym, d.isoformat(), b.open, b.high, b.low, b.close,
+                         "" if b.adjusted_close is None else b.adjusted_close, b.volume,
+                         "" if b.value_traded is None else b.value_traded, "NGN", b.trade_status,
+                         int(prov_f.get("high", "reported") == "reported" and prov_f.get("low", "reported") == "reported"),
+                         int(prov_f.get("volume", "reported") == "reported"), b.data_quality_score])
+            n += 1
+        if n:
+            added[sym] = {"sessions": n, "first": min(seen).isoformat(), "last": max(seen).isoformat()}
+        else:
+            failed[sym] = "no sessions on or before the boundary"
+    out.mkdir(parents=True, exist_ok=True)
+    _gz_csv(out / "bars.csv.gz", BAR_FIELDS, rows)
+    (out / "fx.csv.gz").write_bytes((existing / "fx.csv.gz").read_bytes())
+    files = [{"name": n, "sha256": _sha256(out / n), "bytes": (out / n).stat().st_size}
+             for n in ("bars.csv.gz", "fx.csv.gz")]
+    ds_id = hashlib.sha256("".join(str(f["sha256"]) for f in files).encode()).hexdigest()[:16]
+    old = json.loads((existing / "DATASET.json").read_text())
+    dates = [r[1] for r in rows]
+    meta = {**old, "dataset_id": f"ngx-{ds_id}", "first_date": min(dates), "last_date": max(dates),
+            "rows": len(rows), "instruments": len({r[0] for r in rows}), "rows_removed_after_boundary":
+            int(old.get("rows_removed_after_boundary") or 0) + cut, "files": files,
+            "created_at": datetime.now(UTC).isoformat(),
+            "extends": {"dataset_id": old["dataset_id"], "instruments_kept_unchanged": sorted(have),
+                        "provider": "NGNMarket company list and price history (plan as reported by the API)",
+                        "added": added, "not_added": failed, "listed_companies": len(listed)}}
+    (out / "DATASET.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
+    return meta
+
+
 @dataclass
 class ResearchDataset:
     meta: dict[str, Any]
@@ -265,12 +335,17 @@ def main() -> None:
     b.add_argument("--source-run", required=True)
     b.add_argument("--snapshot-id", required=True)
     b.add_argument("--out", required=True)
+    e = sub.add_parser("extend-ngx")
+    e.add_argument("existing")
+    e.add_argument("--out", required=True)
     v = sub.add_parser("verify")
     v.add_argument("dir")
     a = ap.parse_args()
     if a.cmd == "build":
         meta = build_research_dataset(Path(a.manifest), a.market, Path(a.out), source_run=a.source_run,
                                       snapshot_id=a.snapshot_id)
+    elif a.cmd == "extend-ngx":
+        meta = extend_ngx_dataset(Path(a.existing), Path(a.out))
     elif a.cmd == "build-crypto":
         meta = build_crypto_dataset(Path(a.out), source=a.source)
     else:

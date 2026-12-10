@@ -60,3 +60,24 @@ def test_ngx_stream_runs_only_during_the_session() -> None:
     sat = datetime(2026, 12, 12, 11, tzinfo=UTC)
     evening = datetime(2026, 12, 10, 18, tzinfo=UTC)
     assert I.feed_ngx_intraday(None, sat)["skipped"] and I.feed_ngx_intraday(None, evening)["skipped"]  # type: ignore[arg-type]
+
+
+def test_ngx_company_list_becomes_todays_bars_for_every_listed_company() -> None:
+    now = datetime(2026, 12, 10, 13, 5, tzinfo=UTC)
+    comps = [{"symbol": "aradel", "price": 520.0, "day_high": 525.0, "day_low": 510.0, "volume": 120000,
+              "last_updated": "2026-12-10T12:40:00Z", "name": "Aradel"},
+             {"symbol": "NOTRADE", "price": 3.1, "day_high": None, "day_low": None, "volume": 0,
+              "last_updated": "2026-12-10T12:40:00Z"},
+             {"symbol": "OLD", "price": 4.0, "day_high": 4.1, "day_low": 3.9, "volume": 10,
+              "last_updated": "2026-12-09T13:30:00Z"}]
+    out = I.parse_ngx_list(comps, now)
+    assert [r["symbol"] for r in out] == ["ARADEL"]           # traded today only
+    assert out[0]["close"] == 520.0 and out[0]["bar_date"] == "2026-12-10"
+
+
+def test_ngx_list_windows_keep_the_quota_small() -> None:
+    day = date(2026, 12, 10)
+    runs = [datetime(day.year, day.month, day.day, h, m, tzinfo=UTC) for h in range(9, 23) for m in (0, 15, 30, 45)]
+    due = [r for r in runs if I.ngx_list_due(r)]
+    assert len(due) == 12                                       # 10 in the session, 2 after the close
+    assert not I.ngx_list_due(datetime(2026, 12, 12, 10, 0, tzinfo=UTC))   # Saturday
