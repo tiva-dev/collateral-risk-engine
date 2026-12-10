@@ -319,6 +319,10 @@ def main() -> None:
         emit("stablecoins", stablecoins())
     if "stablecoins_15m" in parts:
         emit("stablecoins_15m", stablecoins_15m())
+    if "depeg" in parts:
+        # The stablecoin de-peg method and its tests (docs/research/STABLECOIN_DEPEG_PROTOCOL.md).
+        from research.methodology_lab import stablecoin_depeg
+        emit("depeg", stablecoin_depeg.run())
 
 
 if __name__ == "__main__":

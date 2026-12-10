@@ -1,1 +1,1 @@
-{"parts": ["stablecoins_15m"], "note": "15-minute history sources for USDT, USDC, USDG and OUSD (Open USD) on the de-peg days and recent days, before the de-peg method is tested. Research only."}
+{"parts": ["depeg"], "note": "Stablecoin de-peg method, tested as pre-registered (docs/research/STABLECOIN_DEPEG_PROTOCOL.md, commit 4a98fd2): USDT, USDC and USDG on 15-minute prices; OUSD reported. Research only."}
