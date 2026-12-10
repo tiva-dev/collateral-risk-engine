@@ -211,13 +211,15 @@ def build_crypto_dataset(out: Path, *, start: date = date(2018, 1, 1), boundary:
 
 
 def extend_ngx_dataset(existing: Path, out: Path, *, start: date = date(2018, 1, 1),
-                       boundary: date = EXAMINED_THROUGH, symbols: list[str] | None = None) -> dict[str, Any]:
+                       boundary: date = EXAMINED_THROUGH, symbols: list[str] | None = None,
+                       pace: float = 1.2) -> dict[str, Any]:
     """Every NGX-listed company (10 Dec 2026, founder: the method tested on a subset is applied to
     every stock with data). The existing dataset's rows and exchange rates are kept unchanged, so
     the instruments already in Lombard keep their results; each listed company not yet in it is
     added with the history NGNMarket returns under Tiva's plan, cut at the same boundary. No
     instrument is screened out here: the data checks run at every valuation (rc2-eligibility)."""
     import csv
+    import time
 
     from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
     with gzip.open(existing / "bars.csv.gz", "rt", newline="") as f:
@@ -235,10 +237,19 @@ def extend_ngx_dataset(existing: Path, out: Path, *, start: date = date(2018, 1,
     for sym in listed:
         if sym in have:
             continue
-        try:
-            ser = prov.fetch_equity_history(sym, start, boundary, force_refresh=True)
-        except Exception as exc:  # noqa: BLE001 - one company's failure is recorded, not fatal
-            failed[sym] = str(exc)[:200]
+        ser = None
+        for attempt in range(4):
+            time.sleep(pace)                       # the plan's per-minute request limit (Hobby: 60)
+            try:
+                ser = prov.fetch_equity_history(sym, start, boundary, force_refresh=True)
+                failed.pop(sym, None)
+                break
+            except Exception as exc:  # noqa: BLE001 - one company's failure is recorded, not fatal
+                failed[sym] = str(exc)[:200]
+                if "429" not in str(exc) and "RATE_LIMITED" not in str(exc):
+                    break
+                time.sleep(30 * (attempt + 1))
+        if ser is None:
             continue
         seen: set[date] = set()
         n = 0

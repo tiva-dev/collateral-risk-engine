@@ -31,7 +31,7 @@ def test_extension_keeps_existing_rows_and_adds_listed_companies(tmp_path: Path,
     write_dataset(old, market="NGX", n_sym=2, start=date(2024, 1, 2), seed=3)
     import app.historical_data.ngnmarket as NM
     monkeypatch.setattr(NM, "NGNMarketHistoricalProvider", FakeNGN)
-    meta = DS.extend_ngx_dataset(old, tmp_path / "new", boundary=date(2026, 11, 25))
+    meta = DS.extend_ngx_dataset(old, tmp_path / "new", boundary=date(2026, 11, 25), pace=0.0)
     with gzip.open(old / "bars.csv.gz", "rt") as f:
         old_lines = f.read().splitlines()
     with gzip.open(tmp_path / "new" / "bars.csv.gz", "rt") as f:
