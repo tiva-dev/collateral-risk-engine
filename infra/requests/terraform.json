@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: crypto ingestion every 5 minutes. Plan reviewed in run 47728684593: 0 to add, 1 in-place (cri-ingest-crypto schedule 23 * * * * -> */5 * * * *), 0 to destroy."}
+{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: read-only Alpaca and NGNMarket keys for the cri-product job (prices on demand before an evaluation)."}
