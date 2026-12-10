@@ -650,7 +650,10 @@ def run_pending(platform: Any, budget_seconds: float = 240.0) -> dict[str, Any]:
     for row in S.pending_jobs(platform.db):
         if time.perf_counter() - t0 > budget_seconds:
             break
-        out.append(S.run_job(platform.db, row["tenant_id"], row["job_id"], S.principal_for_job(row)))
+        try:
+            out.append(S.run_job(platform.db, row["tenant_id"], row["job_id"], S.principal_for_job(row)))
+        except Exception as exc:  # noqa: BLE001 - one job's failure must not stop the runner (10 Dec 2026)
+            out.append({"job_id": row["job_id"], "status": "error", "error": f"{type(exc).__name__}: {exc}"[:500]})
     return {"jobs": out, "seconds": time.perf_counter() - t0}
 
 

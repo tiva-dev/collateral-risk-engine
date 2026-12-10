@@ -1138,8 +1138,14 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
             error = f"{type(exc).__name__}: {exc}"
         print(json.dumps({"product_job": job_id, "event": "computed", "seconds": round(_time.perf_counter() - t0, 1),
                           "error": (error or "")[:300] or None}), flush=True)
-        with db.transaction(tenant_id):
-            published = complete_job(job, result, error, fence=fence)
+        try:
+            with db.transaction(tenant_id):
+                published = complete_job(job, result, error, fence=fence)
+        except Exception as exc:  # noqa: BLE001 - a job must end, never stay "running" until its lease runs out
+            error = f"publishing the result failed: {type(exc).__name__}: {exc}"[:500]
+            print(json.dumps({"product_job": job_id, "event": "publish_failed", "error": error}), flush=True)
+            with db.transaction(tenant_id):
+                published = complete_job(job, None, error, fence=fence)
         if published == "superseded_worker":
             return {"job_id": job_id, "status": "superseded", "error": "lease lost: a newer claim owns this job"}
         return {"job_id": job_id, "status": ("superseded" if published == "superseded_state" else
@@ -2784,8 +2790,12 @@ def book_risk(market: str, proposed_loan_id: str | None = None, paths: int = 100
     from app.lab import data as labdata
     from app.rc2.assess import LenderPolicy
     from app.rc2.contract import ContractTerms
+    # The ingested sessions up to the clock, as for each loan's own evaluation: without them the
+    # book was valued on the examined dataset alone, whose last session can be weeks before the
+    # live clock (10 Dec 2026: "AAPL: stale_price; BTC: stale_price" crashed the job runner).
+    sup = _feed_supplement({"market": market, "as_of": as_of.isoformat(), "holdings": [{"symbol": s_} for s_ in syms]})
     pos = labdata.build_position(market, [{"symbol": s_, "quantity": agg[s_]} for s_ in syms], as_of,
-                                 fx_history=compute.fx_history(market))
+                                 supplement=sup or None, fx_history=compute.fx_history(market))
     from app.lab.data import loan_currency
     model = V3.build(pos, ContractTerms(annual_rate=0.25 if loan_currency(market) == "NGN" else 0.10), LenderPolicy(),
                      paths=int(paths), build_surfaces=False)
@@ -2812,8 +2822,8 @@ def _institution_wide(loan: dict[str, Any], amount: float) -> dict[str, Any]:
     ba = pol.get("book_appetite") or {}
     try:
         br = book_risk(loan["market"], loan["loan_id"], paths=int((pol.get("simulation") or {}).get("book_paths", 500)))
-    except ProductError as exc:
-        return {"status": "not computed", "reason": str(exc)[:200]}
+    except Exception as exc:  # noqa: BLE001 - advisory: the loan's own decision stands without it
+        return {"status": "not computed", "reason": f"{type(exc).__name__}: {exc}"[:200]}
     # The book appetite is tested on the dynamic lifecycle (F30); the one-session stress is reported.
     inc = (br.get("dynamic") or {}).get("incremental") or br.get("incremental")
     if not inc:

@@ -1027,3 +1027,35 @@ def test_ingested_sessions_move_lombards_date_forward_once_most_instruments_have
             conn.execute("DELETE FROM product_market_bars WHERE source='feed-test'")
         C._CAL_CACHE.clear()
         C._FEED_CACHE.clear()
+
+
+def test_a_job_whose_result_cannot_be_published_ends_failed_not_running(env, monkeypatch) -> None:
+    """10 Dec 2026: an exception while publishing a computed result (the institution-wide book
+    step raised on stale prices) escaped the job runner, which exited and left the job "running"
+    until its lease expired. The job now ends as failed with the reason."""
+    with as_(env, "op"):
+        S.create_portfolio("pf-pub", "borrower-pub", "NGX", [{"symbol": "S1", "quantity": 200_000.0}])
+        S.propose_loan("loan-pub", "pf-pub", "margin", None)
+    real = S.complete_job
+    calls = {"n": 0}
+
+    def flaky(job, result, error, fence=None):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("book step failed")
+        return real(job, result, error, fence=fence)
+    monkeypatch.setattr(S, "complete_job", flaky)
+    res = _run_jobs(env)
+    assert [r["status"] for r in res] == ["failed"] and "book step failed" in res[0]["error"], res
+    with as_(env, "op"):
+        assert S.get_job(res[0]["job_id"])["status"] == "failed"
+        assert S.loan_view("loan-pub")["state"] == "declined"
+
+
+def test_institution_wide_step_never_raises(env, monkeypatch) -> None:
+    """The institution-wide book measure is advisory: if it cannot be computed it says why."""
+    def boom(*a, **k):  # type: ignore[no-untyped-def]
+        raise ValueError("AAPL: stale_price")
+    monkeypatch.setattr(S, "book_risk", boom)
+    out = S._institution_wide({"market": "NGX", "loan_id": "x", "body": {"policy": {}}}, 1.0)
+    assert out["status"] == "not computed" and "stale_price" in out["reason"]
