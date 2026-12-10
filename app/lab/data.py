@@ -31,6 +31,7 @@ from app.core.models import Holding
 from app.rc2.assess import Position
 from app.rc2.bars import engine_bars, volume_evidence
 
+SHARDED_MARKETS: frozenset[str] = frozenset()     # markets whose dataset is stored one file per instrument
 DATASETS = {"US": "examined/US/us-7e52490d642809f8", "NGX": "examined/NGX/ngx-753361f5cbc2bb22",
             # Crypto (USD): published by the research-dataset-publish workflow; 9 Dec 2026: the same 12
             # instruments (31,678 rows, unchanged) plus USDT from Coinbase (2,032 rows from May 2021); 10 Dec:
@@ -208,13 +209,15 @@ def _dataset_dir(market: str) -> Path:
     from app.intelligence.benchmark import _gcs_download
     root = Path(tempfile.gettempdir()) / "cri-lab"
     dest = root / market
-    if not all((dest / n).exists() for n in ("DATASET.json", "bars.csv.gz", "fx.csv.gz")):
+    names = ("DATASET.json", "instruments.json.gz", "sessions.json.gz", "fx.csv.gz") \
+        if market in SHARDED_MARKETS else ("DATASET.json", "bars.csv.gz", "fx.csv.gz")
+    if not all((dest / n).exists() for n in names):
         # Download into a fresh directory and promote it only when complete: a failed
         # download never leaves a partial cache that later requests would trust.
         root.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix=f"{market}-", dir=root))
         try:
-            _gcs_download(f"gs://{bucket}/{DATASETS[market]}", tmp)
+            _gcs_download(f"gs://{bucket}/{DATASETS[market]}", tmp, names)
             if dest.exists():
                 shutil.rmtree(dest, ignore_errors=True)
             tmp.rename(dest)
@@ -225,19 +228,62 @@ def _dataset_dir(market: str) -> Path:
 
 
 def dataset(market: str) -> dict[str, Any]:
-    """{symbol: [rows]} plus metadata, loaded once per process."""
+    """{symbol: [rows]} plus metadata, loaded once per process. A sharded dataset (thousands of
+    instruments) reads an instrument's rows only when it is used; its session list and date
+    window come from its index ("sessions", "window")."""
     if market not in DATASETS:
         raise LabDataError(f"market must be one of {sorted(DATASETS)}")
     with _LOCK:
         if market not in _CACHE:
-            from app.learning.datasets import load_research_dataset
-            ds = load_research_dataset(_dataset_dir(market))
-            _CACHE[market] = {"bars": ds.bars, "meta": ds.meta}
+            from app.learning import datasets as DS
+            d = _dataset_dir(market)
+            ds = DS.load_research_dataset(d)
+            entry: dict[str, Any] = {"bars": ds.bars, "meta": ds.meta}
+            if isinstance(ds.bars, DS.ShardedBars):
+                ds.bars.fetch = _shard_fetcher(market)
+                entry["sessions"] = DS.sharded_sessions(d)
+                entry["window"] = (date.fromisoformat(ds.meta["first_date"]), date.fromisoformat(ds.meta["last_date"]))
+            _CACHE[market] = entry
     return _CACHE[market]
+
+
+def _shard_fetcher(market: str) -> Any:
+    bucket = os.environ.get("CRI_RESEARCH_DATA_BUCKET")
+    if not bucket:
+        return None
+
+    def fetch(name: str, dest: Path) -> None:
+        from app.intelligence.benchmark import _gcs_get
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        tmp.write_bytes(_gcs_get(f"gs://{bucket}/{DATASETS[market]}", name))
+        tmp.replace(dest)
+    return fetch
+
+
+def sessions_of(market: str) -> list[date]:
+    """Every session date in the market's dataset."""
+    ds = dataset(market)
+    if "sessions" in ds:
+        return list(ds["sessions"])
+    return sorted({r["date"] for rows in ds["bars"].values() for r in rows})
+
+
+def window_of(market: str) -> tuple[date, date] | None:
+    ds = dataset(market)
+    if "window" in ds:
+        return ds["window"]
+    firsts = [rows[0]["date"] for rows in ds["bars"].values() if rows]
+    lasts = [rows[-1]["date"] for rows in ds["bars"].values() if rows]
+    return (min(firsts), max(lasts)) if firsts else None
 
 
 def instruments(market: str) -> list[dict[str, Any]]:
     d = dataset(market)
+    if "sessions" in d:                     # sharded: from the index, without reading every instrument
+        return [{"symbol": s_, "first": v["first"], "last": v["last"], "sessions": v["sessions"],
+                 "volume_reported_sessions": v.get("volume_reported_sessions"), "last_close": v.get("last_close"),
+                 "asset_type": v.get("asset_type") or asset_type(market, s_).value}
+                for s_, v in sorted(d["bars"].index.items())]
     out = []
     for s, rows in sorted(d["bars"].items()):
         vol = [r for r in rows if r["volume"] > 0 and not (market == "NGX" and r["date"] < NGX_VOLUME_FROM)]
@@ -363,8 +409,14 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
     for m_ in components(market):
         ds_m = dataset(m_)
         metas[m_] = ds_m["meta"]
-        sup_m = {k: v for k, v in (supplement or {}).items() if k in ds_m["bars"]} if supplement else None
-        merged = merge_supplement(ds_m["bars"], sup_m)
+        # Only the instruments this position uses and the market's prior set (10 Dec 2026: with
+        # every listed stock, copying the whole dataset per valuation would be wasteful, and a
+        # sharded dataset reads an instrument's rows only when asked).
+        need = (set(syms) | set(PRIOR_UNIVERSE.get(m_, ()))) & set(ds_m["bars"].keys()) \
+            if "sessions" in ds_m or len(ds_m["bars"]) > 64 else set(ds_m["bars"])
+        own = {k: ds_m["bars"][k] for k in need}
+        sup_m = {k: v for k, v in (supplement or {}).items() if k in own} if supplement else None
+        merged = merge_supplement(own, sup_m)
         for k, v in merged.items():
             if base not in COMPOSITES or mk_of.get(k, m_) == m_ or k in PRIOR_UNIVERSE[m_]:
                 bars_all.setdefault(k, v)

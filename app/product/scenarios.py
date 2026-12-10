@@ -194,7 +194,11 @@ def beta(market: str, symbol: str, as_of: date) -> float | None:
         ref = rets(bm)
     else:
         from app.lab import data as labdata
-        per = [rets(s) for s in sorted(labdata.dataset(market)["bars"])[:60]]
+        # The market's reference instruments: those it was tested on (instruments added later,
+        # e.g. every NGX-listed company on 10 Dec 2026, do not change the market index).
+        ds = labdata.dataset(market)
+        added = set((ds["meta"].get("extends") or {}).get("added") or {})
+        per = [rets(s) for s in [x for x in sorted(ds["bars"]) if x not in added][:60]]
         days = sorted({d for p in per for d in p})
         ref = {d: float(np.mean(v)) for d in days if len(v := [p[d] for p in per if d in p]) >= 3}
     common = sorted(set(mine) & set(ref))
@@ -227,10 +231,8 @@ def historical_move(market: str, symbol: str, start: date, end: date, measure: s
 
 def data_window(market: str) -> dict[str, str] | None:
     from app.lab import data as labdata
-    rows = labdata.dataset(market)["bars"]
-    firsts = [r[0]["date"] for r in rows.values() if r]
-    lasts = [r[-1]["date"] for r in rows.values() if r]
-    return {"first": min(firsts).isoformat(), "last": max(lasts).isoformat()} if firsts else None
+    w = labdata.window_of(market)
+    return {"first": w[0].isoformat(), "last": w[1].isoformat()} if w else None
 
 
 def resolve(spec: dict[str, Any], market: str, symbols: list[str], as_of: date) -> dict[str, dict[str, Any]]:

@@ -63,12 +63,25 @@ FEATURES = ["lrv1", "lrv5", "lrv22", "lrv66", "lewma", "ldown22", "lpark22", "ga
 
 # ------------------------------------------------------------------ data I/O
 
-def _gcs_download(uri: str, dest: Path) -> Path:
+def _gcs_get(uri: str, name: str) -> bytes:
+    """One object under a gs:// prefix (an instrument's shard of a sharded dataset)."""
+    from app.analyst.llm import gcp_access_token
+    bucket, _, prefix = uri[len("gs://"):].partition("/")
+    obj = urllib.parse.quote(f"{prefix.rstrip('/')}/{name}", safe="")
+    req = urllib.request.Request(f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{obj}?alt=media",
+                                 headers={"Authorization": f"Bearer {gcp_access_token()}"})
+    with urllib.request.urlopen(req, timeout=120) as r:  # nosec B310 - fixed GCS endpoint
+        data: bytes = r.read()
+    return data
+
+
+def _gcs_download(uri: str, dest: Path,
+                  names: tuple[str, ...] = ("DATASET.json", "bars.csv.gz", "fx.csv.gz")) -> Path:
     from app.analyst.llm import gcp_access_token
     bucket, _, prefix = uri[len("gs://"):].partition("/")
     dest.mkdir(parents=True, exist_ok=True)
     tok = gcp_access_token()
-    for name in ("DATASET.json", "bars.csv.gz", "fx.csv.gz"):
+    for name in names:
         obj = urllib.parse.quote(f"{prefix.rstrip('/')}/{name}", safe="")
         req = urllib.request.Request(f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{obj}?alt=media",
                                      headers={"Authorization": f"Bearer {tok}"})

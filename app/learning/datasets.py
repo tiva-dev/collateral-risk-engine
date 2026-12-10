@@ -29,6 +29,10 @@ import gzip
 import hashlib
 import io
 import json
+import threading
+import urllib.parse
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -294,7 +298,7 @@ def extend_ngx_dataset(existing: Path, out: Path, *, start: date = date(2018, 1,
 @dataclass
 class ResearchDataset:
     meta: dict[str, Any]
-    bars: dict[str, list[dict[str, Any]]]          # symbol -> chronologically ordered rows
+    bars: Mapping[str, list[dict[str, Any]]]       # symbol -> chronologically ordered rows (lazy when sharded)
     fx: list[dict[str, Any]]
 
 
@@ -308,20 +312,34 @@ def load_research_dataset(directory: Path, boundary: date = EXAMINED_THROUGH) ->
         p = directory / f["name"]
         if not p.exists() or _sha256(p) != f["sha256"] or p.stat().st_size != f["bytes"]:
             raise DatasetError(f"{f['name']} does not match the dataset manifest")
+    if meta.get("format") == SHARDED:
+        return ResearchDataset(meta, ShardedBars(directory, meta, boundary), _read_fx(directory, boundary))
     bars: dict[str, list[dict[str, Any]]] = {}
     with gzip.open(directory / "bars.csv.gz", "rt") as fh:
-        for r in csv.DictReader(fh):
-            d = date.fromisoformat(r["date"])
-            if d > boundary:
-                raise DatasetError(f"observation {r['symbol']} {d} is after the boundary {boundary}")
-            row: dict[str, Any] = {"date": d, "currency": r["currency"], "trade_status": r["trade_status"],
-                                   "range_reported": r["range_reported"] == "1",
-                                   "volume_reported": r["volume_reported"] == "1", "quality": float(r["quality"])}
-            for k in ("open", "high", "low", "close", "volume"):
-                row[k] = float(r[k])
-            row["adj_close"] = float(r["adj_close"]) if r["adj_close"] else row["close"]
-            row["value_traded"] = float(r["value_traded"]) if r["value_traded"] else None
-            bars.setdefault(r["symbol"], []).append(row)
+        for sym, row in _parse_bar_rows(fh, boundary):
+            bars.setdefault(sym, []).append(row)
+    fx = _read_fx(directory, boundary)
+    for rows in bars.values():
+        rows.sort(key=lambda x: x["date"])
+    return ResearchDataset(meta, bars, fx)
+
+
+def _parse_bar_rows(fh: Any, boundary: date) -> Iterator[tuple[str, dict[str, Any]]]:
+    for r in csv.DictReader(fh):
+        d = date.fromisoformat(r["date"])
+        if d > boundary:
+            raise DatasetError(f"observation {r['symbol']} {d} is after the boundary {boundary}")
+        row: dict[str, Any] = {"date": d, "currency": r["currency"], "trade_status": r["trade_status"],
+                               "range_reported": r["range_reported"] == "1",
+                               "volume_reported": r["volume_reported"] == "1", "quality": float(r["quality"])}
+        for k in ("open", "high", "low", "close", "volume"):
+            row[k] = float(r[k])
+        row["adj_close"] = float(r["adj_close"]) if r["adj_close"] else row["close"]
+        row["value_traded"] = float(r["value_traded"]) if r["value_traded"] else None
+        yield r["symbol"], row
+
+
+def _read_fx(directory: Path, boundary: date) -> list[dict[str, Any]]:
     fx: list[dict[str, Any]] = []
     with gzip.open(directory / "fx.csv.gz", "rt") as fh:
         for r in csv.DictReader(fh):
@@ -329,9 +347,120 @@ def load_research_dataset(directory: Path, boundary: date = EXAMINED_THROUGH) ->
             if d > boundary:
                 raise DatasetError(f"fx observation {d} is after the boundary {boundary}")
             fx.append({"from": r["from"], "to": r["to"], "date": d, "rate": float(r["rate"])})
-    for rows in bars.values():
-        rows.sort(key=lambda x: x["date"])
-    return ResearchDataset(meta, bars, fx)
+    return fx
+
+
+# --------------------------------------------------------------------------- sharded datasets
+# A market with thousands of instruments (every US-listed stock and ETF: about 26 million daily
+# rows) cannot be held in each service's memory. A sharded dataset keeps one file per instrument
+# under bars/, an index (first and last session, session count, asset type, file hash) and the
+# market's session list; a service loads an instrument's rows only when it is valued.
+SHARDED = "sharded-1"
+SHARD_CACHE = 512                 # instruments kept in memory per process
+
+
+def shard_name(symbol: str) -> str:
+    return "bars/" + urllib.parse.quote(symbol, safe="") + ".csv.gz"
+
+
+class ShardedBars(Mapping[str, list[dict[str, Any]]]):
+    """{symbol: rows} over a sharded dataset: keys from the index, rows read on first use (and
+    fetched by ``fetch`` when the shard is not on disk), checked against the index's hash."""
+
+    def __init__(self, directory: Path, meta: dict[str, Any], boundary: date = EXAMINED_THROUGH,
+                 fetch: Callable[[str, Path], None] | None = None) -> None:
+        self.dir, self.boundary, self.fetch = directory, boundary, fetch
+        with gzip.open(directory / "instruments.json.gz", "rt") as fh:
+            self.index: dict[str, dict[str, Any]] = json.load(fh)
+        self._cache: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def __getitem__(self, sym: str) -> list[dict[str, Any]]:
+        if sym not in self.index:
+            raise KeyError(sym)
+        with self._lock:
+            if sym in self._cache:
+                self._cache.move_to_end(sym)
+                return self._cache[sym]
+        p = self.dir / shard_name(sym)
+        want = self.index[sym]
+        if not p.exists() or _sha256(p) != want["sha256"]:
+            if self.fetch is None:
+                raise DatasetError(f"{sym}: shard missing or does not match the index")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            self.fetch(shard_name(sym), p)
+            if _sha256(p) != want["sha256"]:
+                p.unlink(missing_ok=True)
+                raise DatasetError(f"{sym}: fetched shard does not match the index")
+        with gzip.open(p, "rt") as fh:
+            rows = sorted((r for _, r in _parse_bar_rows(fh, self.boundary)), key=lambda x: x["date"])
+        with self._lock:
+            self._cache[sym] = rows
+            while len(self._cache) > SHARD_CACHE:
+                self._cache.popitem(last=False)
+        return rows
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.index)
+
+    def __len__(self) -> int:
+        return len(self.index)
+
+    def __contains__(self, sym: object) -> bool:
+        return sym in self.index
+
+
+class ShardedWriter:
+    """Writes a sharded dataset one instrument at a time (so a build never holds every row)."""
+
+    def __init__(self, market: str, out: Path) -> None:
+        self.market, self.out = market, out
+        (out / "bars").mkdir(parents=True, exist_ok=True)
+        self.index: dict[str, dict[str, Any]] = {}
+        self.sessions: set[str] = set()
+
+    def add(self, symbol: str, rows: list[list[Any]], **info: Any) -> None:
+        if not rows:
+            return
+        rows = sorted(rows, key=lambda r: r[1])
+        p = self.out / shard_name(symbol)
+        _gz_csv(p, BAR_FIELDS, rows)
+        self.sessions |= {r[1] for r in rows}
+        self.index[symbol] = {"first": rows[0][1], "last": rows[-1][1], "sessions": len(rows),
+                              "sha256": _sha256(p), "bytes": p.stat().st_size, **info}
+
+    def finish(self, fx_rows_or_file: list[list[Any]] | Path, meta_extra: dict[str, Any], boundary: date
+               ) -> dict[str, Any]:
+        if not self.index:
+            raise DatasetError("no instruments")
+        _gz_json(self.out / "instruments.json.gz", dict(sorted(self.index.items())))
+        _gz_json(self.out / "sessions.json.gz", sorted(self.sessions))
+        if isinstance(fx_rows_or_file, Path):
+            (self.out / "fx.csv.gz").write_bytes(fx_rows_or_file.read_bytes())
+        else:
+            _gz_csv(self.out / "fx.csv.gz", ["from", "to", "date", "rate"], fx_rows_or_file)
+        files = [{"name": n, "sha256": _sha256(self.out / n), "bytes": (self.out / n).stat().st_size}
+                 for n in ("instruments.json.gz", "sessions.json.gz", "fx.csv.gz")]
+        ds_id = hashlib.sha256("".join(str(f["sha256"]) for f in files).encode()).hexdigest()[:16]
+        meta = {"dataset_id": f"{self.market.lower()}-{ds_id}", "market": self.market, "format": SHARDED,
+                "evidence_class": "public_historical", "tier": "examined", "boundary": boundary.isoformat(),
+                "first_date": min(self.sessions), "last_date": max(self.sessions),
+                "rows": sum(int(v["sessions"]) for v in self.index.values()), "fx_rows": None,
+                "instruments": len(self.index), "files": files,
+                "licence": LICENCE.get(self.market, "provider terms; internal research only"),
+                "created_at": datetime.now(UTC).isoformat(), **meta_extra}
+        (self.out / "DATASET.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
+        return meta
+
+
+def _gz_json(path: Path, obj: Any) -> None:
+    with path.open("wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+        gz.write(json.dumps(obj, sort_keys=True).encode())
+
+
+def sharded_sessions(directory: Path) -> list[date]:
+    with gzip.open(directory / "sessions.json.gz", "rt") as fh:
+        return [date.fromisoformat(x) for x in json.load(fh)]
 
 
 def main() -> None:

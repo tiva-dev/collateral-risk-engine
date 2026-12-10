@@ -125,7 +125,7 @@ def calendar(market: str) -> list[date]:
         # Multi-market collateral runs on the grid exchange's sessions.
         return calendar(labdata.GRID[market])
     bars = labdata.dataset(market)["bars"]
-    data = {r["date"] for rows in bars.values() for r in rows}
+    data = set(labdata.sessions_of(market))
     if not data:
         return []
     lo, hi = min(data), max(data)
