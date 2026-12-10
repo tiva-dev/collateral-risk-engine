@@ -30,6 +30,35 @@ least half of a market's eligible instruments have. Before 10 December, schedule
 only the platform's own table, so loans were valued as of 25 November 2026, the examined
 dataset's last session.
 
+### Every NGX-listed company (10 Dec 2026)
+
+Founder's decision: the method tested on a subset of stocks is applied to every stock with data.
+There is no separate study for each stock.
+
+* **The NGX dataset** (ngx-753361f5cbc2bb22) holds 151 of the 152 companies on NGNMarket's list.
+  * The 15 instruments already in it are kept unchanged byte for byte, so their results do not change.
+  * The other 136 were added with the history that NGNMarket's Hobby plan returns: about two years, cut at 25 Nov 2026.
+  * DANGREF has no price history yet.
+* **Every valuation runs the automatic data checks** (rc2-eligibility):
+  * enough sessions;
+  * recent prices;
+  * reported volume.
+
+  A stock that fails a check is not lent against on that day. Thinly traded stocks get small limits, because the method sizes a loan by how much can be sold in time.
+* **A decision on an added stock says "method applied"**, not "tested". It names the stocks concerned.
+* **NGX prices for every listed company** come from NGNMarket's company list. One call returns 50 companies. The list is read:
+  * every 30 minutes during the session;
+  * twice after the close.
+
+  That is about 45 calls a day, within the Hobby plan's 10,000 a month. The REST history call runs once after the close, for the 14 original stocks and any stock held in a loan. The price stream covers held stocks, up to 30 of them.
+* **Lombard's current session** is a session that at least half the instruments the feed actually prices have reached. Many small NGX stocks don't trade every day.
+
+### US: every listed stock and ETF (planned)
+
+Alpaca lists about 13,200 tradable US stocks and ETFs on NASDAQ, NYSE, NYSE Arca, Cboe BZX and NYSE American. A single request returns daily bars for many symbols.
+
+At about 26 million daily rows since 2018, the dataset cannot be held in each service's memory, as today's datasets are. The US list needs a dataset stored one file per stock and loaded only for the stocks being valued. That is the next build.
+
 ## Lombard's defaults
 
 | Market / data | Default | Cost | Notes |
