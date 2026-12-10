@@ -93,10 +93,13 @@ class Database:
             # Pool size by service (9 Dec 2026): the API serves 8 requests at once per instance and
             # also runs short background work, so 8 connections could run out under bursts
             # (PoolTimeout after 30 s, seen twice in the SRC-1 workload); the worker serves 4.
-            # Staging: 3 API x 12 + 2 workers x 6 = 48 at most, within the small database's default of
-            # about 50 connections (db-g1-small). Override with CRI_DB_POOL_MAX.
+            # Job-runner executions (role "job") run one computation at a time and may run several
+            # at once, so each keeps at most 3 (10 Dec 2026: 12 per API instance with 8 per job
+            # execution exhausted the small staging database's ~50 connections and the job runner
+            # crashed). Staging: 3 API x 10 + 2 workers x 6 = 42, leaving room for job executions.
+            # Override with CRI_DB_POOL_MAX.
             role = os.environ.get("CRI_SERVICE_ROLE", "")
-            size = int(os.environ.get("CRI_DB_POOL_MAX") or {"api": 12, "worker": 6}.get(role, 8))
+            size = int(os.environ.get("CRI_DB_POOL_MAX") or {"api": 10, "worker": 6, "job": 3}.get(role, 8))
             self._pool = ConnectionPool(
                 url, min_size=1, max_size=size, kwargs={"autocommit": False}, open=True
             )

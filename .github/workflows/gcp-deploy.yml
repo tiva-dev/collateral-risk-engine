@@ -257,8 +257,8 @@ jobs:
           P=${{ steps.cfg.outputs.project }}
           gcloud run jobs executions list --job cri-product --project $P --region $REGION --limit 15 \
             --format='table(name.basename(), createTime, completionTime, succeededCount, failedCount, runningCount)' || true
-          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-product"' \
-            --project $P --freshness=2h --limit=60 --format='table(timestamp, severity, textPayload.slice(0:400))' || true
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-product" AND severity>=ERROR' \
+            --project $P --freshness=2h --limit=6 --format='value(timestamp, textPayload)' || true
           gcloud run jobs executions list --job cri-backtest --project $P --region $REGION --limit 30 \
             --format='table(name.basename(), createTime, completionTime, succeededCount, failedCount, runningCount)' || true
           gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-backtest"' \
