@@ -1754,7 +1754,8 @@ def propose_transaction(loan_id: str, kind: str, params: dict[str, Any], reason:
         trade_cash = sum(vs.values()) * (1 - cost) - sum(vb.values()) * (1 + cost)
         if cash + trade_cash < -1e-6:
             raise ProductError("the purchase exceeds the cash in the pledged account")
-        cash = cash + trade_cash
+        # A conversion spends exactly its proceeds: rounding can leave a few billionths below zero.
+        cash = max(0.0, cash + trade_cash)
     tx_id = _id("tx")
     req = {"tx_id": tx_id, "kind": kind, "market": loan["market"], "policy": loan["body"]["policy"],
            "as_of": as_of.isoformat(), "obligation_after": ob_after, "obligation_before": cur_debt,
@@ -2697,6 +2698,10 @@ def monitor_all(budget_seconds: float = 200.0) -> dict[str, Any]:
     if not ctl.get_controls().get("rc2_advisory_monitoring", True):
         return {"skipped": "rc2_advisory_monitoring is off"}
     t0 = time.perf_counter()
+    # One pass at a time per institution (10 Dec 2026): two passes lock the same loans in
+    # different orders (the order follows last_monitored_on, which each pass updates), which
+    # deadlocked in the SRC-1 workload. The second pass waits, then skips what is unchanged.
+    current_connection().advisory_lock(f"monitor_all:{p.tenant_id}")
     loans = current_connection().fetchall(
         "SELECT loan_id, market, last_monitored_on FROM product_loans WHERE tenant_id=%s AND state IN "
         "('active','in_recovery','settling') ORDER BY CASE WHEN state='in_recovery' THEN 0 WHEN state='settling' "
