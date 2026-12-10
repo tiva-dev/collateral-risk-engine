@@ -211,6 +211,10 @@ jobs:
     env:
       NGNMARKET_API_KEY: ${{ secrets.NGNMARKET_API_KEY }}
       CURRENT: examined/NGX/ngx-4715f9503c941403
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -227,13 +231,23 @@ jobs:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Fetch the current NGX dataset
+      # The current NGX dataset, rebuilt exactly from its recorded source run (content-addressed:
+      # the rebuilt id must equal the one Lombard runs on).
+      - name: Download evidence artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: official-provider-validation-evidence
+          run-id: "45681534542"
+          github-token: ${{ github.token }}
+          path: data
+      - name: Rebuild the current NGX dataset
         run: |
-          mkdir -p cur
-          for f in bars.csv.gz fx.csv.gz DATASET.json; do
-            gcloud storage cp "gs://tiva-cri-stg-cda9-research-data/$CURRENT/$f" "cur/$f"
-          done
+          manifest=$(find data/simulation_results -name '*.manifest.json' | head -n 1)
+          python -m app.learning.datasets build "$manifest" --market NGX --source-run 45681534542 \
+            --snapshot-id 3410aba88472a047143e2c392f50071c387ba1914b033fba28c2e8de629c5205 --out cur
           python -m app.learning.datasets verify cur
+          got=$(python -c 'import json;print(json.load(open("cur/DATASET.json"))["dataset_id"])')
+          [ "examined/NGX/$got" = "$CURRENT" ] || { echo "rebuilt $got is not $CURRENT"; exit 1; }
       - name: Add every listed company (cut at the examined-through boundary)
         id: build
         run: |
@@ -256,9 +270,19 @@ jobs:
           retention-days: 90
       - name: Publish (create-only; existing versions are never overwritten)
         run: |
+          tok=$(gcloud auth print-access-token)
+          bucket=tiva-cri-stg-cda9-research-data
           prefix="examined/NGX/${{ steps.build.outputs.id }}"
           for f in bars.csv.gz fx.csv.gz DATASET.json; do
-            gcloud storage cp --no-clobber "ds/$f" "gs://tiva-cri-stg-cda9-research-data/$prefix/$f"
+            name=$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$prefix/$f")
+            code=$(curl -sS -o resp.json -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" \
+              -H "Content-Type: application/octet-stream" --data-binary "@ds/$f" \
+              "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&ifGenerationMatch=0&name=$name")
+            case "$code" in
+              200) echo "$f uploaded" ;;
+              412) echo "$f already published (content-addressed path)" ;;
+              *) echo "upload of $f failed: HTTP $code"; cat resp.json; exit 1 ;;
+            esac
           done
           echo "published gs://tiva-cri-stg-cda9-research-data/$prefix"
           echo "### NGX (every listed company) research dataset" >> "$GITHUB_STEP_SUMMARY"
