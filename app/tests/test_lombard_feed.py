@@ -81,3 +81,25 @@ def test_ngx_list_windows_keep_the_quota_small() -> None:
     due = [r for r in runs if I.ngx_list_due(r)]
     assert len(due) == 12                                       # 10 in the session, 2 after the close
     assert not I.ngx_list_due(datetime(2026, 12, 12, 10, 0, tzinfo=UTC))   # Saturday
+
+
+def test_every_us_stock_is_priced_once_after_the_close(monkeypatch) -> None:
+    from app.lab import data as labdata
+    from app.learning import datasets as DS
+    assert not I.us_all_due(datetime(2026, 12, 10, 20, 45, tzinfo=UTC))
+    assert I.us_all_due(datetime(2026, 12, 10, 21, 15, tzinfo=UTC))
+    assert not I.us_all_due(datetime(2026, 12, 12, 21, 15, tzinfo=UTC))      # Saturday
+    monkeypatch.setattr(labdata, "dataset", lambda m: {"bars": {"AAPL": [], "NEWX": [], "FUNDY": []}, "meta": {}})
+    monkeypatch.setattr(I, "feed_symbols", lambda db, m: ["AAPL"])
+    monkeypatch.setattr(I, "feed_last_dates", lambda db, m, src=None: {})
+    asked = []
+
+    def bars(symbols, start, end, adjustment, pace=0.35):  # type: ignore[no-untyped-def]
+        asked.append(list(symbols))
+        return {s: [{"t": "2026-12-10T05:00:00Z", "o": 1, "h": 2, "l": 0.5, "c": 1.5, "v": 10}] for s in symbols}
+    monkeypatch.setattr(DS, "alpaca_daily_bars", bars)
+    pushed = {}
+    monkeypatch.setattr(I, "push_feed", lambda db, recs, src: pushed.update(recs=recs, src=src) or {"inserted": len(recs)})
+    out = I.feed_us_all(None, datetime(2026, 12, 10, 21, 20, tzinfo=UTC))   # type: ignore[arg-type]
+    assert asked == [["FUNDY", "NEWX"]] and out["instruments"] == 2       # AAPL is priced every run already
+    assert pushed["src"] == "alpaca_sip_all" and {r["symbol"] for r in pushed["recs"]} == {"FUNDY", "NEWX"}

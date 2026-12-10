@@ -15,6 +15,7 @@ import math
 import os
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from app.core.enums import AssetType
@@ -458,6 +459,47 @@ def feed_us(db: Database, today: date | None = None) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - isolate per instrument
             errors.append({"instrument": f"feed:US:{sym}", "error": str(exc)[:300]})
     return {**push_feed(db, recs, "alpaca_sip"), "errors": errors}
+
+
+def us_all_due(now: datetime) -> bool:
+    """After the US close (the 21:15 and 22:00 UTC runs on weekdays)."""
+    return now.weekday() < 5 and ((now.hour == 21 and 15 <= now.minute < 30) or (now.hour == 22 and now.minute < 15))
+
+
+def feed_us_all(db: Database, now: datetime | None = None, batch: int = 200) -> dict[str, Any]:
+    """Today's bar for every US stock and ETF in Lombard's US dataset, once after the close, from
+    Alpaca's many-symbol daily bars (about 70 calls for 13,000 instruments). The instruments in
+    FEED_UNIVERSE and every held one are priced every run by ``feed_us``."""
+    now = now or datetime.now(UTC)
+    if not us_all_due(now):
+        return {"skipped": "not after the US close"}
+    from app.lab import data as labdata
+    from app.learning.datasets import alpaca_daily_bars
+    try:
+        listed = list(labdata.dataset("US")["bars"])
+    except Exception as exc:  # noqa: BLE001 - no US dataset on this service
+        return {"skipped": f"no US dataset: {str(exc)[:200]}"}
+    every_run = set(feed_symbols(db, "US"))
+    syms = sorted(s_ for s_ in listed if s_ not in every_run)
+    have = feed_last_dates(db, "US", "alpaca_sip_all")
+    since = feed_since() if not have else min(date.fromisoformat(max(have.values())) - timedelta(days=4),
+                                              now.date())
+    recs: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for i in range(0, len(syms), batch):
+        chunk = syms[i:i + batch]
+        try:
+            got = alpaca_daily_bars(chunk, since, now.date(), "raw")
+        except Exception as exc:  # noqa: BLE001 - isolate per batch
+            errors.append({"instrument": f"feed:US:{chunk[0]}..{chunk[-1]}", "error": str(exc)[:300]})
+            continue
+        for sym, bars in got.items():
+            recs += feed_records("US", sym, [SimpleNamespace(
+                timestamp=date.fromisoformat(str(b["t"])[:10]), open=b.get("o"), high=b.get("h"), low=b.get("l"),
+                close=b.get("c"), adjusted_close=None, volume=b.get("v"), trade_status="traded") for b in bars],
+                since, now)
+    return {**push_feed(db, recs, "alpaca_sip_all"), "instruments": len(syms), "since": since.isoformat(),
+            "errors": errors[:10]}
 
 
 def feed_ngx_daily(db: Database, now: datetime | None = None) -> dict[str, Any]:

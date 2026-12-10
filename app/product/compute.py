@@ -131,7 +131,13 @@ def calendar(market: str) -> list[date]:
     lo, hi = min(data), max(data)
     # Lombard's price store (10 Dec 2026): sessions ingested after the examined dataset extend
     # the calendar, so the current session is today once most instruments have today's prices.
-    fed = _feed_sessions(market, hi, len(bars))
+    # The market's reference instruments (those the method was tested on) decide when a session
+    # is the market's: instruments added later (every listed stock, 10 Dec 2026) are priced
+    # once a day after the close and many trade rarely, so they neither hold the date back nor
+    # move it on their own.
+    added = set((labdata.dataset(market)["meta"].get("extends") or {}).get("added") or {})
+    ref = tuple(sorted(x for x in bars if x not in added)[:200]) if added else ()
+    fed = _feed_sessions(market, hi, len(bars) if not ref else len(ref), ref)
     if fed:
         data |= set(fed)
         hi = max(hi, max(fed))
@@ -159,28 +165,34 @@ _FEED_CACHE: dict[tuple[str, date, int], tuple[float, list[date]]] = {}
 FEED_CACHE_SECONDS = 60.0
 
 
-def _feed_sessions(market: str, after: date, instruments: int) -> list[date]:
+def _feed_sessions(market: str, after: date, instruments: int, ref: tuple[str, ...] = ()) -> list[date]:
     """Sessions after ``after`` in Lombard's price store that at least half the market's eligible
     instruments have (a session one instrument alone reports is not yet the market's). Read at
     most once a minute per market and process: the calendar is consulted many times a request."""
     from app.platform.db import has_transaction
     if not has_transaction():
         return []
-    key = (market, after, instruments)
+    key = (market, after, instruments, ref)
     hit = _FEED_CACHE.get(key)
     if hit is not None and time.monotonic() - hit[0] < FEED_CACHE_SECONDS:
         return hit[1]
-    out = _feed_sessions_uncached(market, after, instruments)
+    out = _feed_sessions_uncached(market, after, instruments, ref)
     _FEED_CACHE[key] = (time.monotonic(), out)
     return out
 
 
-def _feed_sessions_uncached(market: str, after: date, instruments: int) -> list[date]:
+def _feed_sessions_uncached(market: str, after: date, instruments: int, ref: tuple[str, ...] = ()) -> list[date]:
     from app.platform.db import current_connection
     try:
         conn = current_connection()
-        rows = conn.fetchall("SELECT bar_date, COUNT(DISTINCT symbol) AS n FROM product_market_bars WHERE market=%s "
-                             "AND bar_date > %s GROUP BY bar_date", (market, after.isoformat()))
+        if ref:
+            marks = ",".join(["%s"] * len(ref))
+            rows = conn.fetchall("SELECT bar_date, COUNT(DISTINCT symbol) AS n FROM product_market_bars WHERE "  # nosec B608 - placeholders only
+                                 f"market=%s AND bar_date > %s AND symbol IN ({marks}) GROUP BY bar_date",
+                                 (market, after.isoformat(), *ref))
+        else:
+            rows = conn.fetchall("SELECT bar_date, COUNT(DISTINCT symbol) AS n FROM product_market_bars WHERE "
+                                 "market=%s AND bar_date > %s GROUP BY bar_date", (market, after.isoformat()))
     except Exception:  # noqa: BLE001 - no database in this context (research, tests): the dataset alone
         return []
     today = datetime.now(UTC).date()
