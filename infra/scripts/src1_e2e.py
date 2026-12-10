@@ -323,6 +323,7 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     st["lombard_price_store"] = _price_store(run)
     st["multi_market"] = _multi_market(run)
     st["naira_loan_on_dollar_collateral"] = _naira_loan(run)
+    st["added_ngx_stock"] = _added_stock(run)
     # 8d. Intelligence governance: the scheduled workflow (federated cure / slippage / recovery
     # duration on synthetic institutions), registry, signed transcript, privacy ledger.
     # The cycle now evaluates learned recovery duration through rebuilt surfaces (F41): it can
@@ -704,6 +705,36 @@ def _naira_loan(run: Run) -> dict[str, Any]:
     asm = loan.get("assessment") or {}
     return {"as_of": clk["as_of"], "usd_ngn": fx, "currency_conversion": pol["currency_conversion"],
             "holdings": pf["holdings"], "valuation": pf["valuation"],
+            "evaluation": job["status"], "state": loan["state"], "recommended_amount": loan.get("recommended_amount"),
+            "assessment": {k: asm.get(k) for k in ("decision_status", "approved_ltv", "binding_constraint",
+                                                   "qualification", "explanation")}}
+
+
+def _added_stock(run: Run) -> dict[str, Any]:
+    """A loan on an NGX stock added with every listed company (10 Dec 2026) next to one the method
+    was tested on: valued, checked and assessed like any other, labelled 'method applied'."""
+    m = "NGX"
+    pol = {**FAST, "label": "SRC-1 added NGX stock", "market": m,
+           "contract": {**FAST["contract"], "annual_rate": 0.25},
+           "lender_policy": {"listed_equity_ltv": 0.6, "etf_ltv": 0.6}}
+    pid = f"ngx-all-{run.tag}"
+    run.call("op", "POST", "/product/policies", {"policy_id": pid, "body": pol})
+    run.call("ap1", "POST", f"/product/policies/{pid}/1/approve", {"reason": "approved for the added-stock demonstration"})
+    pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"pf-ngxall-{run.tag}",
+                                                        "borrower_ref": f"borrower-A-{run.tag}", "market": m,
+                                                        "holdings": [{"symbol": "ARADEL", "quantity": 20000},
+                                                                     {"symbol": "GTCO", "quantity": 100000}]})
+    el = run.call("op", "GET", f"/product/portfolios/{pf['portfolio_id']}")
+    loan_id = f"loan-ngxall-{run.tag}"
+    prop = run.call("op", "POST", "/product/loans", {"loan_id": loan_id, "portfolio_id": pf["portfolio_id"],
+                                                     "policy_id": pid,
+                                                     "requested_amount": 0.2 * pf["valuation"]["total"]})
+    job = run.wait_job("op", prop["job"]["job_id"])
+    loan = run.call("op", "GET", f"/product/loans/{loan_id}")
+    asm = loan.get("assessment") or {}
+    return {"valuation": pf["valuation"],
+            "eligibility": [{k: e.get(k) for k in ("instrument", "eligible", "reasons")}
+                            for e in (el.get("eligibility") or [])] if isinstance(el, dict) else el,
             "evaluation": job["status"], "state": loan["state"], "recommended_amount": loan.get("recommended_amount"),
             "assessment": {k: asm.get(k) for k in ("decision_status", "approved_ltv", "binding_constraint",
                                                    "qualification", "explanation")}}
