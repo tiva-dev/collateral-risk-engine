@@ -53,11 +53,29 @@ There is no separate study for each stock.
   That is about 45 calls a day, within the Hobby plan's 10,000 a month. The REST history call runs once after the close, for the 14 original stocks and any stock held in a loan. The price stream covers held stocks, up to 30 of them.
 * **Lombard's current session** is a session that at least half the instruments the feed actually prices have reached. Many small NGX stocks don't trade every day.
 
-### US: every listed stock and ETF (planned)
+### US: every listed stock and ETF (10 Dec 2026)
 
-Alpaca lists about 13,200 tradable US stocks and ETFs on NASDAQ, NYSE, NYSE Arca, Cboe BZX and NYSE American. A single request returns daily bars for many symbols.
+* **The US dataset** (us-86aebc0b05a096b7) is stored one file per instrument and read only when an instrument is valued.
+  * 13,225 tradable stocks and ETFs are listed on NASDAQ, NYSE, NYSE Arca, Cboe BZX and NYSE American. The original 11 are unchanged, 13,141 were added, and 73 had no bars before the boundary.
+  * The added history comes from Alpaca's SIP daily bars since 2018: traded prices for valuation, adjusted prices for returns.
+  * An instrument counts as an ETF when Alpaca's name says ETF or ETN.
+* **Live prices are not stored for every stock.** The founder decided this on 10 Dec. When a portfolio brings a stock that has no recent bar, Lombard fetches that stock's recent bars at that moment. Pledged stocks are priced by the scheduled feeds and by the live watcher.
+* **Ticker collisions.** Some added tickers repeat a symbol from another market. For example, US "BTC" and "ETH" are Grayscale's trusts. In multi-market collateral, the holding's given market decides. Without one, the symbol goes to the market whose original instrument it is.
 
-At about 26 million daily rows since 2018, the dataset cannot be held in each service's memory, as today's datasets are. The US list needs a dataset stored one file per stock and loaded only for the stocks being valued. That is the next build.
+### Live watcher (built 10 Dec 2026; not yet switched on)
+
+`app.platform.watcher` follows every pledged asset on the markets' live streams:
+
+* Coinbase's ticker and order book;
+* Alpaca's trades and quotes. IEX covers 30 symbols on the free plan; the SIP feed needs Algo Trader Plus.
+* NGNMarket's prices.
+
+It re-checks a loan at once in two cases:
+
+* the collateral's value has fallen 1% since the loan's last check;
+* a pledged coin's order book has thinned to under 40% of its recent depth within 2% of the price.
+
+It is an always-on service, costing about USD 50 a month on staging. It waits for the founder's approval.
 
 ## Lombard's defaults
 
