@@ -154,12 +154,28 @@ _CAL_CACHE: dict[tuple[Any, ...], list[date]] = {}
 FEED_COVERAGE = 0.5     # a session counts once at least half the market's eligible instruments have it
 
 
+_FEED_CACHE: dict[tuple[str, date, int], tuple[float, list[date]]] = {}
+FEED_CACHE_SECONDS = 60.0
+
+
 def _feed_sessions(market: str, after: date, instruments: int) -> list[date]:
     """Sessions after ``after`` in Lombard's price store that at least half the market's eligible
-    instruments have (a session one instrument alone reports is not yet the market's)."""
-    from app.platform.db import current_connection, has_transaction
+    instruments have (a session one instrument alone reports is not yet the market's). Read at
+    most once a minute per market and process: the calendar is consulted many times a request."""
+    from app.platform.db import has_transaction
     if not has_transaction():
         return []
+    key = (market, after, instruments)
+    hit = _FEED_CACHE.get(key)
+    if hit is not None and time.monotonic() - hit[0] < FEED_CACHE_SECONDS:
+        return hit[1]
+    out = _feed_sessions_uncached(market, after, instruments)
+    _FEED_CACHE[key] = (time.monotonic(), out)
+    return out
+
+
+def _feed_sessions_uncached(market: str, after: date, instruments: int) -> list[date]:
+    from app.platform.db import current_connection
     try:
         conn = current_connection()
         rows = conn.fetchall("SELECT bar_date, COUNT(DISTINCT symbol) AS n FROM product_market_bars WHERE market=%s "

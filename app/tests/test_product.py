@@ -1011,12 +1011,14 @@ def test_ingested_sessions_move_lombards_date_forward_once_most_instruments_have
         with env["db"].transaction("*"):
             S.ingest_market_bars([bar(syms[0])], "feed-test")
         reset_principal(token)
+        C._FEED_CACHE.clear()
         with as_(env, "op"):
             assert S.calendar("NGX")[-1] == last                          # one instrument: not yet the market's
         token = set_principal(admin)
         with env["db"].transaction("*"):
             S.ingest_market_bars([bar(s_) for s_ in syms[1:]], "feed-test")
         reset_principal(token)
+        C._FEED_CACHE.clear()
         with as_(env, "op"):
             assert S.calendar("NGX")[-1] == nxt
             assert C.values("NGX", [{"symbol": syms[0], "quantity": 2.0}], nxt, {})[syms[0]] == 20.0
@@ -1024,3 +1026,4 @@ def test_ingested_sessions_move_lombards_date_forward_once_most_instruments_have
         with env["db"].transaction("*") as conn:
             conn.execute("DELETE FROM product_market_bars WHERE source='feed-test'")
         C._CAL_CACHE.clear()
+        C._FEED_CACHE.clear()
