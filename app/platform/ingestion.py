@@ -15,7 +15,6 @@ import math
 import os
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 from app.core.enums import AssetType
@@ -461,45 +460,54 @@ def feed_us(db: Database, today: date | None = None) -> dict[str, Any]:
     return {**push_feed(db, recs, "alpaca_sip"), "errors": errors}
 
 
-def us_all_due(now: datetime) -> bool:
-    """After the US close (the 21:15 and 22:00 UTC runs on weekdays)."""
-    return now.weekday() < 5 and ((now.hour == 21 and 15 <= now.minute < 30) or (now.hour == 22 and now.minute < 15))
-
-
-def feed_us_all(db: Database, now: datetime | None = None, batch: int = 200) -> dict[str, Any]:
-    """Today's bar for every US stock and ETF in Lombard's US dataset, once after the close, from
-    Alpaca's many-symbol daily bars (about 70 calls for 13,000 instruments). The instruments in
-    FEED_UNIVERSE and every held one are priced every run by ``feed_us``."""
+def ensure_prices(db: Database, market: str, holdings: list[dict[str, Any]], max_symbols: int = 10,
+                  now: datetime | None = None) -> dict[str, Any]:
+    """Prices on demand (10 Dec 2026, founder: do not store live prices for every stock). When a
+    portfolio brings a stock Lombard's store has no recent bar for (nobody has pledged it yet),
+    its recent daily bars are fetched now, so the valuation and checks use current prices. Stocks
+    already pledged are priced by the scheduled feeds and the live watcher."""
     now = now or datetime.now(UTC)
-    if not us_all_due(now):
-        return {"skipped": "not after the US close"}
-    from app.lab import data as labdata
-    from app.learning.datasets import alpaca_daily_bars
-    try:
-        listed = list(labdata.dataset("US")["bars"])
-    except Exception as exc:  # noqa: BLE001 - no US dataset on this service
-        return {"skipped": f"no US dataset: {str(exc)[:200]}"}
-    every_run = set(feed_symbols(db, "US"))
-    syms = sorted(s_ for s_ in listed if s_ not in every_run)
-    have = feed_last_dates(db, "US", "alpaca_sip_all")
-    since = feed_since() if not have else min(date.fromisoformat(max(have.values())) - timedelta(days=4),
-                                              now.date())
-    recs: list[dict[str, Any]] = []
-    errors: list[dict[str, str]] = []
-    for i in range(0, len(syms), batch):
-        chunk = syms[i:i + batch]
-        try:
-            got = alpaca_daily_bars(chunk, since, now.date(), "raw")
-        except Exception as exc:  # noqa: BLE001 - isolate per batch
-            errors.append({"instrument": f"feed:US:{chunk[0]}..{chunk[-1]}", "error": str(exc)[:300]})
+    base = market.split("@")[0]
+    by_market: dict[str, list[str]] = {}
+    for h in holdings:
+        m_ = str(h.get("market") or base).upper()
+        if m_ in ("US", "NGX"):
+            by_market.setdefault(m_, []).append(str(h["symbol"]).upper())
+    fresh_after = (now.date() - timedelta(days=4)).isoformat()
+    out: dict[str, Any] = {"fetched": [], "errors": []}
+    since = feed_since()
+    for m_, syms in by_market.items():
+        have = feed_last_dates(db, m_)
+        want = [s_ for s_ in dict.fromkeys(syms) if have.get(s_, "") < fresh_after][:max_symbols]
+        if not want:
             continue
-        for sym, bars in got.items():
-            recs += feed_records("US", sym, [SimpleNamespace(
-                timestamp=date.fromisoformat(str(b["t"])[:10]), open=b.get("o"), high=b.get("h"), low=b.get("l"),
-                close=b.get("c"), adjusted_close=None, volume=b.get("v"), trade_status="traded") for b in bars],
-                since, now)
-    return {**push_feed(db, recs, "alpaca_sip_all"), "instruments": len(syms), "since": since.isoformat(),
-            "errors": errors[:10]}
+        recs: list[dict[str, Any]] = []
+        if m_ == "US":
+            from app.historical_data.alpaca import AlpacaTradingHistoricalProvider
+            prov_us = AlpacaTradingHistoricalProvider()
+            for s_ in want:
+                try:
+                    ser = prov_us.fetch_equity_history(s_, since, now.date(), force_refresh=True, adjustment="raw",
+                                                       feed="sip")
+                    recs += feed_records("US", s_, list(ser.bars), since, now)
+                    out["fetched"].append(f"US:{s_}")
+                except Exception as exc:  # noqa: BLE001 - the data checks then say the price is stale
+                    out["errors"].append({"instrument": f"US:{s_}", "error": str(exc)[:200]})
+            src = "alpaca_sip"
+        else:
+            from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
+            prov_ngx = NGNMarketHistoricalProvider()
+            for s_ in want:
+                try:
+                    ser = prov_ngx.fetch_equity_history(s_, since, now.date(), force_refresh=True)
+                    recs += feed_records("NGX", s_, list(ser.bars), since, now)
+                    out["fetched"].append(f"NGX:{s_}")
+                except Exception as exc:  # noqa: BLE001
+                    out["errors"].append({"instrument": f"NGX:{s_}", "error": str(exc)[:200]})
+            src = "ngnmarket"
+        if recs:
+            push_feed(db, recs, src)
+    return out
 
 
 def feed_ngx_daily(db: Database, now: datetime | None = None) -> dict[str, Any]:

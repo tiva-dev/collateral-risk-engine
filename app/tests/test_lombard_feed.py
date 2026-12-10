@@ -83,23 +83,20 @@ def test_ngx_list_windows_keep_the_quota_small() -> None:
     assert not I.ngx_list_due(datetime(2026, 12, 12, 10, 0, tzinfo=UTC))   # Saturday
 
 
-def test_every_us_stock_is_priced_once_after_the_close(monkeypatch) -> None:
-    from app.lab import data as labdata
-    from app.learning import datasets as DS
-    assert not I.us_all_due(datetime(2026, 12, 10, 20, 45, tzinfo=UTC))
-    assert I.us_all_due(datetime(2026, 12, 10, 21, 15, tzinfo=UTC))
-    assert not I.us_all_due(datetime(2026, 12, 12, 21, 15, tzinfo=UTC))      # Saturday
-    monkeypatch.setattr(labdata, "dataset", lambda m: {"bars": {"AAPL": [], "NEWX": [], "FUNDY": []}, "meta": {}})
-    monkeypatch.setattr(I, "feed_symbols", lambda db, m: ["AAPL"])
-    monkeypatch.setattr(I, "feed_last_dates", lambda db, m, src=None: {})
+def test_prices_are_fetched_on_demand_for_stocks_nobody_has_pledged(monkeypatch) -> None:
+    from app.historical_data import alpaca as A
+    monkeypatch.setattr(I, "feed_last_dates", lambda db, m, src=None: {"AAPL": "2026-12-10"})
     asked = []
 
-    def bars(symbols, start, end, adjustment, pace=0.35):  # type: ignore[no-untyped-def]
-        asked.append(list(symbols))
-        return {s: [{"t": "2026-12-10T05:00:00Z", "o": 1, "h": 2, "l": 0.5, "c": 1.5, "v": 10}] for s in symbols}
-    monkeypatch.setattr(DS, "alpaca_daily_bars", bars)
+    class Prov:
+        def fetch_equity_history(self, sym, since, end, **kw):  # type: ignore[no-untyped-def]
+            asked.append(sym)
+            return SimpleNamespace(bars=[SimpleNamespace(timestamp=date(2026, 12, 10), open=1.0, high=2.0, low=0.5,
+                                                         close=1.5, adjusted_close=None, volume=10.0)])
+    monkeypatch.setattr(A, "AlpacaTradingHistoricalProvider", Prov)
     pushed = {}
-    monkeypatch.setattr(I, "push_feed", lambda db, recs, src: pushed.update(recs=recs, src=src) or {"inserted": len(recs)})
-    out = I.feed_us_all(None, datetime(2026, 12, 10, 21, 20, tzinfo=UTC))   # type: ignore[arg-type]
-    assert asked == [["FUNDY", "NEWX"]] and out["instruments"] == 2       # AAPL is priced every run already
-    assert pushed["src"] == "alpaca_sip_all" and {r["symbol"] for r in pushed["recs"]} == {"FUNDY", "NEWX"}
+    monkeypatch.setattr(I, "push_feed", lambda db, recs, src: pushed.update(recs=recs, src=src) or {})
+    out = I.ensure_prices(None, "US", [{"symbol": "AAPL", "quantity": 1}, {"symbol": "PLTR", "quantity": 2}],  # type: ignore[arg-type]
+                          now=datetime(2026, 12, 10, 18, 0, tzinfo=UTC))
+    assert asked == ["PLTR"] and out["fetched"] == ["US:PLTR"]           # AAPL is already current
+    assert pushed["src"] == "alpaca_sip" and pushed["recs"][0]["symbol"] == "PLTR"
