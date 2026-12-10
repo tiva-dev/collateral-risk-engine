@@ -117,11 +117,12 @@ A tokenized stock's price follows the stock, because the issuer creates and rede
 4. **Tokenized-stock data study** (section 5). It runs alongside steps 1–3. The result decides which tokens are qualified, provisional or excluded.
 5. **Before any real money.** An external security audit of the contracts (cost escalated before committing) and a legal view.
 
-## 7. Decisions needed from the founder
+## 7. Founder decisions (10 Dec 2026)
 
-1. **First blockchain.** This decides where the contracts live and which tokenized stocks can be collateral there. Recommendation: settle it after the step-4 study shows where the selected tokens have the most liquidity.
-2. **Who can borrow.** Anyone with a wallet, or only verified borrowers? Lenders that are regulated institutions will likely need to know who they lend to.
-3. **Loan currencies on-chain.** USDC and USDT only, or a naira stablecoin too?
+1. **First blockchain:** chosen after the tokenized-stock study shows where the selected tokens trade most.
+2. **Who can borrow:** anyone with a wallet, after KYC. Lombard records a verification for the wallet before its first borrow request. Which KYC provider is a later decision.
+3. **Loan currencies:** USDC, USDT and cNGN (naira stablecoin). A cNGN loan against dollar-priced collateral is a naira loan on crypto or US-share collateral, which is already approved. The cNGN/USD rate and cNGN's own liquidity become data inputs.
+4. **Domain:** the founder buys it (Go54 or Namecheap). Lombard then provides the DNS records for Lombard and markets.\<domain\>.
 
 ## 8. Limits that still apply
 
