@@ -576,6 +576,7 @@ def get_portfolio(portfolio_id: str, with_eligibility: bool = False) -> dict[str
         # institution's holdings showed "stale price" while their evaluation used today's prices).
         sup = _feed_supplement({"market": r["market"], "as_of": as_of.isoformat(), "holdings": r["holdings"]})
         r["eligibility"] = compute.eligibility(r["market"], r["holdings"], as_of, ov, supplement=sup or None)
+        r["ingested_sessions"] = {k: len(v) for k, v in sup.items()}
     r["scope"] = scope.check(r["market"], r["holdings"], vals, None)
     return r
 
@@ -911,7 +912,10 @@ def create_job(kind: str, loan_id: str | None, req: dict[str, Any]) -> dict[str,
 def _feed_supplement(req: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """Latest revision of every ingested session up to the request date, for the request's
     instruments (F11)."""
-    syms = sorted({str(h["symbol"]).upper() for h in (req.get("holdings") or req.get("holdings_after") or [])})
+    hs = req.get("holdings") or req.get("holdings_after") or []
+    mk_of = {str(h["symbol"]).upper(): compute.holding_market(str(req.get("market") or ""), h) for h in hs
+             if req.get("market")}
+    syms = sorted(mk_of)
     if not syms or not req.get("market") or not req.get("as_of"):
         return {}
     conn = current_connection()
@@ -919,12 +923,12 @@ def _feed_supplement(req: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         out: dict[str, list[dict[str, Any]]] = {}
         from app.product import datasources
         for sym in syms:
-            rows = datasources.supplement_rows(conn, compute.sym_market(str(req["market"]), sym), sym,
-                                               str(req["as_of"]))
+            rows = datasources.supplement_rows(conn, mk_of[sym], sym, str(req["as_of"]))
             if rows:
                 out[sym] = rows
         return out
-    except Exception:  # noqa: BLE001 - no feed table (older schema): the examined dataset applies
+    except Exception as exc:  # noqa: BLE001 - no feed table (older schema): the examined dataset applies
+        print(json.dumps({"feed_supplement_failed": f"{type(exc).__name__}: {exc}"[:300]}), flush=True)
         return {}
 
 

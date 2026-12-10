@@ -48,6 +48,16 @@ def _feed(market: str, symbol: str, on: date, exact: bool) -> dict[str, Any] | N
         return None
 
 
+def holding_market(market: str, h: dict[str, Any]) -> str:
+    """A holding's market: the one it gives (multi-market collateral records it), else as
+    ``sym_market`` resolves it."""
+    base = labdata.split_market(market)[0]
+    given = str(h.get("market") or "").upper()
+    if base in labdata.COMPOSITES and given in labdata.COMPOSITES[base]:
+        return given
+    return sym_market(market, str(h["symbol"]).upper())
+
+
 def sym_market(market: str, symbol: str) -> str:
     """The market of one holding: the loan's market, or for multi-market collateral the
     component market listing the symbol."""
@@ -219,7 +229,7 @@ def _values(market: str, holdings: list[dict[str, Any]], on: date,
     out = {}
     for h in holdings:
         b = None
-        mk_ = sym_market(market, str(h["symbol"]).upper())
+        mk_ = holding_market(market, h)
         rows = labdata.dataset(mk_)["bars"].get(str(h["symbol"]).upper()) or []
         rows = labdata.apply_overlay(rows, (overlay or {}).get(str(h["symbol"]).upper()))
         for r in rows:

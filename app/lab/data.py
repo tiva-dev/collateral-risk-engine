@@ -149,6 +149,13 @@ def market_of_symbol(market: str, symbol: str) -> str:
     composite's markets)."""
     s = symbol.upper()
     hits = [m for m in components(market) if s in dataset(m)["bars"]]
+    if len(hits) > 1:
+        # A ticker added with every listed stock can repeat a symbol another market already has
+        # (US "BTC" and "ETH" are Grayscale's bitcoin and ether trusts): the instrument the market
+        # was built on keeps the symbol; give the market to mean the other one.
+        kept = [m for m in hits if s not in ((dataset(m)["meta"].get("extends") or {}).get("added") or {})]
+        if len(kept) == 1:
+            hits = kept
     if len(hits) != 1:
         raise LabDataError(f"{s} is not in the {' or '.join(components(market))} datasets" if not hits else
                            f"{s} is listed in several markets of {market}: give the market")

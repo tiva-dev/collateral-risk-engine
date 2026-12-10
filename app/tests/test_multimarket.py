@@ -197,3 +197,19 @@ def test_instruments_added_after_testing_say_the_method_was_applied(monkeypatch)
     monkeypatch.setattr(D, "dataset", ds)
     assert qualification("NGX", ["NGX:S0"]) == "qualified"
     assert qualification("NGX", ["NGX:S0", "NGX:S1"]).startswith("method applied: S1")
+
+
+def test_a_symbol_added_in_another_market_does_not_take_the_original(monkeypatch) -> None:
+    """US 'BTC' (Grayscale's bitcoin trust), added with every listed stock, must not take BTC in
+    US + crypto collateral."""
+    from app.lab import data as D
+
+    def ds(m: str) -> dict:
+        if m == "US":
+            return {"bars": {"AAPL": [], "BTC": []}, "meta": {"extends": {"added": {"BTC": {}}}}}
+        return {"bars": {"BTC": [], "ETH": []}, "meta": {}}
+    monkeypatch.setattr(D, "dataset", ds)
+    assert D.market_of_symbol("US+CRYPTO", "BTC") == "CRYPTO"
+    assert D.market_of_symbol("US+CRYPTO", "AAPL") == "US"
+    from app.product import compute as C
+    assert C.holding_market("US+CRYPTO", {"symbol": "BTC", "market": "US"}) == "US"

@@ -736,6 +736,7 @@ def _added_stock(run: Run, m: str = "NGX", holdings: list[tuple[str, float]] | N
     return {"valuation": pf["valuation"],
             "eligibility": [{k: e.get(k) for k in ("instrument", "eligible", "reasons")}
                             for e in (el.get("eligibility") or [])] if isinstance(el, dict) else el,
+            "ingested_sessions": el.get("ingested_sessions") if isinstance(el, dict) else None,
             "evaluation": job["status"], "state": loan["state"], "recommended_amount": loan.get("recommended_amount"),
             "assessment": {k: asm.get(k) for k in ("decision_status", "approved_ltv", "binding_constraint",
                                                    "qualification", "explanation")}}
