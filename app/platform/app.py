@@ -1111,11 +1111,27 @@ def build_internal_router(p: Platform) -> APIRouter:
         if quotes:
             with p.db.transaction("*"):
                 p.services.market_data_cache.merge(quotes, {}, "cri_ingestion", started)
+        feed: dict[str, Any] = {}
         if not want_crypto:
             try:
                 ingestion.push_us_quotes(p.db, ingestion.product_symbols(p.db, "US"))
             except Exception as exc:  # noqa: BLE001 - reported with the run
                 errors.append({"instrument": "alpaca:us_latest_quotes", "error": str(exc)[:300]})
+            # Lombard's price store (10 Dec 2026): US daily bars every run, NGX daily bars after
+            # each close, and today's NGX prices from NGNMarket's stream during the session.
+            for name, fn in (("US", ingestion.feed_us), ("NGX", ingestion.feed_ngx_daily),
+                             ("NGX_stream", ingestion.feed_ngx_intraday)):
+                try:
+                    r_ = fn(p.db)
+                    errors += r_.pop("errors", [])
+                    feed[name] = r_
+                except Exception as exc:  # noqa: BLE001 - reported with the run
+                    errors.append({"instrument": f"feed:{name}", "error": str(exc)[:300]})
+        elif bars:
+            try:
+                feed["CRYPTO"] = ingestion.feed_crypto(p.db, bars)
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "feed:CRYPTO", "error": str(exc)[:300]})
         if want_crypto:
             try:
                 ingestion.push_crypto_quotes(p.db, sorted({i.symbol.upper() for i in instruments}))
@@ -1148,7 +1164,7 @@ def build_internal_router(p: Platform) -> APIRouter:
         if keys and not published and _controls()["monitoring_enabled"]:
             ticks = _per_tenant(lambda svc: svc.ingest_market_data_update({}, {}, keys, "cri_ingestion", True))
         return {"run_id": run_id, "instruments": len(instruments), "quotes": len(quotes), "errors": errors,
-                "pubsub_message_id": published, "direct_ticks": len(ticks)}
+                "pubsub_message_id": published, "direct_ticks": len(ticks), "lombard_feed": feed}
 
     @r.post("/pubsub/market-data")
     async def pubsub_market_data(request: Request) -> dict[str, Any]:

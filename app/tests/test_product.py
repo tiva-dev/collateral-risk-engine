@@ -987,3 +987,40 @@ def test_conversion_is_assessed_and_custodian_trades_are_blocked_unless_authoris
             S.execute_transaction("loan-cv", tx["tx_id"], "apply the authorised conversion")
             hs = {h["symbol"]: h["quantity"] for h in S.get_portfolio("pf-cv")["holdings"]}
             assert hs["S0"] == pytest.approx(150_000.0) and hs.get("S1", 0) > 0
+
+
+def test_ingested_sessions_move_lombards_date_forward_once_most_instruments_have_them(env) -> None:
+    """10 Dec 2026: sessions in Lombard's price store after the examined dataset extend the
+    calendar (and a live institution's date) once at least half the market's instruments have
+    them; one instrument alone does not move the market's date."""
+    from datetime import timedelta
+
+    from app.product import compute as C
+    with as_(env, "op"):
+        last = S.calendar("NGX")[-1]
+        syms = sorted(labdata.dataset("NGX")["bars"])
+    nxt = next(d for d in (last + timedelta(days=i) for i in range(1, 10)) if d.weekday() < 5)
+
+    def bar(sym: str) -> dict:
+        return {"market": "NGX", "symbol": sym, "bar_date": nxt.isoformat(), "close": 10.0, "high": 10.1, "low": 9.9,
+                "volume": 1000.0, "volume_status": "reported", "trading_status": "normal",
+                "observed_at": f"{nxt.isoformat()}T14:30:00+01:00", "published_at": f"{nxt.isoformat()}T18:00:00+01:00"}
+    admin = Principal(tenant_id="sbx", role="admin", key_id="ops", tenant_kind="sandbox")
+    try:
+        token = set_principal(admin)
+        with env["db"].transaction("*"):
+            S.ingest_market_bars([bar(syms[0])], "feed-test")
+        reset_principal(token)
+        with as_(env, "op"):
+            assert S.calendar("NGX")[-1] == last                          # one instrument: not yet the market's
+        token = set_principal(admin)
+        with env["db"].transaction("*"):
+            S.ingest_market_bars([bar(s_) for s_ in syms[1:]], "feed-test")
+        reset_principal(token)
+        with as_(env, "op"):
+            assert S.calendar("NGX")[-1] == nxt
+            assert C.values("NGX", [{"symbol": syms[0], "quantity": 2.0}], nxt, {})[syms[0]] == 20.0
+    finally:
+        with env["db"].transaction("*") as conn:
+            conn.execute("DELETE FROM product_market_bars WHERE source='feed-test'")
+        C._CAL_CACHE.clear()

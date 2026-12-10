@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import time
 from contextvars import ContextVar
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from app.lab import data as labdata
@@ -129,6 +129,12 @@ def calendar(market: str) -> list[date]:
     if not data:
         return []
     lo, hi = min(data), max(data)
+    # Lombard's price store (10 Dec 2026): sessions ingested after the examined dataset extend
+    # the calendar, so the current session is today once most instruments have today's prices.
+    fed = _feed_sessions(market, hi, len(bars))
+    if fed:
+        data |= set(fed)
+        hi = max(hi, max(fed))
     key = (market, lo, hi, len(data))
     hit = _CAL_CACHE.get(key)
     if hit is None:
@@ -143,6 +149,27 @@ def calendar(market: str) -> list[date]:
 
 
 _CAL_CACHE: dict[tuple[Any, ...], list[date]] = {}
+
+
+FEED_COVERAGE = 0.5     # a session counts once at least half the market's eligible instruments have it
+
+
+def _feed_sessions(market: str, after: date, instruments: int) -> list[date]:
+    """Sessions after ``after`` in Lombard's price store that at least half the market's eligible
+    instruments have (a session one instrument alone reports is not yet the market's)."""
+    from app.platform.db import current_connection, has_transaction
+    if not has_transaction():
+        return []
+    try:
+        conn = current_connection()
+        rows = conn.fetchall("SELECT bar_date, COUNT(DISTINCT symbol) AS n FROM product_market_bars WHERE market=%s "
+                             "AND bar_date > %s GROUP BY bar_date", (market, after.isoformat()))
+    except Exception:  # noqa: BLE001 - no database in this context (research, tests): the dataset alone
+        return []
+    today = datetime.now(UTC).date()
+    need = max(1.0, FEED_COVERAGE * instruments)
+    return sorted(d for d in (date.fromisoformat(str(r["bar_date"])[:10]) for r in rows if int(r["n"]) >= need)
+                  if d <= today)
 
 
 def values(market: str, holdings: list[dict[str, Any]], on: date,

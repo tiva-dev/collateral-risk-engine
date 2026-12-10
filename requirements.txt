@@ -3,6 +3,8 @@ fastapi>=0.110.0
 # calls with the earlier signature (TypeError on every request); pinned until they agree.
 opentelemetry-api<1.46
 uvicorn[standard]>=0.27.0
+# NGNMarket prices stream (sync client, recv timeout): installed with uvicorn[standard], pinned here.
+websockets>=13
 pydantic>=2.5.0
 httpx>=0.27.0
 psycopg[binary]>=3.2.3

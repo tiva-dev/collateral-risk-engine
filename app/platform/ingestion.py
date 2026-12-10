@@ -356,6 +356,214 @@ def push_crypto_quotes(db: Database, symbols: list[str]) -> dict[str, Any]:
         return marketfeed.ingest_quotes(conn, qs, "alpaca_crypto", "cri_ingestion")
 
 
+# ------------------------------------------------------------------ Lombard's price store (10 Dec 2026)
+# Daily prices reach the store Lombard values loans from (product_market_bars) for every
+# eligible instrument and every instrument held in a loan. Before this, scheduled ingestion
+# wrote only the platform's own table, so loans were valued at the examined dataset's last
+# session. The eligible lists mirror the examined datasets (app/tests check they agree with the
+# research universes).
+FEED_UNIVERSE: dict[str, tuple[str, ...]] = {
+    "US": ("SPY", "QQQ", "IWM", "TLT", "HYG", "AAPL", "MSFT", "NVDA", "TSLA", "JPM", "XOM"),
+    "NGX": ("MTNN", "AIRTELAFRI", "DANGCEM", "BUACEMENT", "BUAFOODS", "GTCO", "ZENITHBANK", "ACCESSCORP", "UBA",
+            "FIRSTHOLDCO", "SEPLAT", "OANDO", "NESTLE", "DANGSUGAR"),
+}
+FEED_LOOKBACK_DAYS = 7          # sessions just before the examined boundary are sent too, so the feed joins it
+NGX_SESSION_UTC = (time(9, 0), time(14, 0))   # 10:00-15:00 Lagos: the trading session and its closing minutes
+
+
+def feed_since() -> date:
+    from app.platform.governance.data_lock import EXAMINED_THROUGH
+    return EXAMINED_THROUGH - timedelta(days=FEED_LOOKBACK_DAYS)
+
+
+def feed_symbols(db: Database, market: str) -> list[str]:
+    """The instruments whose prices Lombard needs: every eligible one, and every one held."""
+    if market == "CRYPTO":
+        return product_crypto_symbols(db)
+    return sorted(set(FEED_UNIVERSE.get(market, ())) | set(product_symbols(db, market)))
+
+
+def _close_utc(market: str) -> time:
+    return {"NGX": time(13, 30), "US": time(21, 0)}.get(market, time(23, 59))
+
+
+def feed_records(market: str, symbol: str, bars: list[Any], since: date,
+                 now: datetime | None = None) -> list[dict[str, Any]]:
+    """Provider daily bars as Lombard price-store records (raw close; volume as reported; an
+    observed no-trade session as such)."""
+    now = now or datetime.now(UTC)
+    out = []
+    for b in bars:
+        d = b.timestamp.date() if isinstance(b.timestamp, datetime) else b.timestamp
+        if d < since or d > now.date():
+            continue
+        close = float(b.close or b.adjusted_close or 0.0)
+        if close <= 0:
+            continue
+        vol = float(b.volume) if b.volume is not None else None
+        if getattr(b, "trade_status", None) == "no_trade" or (vol == 0.0 and market == "NGX"):
+            vs, vol = "no_trade", 0.0
+        elif vol is None:
+            vs = "not_reported"
+        else:
+            vs = "reported"
+        o, h, lo = (float(x) if x else None for x in (b.open, b.high, b.low))
+        if h is not None and lo is not None and h < lo:
+            h, lo = None, None
+        observed = min(datetime.combine(d, _close_utc(market), tzinfo=UTC), now)
+        out.append({"market": market, "symbol": symbol.upper(), "bar_date": d.isoformat(), "open": o, "high": h,
+                    "low": lo, "close": close, "volume": vol, "volume_status": vs, "trading_status": "normal",
+                    "observed_at": observed.isoformat(), "published_at": now.isoformat()})
+    return out
+
+
+def push_feed(db: Database, records: list[dict[str, Any]], source: str) -> dict[str, Any]:
+    if not records:
+        return {"inserted": 0}
+    from app.product import marketfeed
+    out: dict[str, Any] = {"inserted": 0, "duplicates": 0, "corrections": 0, "rejected": []}
+    for i in range(0, len(records), 2000):
+        with db.transaction("*") as conn:
+            r = marketfeed.ingest(conn, records[i:i + 2000], source, "cri_ingestion")
+        for k in ("inserted", "duplicates", "corrections"):
+            out[k] += r.get(k, 0)
+        out["rejected"] += r.get("rejected", [])[:5]
+    return out
+
+
+def feed_last_dates(db: Database, market: str, source: str | None = None) -> dict[str, str]:
+    with db.transaction("*") as conn:
+        rows = conn.fetchall("SELECT symbol, MAX(bar_date) AS d FROM product_market_bars WHERE market=%s"
+                             + (" AND source=%s" if source else "") + " GROUP BY symbol",
+                             (market, source) if source else (market,))
+    return {r["symbol"]: str(r["d"])[:10] for r in rows}
+
+
+def feed_us(db: Database, today: date | None = None) -> dict[str, Any]:
+    """US daily bars (consolidated SIP feed, raw prices) for Lombard's store, every run: today's
+    bar is revised as the session goes on."""
+    from app.historical_data.alpaca import AlpacaTradingHistoricalProvider
+    today = today or datetime.now(UTC).date()
+    since = feed_since()
+    prov = AlpacaTradingHistoricalProvider()
+    recs: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for sym in feed_symbols(db, "US"):
+        try:
+            ser = prov.fetch_equity_history(sym, since, today, force_refresh=True, adjustment="raw", feed="sip")
+            recs += feed_records("US", sym, list(ser.bars), since)
+        except Exception as exc:  # noqa: BLE001 - isolate per instrument
+            errors.append({"instrument": f"feed:US:{sym}", "error": str(exc)[:300]})
+    return {**push_feed(db, recs, "alpaca_sip"), "errors": errors}
+
+
+def feed_ngx_daily(db: Database, now: datetime | None = None) -> dict[str, Any]:
+    """NGX daily bars from NGNMarket's REST history for Lombard's store: for an instrument with
+    no stored history yet, and once after each close (the REST quota is monthly, so not every run)."""
+    from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
+    now = now or datetime.now(UTC)
+    today = now.date()
+    since = feed_since()
+    have = feed_last_dates(db, "NGX", "ngnmarket")
+    after_close = now.weekday() < 5 and now.time() >= time(14, 30)
+    want = [s for s in feed_symbols(db, "NGX") if s not in have or (after_close and have[s] < today.isoformat())
+            or have[s] < (today - timedelta(days=4)).isoformat()]
+    if not want:
+        return {"inserted": 0, "fetched": 0, "errors": []}
+    prov = NGNMarketHistoricalProvider()
+    recs: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for sym in want:
+        try:
+            ser = prov.fetch_equity_history(sym, since, today, force_refresh=True)
+            recs += feed_records("NGX", sym, list(ser.bars), since, now)
+        except Exception as exc:  # noqa: BLE001 - isolate per instrument
+            errors.append({"instrument": f"feed:NGX:{sym}", "error": str(exc)[:300]})
+    return {**push_feed(db, recs, "ngnmarket"), "fetched": len(want), "errors": errors}
+
+
+def parse_ngx_stream(message: str | bytes, now: datetime | None = None) -> list[dict[str, Any]]:
+    """NGNMarket's prices-channel snapshot as today's NGX bars (only instruments that have
+    traded today: day_high and day_low stay null until the first trade)."""
+    now = now or datetime.now(UTC)
+    data = json.loads(message)
+    if not isinstance(data, dict) or data.get("type") not in ("snapshot", "update"):
+        raise ValueError(f"unexpected NGNMarket stream message: {str(data)[:200]}")
+    lagos = timedelta(hours=1)
+    today = (now + lagos).date()
+    out = []
+    for e in data.get("prices") or []:
+        try:
+            price = float(e["price"])
+            hi, lo = e.get("day_high"), e.get("day_low")
+            seen = datetime.fromisoformat(str(e["last_updated"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=UTC)
+        if price <= 0 or hi is None or lo is None or (seen + lagos).date() != today:
+            continue
+        hi, lo = float(hi), float(lo)
+        if hi < lo:
+            continue
+        vol = e.get("volume")
+        out.append({"market": "NGX", "symbol": str(e["symbol"]).upper(), "bar_date": today.isoformat(),
+                    "open": float(e["open"]) if e.get("open") else None, "high": max(hi, price), "low": min(lo, price),
+                    "close": price, "volume": float(vol) if isinstance(vol, (int, float)) else None,
+                    "volume_status": "reported" if isinstance(vol, (int, float)) else "not_reported",
+                    "trading_status": "normal", "observed_at": seen.astimezone(UTC).isoformat(),
+                    "published_at": now.isoformat()})
+    return out
+
+
+def ngx_stream_snapshot(symbols: list[str], api_key: str, timeout: float = 20.0) -> list[str]:
+    """One snapshot from NGNMarket's prices channel (wss://api.ngnmarket.com/v1/ws/prices): connect
+    with the symbol list, read the first message, close. Refused for too many symbols, the list is
+    retried in chunks of 10 (the smallest plan's limit), one connection at a time."""
+    import urllib.parse
+
+    from websockets.exceptions import InvalidStatus  # type: ignore[import-not-found,unused-ignore]
+    from websockets.sync.client import connect  # type: ignore[import-not-found,unused-ignore]
+
+    def one(chunk: list[str]) -> str:
+        q = urllib.parse.urlencode({"api_key": api_key, "symbols": ",".join(chunk)})
+        with connect(f"wss://api.ngnmarket.com/v1/ws/prices?{q}", open_timeout=timeout, close_timeout=5) as ws:
+            msg = ws.recv(timeout=timeout)
+        return msg if isinstance(msg, str) else msg.decode()
+    try:
+        return [one(symbols)]
+    except InvalidStatus as exc:
+        if exc.response.status_code != 429 or len(symbols) <= 10:
+            raise RuntimeError(f"NGNMarket stream refused the connection: HTTP {exc.response.status_code}") from None
+    return [one(symbols[i:i + 10]) for i in range(0, len(symbols), 10)]
+
+
+def feed_ngx_intraday(db: Database, now: datetime | None = None) -> dict[str, Any]:
+    """During the NGX session, today's prices from NGNMarket's stream revise today's bar in
+    Lombard's store (NGNMarket refreshes NGX prices about every 20 minutes)."""
+    now = now or datetime.now(UTC)
+    if now.weekday() >= 5 or not (NGX_SESSION_UTC[0] <= now.time() < NGX_SESSION_UTC[1]):
+        return {"skipped": "outside the NGX session"}
+    from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
+    key = NGNMarketHistoricalProvider()._api_key()
+    recs: list[dict[str, Any]] = []
+    for msg in ngx_stream_snapshot(feed_symbols(db, "NGX"), key):
+        recs += parse_ngx_stream(msg, now)
+    return {**push_feed(db, recs, "ngnmarket_stream"), "traded_today": len(recs)}
+
+
+def feed_crypto(db: Database, bars: dict[str, list[Any]]) -> dict[str, Any]:
+    """Crypto daily bars fetched this run (Coinbase) into Lombard's store."""
+    since = feed_since()
+    want = set(product_crypto_symbols(db))
+    recs: list[dict[str, Any]] = []
+    for key, series in bars.items():
+        parts = key.split(":")
+        if parts and parts[0].upper() in CRYPTO_EXCHANGES and len(parts) > 1 and parts[1].upper() in want:
+            recs += feed_records("CRYPTO", parts[1], list(series), since)
+    return push_feed(db, recs, "coinbase")
+
+
 def push_venue_quotes(db: Database, symbols: list[str], venue: str = "coinbase") -> dict[str, Any]:
     """One venue's public bid/ask (Coinbase), stored under the venue's name so institutions
     that choose ``venue:coinbase`` value on it; Lombard's default quotes are unchanged."""
@@ -437,6 +645,15 @@ def crypto_needs_daily(db: Database, keys: list[str], today: date | None = None,
     if not keys:
         return False
     t = now or datetime.now(UTC)
+    y0 = (today or t.date()) - timedelta(days=1)
+    try:
+        # Lombard's price store lacks yesterday for an eligible coin: fetch now (Coinbase's public
+        # data has no daily quota), not only in the two daily windows.
+        last = feed_last_dates(db, "CRYPTO")
+        if any(last.get(k.split(":")[1], "") < y0.isoformat() for k in keys if ":" in k):
+            return True
+    except Exception:  # noqa: BLE001, S110 - no product tables in this deployment: the windows apply
+        pass
     if t.hour not in CRYPTO_DAILY_WINDOWS_UTC or t.minute >= 5:
         return False
     y = (today or datetime.now(UTC).date()) - timedelta(days=1)

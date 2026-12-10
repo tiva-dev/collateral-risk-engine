@@ -309,6 +309,7 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     st["analyst"] = _analyst(run, loan_id, st["partial_restoration"].get("loan_id"))
     # 8b'. Multi-market collateral (9 Dec): US shares and crypto in one USD loan, provisional and
     # stated as such; assessed, booked and monitored like any other loan.
+    st["lombard_price_store"] = _price_store(run)
     st["multi_market"] = _multi_market(run)
     st["naira_loan_on_dollar_collateral"] = _naira_loan(run)
     # 8d. Intelligence governance: the scheduled workflow (federated cure / slippage / recovery
@@ -739,6 +740,19 @@ def _multi_market(run: Run) -> dict[str, Any]:
                                                    ("status", "stage", "recommended_action")},
                     "summary": (lv.get("summary") or {})})
         out["collateral_changes"] = _collateral_changes(run, loan_id, f"SIM:borrower-M-{run.tag}")
+    return out
+
+
+def _price_store(run: Run) -> dict[str, Any]:
+    """10 Dec 2026: Lombard's price store receives the scheduled prices, so each market's latest
+    session (a live institution's date) is recent, not the examined dataset's last day."""
+    out: dict[str, Any] = {}
+    for m in ("NGX", "US", "CRYPTO"):
+        clk = run.call("op", "GET", f"/product/sandbox/clock?market={m}")
+        st = run.call("op", "GET", f"/product/market-data/status?market={m}").get("symbols") or {}
+        out[m] = {"latest_session": clk.get("history_ends"), "instruments_priced": len(st),
+                  "fresh": sum(1 for v in st.values() if v.get("fresh")),
+                  "latest_by_instrument": {k: v.get("last_session") for k, v in sorted(st.items())[:20]}}
     return out
 
 

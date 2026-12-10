@@ -19,12 +19,23 @@ Every value read carries its source (`client:<feed>`, the venue's name, or Lomba
 of source are append-only and audited, so the source behind any past assessment can be reconstructed.
 An institution's own data is stored per institution under row-level security.
 
+## Where loan valuations come from (10 Dec 2026)
+
+Lombard values loans from its own price store. Every scheduled ingestion run writes into it the
+daily prices of every eligible instrument (14 NGX, 11 US, 13 crypto) and of every instrument held
+in a loan: US bars every 15 minutes during the day (today's bar is revised as the session goes on),
+NGX bars after each close plus today's prices from NGNMarket's stream during the session, crypto
+bars daily. Lombard's current session (a live institution's date) is the latest session that at
+least half of a market's eligible instruments have. Before 10 December, scheduled prices reached
+only the platform's own table, so loans were valued as of 25 November 2026, the examined
+dataset's last session.
+
 ## Lombard's defaults
 
 | Market / data | Default | Cost | Notes |
 |---|---|---|---|
 | US prices, quotes | Alpaca | free (IEX); $99/month for every US exchange (optional) | The upgrade adds consolidated real-time quotes. History does not need it |
-| NGX prices | NGX market data feed | existing subscription | Upgrade the subscription for volume history and live quotes |
+| NGX prices | NGNMarket: daily history (REST) after each close; **today's prices from its stream** (WebSocket prices channel) during the session (from 10 Dec) | existing subscription | NGNMarket refreshes NGX prices about every 20 minutes. It carries no bid/ask or order book: those need NGX's real-time feed through a licensed vendor |
 | Crypto prices and volume | **Coinbase Exchange** public candles (from 9 Dec) | free, no account | Identical to the Alpha Vantage series it replaces, without the 25-a-day limit |
 | Stablecoins (USDT) | **Coinbase Exchange** daily candles from May 2021 (through the May 2022 de-peg) | free, no account | USDC is not supported yet: Coinbase has no USDC-USD market, and the free histories elsewhere start after its March 2023 de-peg |
 | Crypto live quotes | Alpaca (Coinbase quotes stored as `venue:coinbase`) | free | Alpaca's key also reaches Kraken's feed (locations `us-1`, `eu-1`) |
