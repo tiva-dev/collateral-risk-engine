@@ -433,9 +433,12 @@ def push_feed(db: Database, records: list[dict[str, Any]], source: str) -> dict[
 
 def feed_last_dates(db: Database, market: str, source: str | None = None) -> dict[str, str]:
     with db.transaction("*") as conn:
-        rows = conn.fetchall("SELECT symbol, MAX(bar_date) AS d FROM product_market_bars WHERE market=%s"
-                             + (" AND source=%s" if source else "") + " GROUP BY symbol",
-                             (market, source) if source else (market,))
+        if source:
+            rows = conn.fetchall("SELECT symbol, MAX(bar_date) AS d FROM product_market_bars WHERE market=%s AND "
+                                 "source=%s GROUP BY symbol", (market, source))
+        else:
+            rows = conn.fetchall("SELECT symbol, MAX(bar_date) AS d FROM product_market_bars WHERE market=%s "
+                                 "GROUP BY symbol", (market,))
     return {r["symbol"]: str(r["d"])[:10] for r in rows}
 
 
