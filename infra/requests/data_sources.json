@@ -1,1 +1,1 @@
-{"parts": ["stablecoins"], "note": "Stablecoin sources (USDT, USDC): history back to 2021 through the 2022 and 2023 de-pegs, and current liquidity, before stablecoins are accepted as collateral. Research only."}
+{"parts": ["stablecoins_15m"], "note": "15-minute history sources for USDT, USDC, USDG and OUSD (Open USD) on the de-peg days and recent days, before the de-peg method is tested. Research only."}

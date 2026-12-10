@@ -229,6 +229,85 @@ def stablecoins() -> dict[str, Any]:
     return out
 
 
+STABLE_15M = ("USDT", "USDC", "USDG", "OUSD")
+PROBE_DAYS = {"usdt_depeg_2022": date(2022, 5, 12), "usdc_depeg_2023": date(2023, 3, 11), "y2021": date(2021, 6, 1),
+              "y2024": date(2024, 12, 2), "y2026_oct": date(2026, 10, 15), "y2026_nov": date(2026, 11, 20)}
+
+
+def _http(url: str, timeout: float = 20.0) -> tuple[int, bytes]:
+    import urllib.error
+    req = urllib.request.Request(url, headers={"User-Agent": "cri-data-source-study/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed public hosts
+            return r.status, r.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()[:300]
+    except Exception as exc:  # noqa: BLE001 - recorded
+        return -1, str(exc)[:300].encode()
+
+
+def _day_window(d: date) -> tuple[int, int]:
+    import calendar as _cal
+    t0 = _cal.timegm(d.timetuple())
+    return t0, t0 + 86400
+
+
+def stablecoins_15m() -> dict[str, Any]:
+    """Which public sources carry 15-minute USD (or USDT) history for USDT, USDC, USDG and OUSD,
+    on the days that matter (the May 2022 and March 2023 de-pegs, and recent days), before the
+    de-peg method is tested on 15-minute prices."""
+    out: dict[str, Any] = {}
+    for sym in STABLE_15M:
+        r: dict[str, Any] = {}
+        for label, d in PROBE_DAYS.items():
+            a, z = _day_window(d)
+            cell: dict[str, Any] = {}
+            # Coinbase Exchange, 15-minute candles against USD
+            st, body = _http(f"https://api.exchange.coinbase.com/products/{sym}-USD/candles?granularity=900"
+                             f"&start={a}&end={z - 1}")
+            try:
+                rows = json.loads(body) if st == 200 else []
+                cell["coinbase"] = {"n": len(rows), "low": min((x[1] for x in rows), default=None)}
+            except ValueError:
+                cell["coinbase"] = {"status": st}
+            if st != 200:
+                cell["coinbase"] = {"status": st}
+            # Bitstamp, 15-minute OHLC against USD
+            st, body = _http(f"https://www.bitstamp.net/api/v2/ohlc/{sym.lower()}usd/?step=900&limit=96&start={a}")
+            try:
+                data = (json.loads(body).get("data") or {}).get("ohlc") or [] if st == 200 else []
+                cell["bitstamp"] = {"n": len(data), "low": min((float(x["low"]) for x in data), default=None)} \
+                    if st == 200 else {"status": st}
+            except (ValueError, AttributeError):
+                cell["bitstamp"] = {"status": st}
+            # Binance public archive, 15-minute klines against USDT (monthly files)
+            if sym != "USDT":
+                ym = f"{d.year}-{d.month:02d}"
+                st, _ = _http(f"https://data.binance.vision/data/spot/monthly/klines/{sym}USDT/15m/{sym}USDT-15m-{ym}.zip")
+                cell["binance_archive"] = {"status": st}
+                # OKX history candles against USDT
+                st, body = _http(f"https://www.okx.com/api/v5/market/history-candles?instId={sym}-USDT&bar=15m"
+                                 f"&after={z * 1000}&limit=100")
+                try:
+                    data = json.loads(body).get("data") or [] if st == 200 else []
+                    cell["okx"] = {"n": len(data), "low": min((float(x[3]) for x in data), default=None)} \
+                        if st == 200 else {"status": st}
+                except (ValueError, AttributeError):
+                    cell["okx"] = {"status": st}
+            r[label] = cell
+        # Kraken: pair exists and how far 15-minute OHLC goes back (720 intervals)
+        st, body = _http(f"https://api.kraken.com/0/public/OHLC?pair={sym}USD&interval=15")
+        try:
+            res = json.loads(body).get("result") or {}
+            k = next((v for kk, v in res.items() if kk != "last"), [])
+            r["kraken"] = {"n": len(k), "first": k[0][0] if k else None, "errors": json.loads(body).get("error")}
+        except (ValueError, AttributeError, StopIteration):
+            r["kraken"] = {"status": st}
+        print(f"stable15 {sym}: " + json.dumps(r, default=str)[:4000], flush=True)
+        out[sym] = r
+    return out
+
+
 def main() -> None:
     req = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else {}
     parts = req.get("parts", ["crypto", "fx"])
@@ -238,6 +317,8 @@ def main() -> None:
         emit("crypto", crypto(os.environ.get("CRI_CRYPTO_DATASET_DIR")))
     if "stablecoins" in parts:
         emit("stablecoins", stablecoins())
+    if "stablecoins_15m" in parts:
+        emit("stablecoins_15m", stablecoins_15m())
 
 
 if __name__ == "__main__":
