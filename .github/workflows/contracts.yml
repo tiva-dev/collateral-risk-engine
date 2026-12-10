@@ -3,6 +3,7 @@ name: Lombard Markets contracts
 # Builds and tests the Lombard Markets contracts (test networks only; not audited).
 on:
   push:
+    branches: ["**"]
     paths: ["contracts/**", ".github/workflows/contracts.yml"]
   pull_request:
     paths: ["contracts/**"]
