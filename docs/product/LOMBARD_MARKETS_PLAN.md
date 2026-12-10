@@ -1,0 +1,130 @@
+# Lombard Markets: plan
+
+Status: draft for the founder, 10 Dec 2026. Test networks only until a security audit and a legal view are done (see section 8).
+
+## 1. What Lombard Markets is
+
+An open on-chain lending market. Borrowers lock collateral (crypto, stablecoins, tokenized stocks) in a Lombard vault and borrow against it. Institutions publish lending offers and supply the money. Lombard's risk engine sets what can be lent and watches every loan. For crypto, Lombard can liquidate through the vault contract.
+
+It has two parts:
+
+* **Vault.** This is where collateral sits, where lenders' pre-funded money sits, and where Lombard's rights over the collateral are written into code.
+* **Trade Zone.** This is where borrow requests meet lending offers.
+
+## 2. Vault
+
+**Recommendation: build the non-custodial smart-contract vault first (path 2).** We can build it ourselves. It is the escrow vault design from the 9 Dec discussion.
+
+The contract has these rules:
+
+* Each borrower has their own vault contract (one per wallet).
+* The borrower can always add collateral.
+* The borrower can withdraw collateral or swap it only if the Lombard risk check approves the new position. This is the same check as "Change the collateral" in Lombard today, signed by Lombard's key.
+* Lombard's key can liquidate only when the loan is past its liquidation level. It can sell only enough to repay the loan and costs. Whatever is left goes back to the borrower.
+* Lombard's key can do nothing else. It cannot withdraw collateral to itself or move funds anywhere except the lender's repayment address.
+
+**Partner custodial wallets (path 1: BitGo, Fireblocks, others).** We keep this possible through a "custody adapter": the same lien and liquidation instructions are sent to a custodian's policy engine instead of a contract. We build it only when an institution requires it, because it needs a commercial contract with that custodian.
+
+## 3. Trade Zone
+
+### Lenders (institutions, from Lombard → Markets)
+
+A lender deploys an offer. An offer is:
+
+* one of the lender's existing lending policies;
+* the market it applies to;
+* the most it will lend in total;
+* the loan currency;
+* the rate.
+
+It runs in one of two modes:
+
+* **Automatic.** The lender pre-funds the offer in stablecoin, held in a lender liquidity vault. When a borrower opts in and passes the risk check, the contract pays out at once. Money that hasn't been lent can be withdrawn at any time.
+* **Approval.** The borrower's request goes to the lender. When the lender approves, the lender's wallet sends the money and the loan opens.
+
+The lender sees the borrow requests that match their offers, with the amount, the collateral and Lombard's assessment.
+
+### Borrowers (markets.\<domain\>)
+
+1. Connect a wallet.
+2. Deposit collateral into their vault.
+3. Request an amount.
+4. See the offers they qualify for, with the rate, the maximum loan for their collateral, and the margin-call and liquidation levels.
+5. Opt in.
+
+The loan is paid into the borrower's liquidity vault and forwarded straight to the external wallet they chose. The liquidity vault is never counted as collateral.
+
+### Proposed defaults (change any)
+
+* One lender per loan at first. Several lenders funding one request comes later.
+* Collateral is locked when the borrower opts in. If an approval-mode lender declines, or doesn't answer within 24 hours, the collateral is released.
+* An offer's LTV can be stricter than Lombard's qualified level but never looser. Instruments that are only provisional are shown as provisional.
+
+## 4. Front end
+
+* **Lombard sign-in page.** An "Access Markets" button leads to markets.\<domain\>.
+* **Institution menu.** A new "Markets" item, showing the lender's offers, liquidity and the borrow requests that match.
+* **Logo inside Markets.** The Lombard logo with a superscript "MARKETS" in the blue accent colour.
+* **The public preview** gets a Markets demo with sample offers and requests.
+
+## 5. Tokenized stocks: what to qualify, and the data it needs
+
+A tokenized stock's price follows the stock, because the issuer creates and redeems tokens against real shares. Its liquidity is not the stock's, which matters most when Lombard has to sell:
+
+1. **Where Lombard can sell.** A liquidation sells the token on-chain or on a crypto exchange, not on Nasdaq. Token order books are much thinner than the stock's. Redeeming with the issuer is usually only open to approved participants.
+2. **Weekends and nights.** Tokens trade 24/7 but the stock doesn't. Outside US market hours, nothing ties the token's price to a live stock price. The token can move away from the stock, and gaps appear at the Monday open.
+3. **What the holder legally owns.** This differs by issuer: a tracker certificate backed 1:1 by shares (xStocks), a total-return claim (Ondo Global Markets), or a debt security with no rights in the share (Robinhood Stock Tokens). The issuer itself becomes a risk.
+4. **Whether a contract vault may hold it.** Some tokens restrict who can hold or transfer them. Each issuer has to be checked.
+
+**What the qualification study measures:**
+
+* The token's premium or discount to the stock, during market hours and outside them.
+* How much can be sold within an hour without moving the price more than a set amount. This uses on-chain pools and exchange order books.
+* The stock's own risk, which Lombard already models for US shares.
+
+**Data**
+
+* **The stock.** Alpaca SIP, which we already have.
+* **The token.**
+  * Exchange data (Kraken, Bybit).
+  * On-chain supply and DEX pools on each issuer's chains.
+  * Issuer pages for the legal terms and who may redeem.
+* **A paid feed** (Kaiko, Amberdata or Coin Metrics) only if the free data proves too thin. The cost will be escalated first.
+
+**Which issuers first.** By value held on 10 Dec 2026, the largest issuers were:
+
+* bStocks;
+* xStocks;
+* Ondo Global Markets;
+* Robinhood Stock Tokens, which launched worldwide in July 2026 on Robinhood Chain.
+
+**Recommended start: xStocks and Ondo Global Markets.** xStocks trade on Kraken, whose public data Lombard already reads, and Ondo is the largest asset-backed catalogue. bStocks and Robinhood follow once their transfer rules have been checked.
+
+## 6. Build order
+
+1. **Front-end shell.** Markets navigation, the logo, the Access Markets button, a preview demo with sample data.
+2. **Vault and offer contracts on a test network**:
+   * the borrower vault;
+   * the lender liquidity vault;
+   * the offer book;
+   * the risk-check signature;
+   * contract-driven liquidation;
+   * full tests, including attempts to misuse Lombard's key.
+3. **Lombard back end.**
+   * Offers and requests in the API.
+   * The risk check signs approved positions.
+   * Monitoring watches vault positions and triggers liquidation in the test environment.
+4. **Tokenized-stock data study** (section 5). It runs alongside steps 1–3. The result decides which tokens are qualified, provisional or excluded.
+5. **Before any real money.** An external security audit of the contracts (cost escalated before committing) and a legal view.
+
+## 7. Decisions needed from the founder
+
+1. **First blockchain.** This decides where the contracts live and which tokenized stocks can be collateral there. Recommendation: settle it after the step-4 study shows where the selected tokens have the most liquidity.
+2. **Who can borrow.** Anyone with a wallet, or only verified borrowers? Lenders that are regulated institutions will likely need to know who they lend to.
+3. **Loan currencies on-chain.** USDC and USDT only, or a naira stablecoin too?
+
+## 8. Limits that still apply
+
+* Test networks only until the security audit and legal view.
+* No AI agent or pipeline authorises model promotion. Instruments stay provisional until their evidence passes.
+* Cross-currency lending rules remain as already approved.
