@@ -1064,3 +1064,25 @@ def test_institution_wide_step_never_raises(env, monkeypatch) -> None:
     monkeypatch.setattr(S, "book_risk", boom)
     out = S._institution_wide({"market": "NGX", "loan_id": "x", "body": {"policy": {}}}, 1.0)
     assert out["status"] == "not computed" and "stale_price" in out["reason"]
+
+
+def test_live_watcher_rechecks_a_loan_on_live_prices(env) -> None:
+    """The watcher follows every active loan; a re-check records the live quotes and runs the
+    same monitoring pass as the scheduled one, at once."""
+    from types import SimpleNamespace
+
+    from app.platform import watcher as W
+    wl = S.watchlist(env["db"])
+    assert wl and all(h["market"] == "NGX" for x in wl for h in x["holdings"])
+    w = W.Watcher(SimpleNamespace(db=env["db"]))
+    w.watch.load(wl)
+    lw = next(iter(w.watch.loans.values()))
+    sym = next(iter(lw.holdings))[1]
+    with as_(env, "op"):
+        last = S.get_portfolio(S._loan(lw.loan_id)["portfolio_id"])["valuation"]["by_instrument"][sym]
+    w.on_price("NGX", sym, 10.0)
+    res = w.recheck(lw, "test: collateral value down 3.0% since the last check")
+    assert "stage" in res and lw.last_check > 0 and last is not None
+    with as_(env, "op"):
+        ev = [e for e in S.list_events(lw.loan_id) if e.get("event_type", e.get("type")) == "loan.live_recheck"]
+    assert ev, S.list_events(lw.loan_id)[:3]

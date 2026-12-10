@@ -1225,6 +1225,27 @@ def pending_jobs(db: Any, limit: int = 20, part: tuple[int, int] | None = None) 
     return [{k: v for k, v in r.items() if k != "request"} for r in out[:limit]]
 
 
+def watchlist(db: Any) -> list[dict[str, Any]]:
+    """Every loan whose collateral the live watcher follows (all institutions): active and in
+    recovery, with each holding's market and quantity (app.platform.watcher)."""
+    from app.lab.data import components, market_of_symbol, split_market
+    with db.transaction("*") as conn:
+        rows = conn.fetchall("SELECT l.tenant_id, l.loan_id, l.market, p.holdings FROM product_loans l JOIN "
+                             "product_portfolios p ON p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id "
+                             "JOIN tenants t ON t.tenant_id=l.tenant_id WHERE t.status='active' AND "
+                             "l.state IN ('active','in_recovery')")
+    out = []
+    for r in rows:
+        base = split_market(r["market"])[0]
+        comps = components(r["market"])
+        hold = []
+        for h in _load(r["holdings"]) or []:
+            m_ = str(h.get("market") or (comps[0] if len(comps) == 1 else market_of_symbol(base, str(h["symbol"]))))
+            hold.append({"market": m_, "symbol": str(h["symbol"]).upper(), "quantity": float(h["quantity"])})
+        out.append({"tenant_id": r["tenant_id"], "loan_id": r["loan_id"], "market": r["market"], "holdings": hold})
+    return out
+
+
 def principal_for_job(row: dict[str, Any]) -> Principal:
     # Jobs run as the system on behalf of the tenant (the requester is recorded on the job).
     return Principal(tenant_id=row["tenant_id"], role="system", key_id="product-worker",

@@ -1,0 +1,331 @@
+"""Lombard's live price watcher (10 Dec 2026).
+
+Pledged collateral is watched on the markets' live streams instead of between scheduled passes:
+
+* crypto: Coinbase Exchange's public WebSocket (``ticker`` for every trade's price and the best
+  bid and ask; ``level2_batch`` for the order book, from which the watcher keeps the bid depth
+  within 2% of the mid);
+* US stocks: Alpaca's WebSocket (``iex`` on the free plan, 30 symbols; ``sip`` with Algo Trader
+  Plus);
+* NGX: NGNMarket's prices channel (NGNMarket refreshes NGX prices about every 20 minutes).
+
+For each loan the watcher keeps the collateral's value at the prices of its last check. When the
+live value has fallen by ``move`` (default 1%) since then, or the order book behind a pledged
+coin has thinned to under ``thin`` (default 40%) of its recent level, it records the live quotes
+in Lombard's store and re-checks that loan at once (the same monitoring pass as the scheduled
+one, on the live prices). A loan is re-checked at most once every ``cooldown`` seconds. The
+scheduled passes continue as before; the watcher adds checks between them.
+
+Run: ``python -m app.platform.watcher`` (an always-on service; it holds the WebSocket
+connections). It needs the database and the provider keys, as the job runner does.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import statistics
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+COINBASE_WS = "wss://ws-feed.exchange.coinbase.com"
+ALPACA_WS = "wss://stream.data.alpaca.markets/v2/{feed}"
+NGNMARKET_WS = "wss://api.ngnmarket.com/v1/ws/prices"
+DEPTH_BAND = 0.02
+
+
+# --------------------------------------------------------------------------- the decision
+
+@dataclass
+class LoanWatch:
+    tenant_id: str
+    loan_id: str
+    holdings: dict[tuple[str, str], float]          # (market, symbol) -> quantity
+    ref: dict[tuple[str, str], float] = field(default_factory=dict)
+    last_check: float = 0.0
+
+
+@dataclass
+class Watch:
+    """Which loans to re-check now, from live prices and order-book depth (no I/O)."""
+
+    move: float = 0.01
+    thin: float = 0.40
+    cooldown: float = 60.0
+    loans: dict[str, LoanWatch] = field(default_factory=dict)
+    prices: dict[tuple[str, str], float] = field(default_factory=dict)
+    depth: dict[tuple[str, str], deque[float]] = field(default_factory=dict)
+
+    def load(self, watchlist: list[dict[str, Any]]) -> None:
+        keep: dict[str, LoanWatch] = {}
+        for w in watchlist:
+            key = f"{w['tenant_id']}:{w['loan_id']}"
+            hold = {(str(h["market"]).upper(), str(h["symbol"]).upper()): float(h["quantity"])
+                    for h in w["holdings"] if float(h["quantity"]) > 0}
+            old = self.loans.get(key)
+            lw = LoanWatch(w["tenant_id"], w["loan_id"], hold)
+            if old and old.holdings == hold:
+                lw.ref, lw.last_check = old.ref, old.last_check
+            keep[key] = lw
+        self.loans = keep
+
+    def symbols(self) -> dict[str, set[str]]:
+        out: dict[str, set[str]] = {}
+        for lw in self.loans.values():
+            for m, s in lw.holdings:
+                out.setdefault(m, set()).add(s)
+        return out
+
+    def price(self, market: str, symbol: str, px: float, now: float) -> list[tuple[LoanWatch, str]]:
+        k = (market.upper(), symbol.upper())
+        if px <= 0:
+            return []
+        self.prices[k] = px
+        due = []
+        for lw in self.loans.values():
+            if k not in lw.holdings:
+                continue
+            for hk in lw.holdings:
+                if not lw.ref.get(hk):
+                    lw.ref[hk] = self.prices.get(hk, 0.0)
+            if not all(lw.ref.get(hk) for hk in lw.holdings) or not all(self.prices.get(hk) for hk in lw.holdings):
+                continue
+            ref = sum(q * lw.ref[hk] for hk, q in lw.holdings.items())
+            live = sum(q * self.prices[hk] for hk, q in lw.holdings.items())
+            fall = 1.0 - live / ref
+            if fall >= self.move and now - lw.last_check >= self.cooldown:
+                due.append((lw, f"collateral value down {fall:.1%} since the last check"))
+        return due
+
+    def book(self, market: str, symbol: str, bid_depth: float, now: float) -> list[tuple[LoanWatch, str]]:
+        """``bid_depth``: the value bid within DEPTH_BAND of the mid."""
+        k = (market.upper(), symbol.upper())
+        hist = self.depth.setdefault(k, deque(maxlen=120))
+        due = []
+        if len(hist) >= 20:
+            typical = statistics.median(hist)
+            if typical > 0 and bid_depth < self.thin * typical:
+                for lw in self.loans.values():
+                    if k in lw.holdings and now - lw.last_check >= self.cooldown:
+                        due.append((lw, (f"{symbol} order book thinned to {bid_depth / typical:.0%} of its "
+                                         "recent depth within 2% of the price")))
+        hist.append(bid_depth)
+        return due
+
+    def checked(self, lw: LoanWatch, now: float) -> None:
+        lw.last_check = now
+        lw.ref = {hk: self.prices.get(hk, lw.ref.get(hk, 0.0)) for hk in lw.holdings}
+
+
+# --------------------------------------------------------------------------- the streams
+
+def coinbase_ticker(msg: dict[str, Any]) -> tuple[str, float, float | None, float | None] | None:
+    """(symbol, last, bid, ask) from a Coinbase ``ticker`` message for a USD product."""
+    if msg.get("type") != "ticker" or not str(msg.get("product_id", "")).endswith("-USD"):
+        return None
+    try:
+        last = float(msg["price"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    bid = float(msg["best_bid"]) if msg.get("best_bid") else None
+    ask = float(msg["best_ask"]) if msg.get("best_ask") else None
+    return str(msg["product_id"]).split("-")[0], last, bid, ask
+
+
+class Book:
+    """A Coinbase ``level2_batch`` order book for one product (bids and asks by price)."""
+
+    def __init__(self) -> None:
+        self.bids: dict[float, float] = {}
+        self.asks: dict[float, float] = {}
+
+    def apply(self, msg: dict[str, Any]) -> None:
+        if msg.get("type") == "snapshot":
+            self.bids = {float(p): float(q) for p, q in msg.get("bids", [])}
+            self.asks = {float(p): float(q) for p, q in msg.get("asks", [])}
+        elif msg.get("type") == "l2update":
+            for side, p, q in msg.get("changes", []):
+                book = self.bids if side == "buy" else self.asks
+                if float(q) == 0:
+                    book.pop(float(p), None)
+                else:
+                    book[float(p)] = float(q)
+
+    def bid_depth(self, band: float = DEPTH_BAND) -> float:
+        if not self.bids or not self.asks:
+            return 0.0
+        mid = (max(self.bids) + min(self.asks)) / 2
+        return sum(p * q for p, q in self.bids.items() if p >= mid * (1 - band))
+
+
+def alpaca_prices(msgs: list[dict[str, Any]]) -> list[tuple[str, float, float | None, float | None]]:
+    """(symbol, last, bid, ask) from Alpaca stream messages: trades ("t") and quotes ("q")."""
+    out: list[tuple[str, float, float | None, float | None]] = []
+    for m in msgs:
+        if m.get("T") == "t" and m.get("p"):
+            out.append((str(m["S"]), float(m["p"]), None, None))
+        elif m.get("T") == "q" and m.get("bp") and m.get("ap"):
+            out.append((str(m["S"]), (float(m["bp"]) + float(m["ap"])) / 2, float(m["bp"]), float(m["ap"])))
+    return out
+
+
+# --------------------------------------------------------------------------- the service
+
+class Watcher:
+    def __init__(self, platform: Any, watch: Watch | None = None) -> None:
+        self.platform = platform
+        self.watch = watch or Watch()
+        self.quotes: dict[tuple[str, str], dict[str, Any]] = {}
+        self.queue: asyncio.Queue[tuple[LoanWatch, str]] = asyncio.Queue()
+        self.stats: dict[str, int] = {"prices": 0, "rechecks": 0, "errors": 0}
+
+    def _quote(self, market: str, symbol: str, last: float, bid: float | None, ask: float | None) -> None:
+        self.quotes[(market, symbol)] = {"market": market, "symbol": symbol, "last": last, "bid": bid or last,
+                                         "ask": ask or last, "quoted_at": datetime.now(UTC).isoformat()}
+
+    def on_price(self, market: str, symbol: str, last: float, bid: float | None = None, ask: float | None = None
+                 ) -> None:
+        self.stats["prices"] += 1
+        self._quote(market, symbol, last, bid, ask)
+        for item in self.watch.price(market, symbol, last, time.monotonic()):
+            self.queue.put_nowait(item)
+
+    def on_depth(self, market: str, symbol: str, depth: float) -> None:
+        for item in self.watch.book(market, symbol, depth, time.monotonic()):
+            self.queue.put_nowait(item)
+
+    def refresh(self) -> None:
+        from app.product import service as S
+        self.watch.load(S.watchlist(self.platform.db))
+
+    def recheck(self, lw: LoanWatch, reason: str) -> dict[str, Any]:
+        from app.platform.context import reset_principal, set_principal
+        from app.product import marketfeed
+        from app.product import service as S
+        quotes = [self.quotes[k] for k in lw.holdings if k in self.quotes]
+        if quotes:
+            with self.platform.db.transaction("*") as conn:
+                marketfeed.ingest_quotes(conn, quotes, "lombard_live", "lombard_watcher")
+        token = set_principal(S.principal_for_job({"tenant_id": lw.tenant_id}))
+        try:
+            with self.platform.db.transaction(lw.tenant_id):
+                res = S.monitor_loan(lw.loan_id, force=True)
+                S.emit("loan.live_recheck", lw.loan_id, {"reason": reason, "stage": res.get("stage")}, "info")
+        finally:
+            reset_principal(token)
+        self.watch.checked(lw, time.monotonic())
+        self.stats["rechecks"] += 1
+        return res
+
+    async def _rechecks(self) -> None:
+        while True:
+            lw, reason = await self.queue.get()
+            if time.monotonic() - lw.last_check < self.watch.cooldown:
+                continue
+            try:
+                await asyncio.to_thread(self.recheck, lw, reason)
+            except Exception as exc:  # noqa: BLE001 - one loan's failure must not stop the watcher
+                self.stats["errors"] += 1
+                print(json.dumps({"watcher": "recheck_failed", "loan": lw.loan_id, "error": str(exc)[:300]}),
+                      flush=True)
+
+    async def _refresh_loop(self, every: float = 60.0) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(self.refresh)
+            except Exception as exc:  # noqa: BLE001
+                print(json.dumps({"watcher": "refresh_failed", "error": str(exc)[:300]}), flush=True)
+            print(json.dumps({"watcher": "status", "loans": len(self.watch.loans), **self.stats}), flush=True)
+            await asyncio.sleep(every)
+
+    async def _coinbase(self) -> None:
+        import importlib
+        ws_lib = importlib.import_module("websockets")
+        books: dict[str, Book] = {}
+        while True:
+            syms = sorted(self.watch.symbols().get("CRYPTO", set()))
+            if not syms:
+                await asyncio.sleep(15)
+                continue
+            products = [f"{s}-USD" for s in syms]
+            try:
+                async with ws_lib.connect(COINBASE_WS, max_size=2 ** 24) as ws:
+                    await ws.send(json.dumps({"type": "subscribe", "product_ids": products,
+                                              "channels": ["ticker", "level2_batch"]}))
+                    started = time.monotonic()
+                    async for raw in ws:
+                        m = json.loads(raw)
+                        t = coinbase_ticker(m)
+                        if t:
+                            self.on_price("CRYPTO", t[0], t[1], t[2], t[3])
+                        elif m.get("type") in ("snapshot", "l2update"):
+                            sym = str(m.get("product_id", "")).split("-")[0]
+                            b = books.setdefault(sym, Book())
+                            b.apply(m)
+                            if m.get("type") == "l2update":
+                                self.on_depth("CRYPTO", sym, b.bid_depth())
+                        if time.monotonic() - started > 300 and sorted(self.watch.symbols().get("CRYPTO", set())) != syms:
+                            break                                    # resubscribe to the new set
+            except Exception as exc:  # noqa: BLE001 - reconnect
+                print(json.dumps({"watcher": "coinbase_reconnect", "error": str(exc)[:200]}), flush=True)
+                await asyncio.sleep(5)
+
+    async def _alpaca(self) -> None:
+        import importlib
+        ws_lib = importlib.import_module("websockets")
+        feed = os.environ.get("ALPACA_STREAM_FEED", "iex")
+        cap = int(os.environ.get("ALPACA_STREAM_SYMBOLS", "30"))
+        while True:
+            syms = sorted(self.watch.symbols().get("US", set()))[:cap]
+            if not syms:
+                await asyncio.sleep(15)
+                continue
+            try:
+                async with ws_lib.connect(ALPACA_WS.format(feed=feed)) as ws:
+                    await ws.send(json.dumps({"action": "auth", "key": os.environ.get("ALPACA_API_KEY", ""),
+                                              "secret": os.environ.get("ALPACA_SECRET_KEY", "")}))
+                    await ws.send(json.dumps({"action": "subscribe", "trades": syms, "quotes": syms}))
+                    started = time.monotonic()
+                    async for raw in ws:
+                        for s, last, bid, ask in alpaca_prices(json.loads(raw)):
+                            self.on_price("US", s, last, bid, ask)
+                        if time.monotonic() - started > 300 and sorted(self.watch.symbols().get("US", set()))[:cap] != syms:
+                            break
+            except Exception as exc:  # noqa: BLE001
+                print(json.dumps({"watcher": "alpaca_reconnect", "error": str(exc)[:200]}), flush=True)
+                await asyncio.sleep(10)
+
+    async def _ngx(self) -> None:
+        from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
+        from app.platform.ingestion import ngx_stream_snapshot, parse_ngx_stream
+        while True:
+            syms = sorted(self.watch.symbols().get("NGX", set()))[:30]
+            if syms:
+                try:
+                    key = NGNMarketHistoricalProvider()._api_key()
+                    msgs = await asyncio.to_thread(ngx_stream_snapshot, syms, key)
+                    for msg in msgs:
+                        for r in parse_ngx_stream(msg):
+                            self.on_price("NGX", r["symbol"], float(r["close"]))
+                except Exception as exc:  # noqa: BLE001
+                    print(json.dumps({"watcher": "ngx_failed", "error": str(exc)[:200]}), flush=True)
+            await asyncio.sleep(120)      # NGNMarket refreshes NGX prices about every 20 minutes
+
+    async def run(self) -> None:
+        await asyncio.gather(self._refresh_loop(), self._rechecks(), self._coinbase(), self._alpaca(), self._ngx())
+
+
+def main() -> None:
+    from app.platform.app import Platform
+    from app.platform.db import Database
+    from app.platform.settings import load_settings
+    st = load_settings()
+    asyncio.run(Watcher(Platform(st, Database(st.database_url))).run())
+
+
+if __name__ == "__main__":
+    main()

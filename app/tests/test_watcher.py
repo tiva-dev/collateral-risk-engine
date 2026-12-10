@@ -1,0 +1,55 @@
+"""The live price watcher's decisions and stream parsing (no network)."""
+
+from __future__ import annotations
+
+from app.platform import watcher as W
+
+
+def _watch() -> W.Watch:
+    w = W.Watch(move=0.01, cooldown=60)
+    w.load([{"tenant_id": "t1", "loan_id": "L1", "holdings": [{"market": "CRYPTO", "symbol": "BTC", "quantity": 2},
+                                                               {"market": "US", "symbol": "AAPL", "quantity": 100}]},
+            {"tenant_id": "t1", "loan_id": "L2", "holdings": [{"market": "US", "symbol": "AAPL", "quantity": 10}]}])
+    return w
+
+
+def test_a_fall_past_the_move_rechecks_only_the_loans_holding_it() -> None:
+    w = _watch()
+    assert w.symbols() == {"CRYPTO": {"BTC"}, "US": {"AAPL"}}
+    assert w.price("US", "AAPL", 200.0, 0) == []          # L2's reference set at 200
+    assert w.price("CRYPTO", "BTC", 90_000.0, 0) == []     # L1's references set
+    assert w.price("CRYPTO", "BTC", 89_500.0, 100) == []   # L1 down 0.5% of 200,000: not yet
+    due = w.price("CRYPTO", "BTC", 88_000.0, 101)          # L1 down 2.0% (176,000 + 20,000 of 200,000)
+    assert [lw.loan_id for lw, _ in due] == ["L1"] and "down 2.0%" in due[0][1]
+    w.checked(due[0][0], 101)
+    assert w.price("CRYPTO", "BTC", 87_900.0, 102) == []   # new reference after the check
+    due = w.price("US", "AAPL", 196.0, 200)                # AAPL -2%: L2 -2%, L1 -0.9% (cooldown passed)
+    assert [lw.loan_id for lw, _ in due] == ["L2"]
+
+
+def test_a_thinning_order_book_rechecks_the_loans_on_that_coin() -> None:
+    w = _watch()
+    for i in range(30):
+        assert w.book("CRYPTO", "BTC", 5_000_000.0, i) == []
+    due = w.book("CRYPTO", "BTC", 1_500_000.0, 100)
+    assert [lw.loan_id for lw, _ in due] == ["L1"] and "thinned to 30%" in due[0][1]
+
+
+def test_reloading_the_watchlist_keeps_references_of_unchanged_loans() -> None:
+    w = _watch()
+    w.price("US", "AAPL", 200.0, 0)
+    w.load([{"tenant_id": "t1", "loan_id": "L2", "holdings": [{"market": "US", "symbol": "AAPL", "quantity": 10}]}])
+    assert list(w.loans) == ["t1:L2"] and w.loans["t1:L2"].ref == {("US", "AAPL"): 200.0}
+
+
+def test_stream_messages() -> None:
+    assert W.coinbase_ticker({"type": "ticker", "product_id": "BTC-USD", "price": "94000.5", "best_bid": "94000",
+                              "best_ask": "94001"}) == ("BTC", 94000.5, 94000.0, 94001.0)
+    assert W.coinbase_ticker({"type": "ticker", "product_id": "BTC-EUR", "price": "1"}) is None
+    b = W.Book()
+    b.apply({"type": "snapshot", "bids": [["100", "2"], ["99", "1"], ["90", "50"]], "asks": [["101", "1"]]})
+    assert b.bid_depth() == 100 * 2 + 99 * 1                 # within 2% of the 100.5 mid
+    b.apply({"type": "l2update", "changes": [["buy", "100", "0"], ["buy", "99.5", "4"]]})
+    assert b.bid_depth() == 99.5 * 4 + 99 * 1
+    assert W.alpaca_prices([{"T": "t", "S": "AAPL", "p": 230.1}, {"T": "q", "S": "AAPL", "bp": 230.0, "ap": 230.2},
+                            {"T": "success"}]) == [("AAPL", 230.1, None, None), ("AAPL", 230.1, 230.0, 230.2)]
