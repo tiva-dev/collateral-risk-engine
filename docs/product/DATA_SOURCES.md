@@ -37,7 +37,7 @@ dataset's last session.
 | US prices, quotes | Alpaca | free (IEX); $99/month for every US exchange (optional) | The upgrade adds consolidated real-time quotes. History does not need it |
 | NGX prices | NGNMarket: daily history (REST) after each close; **today's prices from its stream** (WebSocket prices channel) during the session (from 10 Dec) | existing subscription | NGNMarket refreshes NGX prices about every 20 minutes. It carries no bid/ask or order book: those need NGX's real-time feed through a licensed vendor |
 | Crypto prices and volume | **Coinbase Exchange** public candles (from 9 Dec) | free, no account | Identical to the Alpha Vantage series it replaces, without the 25-a-day limit |
-| Stablecoins (USDT) | **Coinbase Exchange** daily candles from May 2021 (through the May 2022 de-peg) | free, no account | USDC is not supported yet: Coinbase has no USDC-USD market, and the free histories elsewhere start after its March 2023 de-peg |
+| Stablecoins | USDT: **Coinbase Exchange** daily candles from May 2021. USDC (from 2021, through its March 2023 de-peg) and USDG (from August 2025): **Bitstamp**. OUSD (Open USD, from 30 September 2026): **Kraken** | free, no account | All provisional (docs/research/STABLECOIN_DEPEG_RESULT_20261210.md). OUSD has too little history for the data contract yet |
 | Crypto live quotes | Alpaca (Coinbase quotes stored as `venue:coinbase`) | free | Alpaca's key also reaches Kraken's feed (locations `us-1`, `eu-1`) |
 | Exchange rates | **CBN NFEM** (official USD/NGN), CBN central rates, ECB reference rates | free, no account | Alpha Vantage FX_DAILY is a cross-check (existing key) |
 
