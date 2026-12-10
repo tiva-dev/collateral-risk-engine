@@ -1,1 +1,1 @@
-{"parts": ["depeg"], "note": "Stablecoin de-peg method, tested as pre-registered (docs/research/STABLECOIN_DEPEG_PROTOCOL.md, commit 4a98fd2): USDT, USDC and USDG on 15-minute prices; OUSD reported. Research only."}
+{"parts": ["universe"], "note": "Universe check for loading every stock with data: NGNMarket plan, quota, NGX company list and history depth for names outside Lombard's list; Alpaca active US-listed assets and a many-symbol daily request. Read-only."}

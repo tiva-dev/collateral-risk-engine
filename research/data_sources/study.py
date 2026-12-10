@@ -19,6 +19,7 @@ import os
 import re
 import statistics
 import sys
+import urllib.error
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
@@ -308,6 +309,76 @@ def stablecoins_15m() -> dict[str, Any]:
     return out
 
 
+def universe() -> dict[str, Any]:
+    """What 'every stock we have data for' means with today's plans (10 Dec 2026): NGNMarket's
+    plan, quota and NGX company list, and whether a name outside Lombard's list returns full
+    history; Alpaca's active US-listed assets and a many-symbol daily-bars request."""
+    out: dict[str, Any] = {}
+    from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
+    prov = NGNMarketHistoricalProvider()
+    try:
+        comps = prov.fetch_company_list(force_refresh=True)
+        def sym(c: dict[str, Any]) -> str:
+            return str(c.get("symbol") or c.get("ticker") or "").upper()
+        kinds: dict[str, int] = {}
+        for c in comps:
+            k = str(c.get("type") or c.get("security_type") or c.get("sector") or "unknown")
+            kinds[k] = kinds.get(k, 0) + 1
+        out["ngx_companies"] = len(comps)
+        out["ngx_company_fields"] = sorted(comps[0].keys()) if comps else []
+        out["ngx_by_type_or_sector"] = dict(sorted(kinds.items(), key=lambda x: -x[1])[:25])
+        out["ngx_quota_after_list"] = dict(prov.quota_metadata)
+        known = {"MTNN", "AIRTELAFRI", "DANGCEM", "BUACEMENT", "BUAFOODS", "GTCO", "ZENITHBANK", "ACCESSCORP",
+                 "UBA", "FIRSTHOLDCO", "SEPLAT", "OANDO", "NESTLE", "DANGSUGAR", "NB"}
+        probe = [sym(c) for c in comps if sym(c) and sym(c) not in known][:3]
+        hist = {}
+        for s_ in probe:
+            try:
+                ser = prov.fetch_equity_history(s_, date(2018, 1, 1), date(2026, 12, 9), force_refresh=True)
+                bars = sorted(ser.bars, key=lambda b: str(b.timestamp))
+                hist[s_] = {"bars": len(bars), "first": str(bars[0].timestamp)[:10] if bars else None,
+                            "last": str(bars[-1].timestamp)[:10] if bars else None,
+                            "with_volume": sum(1 for b in bars if (b.volume or 0) > 0)}
+            except Exception as exc:  # noqa: BLE001
+                hist[s_] = {"error": str(exc)[:300]}
+        out["ngx_history_probe"] = hist
+        out["ngx_quota_after_probe"] = dict(prov.quota_metadata)
+        out["ngx_calls_made"] = prov.total_api_call_count
+    except Exception as exc:  # noqa: BLE001
+        out["ngx_error"] = str(exc)[:400]
+    key, sec = os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", "")
+    hdr = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": sec, "Accept": "application/json"}
+
+    def get(url: str) -> tuple[int, Any]:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=60) as r:  # nosec B310
+                return r.status, json.loads(r.read().decode())
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode(errors="replace")[:300]
+        except Exception as exc:  # noqa: BLE001
+            return 0, str(exc)[:300]
+    for host in ("https://paper-api.alpaca.markets", "https://api.alpaca.markets"):
+        code, body = get(host + "/v2/assets?status=active&asset_class=us_equity")
+        if code == 200 and isinstance(body, list):
+            ex: dict[str, int] = {}
+            for a in body:
+                k = f"{a.get('exchange')}{' tradable' if a.get('tradable') else ''}"
+                ex[k] = ex.get(k, 0) + 1
+            out["us_assets"] = {"host": host.split("//")[1], "active": len(body), "by_exchange": ex,
+                                "etf_flag_fields": sorted({k for a in body[:50] for k in a if "etf" in k.lower()}),
+                                "attributes_seen": sorted({x for a in body for x in (a.get("attributes") or [])})}
+            break
+        out.setdefault("us_assets_errors", []).append({"host": host.split("//")[1], "status": code,
+                                                         "body": str(body)[:200]})
+    syms = ",".join(["AAPL", "MSFT", "F", "PLTR", "SOFI", "AMC", "GME", "BAC", "T", "KO"] * 1)
+    code, body = get("https://data.alpaca.markets/v2/stocks/bars?timeframe=1Day&feed=sip&adjustment=raw&limit=10000"
+                     f"&start=2026-11-01&end=2026-12-05&symbols={syms}")
+    out["us_multi_symbol_bars"] = ({"status": code, "symbols_returned": len((body or {}).get("bars") or {}),
+                                    "bars": sum(len(v) for v in ((body or {}).get("bars") or {}).values())}
+                                   if code == 200 else {"status": code, "body": str(body)[:200]})
+    return out
+
+
 def main() -> None:
     req = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else {}
     parts = req.get("parts", ["crypto", "fx"])
@@ -319,6 +390,8 @@ def main() -> None:
         emit("stablecoins", stablecoins())
     if "stablecoins_15m" in parts:
         emit("stablecoins_15m", stablecoins_15m())
+    if "universe" in parts:
+        emit("universe", universe())
     if "depeg" in parts:
         # The stablecoin de-peg method and its tests (docs/research/STABLECOIN_DEPEG_PROTOCOL.md).
         from research.methodology_lab import stablecoin_depeg

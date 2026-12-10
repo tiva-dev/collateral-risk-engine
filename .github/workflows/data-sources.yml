@@ -38,5 +38,6 @@ jobs:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
+          NGNMARKET_API_KEY: ${{ secrets.NGNMARKET_API_KEY }}
           CRI_CRYPTO_DATASET_DIR: ${{ steps.cry.outputs.run_id != '' && 'crypto_ds' || '' }}
         run: python -m research.data_sources.study infra/requests/data_sources.json
