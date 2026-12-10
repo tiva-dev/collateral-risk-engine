@@ -223,7 +223,8 @@ def _values(market: str, holdings: list[dict[str, Any]], on: date,
 
 
 def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
-                overlay: dict[str, list[tuple[date, float]]] | None) -> list[dict[str, Any]]:
+                overlay: dict[str, list[tuple[date, float]]] | None,
+                supplement: dict[str, list[dict[str, Any]]] | None = None) -> list[dict[str, Any]]:
     """Per-holding eligibility under the data contract (rc2-eligibility-1.0) at ``on``."""
     from app.candidate.engine import data_key
     from app.lab.service import LabDataError
@@ -232,7 +233,7 @@ def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
         pos = labdata.build_position(market, [{"symbol": h["symbol"], "quantity": h["quantity"],
                                                **({"market": h["market"]} if h.get("market") else {})}
                                               for h in holdings], on, price_overlay=overlay or None,
-                                     fx_history=fx_history(market))
+                                     supplement=supplement, fx_history=fx_history(market))
     except LabDataError as exc:
         return [{"instrument": h["symbol"], "eligible": False, "reasons": [{"code": "no_data", "detail": str(exc)}]}
                 for h in holdings]

@@ -572,7 +572,10 @@ def get_portfolio(portfolio_id: str, with_eligibility: bool = False) -> dict[str
         "SELECT loan_id, state, principal, recommended_amount, stage FROM product_loans WHERE tenant_id=%s AND "
         "portfolio_id=%s ORDER BY created_at", (p.tenant_id, portfolio_id))
     if with_eligibility:
-        r["eligibility"] = compute.eligibility(r["market"], r["holdings"], as_of, ov)
+        # With the ingested sessions, as the evaluation sees them (10 Dec 2026: without them a live
+        # institution's holdings showed "stale price" while their evaluation used today's prices).
+        sup = _feed_supplement({"market": r["market"], "as_of": as_of.isoformat(), "holdings": r["holdings"]})
+        r["eligibility"] = compute.eligibility(r["market"], r["holdings"], as_of, ov, supplement=sup or None)
     r["scope"] = scope.check(r["market"], r["holdings"], vals, None)
     return r
 

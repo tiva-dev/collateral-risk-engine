@@ -1022,6 +1022,11 @@ def test_ingested_sessions_move_lombards_date_forward_once_most_instruments_have
         with as_(env, "op"):
             assert S.calendar("NGX")[-1] == nxt
             assert C.values("NGX", [{"symbol": syms[0], "quantity": 2.0}], nxt, {})[syms[0]] == 20.0
+            # The portfolio view's eligibility sees the same ingested session (not "stale price").
+            S.set_clock("NGX", nxt)
+            S.create_portfolio("pf-feed", "borrower-feed", "NGX", [{"symbol": syms[0], "quantity": 2.0}])
+            el = S.get_portfolio("pf-feed", with_eligibility=True)["eligibility"][0]
+            assert not any(x["code"] == "stale_price" for x in el["reasons"]), el
     finally:
         with env["db"].transaction("*") as conn:
             conn.execute("DELETE FROM product_market_bars WHERE source='feed-test'")
