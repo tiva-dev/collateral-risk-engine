@@ -108,6 +108,14 @@ def main() -> int:
         run.fallback = ["gcloud", "run", "jobs", "execute", "cri-migrate", "--project", a.gcp_project, "--region",
                         a.gcp_region, "--wait", "--task-timeout=3600s", "--args=-m,app.platform.cli,product-pass"]
     ev: dict[str, Any] = {"tenant": TENANT, "run_tag": run.tag, "steps": {}}
+    import signal
+
+    def _overrun(_sig: int, _frm: Any) -> None:
+        # A normal run takes about 15 minutes: past 45, stop and print what was done and what was
+        # slow, so the evidence survives (a cancelled job loses its log).
+        raise TimeoutError("SRC-1 run exceeded 45 minutes")
+    signal.signal(signal.SIGALRM, _overrun)
+    signal.alarm(45 * 60)
     try:
         _run(run, a, ev)
         ev["result"] = "completed"
@@ -119,7 +127,10 @@ def main() -> int:
                 run.call("admin", "DELETE", f"/admin/keys/{kid}", ok=(200, 404), note=f"revoke {name}")
             except Exception as exc:  # noqa: BLE001 - recorded; the remaining keys are still revoked
                 ev.setdefault("revocation_errors", []).append(f"{name}: {type(exc).__name__}")
+        signal.alarm(0)
         ev["requests"] = run.log
+        ev["slowest_requests"] = sorted(run.log, key=lambda x: -x["seconds"])[:15]
+        ev["last_requests"] = run.log[-25:]
         ev["job_timeouts"] = run.timeouts
         ev["fallback_runs"] = run.fallbacks
         with open(a.out, "w") as f:
