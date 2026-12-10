@@ -161,7 +161,7 @@ FEED_COVERAGE = 0.5         # a session counts once at least half the priced ins
 FEED_MIN_REFERENCE = 10
 
 
-_FEED_CACHE: dict[tuple[str, date, int], tuple[float, list[date]]] = {}
+_FEED_CACHE: dict[tuple[str, date, int, tuple[str, ...]], tuple[float, list[date]]] = {}
 FEED_CACHE_SECONDS = 60.0
 
 
