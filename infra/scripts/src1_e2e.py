@@ -721,7 +721,7 @@ def _added_stock(run: Run) -> dict[str, Any]:
     run.call("op", "POST", "/product/policies", {"policy_id": pid, "body": pol})
     run.call("ap1", "POST", f"/product/policies/{pid}/1/approve", {"reason": "approved for the added-stock demonstration"})
     pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"pf-ngxall-{run.tag}",
-                                                        "borrower_ref": f"borrower-A-{run.tag}", "market": m,
+                                                        "borrower_ref": f"borrower-ngxall-{run.tag}", "market": m,
                                                         "holdings": [{"symbol": "ARADEL", "quantity": 20000},
                                                                      {"symbol": "GTCO", "quantity": 100000}]})
     el = run.call("op", "GET", f"/product/portfolios/{pf['portfolio_id']}")
