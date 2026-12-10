@@ -204,6 +204,10 @@ def kraken_daily(symbol: str) -> list[HistoricalBar]:
     return out
 
 
+def _day(ts: datetime | date) -> date:
+    return ts.date() if isinstance(ts, datetime) else ts
+
+
 def bitstamp_daily(symbol: str, start: date, end: date) -> list[HistoricalBar]:
     """Bitstamp daily UTC candles against USD (volume in base units), oldest first."""
     sym = symbol.upper()
@@ -232,7 +236,7 @@ def fetch_daily(symbols: list[str] | tuple[str, ...], start: date, end: date) ->
         venue = DAILY_VENUE.get(sym, "coinbase")
         try:
             bars = (bitstamp_daily(sym, start, end) if venue == "bitstamp" else
-                    [b for b in kraken_daily(sym) if start <= b.timestamp.date() <= end] if venue == "kraken" else
+                    [b for b in kraken_daily(sym) if start <= _day(b.timestamp) <= end] if venue == "kraken" else
                     coinbase_daily(sym, start, end))
             warn: list[str] = [] if bars else [f"No {venue} daily bars for {sym}"]
         except ProviderError as exc:
