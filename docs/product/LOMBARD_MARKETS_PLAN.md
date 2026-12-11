@@ -214,14 +214,17 @@ Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves
 | Institution liquidity vault (only the institution withdraws; Lombard allocates within the institution's caps, max LTV, max term and approved collateral/oracle pairs) | Deployed with 1M tUSD; offer 1 lends 600k | `LiquidityVault` `0xfEF2…6fb1` |
 | Liquidity vault lending through Morpho Blue | Proven on a fork of Base: 10,000 USDC supplied in the vault's name to the live cbBTC/USDC market (86% LLTV), 10,001.05 back a day later | `supplyMorpho`, `ForkLiquidity.t.sol` |
 | Liquidity vault lending to DeFi borrowers on Morpho Midnight | Contract built and unit-tested against a stand-in; **not yet run against the live Midnight contract** (needs a takeable offer with its ratifier proof from Morpho's API) | `lendMidnight` |
-| Allocator: keeps each liquidity vault's Lombard offer funded from its idle money | Built (keeper) | `keeper.allocate` |
+| Allocator: keeps each liquidity vault's Lombard offer funded from its idle money | Live (keeper) | `keeper.allocate` |
 | Borrower page: real wallet, vault, live offers, borrow, the loan and its levels, repay | Built; deploying | `markets.html` |
 | Aave and Morpho offers next to Lombard's lenders; DeFi borrowers' requests for institutions | Live feed built; deploying. Lombard's view: not assessed yet | `/markets/v1/defi/*` |
 | Issuer redemption (third sale route) | Not built | needs each issuer's terms |
 | Solana vault (the borrower's Solana address; SPL and Token-2022; owner withdrawals to saved addresses; the market can only pledge and release) | Built; native tests pass | `solana/lombard-vault` |
 | Solana loans: funded offers, borrow with Lombard's Ed25519-signed terms (bound to the vault's holdings; nonce used once), vault pledged while open, repay to the lender | Built; native tests pass | `solana/lombard-market` |
 | Solana on devnet | Deployed and set up: vault program `HVGMqb…jVD`, loan program `2MLx4m…E1X`; the vault program trusts only the loan program, the loan program trusts Lombard's Ed25519 signer `H11UB3…1czH` | `infra/markets/testnet.json` |
-| Solana prices, margin calls and sales; Solana wallet on the borrower page; the API signing Solana terms | Not built | next |
+| Solana test setup | tUSD, test TSLA and NVDA on Token-2022, the deployer's Solana vault holding 2 of each, a 500k tUSD offer | `solana/scripts/devnet_tokens.py` |
+| The API prices a Solana vault and Lombard's Ed25519 signer signs the terms (bytes checked against the program in Rust) | Built; deploying | `app/onchain/solana.py` |
+| The vault's Solana address and holdings on the borrower page (Solana wallet) | Built; deploying. Solana borrowing from the page needs the API to assemble the transaction (the page may only talk to Lombard's own server) | `markets-app.js` |
+| Solana prices, margin calls and sales | Not built | next |
 | Aave V4 Equities Hub source | Not built | the v3 API does not include it |
 
 ## 8. Limits that still apply
