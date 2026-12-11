@@ -591,19 +591,29 @@ def protocols() -> dict[str, Any]:
     # Morpho Midnight (fixed rate): markets and public books.
     # every Midnight book with open offers (asks = borrowers' offers, bids = lenders')
     open_books = []
-    for chain in (1, 8453, 42161, 10, 137, 130, 747474):
-        code, raw = _http(f"https://api.morpho.org/v0/midnight/books?chain_ids={chain}&limit=500")
-        try:
-            data = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)).get("data") or []
-        except (ValueError, AttributeError):
-            data = []
+    for chain in (1, 8453, 42161, 10, 137, 130, 747474, 4663):
+        data, cursor, code, err = [], None, 0, None
+        for _ in range(30):
+            url = f"https://api.morpho.org/v0/midnight/books?chain_ids={chain}&limit=100" + (f"&cursor={cursor}" if cursor else "")
+            code, raw = _http(url)
+            try:
+                js = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw))
+            except (ValueError, AttributeError):
+                js = {}
+            if code != 200:
+                err = str(js)[:300]
+                break
+            data += js.get("data") or []
+            cursor = js.get("cursor") or (js.get("pagination") or {}).get("next_cursor") or (js.get("meta") or {}).get("next_cursor")
+            if not cursor:
+                break
         for b in data:
             if b.get("asks") or b.get("bids"):
                 open_books.append({"chain": chain, "market": b.get("market_id"), "loan": b.get("loan_token"),
                                    "collaterals": [c.get("token") for c in b.get("collaterals") or []],
                                    "maturity": b.get("maturity"), "asks": (b.get("asks") or [])[:3],
                                    "bids": (b.get("bids") or [])[:3]})
-        out[f"midnight books chain {chain}"] = {"code": code, "books": len(data)}
+        out[f"midnight books chain {chain}"] = {"code": code, "books": len(data), "error": err}
     out["midnight_open_books"] = {"count": len(open_books), "sample": open_books[:8]}
     for path in ("/v0/midnight/markets",):
         code, raw = _http("https://api.morpho.org" + path)
