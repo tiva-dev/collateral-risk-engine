@@ -100,6 +100,15 @@ As you put it: with Aave and Morpho, the protocol's limits stand in for Lombard'
 * It sees totals and individual positions without names; positions are public data.
 * It can post an offer aimed at that demand, for example "NVDAc, up to 55%, 9%, dynamic levels".
 
+**Unfilled borrow requests (founder question, 11 Dec 2026).**
+* **Morpho Midnight publishes them.** Midnight is Morpho's fixed-rate, fixed-term market. It is an order book: borrowers and lenders post offers, which are published on-chain and gathered into a public book per market.
+* Morpho's public read API lists each market's book: borrowers' offers on one side and lenders' on the other, by price (implied fixed rate), size and maturity. Any app can read it without a key.
+* Lombard will show those open borrow offers to Lombard institutions: collateral, amount, fixed rate, maturity and Lombard's own view of the collateral.
+* An institution that wants one takes it. The loan is then made on Midnight, under Midnight's rules: collateral held by the market, liquidation if the debt passes its limit or is unpaid at maturity. Lombard monitors it like any other loan.
+* Offers marked for direct sharing (peer-to-peer) are not in the public book, so Lombard cannot see them.
+* **Aave has no borrow requests.** Its markets are pools, and a loan is taken instantly from the pool, so nothing waits to be filled. Aave's borrowers can only be reached through refinancing (above).
+* **Morpho Blue (variable rate)** is also pool-based: no open requests, only existing positions.
+
 **Lending into the protocols.**
 * An institution that wants returns now, before Lombard borrowers arrive, can lend into Morpho through a vault that Lombard curates.
 * Lombard would allocate the vault's money only to markets whose collateral passes Lombard's qualification, at LLTVs Lombard considers safe for that collateral.
@@ -107,6 +116,13 @@ As you put it: with Aave and Morpho, the protocol's limits stand in for Lombard'
 * It needs Lombard to take on the curator role (a commercial and legal decision, see section 7).
 
 ## 5. How it is built (vault design v2)
+
+**Where the tokens sit (founder question, 11 Dec 2026).**
+* To lend, Aave and Morpho must be able to liquidate, so the collateral has to sit in their contract (Morpho's market contract, Aave's pool), not in a Lombard vault.
+* What stays Lombard's is **who owns the position**: it is opened in the name of the borrower's Lombard vault. The protocol credits the collateral to the vault, and only the vault can repay, add or withdraw it.
+* The borrower's balance sheet stays in one place, and Lombard can still watch, protect and refinance it. Repaying returns the tokens to the vault.
+* "Morpho vaults" are not involved here: they are where lenders deposit. Borrowers use Morpho's markets directly.
+* The same holds for Midnight, Aave V4 spokes and Aave Horizon.
 
 * **The vault holds the position.**
   * On Aave or Morpho the borrower is the vault itself, not Lombard.
@@ -133,7 +149,7 @@ As you put it: with Aave and Morpho, the protocol's limits stand in for Lombard'
 
 ## 6. Order of work
 
-1. **Read-only, every asset.**
+1. **Read-only, every asset, including Midnight's open borrow offers.**
    * Lombard lists every Aave reserve and every Morpho market on each chain where either runs: Ethereum, Base, Arbitrum, BNB Chain and the rest. For each it records the collateral, loan token, LLTV, rate and available liquidity.
    * Each collateral is mapped to a Lombard instrument and price source:
      * crypto is already in Lombard's data;
