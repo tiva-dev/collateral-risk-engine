@@ -383,7 +383,9 @@ def tokenized() -> dict[str, Any]:
     """Tokenized stocks on Kraken (xStocks, 11 Dec 2026): which pairs trade, their daily and
     15-minute prices, order-book depth near the price, and the token's premium or discount to
     the underlying share's consolidated (SIP) close; separately for weekdays and weekends."""
+    import itertools
     import statistics
+    from datetime import UTC, datetime
 
     from app.historical_data.crypto_venues import KRAKEN
     out: dict[str, Any] = {}
@@ -419,7 +421,7 @@ def tokenized() -> dict[str, Any]:
             d["first_day"] = datetime.fromtimestamp(int(rows[0][0]), UTC).date().isoformat() if rows else None
             q = kget(f"OHLC?pair={k}&interval=15")
             r15 = next(v for kk, v in q.items() if kk != "last")
-            moves = [abs(float(b[4]) / float(a[4]) - 1) for a, b in zip(r15, r15[1:], strict=False) if float(a[4]) > 0]
+            moves = [abs(float(b[4]) / float(a[4]) - 1) for a, b in itertools.pairwise(r15) if float(a[4]) > 0]
             hours = [abs(float(r15[i + 4][4]) / float(r15[i][4]) - 1) for i in range(len(r15) - 4) if float(r15[i][4]) > 0]
             d["bars_15m"] = len(r15)
             d["worst_1h_move_15m"] = round(max(hours), 4) if hours else None
