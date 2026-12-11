@@ -92,6 +92,8 @@ def build_markets_router(platform: Any) -> APIRouter:
             req = terms.build_request(network, body.model_dump())
         except (KeyError, ValueError) as exc:
             raise HTTPException(422, str(exc).strip("'")) from exc
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(503, f"could not read the vault from the network: {type(exc).__name__}: {str(exc)[:200]}") from exc
         return _queue("markets_terms", network, req, "terms")
 
     @r.get("/terms/{network}/{job_id}")

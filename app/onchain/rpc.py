@@ -8,13 +8,16 @@ from typing import Any
 
 from app.onchain import evm
 
+# Some public RPC endpoints sit behind bot filters that refuse Python's default user agent.
+HEADERS = {"content-type": "application/json", "accept": "application/json", "user-agent": "rpc-client/1.0"}
+
 
 def call(rpc: str, to: str, data: bytes, timeout: float = 20.0) -> bytes:
     if not rpc.startswith("https://"):
         raise ValueError("RPC endpoints must be https")
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
                        "params": [{"to": to, "data": "0x" + data.hex()}, "latest"]}).encode()
-    req = urllib.request.Request(rpc, data=body, headers={"content-type": "application/json"})
+    req = urllib.request.Request(rpc, data=body, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - https only (checked above)
         out = json.loads(r.read())
     if "error" in out:
@@ -64,7 +67,7 @@ def request(rpc: str, method: str, params: list[Any], timeout: float = 20.0) -> 
     if not rpc.startswith("https://"):
         raise ValueError("RPC endpoints must be https")
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-    req = urllib.request.Request(rpc, data=body, headers={"content-type": "application/json"})
+    req = urllib.request.Request(rpc, data=body, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - https only (checked above)
         out = json.loads(r.read())
     if "error" in out:

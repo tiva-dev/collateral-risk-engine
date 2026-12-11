@@ -38,6 +38,23 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: stable
+      - name: RPC from Python (diagnostic; default and generic user agent)
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, urllib.error
+          body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}).encode()
+          for ua in (None, "rpc-client/1.0"):
+              h = {"content-type": "application/json"}
+              if ua:
+                  h["user-agent"] = ua
+              try:
+                  with urllib.request.urlopen(urllib.request.Request("https://rpc.testnet.chain.robinhood.com", data=body, headers=h), timeout=20) as r:
+                      print("RPCDIAG", ua or "python default", r.status, r.read()[:80])
+              except urllib.error.HTTPError as e:
+                  print("RPCDIAG", ua or "python default", "HTTP", e.code, e.read()[:120])
+              except Exception as e:
+                  print("RPCDIAG", ua or "python default", type(e).__name__, str(e)[:120])
+          PY
       - name: Ask Lombard for signed terms
         id: terms
         run: |

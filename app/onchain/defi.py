@@ -29,14 +29,14 @@ _cache: dict[str, tuple[float, Any]] = {}
 
 
 def _get(url: str, timeout: float = 30) -> Any:
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"accept": "application/json"}),  # nosec B310 - fixed https URLs
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"accept": "application/json", "user-agent": "rpc-client/1.0"}),  # nosec B310 - fixed https URLs
                                 timeout=timeout) as r:
         return json.loads(r.read())
 
 
 def _post(url: str, query: str, variables: dict[str, Any] | None = None, timeout: float = 60) -> Any:
     body = json.dumps({"query": query, "variables": variables or {}}).encode()
-    req = urllib.request.Request(url, data=body, headers={"content-type": "application/json", "accept": "application/json"})
+    req = urllib.request.Request(url, data=body, headers={"content-type": "application/json", "accept": "application/json", "user-agent": "rpc-client/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - fixed https URLs
         js = json.loads(r.read())
     if js.get("errors") and not js.get("data"):
