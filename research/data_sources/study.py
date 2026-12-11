@@ -403,7 +403,13 @@ def tokenized() -> dict[str, Any]:
     out["pairs_total"] = len(pairs)
     out["usd_pairs"] = len(usd)
     out["sample_pairs"] = sorted(v.get("wsname") or k for k, v in usd.items())[:400]
-    tick = kget("Ticker?pair=" + ",".join(list(usd)[:200]))
+    tick: dict[str, Any] = {}
+    names = list(usd)
+    for i in range(0, len(names), 40):
+        try:
+            tick.update(kget("Ticker?asset_class=tokenized_asset&pair=" + ",".join(names[i:i + 40])))
+        except Exception as exc:  # noqa: BLE001 - record and continue
+            out.setdefault("ticker_errors", []).append(str(exc)[-200:])
     vols = sorted(((float(v["v"][1]) * float(v["c"][0]), k) for k, v in tick.items()), reverse=True)
     out["top_by_24h_usd_volume"] = [{"pair": usd.get(k, {}).get("wsname", k), "usd_24h": round(x)} for x, k in vols[:25]]
     key, sec = os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", "")
@@ -415,18 +421,18 @@ def tokenized() -> dict[str, Any]:
         under = base.removesuffix("x")
         d: dict[str, Any] = {"pair": ws, "underlying": under, "usd_24h": round(usd_24h)}
         try:
-            daily = kget(f"OHLC?pair={k}&interval=1440")
+            daily = kget(f"OHLC?asset_class=tokenized_asset&pair={k}&interval=1440")
             rows = next(v for kk, v in daily.items() if kk != "last")
             d["daily_bars"] = len(rows)
             d["first_day"] = datetime.fromtimestamp(int(rows[0][0]), UTC).date().isoformat() if rows else None
-            q = kget(f"OHLC?pair={k}&interval=15")
+            q = kget(f"OHLC?asset_class=tokenized_asset&pair={k}&interval=15")
             r15 = next(v for kk, v in q.items() if kk != "last")
             moves = [abs(float(b[4]) / float(a[4]) - 1) for a, b in itertools.pairwise(r15) if float(a[4]) > 0]
             hours = [abs(float(r15[i + 4][4]) / float(r15[i][4]) - 1) for i in range(len(r15) - 4) if float(r15[i][4]) > 0]
             d["bars_15m"] = len(r15)
             d["worst_1h_move_15m"] = round(max(hours), 4) if hours else None
             d["median_15m_move"] = round(statistics.median(moves), 5) if moves else None
-            book = kget(f"Depth?pair={k}&count=200")
+            book = kget(f"Depth?asset_class=tokenized_asset&pair={k}&count=200")
             bk = next(iter(book.values()))
             bids = [(float(px), float(qty)) for px, qty, *_ in bk["bids"]]
             asks = [(float(px), float(qty)) for px, qty, *_ in bk["asks"]]
