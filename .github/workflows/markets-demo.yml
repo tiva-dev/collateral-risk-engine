@@ -111,3 +111,8 @@ jobs:
         run: |
           gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-api" AND severity>=ERROR' \
             --project tiva-cri-stg-cda9 --freshness=30m --limit=6 --format='value(timestamp, textPayload, jsonPayload.message)' || true
+      - name: Keeper activity in the live watcher (last 2 hours)
+        if: always()
+        run: |
+          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-watcher" AND (textPayload:"markets" OR jsonPayload.watcher:"markets")' \
+            --project tiva-cri-stg-cda9 --freshness=2h --limit=8 --format='value(timestamp, textPayload)' | cut -c1-1500 || true
