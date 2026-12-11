@@ -590,7 +590,8 @@ def protocols() -> dict[str, Any]:
             "example": items[0]}
     # Morpho Midnight (fixed rate): markets and public books.
     for path in ("/v0/midnight/markets", "/v0/midnight/books?chain_ids=8453", "/v0/midnight/books?chain_ids=1"):
-        code, body = _http("https://api.morpho.org" + path, accept="application/json")
+        code, raw = _http("https://api.morpho.org" + path)
+        body = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
         try:
             js = json.loads(body)
             data = js.get("data") if isinstance(js, dict) else js
