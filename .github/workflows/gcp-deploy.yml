@@ -159,6 +159,11 @@ jobs:
           for j in cri-research cri-backtest cri-product cri-challenger; do
             gcloud run jobs update $j --project $P --region $REGION --image "$RESEARCH_IMAGE" --quiet
           done
+          # The live price watcher (when the environment runs one): same image as the job runner.
+          if gcloud run services describe cri-watcher --project $P --region $REGION --format='value(name)' >/dev/null 2>&1; then
+            gcloud run deploy cri-watcher --project $P --region $REGION --image "$RESEARCH_IMAGE" \
+              --update-env-vars CRI_GIT_SHA=${{ steps.cfg.outputs.tag }} --quiet
+          fi
       - name: Deploy new revisions without traffic
         if: needs.request.outputs.report_only != 'true'
         run: |

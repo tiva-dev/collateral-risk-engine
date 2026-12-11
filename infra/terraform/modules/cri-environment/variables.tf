@@ -156,3 +156,9 @@ variable "monitoring_tick_schedule" {
   type        = string
   default     = "*/5 * * * *"
 }
+
+variable "live_watcher_enabled" {
+  description = "Run the always-on live price watcher (cri-watcher). About USD 50 a month per environment."
+  type        = bool
+  default     = false
+}

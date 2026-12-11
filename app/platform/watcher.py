@@ -351,8 +351,25 @@ class Watcher:
                     print(json.dumps({"watcher": "ngx_failed", "error": str(exc)[:200]}), flush=True)
             await asyncio.sleep(120)      # NGNMarket refreshes NGX prices about every 20 minutes
 
+    async def _health(self) -> None:
+        """Cloud Run's health check and a status line: GET / answers with the watcher's counts."""
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                await reader.readline()
+                body = json.dumps({"watcher": "running", "loans": len(self.watch.loans),
+                                   "symbols": {k: len(v) for k, v in self.watch.symbols().items()}, **self.stats})
+                writer.write(f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+                             f"Connection: close\r\n\r\n{body}".encode())
+                await writer.drain()
+            finally:
+                writer.close()
+        server = await asyncio.start_server(handle, "0.0.0.0", int(os.environ.get("PORT", "8080")))  # nosec B104 - Cloud Run
+        async with server:
+            await server.serve_forever()
+
     async def run(self) -> None:
-        await asyncio.gather(self._refresh_loop(), self._rechecks(), self._coinbase(), self._alpaca(), self._ngx())
+        await asyncio.gather(self._health(), self._refresh_loop(), self._rechecks(), self._coinbase(),
+                             self._alpaca(), self._ngx())
 
 
 def main() -> None:

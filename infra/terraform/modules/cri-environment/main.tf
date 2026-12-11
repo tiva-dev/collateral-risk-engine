@@ -974,6 +974,86 @@ locals {
   }
 }
 
+# Live price watcher (founder, 11 Dec 2026): holds the markets' WebSocket streams for every
+# pledged asset and re-checks a loan the moment its live collateral value passes its current
+# warning or margin-call level. Always on (one instance, CPU always allocated); no public
+# traffic: the HTTP port only answers Cloud Run's health checks.
+resource "google_cloud_run_v2_service" "watcher" {
+  count               = var.live_watcher_enabled ? 1 : 0
+  project             = var.project_id
+  name                = "cri-watcher"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = false
+  labels              = local.labels
+
+  template {
+    service_account = google_service_account.jobs.email
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 1
+    }
+    vpc_access {
+      network_interfaces {
+        network    = google_compute_network.vpc.id
+        subnetwork = google_compute_subnetwork.run.id
+        tags       = ["cri-run"]
+      }
+      egress = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image   = var.placeholder_image
+      command = ["python"]
+      args    = ["-m", "app.platform.watcher"]
+      resources {
+        cpu_idle = false
+        limits   = {
+          cpu    = "1"
+          memory = "1Gi"
+        }
+      }
+      dynamic "env" {
+        for_each = merge(local.common_env, {
+          CRI_SERVICE_ROLE         = "job"
+          CRI_RESEARCH_DATA_BUCKET = google_storage_bucket.research_data.name
+        })
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = {
+          CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
+          CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
+          ALPACA_API_KEY     = ["provider", "alpaca-api-key"]
+          ALPACA_SECRET_KEY  = ["provider", "alpaca-secret-key"]
+          NGNMARKET_API_KEY  = ["provider", "ngnmarket-api-key"]
+        }
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      template[0].labels,
+      template[0].revision,
+      client,
+      client_version,
+    ]
+  }
+}
+
 resource "google_cloud_run_v2_job" "jobs" {
   for_each            = local.jobs
   project             = var.project_id
