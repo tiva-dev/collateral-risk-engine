@@ -1,52 +1,196 @@
-// markets.<domain>: the borrower side of Lombard Markets (preview on a test network, sample data).
-// Build a portfolio of any assets, see the offers it qualifies for, opt in.
+// markets.<domain>: the borrower side of Lombard Markets, live on a test network (11 Dec 2026).
+// Connect a wallet -> your vault (send tokenized stocks to it from any exchange or wallet) ->
+// borrow from an open offer with terms Lombard signs -> watch the loan, repay. The wallet signs
+// and sends every transaction; the API hands it ready-made ones (/markets/v1).
 import { h, icon, money, pct, chip, toast, stagger } from "./ui.js";
-import { ASSETS, OFFERS, match, marketsLockup } from "./views/markets.js";
+import { marketsLockup } from "./views/markets.js";
 
+const NETWORK = "robinhood-testnet-v2";
+const CHAIN = {
+  chainId: "0xb626", chainName: "Robinhood Chain Testnet", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+  rpcUrls: ["https://rpc.testnet.chain.robinhood.com"], blockExplorerUrls: ["https://explorer.testnet.chain.robinhood.com"],
+};
+const EXPLORER = CHAIN.blockExplorerUrls[0];
 const app = document.getElementById("app");
-const holdings = { BTC: 1, TSLAx: 100 };
-let wallet = null;
+const eth = window.ethereum || null;
+const S = { account: null, vault: null, offers: [], busy: false };
 
-function render() {
-  const rows = h("div");
-  const offersEl = h("div");
-  const add = h("select", null, h("option", { value: "" }, "Add an asset"), ...Object.keys(ASSETS).map((a) => h("option", { value: a }, `${a} · ${ASSETS[a].kind}`)));
-  const want = h("input", { type: "number", min: 0, value: 40000 });
-  const drawRows = () => rows.replaceChildren(...Object.entries(holdings).map(([a, q]) => {
-    const qty = h("input", { type: "number", min: 0, step: "any", value: q });
-    qty.addEventListener("input", () => { holdings[a] = Number(qty.value) || 0; drawOffers(); });
-    return h("div", { class: "row", style: "gap:12px;margin-bottom:10px;align-items:center" },
-      h("div", { style: "width:120px" }, h("div", null, a), h("div", { class: "xs" }, ASSETS[a].kind)),
-      h("div", { class: "input", style: "flex:1" }, qty),
-      h("div", { class: "num", style: "width:140px;text-align:right" }, money(ASSETS[a].px * q, "USD")),
-      h("button", { class: "iconbtn", "aria-label": "Remove", onclick: () => { delete holdings[a]; drawRows(); drawOffers(); } }, icon("x", 14)));
-  }));
-  add.addEventListener("change", () => { if (add.value && !(add.value in holdings)) holdings[add.value] = 1; add.value = ""; drawRows(); drawOffers(); });
-  want.addEventListener("input", () => drawOffers());
-  const drawOffers = () => {
-    const amount = Number(want.value) || 0;
-    const list = OFFERS.map((o) => ({ o, m: match(o, holdings) })).filter((x) => x.m.any).sort((a, b) => b.m.max - a.m.max);
-    offersEl.replaceChildren(list.length ? h("table", { class: "table" }, h("tbody", null, list.map(({ o, m }) => {
-      const need = o.currency === "cNGN" ? amount * 1395.29 : amount;
-      const ok = need <= m.max && need <= o.liquidity - o.lent;
-      return h("tr", null,
-        h("td", null, o.lender, h("div", { class: "xs" }, o.scope === "all" ? "All markets" : o.scope.join(", ")), m.excluded.length ? h("div", { class: "xs" }, `Not counted: ${m.excluded.join(", ")}`) : null),
-        h("td", { class: "r num" }, `up to ${money(m.max, o.currency === "cNGN" ? "NGN" : "USD")}`, h("div", { class: "xs" }, `${pct(m.ltv, 0)} LTV · ${o.currency}`)),
-        h("td", { class: "r num" }, `${pct(o.rate, 1)} a year`, h("div", { class: "xs" }, `${o.term} days`)),
-        h("td", { class: "r" }, h("button", { class: `btn ${ok ? "primary" : ""}`, disabled: !ok || !wallet, title: !wallet ? "Connect a wallet first" : ok ? "" : "Over this offer's limit",
-          onclick: () => toast(o.mode === "automatic" ? "Loan opened (sample): paid to your wallet" : "Request sent (sample)", "ok") }, h("span", null, o.mode === "automatic" ? "Borrow" : "Request"))));
-    }))) : h("div", { class: "muted small" }, "No offers cover these assets yet."));
-  };
-  const connect = h("button", { class: "btn primary", onclick: () => { wallet = "0x7a3f…91c2"; connect.replaceChildren(h("span", null, `${wallet} · verified`)); drawOffers(); } }, icon("key", 16), h("span", null, "Connect wallet"));
+const short = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "");
+const usd = (v) => money(v, "USD");
+const bps = (b) => pct(b / 10_000, 1);
+
+async function api(method, path, body) {
+  let r;
+  try {
+    r = await fetch(`/markets/v1${path}`, { method, headers: { Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
+  } catch { throw new Error("Can't reach Lombard. Check your connection and try again."); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Request failed (${r.status})`);
+  return data;
+}
+
+async function onChain() {
+  try {
+    await eth.request({ method: "wallet_switchEthereumChain", params: [{ chainId: CHAIN.chainId }] });
+  } catch (e) {
+    if (e && (e.code === 4902 || /Unrecognized|not been added/i.test(e.message || ""))) {
+      await eth.request({ method: "wallet_addEthereumChain", params: [CHAIN] });
+    } else throw e;
+  }
+}
+
+async function send(tx) {
+  await onChain();
+  const hash = await eth.request({ method: "eth_sendTransaction", params: [{ from: S.account, to: tx.to, data: tx.data, value: tx.value || "0x0" }] });
+  toast(`${tx.label}: sent`, "info", short(hash));
+  for (let i = 0; i < 90; i++) {                       // wait up to ~3 minutes for it to be mined
+    const rc = await eth.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null);
+    if (rc) {
+      if (rc.status !== "0x1") throw new Error(`${tx.label} failed on-chain (${short(hash)})`);
+      toast(`${tx.label}: done`, "ok", short(hash));
+      return hash;
+    }
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+  throw new Error(`${tx.label} not mined yet; check ${EXPLORER}/tx/${hash}`);
+}
+
+async function guard(btn, fn) {
+  if (S.busy) return;
+  S.busy = true; btn?.classList.add("busy");
+  try { await fn(); } catch (e) { toast(e?.message || String(e), "sale"); } finally { S.busy = false; btn?.classList.remove("busy"); }
+}
+
+async function connect() {
+  if (!eth) { toast("No browser wallet found", "sale", "Install a wallet such as MetaMask or Rabby, then reload."); return; }
+  const [a] = await eth.request({ method: "eth_requestAccounts" });
+  S.account = a;
+  await onChain().catch(() => toast("Switch your wallet to Robinhood Chain testnet", "notice"));
+  eth.on?.("accountsChanged", (xs) => { S.account = xs[0] || null; load(); });
+  await load();
+}
+
+async function load() {
+  draw();
+  const [offers, vault] = await Promise.all([
+    api("GET", `/offers/${NETWORK}`).then((r) => r.offers).catch((e) => { toast(e.message, "sale"); return []; }),
+    S.account ? api("GET", `/vaults/${NETWORK}/${S.account}`).catch((e) => { toast(e.message, "sale"); return null; }) : null,
+  ]);
+  S.offers = offers; S.vault = vault;
+  draw();
+}
+
+// ---------------------------------------------------------------- borrow
+
+async function borrow(offer, amount, receiver, btn, out) {
+  await guard(btn, async () => {
+    const v = S.vault;
+    if (!v?.holdings?.length) throw new Error("Your vault holds nothing yet");
+    out.replaceChildren(h("div", { class: "muted small" }, "Lombard is pricing your vault…"));
+    const q = await api("POST", `/terms/${NETWORK}`, { borrower: S.account, offer_id: offer.offer_id, assets: v.holdings.map((x) => x.token),
+      amount: String(Math.round(amount * 1e6)) });
+    let r;
+    for (let i = 0; i < 120; i++) {
+      await new Promise((res) => setTimeout(res, 3000));
+      r = await api("GET", `${q.poll}?receiver=${encodeURIComponent(receiver || S.account)}`.replace("/markets/v1", ""));
+      if (r.status === "succeeded" || r.status === "failed") break;
+    }
+    const res = r?.result || {};
+    if (r?.status !== "succeeded") throw new Error(r?.error || "Lombard did not finish pricing; try again");
+    const lv = res.levels || {};
+    out.replaceChildren(h("div", { class: "panel inset" },
+      h("div", { class: "row", style: "justify-content:space-between" }, h("div", null, "Lombard's view"), chip(res.outcome === "SIGNED" ? "ok" : "notice", res.outcome === "SIGNED" ? "Approved" : "Not approved")),
+      h("div", { class: "small mt8" }, `Vault value ${usd(res.collateral_value)} · up to ${usd(res.approved_amount)} (${bps(res.max_ltv_bps)})`),
+      lv.call_bps ? h("div", { class: "xs muted mt4" }, `Margin call past ${bps(lv.call_bps)} LTV · sale past ${bps(lv.liquidation_bps)} · a sale brings it back to ${bps(lv.target_bps)}`) : null,
+      res.reason ? h("div", { class: "xs mt8" }, res.reason) : null));
+    if (res.outcome !== "SIGNED" || !r.borrow_tx) return;
+    await send(r.borrow_tx);
+    await load();
+  });
+}
+
+// ---------------------------------------------------------------- views
+
+function vaultPanel() {
+  const v = S.vault;
+  if (!S.account) return h("div", { class: "panel" }, h("div", { class: "overline" }, "Your vault"),
+    h("p", { class: "muted small mt12" }, "Connect a wallet to see your vault. Your vault is yours: Lombard's keys can't move what's in it. Lombard can only sell collateral from it if the loan goes past its sale level."));
+  if (!v) return h("div", { class: "panel" }, h("div", { class: "overline" }, "Your vault"), h("div", { class: "sk line mt12" }));
+  const copy = h("button", { class: "iconbtn", "aria-label": "Copy address", onclick: () => { navigator.clipboard?.writeText(v.vault); toast("Vault address copied", "ok"); } }, icon("copy", 14));
+  const create = h("button", { class: "btn" }, h("span", null, "Create vault"));
+  create.onclick = () => guard(create, async () => { await send(v.create_tx); await load(); });
+  return h("div", { class: "panel" },
+    h("div", { class: "row", style: "justify-content:space-between;align-items:center" }, h("div", { class: "overline" }, "Your vault"),
+      v.exists ? chip("ok", "Active") : chip("info", "Not created yet")),
+    h("div", { class: "mt12 xs muted" }, "EVM address (Robinhood Chain testnet)"),
+    h("div", { class: "row mono", style: "gap:8px;align-items:center;word-break:break-all" }, h("span", null, v.vault), copy),
+    h("div", { class: "xs muted mt8" }, "Solana address: comes with the Solana version."),
+    h("div", { class: "banner notice mt12 xs" }, "Send tokens to this address on Robinhood Chain testnet only. Tokens sent on another network won't arrive in this vault."),
+    v.exists ? null : h("div", { class: "mt12 small" }, "You can send tokens before the vault exists; create it to borrow. ", create),
+    h("div", { class: "mt16" }, v.holdings.length ? h("table", { class: "table" }, h("tbody", null, v.holdings.map((x) => h("tr", null,
+      h("td", null, x.symbol), h("td", { class: "r num" }, x.amount.toLocaleString("en-US", { maximumFractionDigits: 6 })), h("td", { class: "r num" }, usd(x.value))))))
+      : h("div", { class: "muted small" }, "Nothing here yet. Withdraw tokenized stocks to this address from your exchange or wallet.")),
+    v.holdings.length ? h("div", { class: "row mt8", style: "justify-content:space-between" }, h("span", { class: "muted small" }, "Value at Lombard's prices"), h("span", { class: "num" }, usd(v.value))) : null);
+}
+
+function loanPanel() {
+  const l = S.vault?.loan;
+  if (!l) return null;
+  const amt = h("input", { type: "number", min: 0, step: "any", value: Math.ceil(l.debt * 100) / 100 });
+  const pay = h("button", { class: "btn primary" }, h("span", null, "Repay"));
+  pay.onclick = () => guard(pay, async () => {
+    const r = await api("POST", `/repay/${NETWORK}`, { loan_id: l.loan_id, amount: Number(amt.value) });
+    for (const tx of r.transactions) await send(tx);
+    await load();
+  });
+  const lv = l.levels, w = (b) => `${Math.min(100, b / 100)}%`;
+  return h("div", { class: "panel" },
+    h("div", { class: "row", style: "justify-content:space-between;align-items:center" }, h("div", { class: "overline" }, `Your loan #${l.loan_id}`),
+      l.margin_call_deadline ? chip("sale", "Margin call") : chip("ok", "Healthy")),
+    h("div", { class: "row mt12", style: "justify-content:space-between" }, h("span", { class: "muted small" }, "Owed"), h("span", { class: "num" }, usd(l.debt))),
+    h("div", { class: "row mt4", style: "justify-content:space-between" }, h("span", { class: "muted small" }, "Loan-to-value"), h("span", { class: "num" }, bps(l.ltv_bps))),
+    h("div", { class: "ltvbar mt12", style: "position:relative;height:8px;border-radius:4px;background:var(--line)" },
+      h("div", { style: `position:absolute;left:0;top:0;bottom:0;width:${w(l.ltv_bps)};border-radius:4px;background:var(--champ)` }),
+      h("div", { title: "Margin call", style: `position:absolute;left:${w(lv.call_bps)};top:-4px;bottom:-4px;width:2px;background:var(--call)` }),
+      h("div", { title: "Sale", style: `position:absolute;left:${w(lv.liquidation_bps)};top:-4px;bottom:-4px;width:2px;background:var(--sale)` })),
+    h("div", { class: "xs muted mt8" }, `Margin call past ${bps(lv.call_bps)} · sale past ${bps(lv.liquidation_bps)} · a sale brings it back to ${bps(lv.target_bps)}. Lombard moves these levels as the market moves.`),
+    l.margin_call_deadline ? h("div", { class: "banner sale mt12 small" }, `Add collateral to your vault or repay part of the loan by ${new Date(l.margin_call_deadline * 1000).toLocaleString()}.`) : null,
+    h("div", { class: "field mt16" }, h("label", null, "Repay (tUSD)"), h("div", { class: "row", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amt), pay)));
+}
+
+function offersPanel() {
+  const v = S.vault;
+  const rows = S.offers.map((o) => {
+    const amount = h("input", { type: "number", min: 0, step: "any", placeholder: "Amount" });
+    const to = h("input", { type: "text", placeholder: "Pay to (default: your wallet)", spellcheck: false });
+    const out = h("div", { class: "mt8" });
+    const go = h("button", { class: "btn primary" }, h("span", null, o.automatic ? "Borrow" : "Request"));
+    const blocked = !S.account ? "Connect a wallet first" : !v?.exists ? "Create your vault first" : !v.holdings.length ? "Your vault holds nothing yet" : v.loan ? "Your vault already has a loan" : "";
+    go.disabled = !!blocked; go.title = blocked;
+    go.onclick = () => { const a = Number(amount.value); if (!(a > 0)) { toast("Enter an amount", "notice"); return; } borrow(o, a, to.value.trim() || null, go, out); };
+    return h("div", { class: "offer mt16", style: "border-top:1px solid var(--line);padding-top:16px" },
+      h("div", { class: "row", style: "justify-content:space-between" },
+        h("div", null, h("div", null, `Lender ${short(o.lender)}`), h("div", { class: "xs muted" }, `${o.all_assets ? "All markets" : "Chosen assets"} · ${o.automatic ? "pays at once" : "lender approves"} · ${o.currency}`)),
+        h("div", { class: "r" }, h("div", { class: "num" }, `${(o.rate_bps / 100).toFixed(2)}% a year`), h("div", { class: "xs muted" }, `${o.term_days} days · ${o.available.toLocaleString("en-US")} ${o.currency} available`))),
+      h("div", { class: "row mt12", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amount), h("div", { class: "input", style: "flex:2" }, to), go), out);
+  });
+  return h("div", { class: "panel" }, h("div", { class: "overline" }, "Offers"),
+    rows.length ? rows : h("div", { class: "muted small mt12" }, "No open offers right now."),
+    h("div", { class: "xs muted mt16" }, "Lombard prices what your vault holds and signs the terms; the market contract checks them. On the test network, only invited wallets can borrow."));
+}
+
+function draw() {
+  const btn = h("button", { class: "btn primary" }, icon("key", 16), h("span", null, S.account ? short(S.account) : "Connect wallet"));
+  btn.onclick = () => guard(btn, connect);
+  const refresh = h("button", { class: "iconbtn", "aria-label": "Refresh", onclick: () => load() }, icon("refresh", 16));
   app.replaceChildren(stagger(h("div", { style: "max-width:1080px;margin:0 auto;padding:40px 24px" },
-    h("div", { class: "row", style: "justify-content:space-between;align-items:center" }, marketsLockup(), connect),
-    h("div", { class: "mt24" }, chip("info", "Test network · sample data")),
+    h("div", { class: "row", style: "justify-content:space-between;align-items:center" }, marketsLockup(), h("div", { class: "row", style: "gap:8px" }, refresh, btn)),
+    h("div", { class: "mt24" }, chip("info", "Robinhood Chain testnet · test tokens, no real money")),
     h("h2", { style: "font:500 40px/1.15 var(--serif);margin:24px 0 24px" }, "Borrow against your portfolio."),
     h("div", { class: "grid", style: "grid-template-columns:1fr 1fr;gap:24px;align-items:start" },
-      h("div", { class: "panel" }, h("div", { class: "overline", style: "margin-bottom:12px" }, "Your portfolio"), rows, h("div", { class: "input mt12" }, add),
-        h("div", { class: "field mt16" }, h("label", null, "Amount you need (USD)"), h("div", { class: "input" }, want))),
-      h("div", { class: "panel" }, h("div", { class: "overline", style: "margin-bottom:12px" }, "Offers for this portfolio"), offersEl)))));
-  drawRows();
-  drawOffers();
+      h("div", { class: "col", style: "display:grid;gap:24px" }, vaultPanel(), loanPanel()),
+      offersPanel()))));
 }
-render();
+
+load();

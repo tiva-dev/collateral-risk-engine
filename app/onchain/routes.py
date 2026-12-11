@@ -4,12 +4,13 @@ the terms to LombardMarket. No API key: on test networks only invited wallets ge
 before real money)."""
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.onchain import terms
+from app.onchain import terms, wallet
 from app.onchain.deployments import DEPLOYMENTS, MARKETS_POLICY, MARKETS_TENANT
 from app.platform.context import Principal, reset_principal, set_principal
 
@@ -23,6 +24,11 @@ class TermsIn(BaseModel):
     amounts: list[str] = Field(default_factory=list, max_length=16)   # vault markets read the vault instead
     amount: str = Field(..., min_length=1, max_length=40)
     loan_token: str | None = None
+
+
+class RepayIn(BaseModel):
+    loan_id: int = Field(..., ge=0)
+    amount: float = Field(..., gt=0)
 
 
 class WithdrawalIn(BaseModel):
@@ -89,8 +95,61 @@ def build_markets_router(platform: Any) -> APIRouter:
         return _queue("markets_terms", network, req, "terms")
 
     @r.get("/terms/{network}/{job_id}")
-    def get_terms(network: str, job_id: str) -> dict[str, Any]:
-        return _result("markets_terms", network, job_id)
+    def get_terms(network: str, job_id: str, receiver: str | None = None) -> dict[str, Any]:
+        """Signed vault terms come with the borrow transaction for the wallet to send; the loan is
+        paid to ``receiver`` (an exchange deposit address, say), or to the borrower."""
+        out = _result("markets_terms", network, job_id)
+        res = out.get("result") or {}
+        if res.get("outcome") == "SIGNED" and int(res.get("version") or 1) >= 2:
+            to = receiver or res["terms"]["borrower"]
+            if len(to) != 42 or not to.startswith("0x"):
+                raise HTTPException(422, "receiver must be an address")
+            out["borrow_tx"] = wallet.borrow_tx(res, to)
+        return out
+
+    # ------------------------------------------------------------------ the borrower's wallet
+
+    cache: dict[tuple[str, str], tuple[float, Any]] = {}
+
+    def _chain(network: str) -> dict[str, Any]:
+        d = DEPLOYMENTS.get(network)
+        if d is None:
+            raise HTTPException(404, f"not deployed on {network}")
+        return {**d, "name": network}
+
+    def _read(fn: Any, *args: Any) -> Any:
+        try:
+            return fn(*args)
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(503, f"could not read the network: {str(exc)[:200]}") from exc
+
+    @r.get("/offers/{network}")
+    def offers(network: str) -> dict[str, Any]:
+        """Open lender offers, read from the market contract (cached 30 seconds)."""
+        d = _chain(network)
+        hit = cache.get(("offers", network))
+        if hit and time.time() - hit[0] < 30:
+            return hit[1]
+        out = {"network": network, "market": d["market"], "offers": [o for o in _read(wallet.offers, d) if o["open"]]}
+        cache[("offers", network)] = (time.time(), out)
+        return out
+
+    @r.get("/vaults/{network}/{owner}")
+    def vault(network: str, owner: str) -> dict[str, Any]:
+        """A borrower's vault: address (the same before it exists), holdings at Lombard's prices,
+        open loan, and the transaction that creates it if it does not exist yet."""
+        d = _chain(network)
+        if "factory" not in d:
+            raise HTTPException(404, f"{network} has no vaults (use the vault version)")
+        if len(owner) != 42 or not owner.startswith("0x"):
+            raise HTTPException(422, "owner must be an address")
+        return _read(wallet.vault, d, owner)
+
+    @r.post("/repay/{network}")
+    def repay(network: str, body: RepayIn) -> dict[str, Any]:
+        """The transactions that repay a loan from the borrower's wallet: allow, then repay."""
+        d = _chain(network)
+        return {"network": network, "transactions": wallet.repay_txs(d, body.loan_id, body.amount)}
 
     @r.post("/withdrawals/{network}", status_code=202)
     def request_withdrawal(network: str, body: WithdrawalIn) -> dict[str, Any]:

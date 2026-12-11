@@ -1,0 +1,141 @@
+"""What a borrower's wallet needs from Lombard Markets (11 Dec 2026): the open offers, their vault
+(address, balances, value, open loan) read from the chain, and ready-to-send transactions
+(create the vault, borrow with signed terms, approve and repay). The wallet signs and sends;
+Lombard never holds the borrower's keys. The page needs no contract encoding of its own."""
+from __future__ import annotations
+
+from typing import Any
+
+from app.onchain import evm, rpc
+
+BPS = 10_000
+
+
+def _w(b: bytes, i: int) -> int:
+    return int.from_bytes(b[32 * i:32 * i + 32], "big")
+
+
+def _addr(b: bytes, i: int) -> str:
+    return evm.checksum("0x" + b[32 * i + 12:32 * i + 32].hex())
+
+
+def _bytes(b: bytes) -> bytes:
+    return evm.encode((len(b), "uint256")) + b + b"\0" * (-len(b) % 32)
+
+
+def _array(items: list[Any], typ: str) -> bytes:
+    return evm.encode((len(items), "uint256"), *[(x, typ) for x in items])
+
+
+def _tx(to: str, data: bytes, label: str) -> dict[str, Any]:
+    return {"to": to, "data": "0x" + data.hex(), "value": "0x0", "label": label}
+
+
+# ---------------------------------------------------------------------------- reads
+
+def offers(d: dict[str, Any], max_offers: int = 200) -> list[dict[str, Any]]:
+    out = []
+    for i in range(max_offers):
+        try:
+            o = rpc.call(d["rpc"], d["market"], rpc.selector("offer(uint64)") + evm.encode((i, "uint64")))
+        except (RuntimeError, OSError):
+            break
+        if len(o) < 320:
+            break
+        token = _addr(o, 1)
+        info: dict[str, Any] = next((v for k, v in d["loan_tokens"].items() if k.lower() == token.lower()), {})
+        dec = int(info.get("decimals", 6))
+        out.append({"offer_id": i, "lender": _addr(o, 0), "loan_token": token, "currency": info.get("symbol", "?"),
+                    "all_assets": bool(_w(o, 2)), "automatic": bool(_w(o, 3)), "open": bool(_w(o, 4)),
+                    "max_ltv_bps": _w(o, 5), "rate_bps": _w(o, 6), "term_days": _w(o, 7) // 86_400,
+                    "cure_hours": _w(o, 8) // 3600, "available": _w(o, 9) / 10**dec})
+    return out
+
+
+def _code(d: dict[str, Any], address: str) -> bool:
+    return str(rpc.request(d["rpc"], "eth_getCode", [address, "latest"])) not in ("0x", "0x0", "")
+
+
+def _price(d: dict[str, Any], token: str) -> int:
+    oracle = next((v for k, v in (d.get("oracles") or {}).items() if k.lower() == token.lower()), None)
+    if not oracle:
+        return 0
+    return _w(rpc.call(d["rpc"], oracle, rpc.selector("latest()")), 0)
+
+
+def loan(d: dict[str, Any], loan_id: int) -> dict[str, Any]:
+    st = rpc.loan_state(d["rpc"], d["market"], loan_id)
+    ltv = _w(rpc.call(d["rpc"], d["market"], rpc.selector("ltvBps(uint256)") + evm.encode((loan_id, "uint256"))), 0)
+    lv = rpc.call(d["rpc"], d["market"], rpc.selector("levelsNow(uint256)") + evm.encode((loan_id, "uint256")))
+    dec = int(next(iter(d["loan_tokens"].values())).get("decimals", 6))
+    return {"loan_id": loan_id, "open": st["open"], "debt": st["debt"] / 10**dec, "ltv_bps": ltv,
+            "levels": {"call_bps": _w(lv, 0), "liquidation_bps": _w(lv, 1), "target_bps": _w(lv, 2)},
+            "margin_call_deadline": st.get("call_deadline") or None, "maturity": st.get("maturity")}
+
+
+def vault(d: dict[str, Any], owner: str) -> dict[str, Any]:
+    """The borrower's vault: its address (known before it exists), whether it exists, what it
+    holds at Lombard's prices, and its open loan or request."""
+    v = _addr(rpc.call(d["rpc"], d["factory"], rpc.selector("vaultOf(address)") + evm.encode((owner, "address"))), 0)
+    exists = _code(d, v)
+    loan_dec = int(next(iter(d["loan_tokens"].values())).get("decimals", 6))
+    holdings, total = [], 0.0
+    for token, info in d["assets"].items():
+        bal = rpc.balance_of(d["rpc"], token, v)
+        if not bal:
+            continue
+        value = bal * _price(d, token) / 10**36 / 10**loan_dec
+        total += value
+        holdings.append({"token": token, "symbol": info["symbol"], "amount": bal / 10 ** int(info.get("decimals", 18)),
+                         "amount_raw": str(bal), "value": round(value, 2)})
+    out: dict[str, Any] = {"owner": evm.checksum(owner), "vault": v, "exists": exists, "network": d.get("name"),
+                           "chain_id": d["chain_id"], "holdings": holdings, "value": round(total, 2),
+                           "solana_address": None, "loan": None, "request_id": None}
+    if exists:
+        lo = _w(rpc.call(d["rpc"], d["market"], rpc.selector("loanOf(address)") + evm.encode((v, "address"))), 0)
+        rq = _w(rpc.call(d["rpc"], d["market"], rpc.selector("requestOf(address)") + evm.encode((v, "address"))), 0)
+        out["loan"] = loan(d, lo - 1) if lo else None
+        out["request_id"] = rq - 1 if rq else None
+    else:
+        out["create_tx"] = _tx(d["factory"], rpc.selector("create(address)") + evm.encode((owner, "address")),
+                               "Create your vault")
+    return out
+
+
+# ---------------------------------------------------------------------------- transactions
+
+BORROW_SIG = ("borrow((address,uint64,bytes32,uint256,uint16,(uint16,uint16,uint16),uint64,uint64),bytes,address,"
+              "address[],uint256[],address)")
+
+
+def borrow_tx(signed: dict[str, Any], receiver: str) -> dict[str, Any]:
+    """The borrow transaction for signed vault terms (LombardMarketV2)."""
+    t, lv = signed["terms"], signed["terms"]["levels"]
+    head_terms = evm.encode((t["borrower"], "address"), (int(t["offerId"]), "uint256"),
+                            (bytes.fromhex(t["portfolio"][2:]), "bytes32"), (int(t["amount"]), "uint256"),
+                            (int(t["maxLtvBps"]), "uint256"), (lv["callBps"], "uint256"), (lv["liquidationBps"], "uint256"),
+                            (lv["targetBps"], "uint256"), (int(t["nonce"]), "uint256"), (int(t["deadline"]), "uint256"))
+    sig = bytes.fromhex(signed["signature"].removeprefix("0x"))
+    assets = list(signed["assets"])
+    amounts = [int(x) for x in signed["amounts"]]
+    tail_sig = _bytes(sig)
+    tail_assets = _array(assets, "address")
+    head_len = len(head_terms) + 5 * 32
+    o_sig = head_len
+    o_assets = o_sig + len(tail_sig)
+    o_amounts = o_assets + len(tail_assets)
+    data = (rpc.selector(BORROW_SIG) + head_terms
+            + evm.encode((o_sig, "uint256"), (signed["vault"], "address"), (o_assets, "uint256"), (o_amounts, "uint256"),
+                         (receiver, "address"))
+            + tail_sig + tail_assets + _array(amounts, "uint256"))
+    return _tx(signed["market"], data, "Borrow")
+
+
+def repay_txs(d: dict[str, Any], loan_id: int, amount: float) -> list[dict[str, Any]]:
+    token = next(iter(d["loan_tokens"]))
+    dec = int(d["loan_tokens"][token].get("decimals", 6))
+    raw = round(amount * 10**dec)
+    return [_tx(token, rpc.selector("approve(address,uint256)") + evm.encode((d["market"], "address"), (raw, "uint256")),
+                f"Allow the market to take {amount:,.2f} {d['loan_tokens'][token].get('symbol', '')}"),
+            _tx(d["market"], rpc.selector("repay(uint256,uint256)") + evm.encode((loan_id, "uint256"), (raw, "uint256")),
+                "Repay")]

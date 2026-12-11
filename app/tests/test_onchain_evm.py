@@ -222,3 +222,43 @@ def test_keeper_sells_through_the_best_route_above_the_floor(monkeypatch):
     assert abs(row["value"] - 1_108_888_888) < 200_000            # back to the 55% target
     assert row["routes"][0]["out"] >= row["floor"]
     assert sent[0][0] == d["market"] and sent[0][1][:4] == rpc.selector("liquidate(uint256,address,uint256,address,bytes)")
+
+
+def test_wallet_reads_offers_and_the_vault_from_the_chain(monkeypatch):
+    from app.onchain import rpc, wallet
+    from app.onchain.deployments import DEPLOYMENTS
+    d = {**DEPLOYMENTS["robinhood-testnet-v2"], "name": "robinhood-testnet-v2"}
+    tusd = next(iter(d["loan_tokens"]))
+    pltr = "0x1FBE1a0e43594b3455993B5dE5Fd0A7A266298d0"
+    vault = "0xF04f23B8600d9C39928596f052A024a06dC01301"
+    owner = "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F"
+
+    def fake_call(url, to, data):
+        sel = data[:4]
+        if sel == rpc.selector("offer(uint64)"):
+            if int.from_bytes(data[4:36], "big") > 0:
+                raise RuntimeError("execution reverted")
+            return evm.encode((owner, "address"), (tusd, "address"), (1, "uint256"), (1, "uint256"), (1, "uint256"),
+                              (0, "uint256"), (1200, "uint256"), (90 * 86400, "uint256"), (86400, "uint256"),
+                              (499_900 * 10**6, "uint256"))
+        if sel == rpc.selector("vaultOf(address)"):
+            return evm.encode((vault, "address"))
+        if sel == rpc.selector("latest()"):
+            return evm.encode((150 * 10**6 * 10**36 // 10**18, "uint256"), (0, "uint256"))
+        if sel in (rpc.selector("loanOf(address)"), rpc.selector("requestOf(address)")):
+            return evm.encode((0, "uint256"))
+        raise AssertionError(sel.hex())
+
+    monkeypatch.setattr(rpc, "call", fake_call)
+    monkeypatch.setattr(rpc, "balance_of", lambda url, token, who: 2 * 10**18 if token == pltr else 0)
+    monkeypatch.setattr(rpc, "request", lambda url, m, p: "0x6080")
+    o = wallet.offers(d)
+    assert len(o) == 1 and o[0]["automatic"] and o[0]["rate_bps"] == 1200 and o[0]["available"] == 499_900
+    v = wallet.vault(d, owner)
+    assert v["vault"] == vault and v["exists"] and v["value"] == 300.0 and v["holdings"][0]["symbol"] == "PLTR"
+    assert v["loan"] is None and "create_tx" not in v
+    monkeypatch.setattr(rpc, "request", lambda url, m, p: "0x")
+    v = wallet.vault(d, owner)
+    assert not v["exists"] and v["create_tx"]["to"] == d["factory"]
+    txs = wallet.repay_txs(d, 0, 100.5)
+    assert txs[0]["to"] == tusd and txs[1]["to"] == d["market"] and txs[1]["data"].endswith(hex(100_500_000)[2:])
