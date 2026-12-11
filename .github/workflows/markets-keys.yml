@@ -40,8 +40,8 @@ jobs:
           set -euo pipefail
           P=tiva-cri-stg-cda9
           umask 077
-          pick() {  # first field whose name matches $2, from cast's JSON (object or one-element array)
-            jq -j --arg re "$2" '(if type=="array" then .[0] else . end) | to_entries
+          pick() {  # first field whose name matches $2, from cast's JSON ({data: [...]} envelope, array or object)
+            jq -j --arg re "$2" '(if type=="object" and has("data") then .data else . end) | (if type=="array" then .[0] else . end) | to_entries
               | map(select(.key | test($re; "i")))[0].value // ""' "$1"
           }
           for name in deployer risk-signer keeper; do
@@ -56,7 +56,7 @@ jobs:
             addr=$(pick "$k" "addr")
             if ! [[ "$addr" =~ ^0x[0-9a-fA-F]{40}$ ]] \
                || [ "$(pick "$k" "priv" | xargs -0 -I{} cast wallet address --private-key {} 2>/dev/null)" != "$(cast to-check-sum-address "$addr")" ]; then
-              echo "::error::could not read cast's output (field names: $(jq -c '(if type=="array" then .[0] else . end) | keys' "$k"))"
+              echo "::error::could not read cast's output (field names: $(jq -c '(if type=="object" and has("data") then .data else . end) | (if type=="array" then .[0] else . end) | keys' "$k"))"
               shred -u "$k"; exit 1
             fi
             pick "$k" "priv" | gcloud secrets versions add "$secret" --project "$P" --data-file=- >/dev/null

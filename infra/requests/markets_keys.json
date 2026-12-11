@@ -1,1 +1,1 @@
-{"action": "replace-invalid", "environment": "staging", "note": "11 Dec 2026: the first run stored an unparsed value (cast JSON field names); generate validated keys as new versions. Test networks only."}
+{"action": "replace-invalid", "environment": "staging", "note": "11 Dec 2026: the first run stored an unparsed value (cast JSON field names); generate validated keys as new versions. Test networks only. Retry: cast wraps its JSON in {data: ...}."}
