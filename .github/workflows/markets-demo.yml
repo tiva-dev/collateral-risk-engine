@@ -1,0 +1,78 @@
+name: Lombard Markets test loan
+
+# A borrower wallet (the test deployer) asks Lombard's API for signed terms, then borrows on the
+# test network: approve the stock tokens, submit the terms, read the loan back. Test networks only.
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["infra/requests/markets_demo.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  loan:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          R=infra/requests/markets_demo.json
+          echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+          echo "network=$(jq -r .network $R)" >> "$GITHUB_OUTPUT"
+          [ "$(jq -r .network $R)" = "robinhood-testnet" ] || { echo "::error::test networks only"; exit 1; }
+          echo "rpc=https://rpc.testnet.chain.robinhood.com" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Ask Lombard for signed terms
+        id: terms
+        run: |
+          set -euo pipefail
+          R=infra/requests/markets_demo.json
+          API=https://uselombard.io/markets/v1
+          body=$(jq -c '{borrower, offer_id, assets: [.collateral[].token], amounts: [.collateral[].amount], amount}' $R)
+          echo "request $body"
+          job=$(curl -sS -X POST -H 'content-type: application/json' -d "$body" "$API/terms/${{ steps.cfg.outputs.network }}")
+          echo "queued $job"
+          poll=$(jq -r .poll <<<"$job")
+          for i in $(seq 1 60); do
+            sleep 10
+            res=$(curl -sS "https://uselombard.io$poll")
+            st=$(jq -r .status <<<"$res")
+            [ "$st" = "succeeded" ] || [ "$st" = "failed" ] && break
+          done
+          echo "$res" | jq '{status, error, outcome: .result.outcome, reason: .result.reason, collateral_value: .result.collateral_value, approved_amount: .result.approved_amount, levels: .result.levels, max_ltv_bps: .result.max_ltv_bps, notes: .result.notes, decision_status: .result.decision_status, qualification: .result.qualification, explanation: .result.explanation, signer: .result.signer, seconds: .result.seconds}'
+          [ "$(jq -r .result.outcome <<<"$res")" = "SIGNED" ] || { echo "::error::no signed terms"; exit 1; }
+          echo "$res" > terms.json
+      - name: Borrow on the test network (deployer key from Secret Manager, never printed)
+        run: |
+          set -euo pipefail
+          RPC=${{ steps.cfg.outputs.rpc }}
+          PK=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PK"
+          r=$(jq -c .result terms.json)
+          M=$(jq -r .market <<<"$r")
+          for a in $(jq -r '.assets[]' <<<"$r"); do
+            cast send "$a" "approve(address,uint256)" "$M" "$(cast max-uint)" --rpc-url "$RPC" --private-key "$PK" >/dev/null
+          done
+          t=$(jq -r '.terms | "(\(.borrower),\(.offerId),\(.portfolio),\(.amount),\(.maxLtvBps),(\(.levels.callBps),\(.levels.liquidationBps),\(.levels.targetBps)),\(.nonce),\(.deadline))"' <<<"$r")
+          assets="[$(jq -r '.assets | join(",")' <<<"$r")]"
+          amounts="[$(jq -r '.amounts | join(",")' <<<"$r")]"
+          B=$(jq -r .terms.borrower <<<"$r")
+          tx=$(cast send "$M" "borrow((address,uint64,bytes32,uint256,uint16,(uint16,uint16,uint16),uint64,uint64),bytes,address[],uint256[],address)" \
+                 "$t" "$(jq -r .signature <<<"$r")" "$assets" "$amounts" "$B" --rpc-url "$RPC" --private-key "$PK" --json)
+          echo "MARKETSLOAN tx $(jq -r .transactionHash <<<"$tx") status $(jq -r .status <<<"$tx")"
+          n=$(cast call "$M" "loan(uint256)((uint64,address,uint64,uint64,uint64,uint64,uint16,bool,(uint16,uint16,uint16),(uint16,uint16,uint16),uint256,address[],uint256[]))" 0 --rpc-url "$RPC" | head -c 600)
+          echo "MARKETSLOAN loan 0 $n"
+          echo "MARKETSLOAN ltv_bps $(cast call "$M" "ltvBps(uint256)(uint256)" 0 --rpc-url "$RPC")"
+          echo "MARKETSLOAN levels_now $(cast call "$M" "levelsNow(uint256)((uint16,uint16,uint16))" 0 --rpc-url "$RPC")"
+          echo "MARKETSLOAN collateral $(cast call "$M" "collateral(uint256)(address[],uint256[])" 0 --rpc-url "$RPC")"
