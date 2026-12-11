@@ -1,0 +1,9 @@
+{
+  "note": "Lombard Markets test-network addresses (public). Keys live only in Secret Manager (tiva-cri-stg-cda9): markets-testnet-deployer-key, markets-testnet-risk-signer-key, markets-testnet-keeper-key. Generated 11 Dec 2026 by the markets-keys workflow; founder approved 14:46 Lagos. Test networks only: never send real funds to these addresses.",
+  "deployer": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
+  "risk_signer": "0x99cf3A065cc0a20914d304A38c70bcA738668e4F",
+  "keeper": "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a",
+  "networks": {
+    "base-sepolia": {"chain_id": 84532, "status": "waiting for test ETH"}
+  }
+}
