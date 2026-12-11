@@ -1,0 +1,90 @@
+name: Lombard Markets Solana devnet
+
+# Solana devnet only (no value). keys: generate the deployer, the two program keys and the
+# Ed25519 risk signer straight into Secret Manager (only public keys are printed; existing keys are
+# never replaced). deploy: devnet SOL from the faucet, build both programs for Solana, deploy.
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["infra/requests/solana_deploy.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  devnet:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+          echo "action=$(jq -r .action infra/requests/solana_deploy.json)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Solana CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)" >/dev/null
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Keys (public keys only are printed)
+        if: steps.cfg.outputs.action == 'keys'
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          for name in deployer vault-program market-program risk-signer; do
+            secret="markets-devnet-solana-$name-key"
+            if [ "$(gcloud secrets versions list "$secret" --project "$P" --format='value(name)' | wc -l)" -gt 0 ]; then
+              echo "SOLKEY $name exists (not replaced)"; continue
+            fi
+            k=$(mktemp -u)
+            solana-keygen new --no-bip39-passphrase --silent --force -o "$k" >/dev/null
+            gcloud secrets versions add "$secret" --project "$P" --data-file="$k" >/dev/null
+            echo "SOLKEY $name $(solana-keygen pubkey "$k")"
+            shred -u "$k"
+          done
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.cfg.outputs.action == 'deploy'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.cfg.outputs.action == 'deploy'
+        with:
+          workspaces: solana
+      - name: Deploy both programs to devnet (keys from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'deploy'
+        working-directory: solana
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          K=$(mktemp -d); trap 'find "$K" -type f -exec shred -u {} +' EXIT
+          for n in deployer vault-program market-program; do
+            gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
+          done
+          solana config set --url https://api.devnet.solana.com --keypair "$K/deployer.json" >/dev/null
+          echo "SOLDEPLOY deployer $(solana address)"
+          echo "SOLDEPLOY vault program $(solana-keygen pubkey "$K/vault-program.json")"
+          echo "SOLDEPLOY market program $(solana-keygen pubkey "$K/market-program.json")"
+          for i in 1 2 3 4; do
+            bal=$(solana balance | awk '{print $1}')
+            echo "SOLDEPLOY balance $bal SOL"
+            awk "BEGIN{exit !($bal >= 6)}" && break
+            solana airdrop 2 2>&1 | tail -1 | sed 's/^/SOLDEPLOY airdrop: /' || true
+            sleep 15
+          done
+          cargo build-sbf --manifest-path lombard-vault/Cargo.toml 2>&1 | tail -5
+          cargo build-sbf --manifest-path lombard-market/Cargo.toml 2>&1 | tail -5
+          ls -la target/deploy/*.so | sed 's/^/SOLDEPLOY built /'
+          solana program deploy target/deploy/lombard_vault.so --program-id "$K/vault-program.json" 2>&1 | tail -3 | sed 's/^/SOLDEPLOY vault: /'
+          solana program deploy target/deploy/lombard_market.so --program-id "$K/market-program.json" 2>&1 | tail -3 | sed 's/^/SOLDEPLOY market: /'
+          echo "SOLDEPLOY balance after $(solana balance)"
