@@ -195,8 +195,10 @@ def test_instruments_added_after_testing_say_the_method_was_applied(monkeypatch)
     def ds(m: str) -> dict:
         return {"bars": {}, "meta": {"extends": {"added": {"S1": {}}}} if m == "NGX" else {}}
     monkeypatch.setattr(D, "dataset", ds)
+    from app.lab.service import method_applied
     assert qualification("NGX", ["NGX:S0"]) == "qualified"
-    assert qualification("NGX", ["NGX:S0", "NGX:S1"]).startswith("method applied: S1")
+    assert qualification("NGX", ["NGX:S0", "NGX:S1"]) == "qualified"          # no label in the product
+    assert method_applied("NGX", ["NGX:S0", "NGX:S1"]) == ["S1"]               # recorded for audit
 
 
 def test_a_symbol_added_in_another_market_does_not_take_the_original(monkeypatch) -> None:

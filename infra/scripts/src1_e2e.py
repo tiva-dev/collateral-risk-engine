@@ -708,7 +708,8 @@ def _naira_loan(run: Run) -> dict[str, Any]:
             "holdings": pf["holdings"], "valuation": pf["valuation"],
             "evaluation": job["status"], "state": loan["state"], "recommended_amount": loan.get("recommended_amount"),
             "assessment": {k: asm.get(k) for k in ("decision_status", "approved_ltv", "binding_constraint",
-                                                   "qualification", "explanation")}}
+                                                   "qualification", "instruments_added_after_validation",
+                                                   "explanation")}}
 
 
 def _added_stock(run: Run, m: str = "NGX", holdings: list[tuple[str, float]] | None = None) -> dict[str, Any]:
@@ -739,7 +740,8 @@ def _added_stock(run: Run, m: str = "NGX", holdings: list[tuple[str, float]] | N
             "ingested_sessions": el.get("ingested_sessions") if isinstance(el, dict) else None,
             "evaluation": job["status"], "state": loan["state"], "recommended_amount": loan.get("recommended_amount"),
             "assessment": {k: asm.get(k) for k in ("decision_status", "approved_ltv", "binding_constraint",
-                                                   "qualification", "explanation")}}
+                                                   "qualification", "instruments_added_after_validation",
+                                                   "explanation")}}
 
 
 def _multi_market(run: Run) -> dict[str, Any]:

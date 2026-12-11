@@ -486,15 +486,12 @@ def method_applied(market: str, symbols: list[str]) -> list[str]:
 
 
 def qualification(market: str, symbols: list[str]) -> str:
-    """The decision's qualification: the market's, an instrument's provisional evidence, or the
-    method applied to an instrument outside the tested set."""
+    """The decision's qualification: the market's, or an instrument's provisional evidence. The
+    method is the market's; instruments added after it was tested are recorded in the decision's
+    evidence (``instruments_added_after_validation``), not as a label (founder, 11 Dec 2026)."""
     q = MARKET_QUALIFICATION.get(market, "qualified")
     extra = [INSTRUMENT_QUALIFICATION[s_.split(":")[1] if ":" in s_ else s_] for s_ in symbols
              if (s_.split(":")[1] if ":" in s_ else s_) in INSTRUMENT_QUALIFICATION]
-    applied = method_applied(market, symbols)
-    if applied:
-        extra.append(f"method applied: {', '.join(sorted(applied))} outside the set the method was tested on; "
-                     "limits from each one's own data after the automatic data checks")
     if not extra:
         return q
     return "; ".join(dict.fromkeys(([q] if q != "qualified" else []) + extra))
@@ -552,7 +549,8 @@ def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = Non
         "low_ltv_explanation": T.explain(t, CCY.get(market, "")) if start / max(m.mv, 1e-12) < 0.3 else None,
         "eligibility": getattr(m, "eligibility", None), "excluded_collateral": getattr(m, "excluded", None),
         "position": pos.data_notes, "advisory": "advisory research only: no lending, no liquidation",
-        "qualification": qualification(market, [f"{h.exchange}:{h.asset_id}" for h in pos.holdings])}
+        "qualification": qualification(market, [f"{h.exchange}:{h.asset_id}" for h in pos.holdings]),
+        "instruments_added_after_validation": method_applied(market, [f"{h.exchange}:{h.asset_id}" for h in pos.holdings])}
     if requested not in (None, ""):
         out["requested_amount"] = _num(requested, "requested_amount", 0, 1e13)
     # The lender's view of margin calls over the term: at the approved amount, at the requested
