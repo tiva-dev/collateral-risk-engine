@@ -363,7 +363,7 @@ class Watcher:
         feed = os.environ.get("ALPACA_STREAM_FEED", "iex")
         cap = int(os.environ.get("ALPACA_STREAM_SYMBOLS", "30"))
         while True:
-            syms = sorted(self.watch.symbols().get("US", set()))[:cap]
+            syms = sorted(self.watch.symbols().get("US", set()) | self._markets_symbols())[:cap]
             if not syms:
                 await asyncio.sleep(15)
                 continue
@@ -376,11 +376,40 @@ class Watcher:
                     async for raw in ws:
                         for s, last, bid, ask in alpaca_prices(json.loads(raw)):
                             self.on_price("US", s, last, bid, ask)
-                        if time.monotonic() - started > 300 and sorted(self.watch.symbols().get("US", set()))[:cap] != syms:
+                        if time.monotonic() - started > 300 and sorted(
+                                self.watch.symbols().get("US", set()) | self._markets_symbols())[:cap] != syms:
                             break
             except Exception as exc:  # noqa: BLE001
                 print(json.dumps({"watcher": "alpaca_reconnect", "error": str(exc)[:200]}), flush=True)
                 await asyncio.sleep(10)
+
+    @staticmethod
+    def _markets_symbols() -> set[str]:
+        try:
+            from app.onchain import keeper
+            return keeper.symbols()
+        except Exception:  # noqa: BLE001
+            return set()
+
+    async def _markets(self) -> None:
+        """Lombard Markets (11 Dec 2026): every minute, push live prices to the on-chain oracles and
+        check every loan held in the market contracts (app.onchain.keeper)."""
+        from app.onchain import keeper
+        if keeper.keeper_key() is None:
+            return
+        while True:
+            await asyncio.sleep(60)
+            prices = {s_: float(q["last"]) for (m, s_), q in self.quotes.items() if m == "US" and q.get("last")}
+            try:
+                out = await asyncio.to_thread(keeper.tick, prices)
+                acted = out.get("pushed") or out.get("errors") or [r for r in out.get("loans") or []
+                                                                   if r.get("margin_call_tx") or r.get("past_liquidation_level")]
+                if acted:
+                    print(json.dumps({"watcher": "markets", **out}, default=str)[:4000], flush=True)
+                self.stats["markets_ticks"] = self.stats.get("markets_ticks", 0) + 1
+            except Exception as exc:  # noqa: BLE001
+                self.stats["errors"] += 1
+                print(json.dumps({"watcher": "markets_failed", "error": str(exc)[:300]}), flush=True)
 
     async def _ngx(self) -> None:
         from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
@@ -416,7 +445,7 @@ class Watcher:
 
     async def run(self) -> None:
         await asyncio.gather(self._health(), self._refresh_loop(), self._rechecks(), self._coinbase(),
-                             self._kraken(), self._alpaca(), self._ngx())
+                             self._kraken(), self._alpaca(), self._ngx(), self._markets())
 
 
 def main() -> None:

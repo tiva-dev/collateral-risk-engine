@@ -517,6 +517,8 @@ locals {
 
   # Lombard Markets (11 Dec 2026): the risk signer signs on-chain loan terms (test networks).
   markets_signer_env = var.markets_testnet_keys_enabled ? { CRI_MARKETS_RISK_SIGNER_KEY = ["markets", "markets-testnet-risk-signer-key"] } : {}
+  # The live watcher runs the Markets keeper: price pushes and margin calls (test networks).
+  markets_keeper_env = var.markets_testnet_keys_enabled ? { CRI_MARKETS_KEEPER_KEY = ["markets", "markets-testnet-keeper-key"] } : {}
 }
 
 resource "google_secret_manager_secret" "markets_key" {
@@ -1112,18 +1114,18 @@ resource "google_cloud_run_v2_service" "watcher" {
         }
       }
       dynamic "env" {
-        for_each = {
+        for_each = merge({
           CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
           CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
           ALPACA_API_KEY     = ["provider", "alpaca-api-key"]
           ALPACA_SECRET_KEY  = ["provider", "alpaca-secret-key"]
           NGNMARKET_API_KEY  = ["provider", "ngnmarket-api-key"]
-        }
+        }, local.markets_keeper_env)
         content {
           name = env.key
           value_source {
             secret_key_ref {
-              secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
+              secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : env.value[0] == "markets" ? google_secret_manager_secret.markets_key[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
               version = "latest"
             }
           }

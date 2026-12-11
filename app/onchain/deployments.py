@@ -24,6 +24,14 @@ DEPLOYMENTS: dict[str, dict[str, Any]] = {
             "0x3b8262A63d25f0477c4DDE23F83cfe22Cb768C93": {"symbol": "NFLX", "market": "US", "decimals": 18},
             "0x71178BAc73cBeb415514eB542a8995b82669778d": {"symbol": "AMD", "market": "US", "decimals": 18},
         },
+        # Lombard's pushed prices (PushOracle; the keeper updates them), shared by v1 and v2.
+        "oracles": {
+            "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E": "0xDF3E197B05c559D6c3E2274AE909084517CE8765",
+            "0x5884aD2f920c162CFBbACc88C9C51AA75eC09E02": "0xC015611a50C6C68C54dD1F2b422B5A7b9F464d52",
+            "0x1FBE1a0e43594b3455993B5dE5Fd0A7A266298d0": "0x4d28D05B2286725DcFDfdCf9d488e37458777cd2",
+            "0x3b8262A63d25f0477c4DDE23F83cfe22Cb768C93": "0x9A8df2c729cfB0Fd6FEDb720B2e5115168ef3afC",
+            "0x71178BAc73cBeb415514eB542a8995b82669778d": "0xf67F51CCa62BDB78598c1AdAd4a334Eae20C7831",
+        },
         # Test networks: who may ask for signed terms (KYC replaces this before real money).
         "borrowers": ["0x85f2b87F17F8a9c911200E6364a1dd3dF229861F"],
     },

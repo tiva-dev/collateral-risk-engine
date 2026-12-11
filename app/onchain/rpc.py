@@ -35,6 +35,7 @@ def loan_state(rpc: str, market: str, loan_id: int) -> dict[str, Any]:
     raw = call(rpc, market, selector("loan(uint256)") + evm.encode((loan_id, "uint256")))
     t = raw[_word(raw, 0):]
     return {"owner_or_vault": evm.checksum("0x" + t[32 + 12:64].hex()), "open": bool(_word(t, 7)),
+            "call_deadline": _word(t, 4),
             "debt": _word(t, 14), "levels": (_word(t, 8), _word(t, 9), _word(t, 10))}
 
 
@@ -57,3 +58,28 @@ def vault_of(rpc: str, factory: str, owner: str) -> str:
     """VaultFactory.vaultOf(owner): the owner's vault address (it may not be deployed yet)."""
     raw = call(rpc, factory, selector("vaultOf(address)") + evm.encode((owner, "address")))
     return evm.checksum("0x" + raw[12:32].hex())
+
+
+def request(rpc: str, method: str, params: list[Any], timeout: float = 20.0) -> Any:
+    if not rpc.startswith("https://"):
+        raise ValueError("RPC endpoints must be https")
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(rpc, data=body, headers={"content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - https only (checked above)
+        out = json.loads(r.read())
+    if "error" in out:
+        raise RuntimeError(f"{method} failed: {str(out['error'])[:300]}")
+    return out["result"]
+
+
+def send(rpc: str, chain_id: int, key: int, to: str, data: bytes, value: int = 0) -> str:
+    """Sign and send a transaction from ``key`` (the keeper). Gas is estimated first, so a call
+    the contract would refuse is never sent."""
+    sender = evm.address_of(key)
+    tx = {"from": sender, "to": to, "data": "0x" + data.hex(), "value": hex(value)}
+    gas = int(request(rpc, "eth_estimateGas", [tx]), 16)
+    price = int(request(rpc, "eth_gasPrice", []), 16)
+    nonce = int(request(rpc, "eth_getTransactionCount", [sender, "pending"]), 16)
+    raw = evm.sign_legacy_tx(key, nonce=nonce, gas_price=price * 12 // 10 + 1, gas=gas * 12 // 10 + 10_000, to=to,
+                             value=value, data=data, chain_id=chain_id)
+    return str(request(rpc, "eth_sendRawTransaction", ["0x" + raw.hex()]))

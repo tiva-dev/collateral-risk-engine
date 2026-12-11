@@ -148,3 +148,51 @@ def test_vault_terms_price_what_the_vault_holds_and_bind_the_vault(monkeypatch):
                                          "call_ltv": 0.6, "liquidation_ltv": 0.7, "approved_ltv": 0.5})
     assert out["outcome"] == "SIGNED" and out["vault"] == vault and out["version"] == 2
     assert out["terms"]["portfolio"] == "0x" + evm.portfolio_hash_vault(vault, [_Chain.TSLA], [3 * 10**18]).hex()
+
+
+def test_eip155_transaction_example():
+    # The worked example in EIP-155.
+    key = int("46" * 32, 16)
+    raw = evm.sign_legacy_tx(key, nonce=9, gas_price=20 * 10**9, gas=21000, to="0x" + "35" * 20, value=10**18,
+                             data=b"", chain_id=1)
+    assert raw.hex() == ("f86c098504a817c800825208943535353535353535353535353535353535353535880de0b6b3a76400008025a028ef"
+                         "61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa636276a067cbe9d8997f761aecb703304b3800cc"
+                         "f555c9f3dc64214b297fb1966a3b6d83")
+
+
+def test_keeper_pushes_moved_or_stale_prices_and_calls_margins(monkeypatch):
+    from app.onchain import keeper, rpc
+    sent = []
+    tsla = "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E"
+    oracle = "0xDF3E197B05c559D6c3E2274AE909084517CE8765"
+    now = 2_000_000_000
+
+    def fake_call(url, to, data):
+        if data[:4] == rpc.selector("latest()"):
+            price = keeper.wanted_price(350.0) if to == oracle else keeper.wanted_price(100.0)
+            return evm.encode((price, "uint256"), (now - 60, "uint256"))
+        if data[:4] == rpc.selector("ltvBps(uint256)"):
+            return evm.encode((7000, "uint256"))
+        if data[:4] == rpc.selector("levelsNow(uint256)"):
+            return evm.encode((6500, "uint256"), (7500, "uint256"), (5500, "uint256"))
+        raise AssertionError(data[:4].hex())
+
+    loans = {0: {"open": True, "debt": 1, "owner_or_vault": "0x" + "0" * 40, "levels": (0, 0, 0), "call_deadline": 0}}
+
+    def fake_loan_state(url, market, loan_id):
+        if loan_id not in loans:
+            raise RuntimeError("execution reverted")
+        return loans[loan_id]
+
+    monkeypatch.setattr(rpc, "call", fake_call)
+    monkeypatch.setattr(rpc, "loan_state", fake_loan_state)
+    monkeypatch.setattr(rpc, "send", lambda url, chain, key, to, data: sent.append((to, data[:4])) or "0xtx")
+    out = keeper.push_prices("robinhood-testnet", {"TSLA": 351.0, "AMZN": 100.2}, key=1, now=now)
+    assert [r["symbol"] for r in out] == []                         # 0.3% and 0.2%: within 0.5%, fresh
+    out = keeper.push_prices("robinhood-testnet", {"TSLA": 340.0}, key=1, now=now)
+    assert [r["symbol"] for r in out] == ["TSLA"]                   # 2.9% move
+    out = keeper.push_prices("robinhood-testnet", {"TSLA": 350.0}, key=1, now=now + 7 * 3600)
+    assert [r["symbol"] for r in out] == ["TSLA"]                   # same price, but older than 6 hours
+    rows = keeper.check_loans("robinhood-testnet", key=1)
+    assert rows[0]["ltv_bps"] == 7000 and rows[0]["margin_call_tx"] == "0xtx"
+    assert sent[-1][1] == rpc.selector("marginCall(uint256)")

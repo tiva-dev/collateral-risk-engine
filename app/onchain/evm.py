@@ -254,3 +254,39 @@ def withdrawal_digest(chain_id: int, market: str, *, loan_id: int, asset: str, a
         (loan_id, "uint256"), (asset, "address"), (amount, "uint256"), (max_ltv_bps, "uint16"), (nonce, "uint64"),
         (deadline, "uint64")))
     return typed_digest(market_domain(chain_id, market, version), sh)
+
+
+# ---------------------------------------------------------------------------- transactions (keeper)
+
+def _rlp_bytes(b: bytes) -> bytes:
+    if len(b) == 1 and b[0] < 0x80:
+        return b
+    return _rlp_len(len(b), 0x80) + b
+
+
+def _rlp_len(n: int, offset: int) -> bytes:
+    if n < 56:
+        return bytes([offset + n])
+    nb = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([offset + 55 + len(nb)]) + nb
+
+
+def rlp(item: Any) -> bytes:
+    if isinstance(item, int):
+        return _rlp_bytes(item.to_bytes((item.bit_length() + 7) // 8, "big") if item else b"")
+    if isinstance(item, (bytes, bytearray)):
+        return _rlp_bytes(bytes(item))
+    if isinstance(item, list):
+        body = b"".join(rlp(x) for x in item)
+        return _rlp_len(len(body), 0xC0) + body
+    raise TypeError(type(item))
+
+
+def sign_legacy_tx(private_key: int, *, nonce: int, gas_price: int, gas: int, to: str, value: int, data: bytes,
+                   chain_id: int) -> bytes:
+    """A legacy transaction with EIP-155 replay protection, ready for eth_sendRawTransaction."""
+    to_b = bytes.fromhex(to.removeprefix("0x"))
+    unsigned = rlp([nonce, gas_price, gas, to_b, value, data, chain_id, 0, 0])
+    sig = sign_digest(private_key, keccak256(unsigned))
+    v = (sig.v - 27) + chain_id * 2 + 35
+    return rlp([nonce, gas_price, gas, to_b, value, data, v, sig.r, sig.s])
