@@ -1,1 +1,1 @@
-{"action": "init", "network": "solana-devnet", "note": "One-time setup: the vault program trusts the loan program authority; the loan program trusts Lombard's Ed25519 risk signer."}
+{"action": "tokens", "network": "solana-devnet", "note": "Test tokens on devnet (tUSD, Token-2022 TSLA and NVDA), the deployer vault with 2 of each, a 500k tUSD offer."}
