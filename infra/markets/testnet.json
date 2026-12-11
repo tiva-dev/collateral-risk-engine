@@ -80,5 +80,17 @@
         "deployed": "2026-12-11"
       }
     ]
+  },
+  "solana_devnet": {
+    "deployed": "2026-12-11",
+    "cluster": "devnet",
+    "deployer": "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf",
+    "vault_program": "HVGMqbMo71t9EnTTEs2pwH7TapKDZD6n4yEtxmUVjTVD",
+    "loan_program": "2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X",
+    "vault_config": "DR7cFXm9yzzuVBJYXNqTNnyNYLRwoMq81zU1qJwVg9do",
+    "loan_config": "9vfnFqfSt7kBtHABMPgzXAozmhQW3V27PG6RutqWBbaM",
+    "loan_program_authority": "BjypoTCa1S72gLREWLyAG4zxKob3EQZzNpfsHitABukJ (the only key the vault program lets pledge or release)",
+    "risk_signer_ed25519": "H11UB3rhGvA3rKhQGc5Vvq5EFKpcYpUHgyP5gDUF1czH",
+    "funding": "2.5 devnet SOL from the faucet (founder); about 0.56 spent on deployment"
   }
 }

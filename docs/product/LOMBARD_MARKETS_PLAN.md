@@ -220,7 +220,8 @@ Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves
 | Issuer redemption (third sale route) | Not built | needs each issuer's terms |
 | Solana vault (the borrower's Solana address; SPL and Token-2022; owner withdrawals to saved addresses; the market can only pledge and release) | Built; native tests pass | `solana/lombard-vault` |
 | Solana loans: funded offers, borrow with Lombard's Ed25519-signed terms (bound to the vault's holdings; nonce used once), vault pledged while open, repay to the lender | Built; native tests pass | `solana/lombard-market` |
-| Solana prices, margin calls and sales; a Solana devnet deployment | Not built | next |
+| Solana on devnet | Deployed and set up: vault program `HVGMqb…jVD`, loan program `2MLx4m…E1X`; the vault program trusts only the loan program, the loan program trusts Lombard's Ed25519 signer `H11UB3…1czH` | `infra/markets/testnet.json` |
+| Solana prices, margin calls and sales; Solana wallet on the borrower page; the API signing Solana terms | Not built | next |
 | Aave V4 Equities Hub source | Not built | the v3 API does not include it |
 
 ## 8. Limits that still apply
