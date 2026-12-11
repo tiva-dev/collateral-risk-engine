@@ -12,6 +12,8 @@ DEPLOYMENTS: dict[str, dict[str, Any]] = {
     "robinhood-testnet": {
         "chain_id": 46630,
         "test_network": True,
+        "rpc": "https://rpc.testnet.chain.robinhood.com",
+        "version": 1,
         "market": "0x1F2047A0ae7909900a372F97AEaa6129d4b09EB1",
         "loan_tokens": {"0x76E37Ed1bB59561f1ED9C73c8Aff6D55cA90b52C": {"symbol": "tUSD", "decimals": 6,
                                                                          "currency": "USD"}},

@@ -1203,12 +1203,14 @@ def _compute(job: dict[str, Any]) -> dict[str, Any]:
         return compute.with_supplement(req, compute.assess_transaction)
     if job["kind"] == "markets_terms":
         return compute.with_supplement(req, compute.markets_terms)
+    if job["kind"] == "markets_withdrawal":
+        return compute.with_supplement(req, compute.markets_withdrawal)
     raise ProductError(f"unknown job kind {job['kind']}")
 
 
 # F50: urgent risk work first (recovery plans, then transaction assessments), then
 # capacity refreshes and conditional assessments, then new origination.
-JOB_PRIORITY = {"recovery_plan": 0, "transaction": 1, "markets_terms": 1, "conditional_risk": 2, "evaluation": 3}
+JOB_PRIORITY = {"recovery_plan": 0, "transaction": 1, "markets_terms": 1, "markets_withdrawal": 1, "conditional_risk": 2, "evaluation": 3}
 
 
 def partition() -> tuple[int, int]:

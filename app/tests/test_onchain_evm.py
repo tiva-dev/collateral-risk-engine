@@ -70,3 +70,56 @@ def test_markets_terms_refuse_too_much_and_uninvited_wallets():
     out = terms.compute(req, lambda _r: {"status": "LEVELS", "collateral_value": 350.0, "target_ltv": 0.5,
                                          "call_ltv": 0.6, "liquidation_ltv": 0.7, "approved_ltv": 0.5})
     assert out["outcome"] == "DECLINED"
+
+
+class _Chain:
+    """A market contract as the RPC reader sees it: loan 0, $1,000 debt, 10 TSLA."""
+    TSLA = "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E"
+
+    def loan_state(self, rpc, market, loan_id):
+        return {"open": loan_id == 0, "debt": 1_000 * 10**6, "owner_or_vault": "0x" + "b0" * 20, "levels": (0, 0, 0)}
+
+    def collateral(self, rpc, market, loan_id):
+        return [self.TSLA], [10 * 10**18]
+
+
+def test_a_withdrawal_is_judged_on_what_remains_and_signed_with_lombards_limit(monkeypatch):
+    from app.onchain import terms
+    monkeypatch.setenv("CRI_MARKETS_RISK_SIGNER_KEY", hex(0xA11CE))
+    req = terms.build_withdrawal("robinhood-testnet", {"loan_id": 0, "asset": _Chain.TSLA,
+                                                       "amount": str(2 * 10**18)}, reader=_Chain())
+    assert req["holdings"] == [{"symbol": "TSLA", "market": "US", "quantity": 8.0}]
+    ok = terms.compute_withdrawal(req, lambda _r: {"status": "LEVELS", "collateral_value": 2_800.0, "target_ltv": 0.5,
+                                                   "call_ltv": 0.6, "liquidation_ltv": 0.7, "approved_ltv": 0.5})
+    assert ok["outcome"] == "SIGNED" and ok["withdrawal"]["maxLtvBps"] == 5000
+    no = terms.compute_withdrawal(req, lambda _r: {"status": "LEVELS", "collateral_value": 1_500.0, "target_ltv": 0.5,
+                                                   "call_ltv": 0.6, "liquidation_ltv": 0.7, "approved_ltv": 0.5})
+    assert no["outcome"] == "DECLINED" and "withdraw less" in no["reason"]
+
+
+def test_a_withdrawal_of_more_than_the_loan_holds_or_everything_is_refused():
+    import pytest
+
+    from app.onchain import terms
+    with pytest.raises(terms.TermsError):
+        terms.build_withdrawal("robinhood-testnet", {"loan_id": 0, "asset": _Chain.TSLA, "amount": str(11 * 10**18)},
+                               reader=_Chain())
+    with pytest.raises(terms.TermsError):
+        terms.build_withdrawal("robinhood-testnet", {"loan_id": 0, "asset": _Chain.TSLA, "amount": str(10 * 10**18)},
+                               reader=_Chain())
+
+
+def test_rpc_decoding_of_collateral_and_loan():
+    from app.onchain import rpc
+    a = ["0x00000000000000000000000000000000000000A1", "0x00000000000000000000000000000000000000A2"]
+    raw = evm.encode((64, "uint256"), (64 + 32 * 3, "uint256"), (2, "uint256"), (a[0], "address"), (a[1], "address"),
+                     (2, "uint256"), (5, "uint256"), (7, "uint256"))
+    from unittest import mock
+    with mock.patch.object(rpc, "call", return_value=raw):
+        assets, amounts = rpc.collateral("x", "0x" + "0" * 40, 0)
+    assert [x.lower() for x in assets] == [x.lower() for x in a] and amounts == [5, 7]
+    head = [3, int("b0" * 20, 16), 0, 0, 0, 0, 1200, 1, 6500, 7500, 5500, 0, 0, 0, 123456]
+    raw = evm.encode((32, "uint256"), *[(w, "uint256") for w in head])
+    with mock.patch.object(rpc, "call", return_value=raw):
+        st = rpc.loan_state("x", "0x" + "0" * 40, 0)
+    assert st["open"] and st["debt"] == 123456 and st["levels"] == (6500, 7500, 5500)

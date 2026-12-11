@@ -123,3 +123,76 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     return {**out, "outcome": "SIGNED", "network": oc["network"], "chain_id": oc["chain_id"], "market": oc["market"],
             "assets": oc["assets"], "amounts": oc["amounts"], "terms": terms, "signature": sig.hex(),
             "signer": evm.address_of(key), "digest": "0x" + digest.hex()}
+
+
+# ---------------------------------------------------------------------------- withdrawals
+
+def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None) -> dict[str, Any]:
+    """Part of a loan's collateral back to the borrower's saved address while the loan stays
+    open. The loan's debt and collateral are read from the market contract, never taken from
+    the request."""
+    from app.onchain import rpc as R
+    d = deployment(network)
+    reader = reader or R
+    loan_id = int(body.get("loan_id", -1))
+    asset = lookup(d["assets"], str(body.get("asset") or ""))
+    amount = int(str(body.get("amount") or 0))
+    if loan_id < 0 or asset is None or amount <= 0:
+        raise TermsError("loan_id, a listed asset and a positive amount are required")
+    st = reader.loan_state(d["rpc"], d["market"], loan_id)
+    if not st["open"]:
+        raise TermsError("the loan is not open")
+    assets, amounts = reader.collateral(d["rpc"], d["market"], loan_id)
+    held = {a.lower(): q for a, q in zip(assets, amounts, strict=True)}
+    have = held.get(asset["address"].lower(), 0)
+    if amount > have:
+        raise TermsError(f"the loan holds {have} of that asset; {amount} asked")
+    after = []
+    for a, q in zip(assets, amounts, strict=True):
+        info = lookup(d["assets"], a)
+        left = q - (amount if a.lower() == asset["address"].lower() else 0)
+        if info is not None and left > 0:
+            after.append({"symbol": info["symbol"], "market": info["market"], "quantity": left / 10 ** info["decimals"]})
+    if not after:
+        raise TermsError("withdrawing everything: repay the loan instead")
+    lt = next(iter(d["loan_tokens"].values()))
+    markets = {h["market"] for h in after}
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": after,
+            "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
+                        "asset": asset["address"], "amount": str(amount), "debt": str(st["debt"]),
+                        "loan_decimals": lt["decimals"]}}
+
+
+def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
+    """Approve when the debt is within what Lombard would lend today against what remains; sign
+    that limit, which the contract re-checks after moving the tokens."""
+    lv = levels_fn(req)
+    if lv.get("status") != "LEVELS":
+        return {"outcome": "UNSUPPORTED_DATA", "reason": lv.get("message") or lv.get("status"), "data": lv}
+    oc = req["onchain"]
+    L = levels_from(lv)
+    value_after = float(lv["collateral_value"])
+    debt = int(oc["debt"]) / 10 ** int(oc["loan_decimals"])
+    limit = value_after * L["max_ltv_bps"] / BPS
+    out: dict[str, Any] = {"value_after": value_after, "debt": debt, "limit_after": limit,
+                           "ltv_after": debt / value_after if value_after else None, "max_ltv_bps": L["max_ltv_bps"],
+                           "levels_after": {"call_bps": L["call_bps"], "liquidation_bps": L["liquidation_bps"],
+                                            "target_bps": L["target_bps"]},
+                           "explanation": lv.get("explanation_lines"), "as_of": req.get("as_of")}
+    if debt > limit:
+        return {**out, "outcome": "DECLINED",
+                "reason": (f"after the withdrawal the debt ({debt:,.2f}) would exceed Lombard's limit for what remains "
+                           f"({limit:,.2f}, {L['max_ltv_bps'] / 100:.2f}% of {value_after:,.2f}); withdraw less or "
+                           "repay part of the loan first")}
+    key = signer_key()
+    if key is None:
+        return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}
+    nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
+    digest = evm.withdrawal_digest(int(oc["chain_id"]), oc["market"], loan_id=int(oc["loan_id"]), asset=oc["asset"],
+                                   amount=int(oc["amount"]), max_ltv_bps=L["max_ltv_bps"], nonce=nonce,
+                                   deadline=deadline)
+    sig = evm.sign_digest(key, digest)
+    return {**out, "outcome": "SIGNED", "network": oc["network"], "market": oc["market"],
+            "withdrawal": {"loanId": int(oc["loan_id"]), "asset": oc["asset"], "amount": oc["amount"],
+                           "maxLtvBps": L["max_ltv_bps"], "nonce": str(nonce), "deadline": deadline},
+            "signature": sig.hex(), "signer": evm.address_of(key)}

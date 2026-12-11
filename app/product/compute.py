@@ -342,6 +342,18 @@ def markets_terms(req: dict[str, Any]) -> dict[str, Any]:
     return {**out, "seconds": time.perf_counter() - t0}
 
 
+def markets_withdrawal(req: dict[str, Any]) -> dict[str, Any]:
+    """Lombard Markets: Lombard's check on part of an on-chain loan's collateral going back to
+    the borrower (the same question as a collateral change in Lombard)."""
+    from app.onchain import terms
+    pol = req["policy"]
+    lr = _lab_request(pol, req["market"], req["holdings"], 0.0, date.fromisoformat(req["as_of"]), "admissible")
+    lr["time_to_cash"] = pol.get("time_to_cash") or {}
+    t0 = time.perf_counter()
+    out = terms.compute_withdrawal(req, lambda _r: lab.onchain_levels(lr))
+    return {**out, "seconds": time.perf_counter() - t0}
+
+
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     """Loan evaluation (origination decision) under the pinned policy version."""
     t0 = time.perf_counter()

@@ -63,7 +63,7 @@ CREATE INDEX IF NOT EXISTS product_loans_state ON product_loans(tenant_id, state
 CREATE TABLE IF NOT EXISTS product_jobs (
   tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
   job_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms')),
+  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal')),
   loan_id TEXT,
   status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed','superseded')),
   request TEXT NOT NULL,
@@ -224,10 +224,10 @@ ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_status_check;
 ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_status_check CHECK (status IN ('queued','running','succeeded','failed','superseded'));
 """
 
-# Lombard Markets (11 Dec 2026): signed terms for on-chain loans are product jobs too.
+# Lombard Markets (11 Dec 2026): signed terms and withdrawal approvals for on-chain loans are product jobs.
 M23_POSTGRES = """
 ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
-ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms'));
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal'));
 """
 
 M10_POSTGRES = """

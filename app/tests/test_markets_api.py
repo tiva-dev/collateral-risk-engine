@@ -40,3 +40,19 @@ def test_an_invited_wallet_queues_a_terms_job(api, monkeypatch):  # noqa: F811
     # a second request reuses the tenant
     assert api["c"].post("/markets/v1/terms/robinhood-testnet", json={
         "borrower": DEPLOYER, "assets": [TSLA], "amounts": ["1"], "amount": "1"}).status_code == 202
+
+
+def test_a_withdrawal_check_needs_a_listed_asset_and_reads_the_loan_from_the_chain(api, monkeypatch):  # noqa: F811
+    r = api["c"].post("/markets/v1/withdrawals/robinhood-testnet", json={
+        "loan_id": 0, "asset": "0x" + "1" * 40, "amount": "1"})
+    assert r.status_code == 422
+    from app.onchain import rpc
+    from app.product import service as S
+    from app.tests.test_onchain_evm import _Chain
+    monkeypatch.setattr(rpc, "loan_state", _Chain().loan_state)
+    monkeypatch.setattr(rpc, "collateral", _Chain().collateral)
+    monkeypatch.setattr(S, "clock", lambda market, p=None: date(2026, 12, 10))
+    r = api["c"].post("/markets/v1/withdrawals/robinhood-testnet", json={
+        "loan_id": 0, "asset": TSLA, "amount": str(2 * 10**18)})
+    assert r.status_code == 202, r.text
+    assert api["c"].get(r.json()["poll"]).json()["status"] == "queued"
