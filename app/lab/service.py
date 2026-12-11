@@ -602,6 +602,47 @@ def _initial_state(js: Any, _unused: Any, m: Any) -> dict[str, Any] | None:
     return out
 
 
+def onchain_levels(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Lombard Markets (11 Dec 2026): the levels Lombard signs for a loan held in the market
+    contract, from the same time-to-cash method as every Lombard decision:
+      - target: the starting LTV (a liquidation sells only enough to restore it);
+      - call: the margin-call LTV (past it the time to turn the collateral into cash, during the
+        borrower's cure window, no longer covers the debt in the bad case);
+      - liquidation: the LTV at which a sale started at once recovers the debt in the bad case
+        (no waiting: past it, every day lowers what a sale recovers below the debt);
+      - start cap: the approved LTV (the lower of the starting amount and the institution's maximum).
+    Unsupported data returns UNSUPPORTED_DATA and no levels."""
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import ttc as T
+    (market, pos, c, lp, n_paths, seed, mode, _borrower, policy, _econ, liquidity, cash,
+     partial) = _v3_inputs(req, price_overlay)
+    tp = _ttc_policy(req)
+    try:
+        m = _v3_model(pos, c, lp, min(n_paths, 200), seed, cash, liquidity, mode, partial, policy, surfaces=False)
+    except UnsupportedData as exc:
+        return _sanitize({**exc.payload(), "position": pos.data_notes})
+    except ValueError as exc:
+        raise LabDataError(str(exc)) from exc
+    delay = int(policy.delays(c)["call_and_grace"])
+    t = T.assess(m, tp, action_delay=delay)
+    prep = T.prepare(m, delay)
+    now = T.recoverable(prep, [0], tp)[0]
+    mv = max(float(m.mv), 1e-12)
+    start = float(t["starting_amount"])
+    approved = min(start, float(m.ceiling))
+    out = {"status": "LEVELS", "market": market, "collateral_value": float(m.mv),
+           "target_ltv": start / mv, "call_ltv": float(t["call_ltv"]),
+           "liquidation_ltv": min(float(now["recoverable"]) / mv, 0.99), "approved_ltv": approved / mv,
+           "approved_amount": approved, "binding": ("time-to-cash starting amount" if start <= float(m.ceiling)
+                                                    else "institutional maximum"),
+           "decision_status": "CONFIRMED" if bool(t["independent_rerun"]["confirmed"]) else "UNCONFIRMED",
+           "bad_case_fall_now": float(now["bad_case_fall"]),
+           "explanation_lines": T.explain(t, CCY.get(market, "")),
+           "qualification": qualification(market, [f"{h.exchange}:{h.asset_id}" for h in pos.holdings]),
+           "position": pos.data_notes}
+    return _sanitize(out)
+
+
 def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     """Advisory monitoring of an existing loan under the approved CRI policy: stage, safe
     waiting duration, conditional time to call and sale. Data that fails the eligibility

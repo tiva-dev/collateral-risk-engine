@@ -109,7 +109,7 @@ class PlatformMiddleware(BaseHTTPMiddleware):
             dest = public_home(request.headers.get("host", ""))
             if dest:
                 return RedirectResponse(dest, status_code=302)
-        if path in PUBLIC_PATHS or (path.startswith(("/console", "/lombard")) and s.role == "api"):
+        if path in PUBLIC_PATHS or (path.startswith(("/console", "/lombard", "/markets/v1/")) and s.role == "api"):
             response = await call_next(request)
             if path.startswith("/lombard"):
                 # Lombard, the client product: static files only; data comes from /product with
@@ -1287,6 +1287,8 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
 
     application.include_router(build_router(platform))
     application.include_router(build_product_router(platform))
+    from app.onchain.routes import build_markets_router
+    application.include_router(build_markets_router(platform))
     application.include_router(build_product_admin_router())
     application.include_router(build_internal_router(platform))
     application.include_router(build_product_internal_router(platform))

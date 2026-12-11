@@ -1,0 +1,123 @@
+"""Lombard Markets terms (11 Dec 2026): the risk engine prices a borrower's portfolio and
+Lombard's risk signer signs the levels LombardMarket enforces (app.onchain.evm).
+
+Runs as a product job (kind "markets_terms") on the job runner, which holds the market data
+and, on test networks, the signer key (Secret Manager, env CRI_MARKETS_RISK_SIGNER_KEY)."""
+from __future__ import annotations
+
+import math
+import os
+import secrets
+import time
+from typing import Any
+
+from app.onchain import evm
+from app.onchain.deployments import deployment, lookup
+
+BPS = 10_000
+TERMS_TTL = 900                  # seconds a signed offer of terms stays valid
+
+
+class TermsError(ValueError):
+    pass
+
+
+def build_request(network: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Validate a borrower's request against the deployment and turn the tokens into holdings."""
+    d = deployment(network)
+    borrower = str(body.get("borrower") or "")
+    if not borrower.startswith("0x") or len(borrower) != 42:
+        raise TermsError("borrower must be a wallet address")
+    if d.get("borrowers") is not None and borrower.lower() not in {b.lower() for b in d["borrowers"]}:
+        raise TermsError("this wallet is not enabled on this network (test networks: invited wallets only; "
+                         "KYC before real money)")
+    loan_token = lookup(d["loan_tokens"], str(body.get("loan_token") or next(iter(d["loan_tokens"]))))
+    if loan_token is None:
+        raise TermsError("loan_token is not a loan currency on this network")
+    assets, amounts = list(body.get("assets") or []), [int(str(x)) for x in body.get("amounts") or []]
+    if not assets or len(assets) != len(amounts) or len(assets) > 16:
+        raise TermsError("assets and amounts: one amount per asset, at most 16")
+    holdings, seen = [], set()
+    for a, q in zip(assets, amounts, strict=True):
+        info = lookup(d["assets"], str(a))
+        if info is None:
+            raise TermsError(f"{a} is not listed on this network")
+        if info["address"] in seen or q <= 0:
+            raise TermsError("each asset once, with a positive amount")
+        seen.add(info["address"])
+        holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": q / 10 ** info["decimals"]})
+    amount = int(str(body.get("amount") or 0))
+    if amount <= 0:
+        raise TermsError("amount (in the loan token's smallest units) must be positive")
+    markets = {h["market"] for h in holdings}
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings,
+            "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "borrower": borrower,
+                        "offer_id": int(body.get("offer_id", 0)), "assets": [lookup(d["assets"], a)["address"]
+                                                                              for a in assets],
+                        "amounts": [str(q) for q in amounts], "amount": str(amount),
+                        "loan_token": loan_token["address"], "loan_decimals": loan_token["decimals"]}}
+
+
+def bps(x: float) -> int:
+    return math.floor(float(x) * BPS)
+
+
+def levels_from(lv: dict[str, Any]) -> dict[str, Any]:
+    """Engine LTVs to the contract's basis points, ordered target < call < liquidation < 100%
+    and the starting cap below the call level, with any adjustment stated."""
+    target, call, liq, cap = bps(lv["target_ltv"]), bps(lv["call_ltv"]), bps(lv["liquidation_ltv"]), bps(lv["approved_ltv"])
+    notes = []
+    if not 0 < target < call:
+        raise TermsError(f"the method gives no lending room for this portfolio (start {target} bps, call {call} bps)")
+    if liq <= call:
+        notes.append(f"liquidation level raised from {liq} to {call + 1} bps: an immediate sale already falls short "
+                     "near the call level, so liquidation follows an unanswered call")
+        liq = call + 1
+    liq = min(liq, 9_900)
+    if cap >= call:
+        cap = call - 1
+    return {"target_bps": target, "call_bps": call, "liquidation_bps": liq, "max_ltv_bps": cap, "notes": notes}
+
+
+def signer_key() -> int | None:
+    raw = os.environ.get("CRI_MARKETS_RISK_SIGNER_KEY")
+    return evm.parse_private_key(raw) if raw and raw != "UNSET" else None
+
+
+def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
+    """``levels_fn(req) -> lab.onchain_levels`` result. Returns signed terms or the reason none
+    are given (unsupported data, too much asked, no signer)."""
+    lv = levels_fn(req)
+    if lv.get("status") != "LEVELS":
+        return {"outcome": "UNSUPPORTED_DATA", "reason": lv.get("message") or lv.get("status"), "data": lv}
+    oc = req["onchain"]
+    L = levels_from(lv)
+    value = float(lv["collateral_value"])
+    asked = int(oc["amount"]) / 10 ** int(oc["loan_decimals"])
+    most = value * L["max_ltv_bps"] / BPS
+    out: dict[str, Any] = {
+        "collateral_value": value, "approved_amount": most, "requested_amount": asked,
+        "levels": {"call_bps": L["call_bps"], "liquidation_bps": L["liquidation_bps"], "target_bps": L["target_bps"]},
+        "max_ltv_bps": L["max_ltv_bps"], "notes": L["notes"], "decision_status": lv.get("decision_status"),
+        "qualification": lv.get("qualification"), "explanation": lv.get("explanation_lines"),
+        "as_of": req.get("as_of")}
+    if asked > most * 1.0001:
+        return {**out, "outcome": "DECLINED", "reason": f"asked {asked:,.2f}; Lombard's limit for this portfolio is "
+                                                          f"{most:,.2f} ({L['max_ltv_bps'] / 100:.2f}% of {value:,.2f})"}
+    key = signer_key()
+    if key is None:
+        return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}
+    nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
+    lvl = (L["call_bps"], L["liquidation_bps"], L["target_bps"])
+    port = evm.portfolio_hash(oc["assets"], [int(x) for x in oc["amounts"]])
+    digest = evm.loan_terms_digest(int(oc["chain_id"]), oc["market"], borrower=oc["borrower"],
+                                   offer_id=int(oc["offer_id"]), portfolio=port, amount=int(oc["amount"]),
+                                   max_ltv_bps=L["max_ltv_bps"], levels=lvl, nonce=nonce, deadline=deadline)
+    sig = evm.sign_digest(key, digest)
+    terms = {"borrower": oc["borrower"], "offerId": int(oc["offer_id"]), "portfolio": "0x" + port.hex(),
+             "amount": oc["amount"], "maxLtvBps": L["max_ltv_bps"],
+             "levels": {"callBps": lvl[0], "liquidationBps": lvl[1], "targetBps": lvl[2]},
+             "nonce": str(nonce), "deadline": deadline}
+    return {**out, "outcome": "SIGNED", "network": oc["network"], "chain_id": oc["chain_id"], "market": oc["market"],
+            "assets": oc["assets"], "amounts": oc["amounts"], "terms": terms, "signature": sig.hex(),
+            "signer": evm.address_of(key), "digest": "0x" + digest.hex()}

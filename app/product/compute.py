@@ -330,6 +330,18 @@ def fx_history(market: str) -> dict[str, float] | None:
         return None
 
 
+def markets_terms(req: dict[str, Any]) -> dict[str, Any]:
+    """Lombard Markets (11 Dec 2026): levels for an on-chain loan from the time-to-cash method,
+    signed by Lombard's risk signer (app.onchain.terms)."""
+    from app.onchain import terms
+    pol = req["policy"]
+    lr = _lab_request(pol, req["market"], req["holdings"], 0.0, date.fromisoformat(req["as_of"]), "admissible")
+    lr["time_to_cash"] = pol.get("time_to_cash") or {}
+    t0 = time.perf_counter()
+    out = terms.compute(req, lambda _r: lab.onchain_levels(lr))
+    return {**out, "seconds": time.perf_counter() - t0}
+
+
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     """Loan evaluation (origination decision) under the pinned policy version."""
     t0 = time.perf_counter()
