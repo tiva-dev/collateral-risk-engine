@@ -11,6 +11,10 @@
 //!
 //! Test networks only until the security audit. Not yet supported: Token-2022 transfer hooks.
 
+// system_instruction / system_program moved to separate interface crates in Solana 2.x; the old
+// paths still work and keep the dependency list short.
+#![allow(deprecated)]
+
 use borsh::{BorshDeserialize, BorshSerialize};
 use solana_program::{
     account_info::{next_account_info, AccountInfo},

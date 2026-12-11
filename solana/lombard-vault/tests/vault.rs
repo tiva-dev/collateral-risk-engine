@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use lombard_vault::{config_address, process_instruction, vault_address, Instruction as VaultIx};
 use solana_program_test::{processor, tokio, BanksClient, ProgramTest};
 use solana_sdk::{
