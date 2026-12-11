@@ -106,6 +106,15 @@ As you put it: with Aave and Morpho, the protocol's limits stand in for Lombard'
 * Lombard will show those open borrow offers to Lombard institutions: collateral, amount, fixed rate, maturity and Lombard's own view of the collateral.
 * An institution that wants one takes it. The loan is then made on Midnight, under Midnight's rules: collateral held by the market, liquidation if the debt passes its limit or is unpaid at maturity. Lombard monitors it like any other loan.
 * Offers marked for direct sharing (peer-to-peer) are not in the public book, so Lombard cannot see them.
+* **How an institution lends to one (Lombard facilitates, never holds the money).**
+  1. The institution picks a request in Lombard → Markets.
+  2. Lombard checks it against the institution's policy: the collateral qualifies, the LTV is within its limit, and the borrower's wallet passes sanctions screening.
+  3. Lombard builds the transaction from Morpho's open-source contracts and SDK, so no Morpho account is needed.
+  4. The institution signs with its own wallet or custodian (Fireblocks, BitGo or similar), and the money goes straight from it to the loan.
+  5. Lombard records the loan in the institution's book, monitors it and reports on it.
+  * The institution needs a wallet holding stablecoins on that chain.
+  * Midnight supports gated markets (KYC and allow-lists). Lombard can show a regulated institution only requests from gated markets, or from borrowers who passed Lombard's KYC.
+  * The loan follows Midnight's rules: a fixed limit, and liquidation by Midnight's liquidators. Lombard's view informs the decision and the monitoring but cannot change those rules.
 * **Aave has no borrow requests.** Its markets are pools, and a loan is taken instantly from the pool, so nothing waits to be filled. Aave's borrowers can only be reached through refinancing (above).
 * **Morpho Blue (variable rate)** is also pool-based: no open requests, only existing positions.
 
