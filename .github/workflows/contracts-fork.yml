@@ -1,0 +1,59 @@
+name: Lombard Markets fork custody
+
+# Can the LombardMarket contract hold real tokenized stocks? Runs ForkCustody.t.sol on forks of
+# Base, Robinhood Chain, BNB Chain and Ethereum with a real holder's tokens. Read-only public
+# RPCs; no keys, no transactions. A failing token is a finding, not a broken build.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "contracts/test/ForkCustody.t.sol"
+      - "research/data_sources/fork_tokens.py"
+      - ".github/workflows/contracts-fork.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  custody:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Dependencies (pinned)
+        working-directory: contracts
+        run: |
+          forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
+          forge install foundry-rs/forge-std@v1.9.4 --no-git
+          forge build
+      - name: Find real tokens and holders
+        run: python -I research/data_sources/fork_tokens.py | tee targets.jsonl
+      - name: Fork tests
+        working-directory: contracts
+        run: |
+          set +e
+          while IFS= read -r row; do
+            chain=$(jq -r .chain <<<"$row"); sym=$(jq -r .symbol <<<"$row"); issuer=$(jq -r .issuer <<<"$row")
+            if jq -e .error <<<"$row" >/dev/null; then
+              echo "FORKCUSTODY $chain $sym | $issuer | skipped: $(jq -r .error <<<"$row")"; continue
+            fi
+            FORK=true FORK_TOKEN=$(jq -r .token <<<"$row") FORK_HOLDER=$(jq -r .holder <<<"$row") \
+              forge test --match-path test/ForkCustody.t.sol --fork-url "$(jq -r .rpc <<<"$row")" -vv \
+              > out.txt 2>&1
+            for t in test_fork_deposit_and_return_on_repayment test_fork_liquidation_sends_the_token_to_the_sale_adapter; do
+              line=$(grep -E "\[(PASS|FAIL)[^]]*\] $t" out.txt | head -1)
+              case "$line" in
+                *"[PASS]"*) r=pass ;;
+                *"[FAIL"*) r="FAIL: $(sed -E 's/.*\[FAIL: ?([^]]*)\].*/\1/' <<<"$line" | cut -c1-160)" ;;
+                *) r="no result: $(grep -m1 -iE 'error|revert' out.txt | cut -c1-160)" ;;
+              esac
+              echo "FORKCUSTODY $chain $sym | $issuer | $(jq -r .token <<<"$row") | ${t#test_fork_} | $r"
+            done
+          done < ../targets.jsonl
