@@ -491,7 +491,7 @@ def chains() -> dict[str, Any]:
     cats = [c for c in get("coins/categories/list") if "stock" in c["category_id"] or "stock" in c["name"].lower()]
     out: dict[str, Any] = {"categories": cats}
     coins: dict[str, dict[str, Any]] = {}
-    for c in cats[:6]:
+    for c in cats:
         time.sleep(3)
         try:
             for m in get(f"coins/markets?vs_currency=usd&category={c['category_id']}&order=volume_desc&per_page=100&page=1"):
@@ -500,7 +500,7 @@ def chains() -> dict[str, Any]:
                                            "category": c["category_id"]})
         except Exception as exc:  # noqa: BLE001
             out.setdefault("errors", []).append(f"{c['category_id']}: {exc}"[:200])
-    top = sorted(coins.values(), key=lambda x: -x["volume_24h"])[:40]
+    top = sorted(coins.values(), key=lambda x: -x["volume_24h"])[:60]
     def chain_of(market: str) -> str:
         m = market.lower()
         for k, v in (("raydium", "Solana"), ("orca", "Solana"), ("meteora", "Solana"), ("jupiter", "Solana"),

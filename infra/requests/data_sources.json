@@ -1,1 +1,1 @@
-{"parts": ["chains"], "note": "Where tokenized stocks trade: CoinGecko tokenized-stock categories, issuing chains and 24h volume by venue grouped by chain. Read-only."}
+{"parts": ["chains"], "note": "Where tokenized stocks trade: CoinGecko tokenized-stock categories, issuing chains and 24h volume by venue grouped by chain. Read-only. All categories (Ondo, Robinhood Chain), top 60."}
