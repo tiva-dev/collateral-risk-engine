@@ -26,6 +26,8 @@ import {IPriceOracle, ISwapAdapter} from "./Interfaces.sol";
 ///     oracle value less the asset's slippage limit; proceeds pay the lender up to the debt and
 ///     anything over goes to the borrower;
 ///   - no function lets the owner, the keeper or the risk signer withdraw collateral or liquidity.
+/// Collateral is held as shares of the market's balance of each asset, so tokens that round on
+/// transfer or rebase (xStocks balances follow a multiplier) are accounted for exactly.
 /// Not audited. Not for real funds.
 contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
     using SafeERC20 for IERC20;
@@ -75,7 +77,7 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         Levels pending;             // a tighter set waiting for the cure window
         uint256 debt;
         address[] assets;
-        uint256[] amounts;
+        uint256[] amounts;          // collateral shares (see ``collateral`` for token amounts)
     }
 
     struct Request {
@@ -87,7 +89,7 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         Levels levels;
         uint256 amount;
         address[] assets;
-        uint256[] amounts;
+        uint256[] amounts;          // collateral shares
     }
 
     struct LoanTerms {
@@ -117,6 +119,9 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
     mapping(uint64 => bool) public usedNonce;
     mapping(address => mapping(address => AssetConfig)) internal _asset;     // asset => loan token => config
     mapping(uint64 => mapping(address => bool)) public offerAccepts;          // offers limited to chosen assets
+    mapping(address => uint256) public totalShares;                           // collateral shares per asset
+    mapping(address => uint256) public liquidityHeld;                         // pre-funded offer money per token
+    uint256 internal constant SHARE_OFFSET = 1e6;
 
     Offer[] internal _offers;
     Loan[] internal _loans;
@@ -211,7 +216,10 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
     function _fund(uint64 offerId, uint256 amount) internal {
         Offer storage o = _offers[offerId];
         if (!o.open) revert Closed();
-        if (o.automatic) o.loanToken.safeTransferFrom(msg.sender, address(this), amount);
+        if (o.automatic) {
+            o.loanToken.safeTransferFrom(msg.sender, address(this), amount);
+            liquidityHeld[address(o.loanToken)] += amount;
+        }
         o.available += amount;
         emit OfferFunded(offerId, amount);
     }
@@ -221,7 +229,10 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         if (o.lender != msg.sender) revert NotAllowed();
         if (amount > o.available) revert TooMuch();
         o.available -= amount;
-        if (o.automatic) o.loanToken.safeTransfer(msg.sender, amount);
+        if (o.automatic) {
+            liquidityHeld[address(o.loanToken)] -= amount;
+            o.loanToken.safeTransfer(msg.sender, amount);
+        }
         emit OfferWithdrawn(offerId, amount);
     }
 
@@ -231,7 +242,10 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         o.open = false;
         uint256 left = o.available;
         o.available = 0;
-        if (o.automatic && left > 0) o.loanToken.safeTransfer(msg.sender, left);
+        if (o.automatic && left > 0) {
+            liquidityHeld[address(o.loanToken)] -= left;
+            o.loanToken.safeTransfer(msg.sender, left);
+        }
         emit OfferClosed(offerId);
     }
 
@@ -253,17 +267,20 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         uint16 cap = (o.maxLtvBps == 0 || t.maxLtvBps < o.maxLtvBps) ? t.maxLtvBps : o.maxLtvBps;
         _checkLevels(t.levels, cap);
         uint256 value;
+        uint256[] memory shares = new uint256[](assets.length);
         for (uint256 i; i < assets.length; ++i) {
             for (uint256 j; j < i; ++j) if (assets[j] == assets[i]) revert NotAllowed();
             AssetConfig storage c = _asset[assets[i]][address(o.loanToken)];
             if (!c.listed || (!o.allAssets && !offerAccepts[t.offerId][assets[i]])) revert NotAccepted(assets[i]);
-            value += _valueOf(c, amounts[i]);
-            IERC20(assets[i]).safeTransferFrom(msg.sender, address(this), amounts[i]);
+            uint256 received;
+            (shares[i], received) = _deposit(assets[i], amounts[i]);
+            value += _valueOf(c, received);           // what arrived, not what was sent
         }
         if (t.amount * BPS > value * cap) revert OverLtv();
         if (o.automatic) {
             o.available -= t.amount;
-            id = _open(t.offerId, msg.sender, t.amount, t.levels, assets, amounts);
+            liquidityHeld[address(o.loanToken)] -= t.amount;
+            id = _open(t.offerId, msg.sender, t.amount, t.levels, assets, shares);
             o.loanToken.safeTransfer(receiver, t.amount);
             emit LoanOpened(id, t.offerId, msg.sender, t.amount, receiver);
             return (id, true);
@@ -273,7 +290,7 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         (r.offerId, r.borrower, r.receiver, r.createdAt, r.pending, r.levels, r.amount) =
             (t.offerId, msg.sender, receiver, uint64(block.timestamp), true, t.levels, t.amount);
         r.assets = assets;
-        r.amounts = amounts;
+        r.amounts = shares;
         emit LoanRequested(id, t.offerId, msg.sender, t.amount);
         return (id, false);
     }
@@ -298,7 +315,9 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         bool byParty = msg.sender == r.borrower || msg.sender == _offers[r.offerId].lender;
         if (!byParty && block.timestamp <= r.createdAt + APPROVAL_WINDOW) revert Pending();
         r.pending = false;
-        for (uint256 i; i < r.assets.length; ++i) IERC20(r.assets[i]).safeTransfer(r.borrower, r.amounts[i]);
+        for (uint256 i; i < r.assets.length; ++i) {
+            _send(r.assets[i], r.borrower, r.amounts[i], _tokens(r.assets[i], r.amounts[i]));
+        }
         emit RequestCancelled(requestId);
     }
 
@@ -309,14 +328,14 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         Offer storage o = _offers[l.offerId];
         AssetConfig storage c = _asset[asset][address(o.loanToken)];
         if (!c.listed || (!o.allAssets && !offerAccepts[l.offerId][asset])) revert NotAccepted(asset);
-        IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
+        (uint256 sh,) = _deposit(asset, amount);
         uint256 i = _slot(l, asset);
         if (i == l.assets.length) {
             if (i == MAX_ASSETS) revert TooMuch();
             l.assets.push(asset);
             l.amounts.push(0);
         }
-        l.amounts[i] += amount;
+        l.amounts[i] += sh;
         emit CollateralAdded(loanId, asset, amount);
         _clearCallIfCured(loanId, l);
     }
@@ -332,11 +351,12 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
         usedNonce[nonce] = true;
         uint256 i = _slot(l, asset);
-        if (i == l.assets.length || amount > l.amounts[i]) revert TooMuch();
+        if (i == l.assets.length) revert TooMuch();
+        uint256 sh = _sharesOut(asset, amount, l.amounts[i]);
         _accrue(l);
-        l.amounts[i] -= amount;
+        l.amounts[i] -= sh;
         if (maxLtvBps >= _effective(l).callBps || l.debt * BPS > _value(l) * maxLtvBps) revert OverLtv();
-        IERC20(asset).safeTransfer(msg.sender, amount);
+        _send(asset, msg.sender, sh, amount);
         emit CollateralWithdrawn(loanId, asset, amount);
     }
 
@@ -407,7 +427,8 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         Loan storage l = _loans[loanId];
         if (!l.open || amount == 0) revert NotAllowed();
         uint256 i = _slot(l, asset);
-        if (i == l.assets.length || amount > l.amounts[i]) revert TooMuch();
+        if (i == l.assets.length) revert TooMuch();
+        uint256 sh = _sharesOut(asset, amount, l.amounts[i]);
         _accrue(l);
         Levels memory lv = _effective(l);
         uint256 ltv = _ltv(l);
@@ -420,9 +441,9 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         // the most this sale may raise: back to the target LTV, or the whole debt after maturity
         uint256 maxRaise = matured ? l.debt : _toTarget(l.debt, _value(l), lv.targetBps);
         if (floor > maxRaise + maxRaise / 1000 + 1) revert TooMuch();
-        l.amounts[i] -= amount;
+        l.amounts[i] -= sh;
         uint256 before = o.loanToken.balanceOf(address(this));
-        IERC20(asset).safeTransfer(address(adapter), amount);
+        _send(asset, address(adapter), sh, amount);
         adapter.sell(asset, address(o.loanToken), amount, floor, address(this), data);
         uint256 proceeds = o.loanToken.balanceOf(address(this)) - before;
         if (proceeds < floor) revert TooMuch();
@@ -445,6 +466,14 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
     function loan(uint256 id) external view returns (Loan memory l) {
         l = _loans[id];
         if (l.open) l.debt = _debtNow(l.debt, l.rateBps, l.accruedAt);
+    }
+
+    /// A loan's collateral in token amounts (``loan`` holds shares).
+    function collateral(uint256 id) external view returns (address[] memory assets, uint256[] memory amounts) {
+        Loan storage l = _loans[id];
+        assets = l.assets;
+        amounts = new uint256[](assets.length);
+        for (uint256 i; i < assets.length; ++i) amounts[i] = _tokens(assets[i], l.amounts[i]);
     }
 
     function levelsNow(uint256 id) external view returns (Levels memory) { return _effective(_loans[id]); }
@@ -504,10 +533,48 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
         l.open = false;
         l.callDeadline = 0;
         for (uint256 i; i < l.assets.length; ++i) {
-            uint256 a = l.amounts[i];
+            uint256 sh = l.amounts[i];
             l.amounts[i] = 0;
-            if (a > 0) IERC20(l.assets[i]).safeTransfer(l.borrower, a);
+            if (sh > 0) _send(l.assets[i], l.borrower, sh, _tokens(l.assets[i], sh));
         }
+    }
+
+    // ------------------------------------------------------------------ collateral shares
+
+    /// The market's balance of ``asset`` that is collateral (pre-funded offer money excluded).
+    function _held(address asset) internal view returns (uint256) {
+        return IERC20(asset).balanceOf(address(this)) - liquidityHeld[asset];
+    }
+
+    function _tokens(address asset, uint256 sh) internal view returns (uint256) {
+        return sh * (_held(asset) + 1) / (totalShares[asset] + SHARE_OFFSET);
+    }
+
+    /// Pulls ``amount`` from the caller; shares are minted for what actually arrived.
+    function _deposit(address asset, uint256 amount) internal returns (uint256 sh, uint256 received) {
+        uint256 before = _held(asset);
+        IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
+        received = _held(asset) - before;
+        sh = received * (totalShares[asset] + SHARE_OFFSET) / (before + 1);
+        if (sh == 0) revert TooMuch();
+        totalShares[asset] += sh;
+    }
+
+    /// Shares to take out for ``amount`` tokens, rounded up so other holders never lose; all of
+    /// ``held`` when ``amount`` is everything they are worth.
+    function _sharesOut(address asset, uint256 amount, uint256 held) internal view returns (uint256 sh) {
+        uint256 all = _tokens(asset, held);
+        if (amount == 0 || amount > all) revert TooMuch();
+        if (amount == all) return held;
+        uint256 t = totalShares[asset] + SHARE_OFFSET;
+        uint256 b = _held(asset) + 1;
+        sh = (amount * t + b - 1) / b;
+        if (sh > held) sh = held;
+    }
+
+    function _send(address asset, address to, uint256 sh, uint256 amount) internal {
+        totalShares[asset] -= sh;
+        IERC20(asset).safeTransfer(to, amount);
     }
 
     function _clearCallIfCured(uint256 loanId, Loan storage l) internal {
@@ -529,7 +596,7 @@ contract LombardMarket is EIP712, ReentrancyGuard, Ownable2Step {
     function _value(Loan storage l) internal view returns (uint256 v) {
         address lt = address(_offers[l.offerId].loanToken);
         for (uint256 i; i < l.assets.length; ++i) {
-            if (l.amounts[i] > 0) v += _valueOf(_asset[l.assets[i]][lt], l.amounts[i]);
+            if (l.amounts[i] > 0) v += _valueOf(_asset[l.assets[i]][lt], _tokens(l.assets[i], l.amounts[i]));
         }
     }
 

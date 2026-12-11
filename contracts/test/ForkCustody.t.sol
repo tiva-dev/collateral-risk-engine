@@ -15,6 +15,8 @@ import {MockToken, MockOracle, MockAdapter} from "./Mocks.sol";
 /// (deposit), market -> holder (repayment closes the loan) and market -> sale adapter
 /// (liquidation). A token whose issuer blocks contracts, or a contract it has not allow-listed,
 /// fails here. The loan token, oracle and sale adapter are stand-ins: only the collateral is real.
+/// Tokens that round on transfer (xStocks) may be off by a unit or two; the market credits what
+/// arrived (collateral shares), so the tolerances below are about the token, not the market.
 contract ForkCustodyTest is Test {
     LombardMarket mkt;
     MockToken usdc;
@@ -85,12 +87,13 @@ contract ForkCustodyTest is Test {
     function test_fork_deposit_and_return_on_repayment() public {
         uint256 before = token.balanceOf(holder);
         uint256 id = _open();
-        assertEq(token.balanceOf(address(mkt)), amount, "market holds the collateral");
-        assertEq(token.balanceOf(holder), before - amount);
+        (, uint256[] memory q) = mkt.collateral(id);
+        assertApproxEqAbs(token.balanceOf(address(mkt)), amount, 2, "market holds the collateral");
+        assertEq(q[0], token.balanceOf(address(mkt)), "the loan is credited with what arrived");
         vm.prank(holder);
         mkt.repay(id, type(uint256).max);
-        assertEq(token.balanceOf(address(mkt)), 0, "collateral returned");
-        assertEq(token.balanceOf(holder), before);
+        assertLe(token.balanceOf(address(mkt)), 2, "collateral returned");
+        assertApproxEqAbs(token.balanceOf(holder), before, 4);
     }
 
     function test_fork_liquidation_sends_the_token_to_the_sale_adapter() public {
@@ -98,6 +101,6 @@ contract ForkCustodyTest is Test {
         oracle.set(oracle.price() * 38 / 100);         // LTV 30% -> ~79%, past the 75% liquidation level
         vm.prank(keeper);
         mkt.liquidate(id, address(token), amount / 4, adapter, "");
-        assertEq(token.balanceOf(address(adapter)), amount / 4, "adapter received the sold collateral");
+        assertApproxEqAbs(token.balanceOf(address(adapter)), amount / 4, 2, "adapter received the sold collateral");
     }
 }

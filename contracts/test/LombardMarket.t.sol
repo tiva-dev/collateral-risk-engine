@@ -5,7 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LombardMarket} from "../src/LombardMarket.sol";
 import {IPriceOracle, ISwapAdapter} from "../src/Interfaces.sol";
-import {MockToken, MockOracle, MockAdapter, ThiefAdapter} from "./Mocks.sol";
+import {MockToken, MockOracle, MockAdapter, ThiefAdapter, RoundingToken, RebasingToken} from "./Mocks.sol";
 
 contract LombardMarketTest is Test {
     LombardMarket mkt;
@@ -344,6 +344,108 @@ contract LombardMarketTest is Test {
         vm.prank(keeper);
         vm.expectRevert(LombardMarket.TooMuch.selector);
         mkt.liquidate(id, address(weth), 1e18, aEth, "");
+    }
+
+    // ---------------------------------------------------------------- tokens that round or rebase
+
+    /// One asset at $100, listed against USDC; returns a fresh all-markets offer.
+    function _listOdd(address token) internal returns (uint64 offerId, MockOracle o) {
+        o = new MockOracle();
+        o.set(100e6 * 1e36 / 1e18);
+        vm.prank(owner);
+        mkt.listAsset(token, address(usdc), IPriceOracle(address(o)), 3600, 300, true);
+        offerId = _allOffer(0, true);
+    }
+
+    function _openOne(uint64 offerId, address token, address who, uint256 q, uint256 loanAmt) internal returns (uint256 id) {
+        address[] memory a = new address[](1);
+        uint256[] memory qs = new uint256[](1);
+        (a[0], qs[0]) = (token, q);
+        LombardMarket.Levels memory lv = _lv(6500, 7500, 5500);
+        LombardMarket.LoanTerms memory t = LombardMarket.LoanTerms(who, offerId, keccak256(abi.encode(a, qs)), loanAmt,
+            6000, lv, nonce++, uint64(block.timestamp + 600));
+        bytes memory sig = _sign(riskKey, keccak256(abi.encode(mkt.LOAN_TERMS_TYPEHASH(), t.borrower, t.offerId,
+            t.portfolio, t.amount, t.maxLtvBps, _levelsHash(lv), t.nonce, t.deadline)));
+        vm.prank(who);
+        (id,) = mkt.borrow(t, sig, a, qs, wallet);
+    }
+
+    function test_a_token_that_rounds_on_transfer_is_valued_by_what_arrived_and_fully_returned() public {
+        RoundingToken r = new RoundingToken();
+        (uint64 offerId,) = _listOdd(address(r));
+        address b2 = address(0xB2);
+        r.mint(borrower, 100e18);
+        r.mint(b2, 100e18);
+        vm.prank(borrower);
+        r.approve(address(mkt), type(uint256).max);
+        vm.prank(b2);
+        r.approve(address(mkt), type(uint256).max);
+        uint256 id1 = _openOne(offerId, address(r), borrower, 10e18, 300e6);
+        uint256 id2 = _openOne(offerId, address(r), b2, 10e18, 300e6);
+        (, uint256[] memory q1) = mkt.collateral(id1);
+        assertEq(q1[0], 10e18 - 1, "valued by what arrived");
+        usdc.mint(borrower, 1_000e6);
+        usdc.mint(b2, 1_000e6);
+        vm.startPrank(borrower);
+        usdc.approve(address(mkt), type(uint256).max);
+        mkt.repay(id1, type(uint256).max);
+        vm.stopPrank();
+        vm.startPrank(b2);
+        usdc.approve(address(mkt), type(uint256).max);
+        mkt.repay(id2, type(uint256).max);                              // the last borrower is not short
+        vm.stopPrank();
+        assertEq(r.balanceOf(address(mkt)), 0);
+        assertEq(mkt.totalShares(address(r)), 0);
+    }
+
+    function test_a_rebase_is_credited_to_the_borrowers_collateral() public {
+        RebasingToken r = new RebasingToken();
+        (uint64 offerId,) = _listOdd(address(r));
+        r.mint(borrower, 100e18);
+        vm.prank(borrower);
+        r.approve(address(mkt), type(uint256).max);
+        uint256 id = _openOne(offerId, address(r), borrower, 10e18, 300e6);
+        r.setMultiplier(1.1e18);                                         // a dividend paid in tokens
+        (, uint256[] memory q) = mkt.collateral(id);
+        assertApproxEqAbs(q[0], 11e18, 2);
+        usdc.mint(borrower, 1_000e6);
+        vm.startPrank(borrower);
+        usdc.approve(address(mkt), type(uint256).max);
+        mkt.repay(id, type(uint256).max);
+        vm.stopPrank();
+        assertApproxEqAbs(r.balanceOf(borrower), 110e18, 2);
+        assertLe(r.balanceOf(address(mkt)), 1);
+    }
+
+    function test_offer_liquidity_is_never_counted_as_collateral() public {
+        // USDT lent by one offer and pledged as collateral for a USDC loan in another
+        MockToken usdt = new MockToken("USDT", 6);
+        MockOracle o = new MockOracle();
+        o.set(1e36);                                                     // 1 USDT = 1 USDC, both 6 decimals
+        vm.prank(owner);
+        mkt.listAsset(address(usdt), address(usdc), IPriceOracle(address(o)), 3600, 100, true);
+        usdt.mint(lender, 50_000e6);
+        vm.startPrank(lender);
+        usdt.approve(address(mkt), type(uint256).max);
+        mkt.postOffer(IERC20(address(usdt)), true, new address[](0), 0, 1200, 90 days, 1 days, true, 50_000e6);
+        vm.stopPrank();
+        uint64 offerId = _allOffer(0, true);
+        usdt.mint(borrower, 1_000e6);
+        vm.prank(borrower);
+        usdt.approve(address(mkt), type(uint256).max);
+        address[] memory a = new address[](1);
+        uint256[] memory qs = new uint256[](1);
+        (a[0], qs[0]) = (address(usdt), 1_000e6);
+        LombardMarket.Levels memory lv = _lv(6500, 7500, 5500);
+        LombardMarket.LoanTerms memory t = LombardMarket.LoanTerms(borrower, offerId, keccak256(abi.encode(a, qs)),
+            500e6, 6000, lv, nonce++, uint64(block.timestamp + 600));
+        bytes memory sig = _sign(riskKey, keccak256(abi.encode(mkt.LOAN_TERMS_TYPEHASH(), t.borrower, t.offerId,
+            t.portfolio, t.amount, t.maxLtvBps, _levelsHash(lv), t.nonce, t.deadline)));
+        vm.prank(borrower);
+        (uint256 id,) = mkt.borrow(t, sig, a, qs, wallet);
+        (, uint256[] memory q) = mkt.collateral(id);
+        assertEq(q[0], 1_000e6, "the 50,000 USDT of offer money is not this loan's collateral");
+        assertEq(mkt.ltvBps(id), 5000);
     }
 
     /// Whatever the fall and the sale, the lender never gets more than the debt.

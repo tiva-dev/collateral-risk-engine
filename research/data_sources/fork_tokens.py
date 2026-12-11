@@ -17,12 +17,12 @@ from typing import Any
 CG = "https://api.coingecko.com/api/v3"
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
-# chain -> (CoinGecko platform id, public RPC, blocks per log query)
+# chain -> (CoinGecko platform id, public RPCs in order of preference, blocks per log query)
 CHAINS = {
-    "base": ("base", "https://mainnet.base.org", 2_000),
-    "robinhood": ("robinhood", "https://rpc.mainnet.chain.robinhood.com", 20_000),
-    "bnb": ("binance-smart-chain", "https://bsc-rpc.publicnode.com", 5_000),
-    "ethereum": ("ethereum", "https://ethereum-rpc.publicnode.com", 2_000),
+    "base": ("base", ["https://base-rpc.publicnode.com", "https://mainnet.base.org"], 2_000),
+    "robinhood": ("robinhood", ["https://rpc.mainnet.chain.robinhood.com", "https://robinhood.drpc.org"], 20_000),
+    "bnb": ("binance-smart-chain", ["https://bsc-rpc.publicnode.com"], 5_000),
+    "ethereum": ("ethereum", ["https://ethereum-rpc.publicnode.com"], 2_000),
 }
 
 # (chain, symbol, issuer)
@@ -111,10 +111,29 @@ def holder(rpc: str, step: int, token: str) -> tuple[str, int] | None:
     return best
 
 
+def first_rpc(urls: list[str]) -> tuple[str | None, list[str]]:
+    errors = []
+    for u in urls:
+        try:
+            _rpc(u, "eth_blockNumber", [])
+            return u, errors
+        except RuntimeError as exc:
+            errors.append(f"{u}: {exc}"[:120])
+    return None, errors
+
+
 def main() -> None:
+    rpcs: dict[str, tuple[str | None, list[str]]] = {}
     for chain, symbol, issuer in TARGETS:
-        platform, rpc, step = CHAINS[chain]
+        platform, urls, step = CHAINS[chain]
+        if chain not in rpcs:
+            rpcs[chain] = first_rpc(urls)
+        rpc, errs = rpcs[chain]
         row: dict[str, Any] = {"chain": chain, "symbol": symbol, "issuer": issuer, "rpc": rpc}
+        if rpc is None:
+            row["error"] = "no public RPC answered: " + "; ".join(errs)
+            print(json.dumps(row), flush=True)
+            continue
         try:
             found = token_address(platform, symbol, issuer)
             if not found:

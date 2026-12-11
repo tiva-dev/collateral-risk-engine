@@ -46,3 +46,49 @@ contract ThiefAdapter is ISwapAdapter {
         return 0;
     }
 }
+
+/// Delivers one unit less than sent, like xStocks (balances derived from shares round down).
+contract RoundingToken is ERC20 {
+    constructor() ERC20("ROUND", "ROUND") {}
+
+    function mint(address to, uint256 a) external { _mint(to, a); }
+
+    function _update(address from, address to, uint256 value) internal override {
+        if (from != address(0) && to != address(0) && value > 1) {
+            super._update(from, to, value - 1);
+            super._update(from, address(0xdead), 1);
+        } else {
+            super._update(from, to, value);
+        }
+    }
+}
+
+/// Balances follow a multiplier (dividends paid as more tokens), like xStocks and Coinbase B20.
+contract RebasingToken {
+    string public name = "REBASE";
+    string public symbol = "REBASE";
+    uint8 public decimals = 18;
+    uint256 public multiplier = 1e18;
+    mapping(address => uint256) public raw;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function setMultiplier(uint256 m) external { multiplier = m; }
+    function mint(address to, uint256 a) external { raw[to] += a * 1e18 / multiplier; }
+    function balanceOf(address a) external view returns (uint256) { return raw[a] * multiplier / 1e18; }
+
+    function approve(address s, uint256 a) external returns (bool) { allowance[msg.sender][s] = a; return true; }
+
+    function transfer(address to, uint256 a) external returns (bool) { _move(msg.sender, to, a); return true; }
+
+    function transferFrom(address f, address to, uint256 a) external returns (bool) {
+        if (allowance[f][msg.sender] != type(uint256).max) allowance[f][msg.sender] -= a;
+        _move(f, to, a);
+        return true;
+    }
+
+    function _move(address f, address to, uint256 a) internal {
+        uint256 r = a * 1e18 / multiplier;
+        raw[f] -= r;
+        raw[to] += r;
+    }
+}
