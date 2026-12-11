@@ -522,7 +522,10 @@ locals {
   markets_key_readers = merge([for k, v in local.markets_keys : { for e in v : "${k}|${e}" => [k, e] }]...)
 
   # Lombard Markets (11 Dec 2026): the risk signer signs on-chain loan terms (test networks).
-  markets_signer_env = var.markets_testnet_keys_enabled ? { CRI_MARKETS_RISK_SIGNER_KEY = ["markets", "markets-testnet-risk-signer-key"] } : {}
+  markets_signer_env = var.markets_testnet_keys_enabled ? {
+    CRI_MARKETS_RISK_SIGNER_KEY        = ["markets", "markets-testnet-risk-signer-key"]
+    CRI_MARKETS_SOLANA_RISK_SIGNER_KEY = ["markets", "markets-devnet-solana-risk-signer-key"]
+  } : {}
   # The live watcher runs the Markets keeper: price pushes and margin calls (test networks).
   markets_keeper_env = var.markets_testnet_keys_enabled ? { CRI_MARKETS_KEEPER_KEY = ["markets", "markets-testnet-keeper-key"] } : {}
 }
@@ -828,7 +831,10 @@ resource "google_cloud_run_v2_service" "worker" {
       }
       dynamic "env" {
         # Lombard Markets: the worker sweep also runs markets_terms jobs (test networks).
-        for_each = var.markets_testnet_keys_enabled ? { CRI_MARKETS_RISK_SIGNER_KEY = "markets-testnet-risk-signer-key" } : {}
+        for_each = var.markets_testnet_keys_enabled ? {
+          CRI_MARKETS_RISK_SIGNER_KEY        = "markets-testnet-risk-signer-key"
+          CRI_MARKETS_SOLANA_RISK_SIGNER_KEY = "markets-devnet-solana-risk-signer-key"
+        } : {}
         content {
           name = env.key
           value_source {
