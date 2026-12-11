@@ -118,7 +118,7 @@ As you put it: with Aave and Morpho, the protocol's limits stand in for Lombard'
   * **Manual.** The institution keeps its own cash. When it accepts a loan, it pays from its own wallet or custodian and the loan is booked. Lombard monitors it the same way.
     * This is the approval mode Lombard offers already have: the lender pays when it approves.
     * For a Morpho request, Lombard prepares the transaction and the institution signs it.
-  * **Labels, not filters (founder decision).** DeFi requests are shown as what they are: "DeFi borrower, no KYC". Lombard does not hide them and does not require KYC; the institution decides. Sanctions screening of borrower wallets is a setting each institution turns on or off.
+  * **Labels, not filters (founder decision).** DeFi requests are labelled "DeFi borrower" (founder, 11 Dec 2026: no other wording). Lombard does not hide them; the institution decides. Sanctions screening of borrower wallets is a setting each institution turns on or off.
   * Lombard builds every transaction from Morpho's and Aave's open-source contracts, so no Morpho or Aave account is needed.
   * The loan follows the protocol's rules (Midnight: a fixed limit, and liquidation by its liquidators). Lombard's view informs the decision and the monitoring but cannot change those rules.
 * **Aave has no borrow requests.** Its markets are pools, and a loan is taken instantly from the pool, so nothing waits to be filled. Aave's borrowers can only be reached through refinancing (above).
