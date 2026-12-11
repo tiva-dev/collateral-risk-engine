@@ -36,7 +36,7 @@ DATASETS = {"US": "examined/US/us-86aebc0b05a096b7", "NGX": "examined/NGX/ngx-75
             # Crypto (USD): published by the research-dataset-publish workflow; 9 Dec 2026: the same 12
             # instruments (31,678 rows, unchanged) plus USDT from Coinbase (2,032 rows from May 2021); 10 Dec:
             # plus USDC and USDG (Bitstamp) and OUSD (Kraken), 36,454 rows in all.
-            "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-f463cf4481da8cc2")}
+            "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-4aee208a2cb41f8e")}
 CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD", "US+CRYPTO": "USD", "ALL": "USD"}
 # Multi-market collateral, step 1 (9 Dec 2026; docs/research/MULTI_MARKET_PROTOCOL.md): markets
 # of one currency in one loan. Crypto is aggregated onto the exchange's session calendar (the
@@ -303,6 +303,15 @@ def instruments(market: str) -> list[dict[str, Any]]:
                     "sessions": len(rows), "volume_reported_sessions": len(vol),
                     "last_close": rows[-1]["close"] or rows[-1]["adj_close"], "asset_type": asset_type(market, s).value})
     return out
+
+
+def tokenized_pairs() -> dict[str, str]:
+    """Tokenized stocks in the crypto dataset (Kraken xStocks, 11 Dec 2026): {symbol: Kraken pair}."""
+    try:
+        added = ((dataset("CRYPTO")["meta"].get("extends") or {}).get("added") or {})
+    except Exception:  # noqa: BLE001 - no crypto dataset here
+        return {}
+    return {k: v["pair"] for k, v in added.items() if v.get("kind") == "tokenized_stock" and v.get("pair")}
 
 
 def asset_type(market: str, symbol: str) -> AssetType:

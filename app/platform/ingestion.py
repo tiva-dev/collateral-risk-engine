@@ -15,6 +15,7 @@ import math
 import os
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from app.core.enums import AssetType
@@ -476,7 +477,7 @@ def ensure_prices(db: Database, market: str, holdings: list[dict[str, Any]], max
     by_market: dict[str, list[str]] = {}
     for h in holdings:
         m_ = str(h.get("market") or base).upper()
-        if m_ in ("US", "NGX"):
+        if m_ in ("US", "NGX", "CRYPTO"):
             by_market.setdefault(m_, []).append(str(h["symbol"]).upper())
     fresh_after = (now.date() - timedelta(days=4)).isoformat()
     out: dict[str, Any] = {"fetched": [], "errors": []}
@@ -487,7 +488,17 @@ def ensure_prices(db: Database, market: str, holdings: list[dict[str, Any]], max
         if not want:
             continue
         recs: list[dict[str, Any]] = []
-        if m_ == "US":
+        if m_ == "CRYPTO":
+            from app.lab import data as labdata
+            pairs = labdata.tokenized_pairs()
+            for s_ in [x for x in want if x in pairs]:
+                try:
+                    recs += feed_records("CRYPTO", s_, kraken_tokenized_bars(pairs[s_]), since, now)
+                    out["fetched"].append(f"CRYPTO:{s_}")
+                except Exception as exc:  # noqa: BLE001
+                    out["errors"].append({"instrument": f"CRYPTO:{s_}", "error": str(exc)[:200]})
+            src = "kraken"
+        elif m_ == "US":
             from app.historical_data.alpaca import AlpacaTradingHistoricalProvider
             prov_us = AlpacaTradingHistoricalProvider()
             for s_ in want:
@@ -660,6 +671,44 @@ def feed_crypto(db: Database, bars: dict[str, list[Any]]) -> dict[str, Any]:
         if parts and parts[0].upper() in CRYPTO_EXCHANGES and len(parts) > 1 and parts[1].upper() in want:
             recs += feed_records("CRYPTO", parts[1], list(series), since)
     return push_feed(db, recs, "coinbase")
+
+
+def kraken_tokenized_bars(pair: str) -> list[Any]:
+    """Kraken daily bars for one tokenized stock (public market data)."""
+    import urllib.request
+    url = f"https://api.kraken.com/0/public/OHLC?asset_class=tokenized_asset&pair={pair}&interval=1440"
+    with urllib.request.urlopen(url, timeout=30) as r:  # nosec B310 - fixed public endpoint
+        res = json.loads(r.read().decode())
+    if res.get("error"):
+        raise RuntimeError(f"Kraken {pair}: {res['error']}")
+    rows = next(v for k, v in res["result"].items() if k != "last")
+    return [SimpleNamespace(timestamp=datetime.fromtimestamp(int(b[0]), UTC).date(), open=float(b[1]), high=float(b[2]),
+                            low=float(b[3]), close=float(b[4]), adjusted_close=None, volume=float(b[6]),
+                            trade_status="traded" if float(b[6]) > 0 else "no_trade") for b in rows[-10:]]
+
+
+def feed_tokenized(db: Database, now: datetime | None = None, per_run: int = 20) -> dict[str, Any]:
+    """Tokenized stocks' daily bars from Kraken (11 Dec 2026): every held one each run, and the
+    rest in turns of ``per_run`` (each about once an hour) so all are current."""
+    from app.lab import data as labdata
+    now = now or datetime.now(UTC)
+    pairs = labdata.tokenized_pairs()
+    if not pairs:
+        return {"skipped": "no tokenized stocks in the crypto dataset"}
+    held = set(product_symbols(db, "CRYPTO")) & set(pairs)
+    have = feed_last_dates(db, "CRYPTO", "kraken")
+    yday = (now.date() - timedelta(days=1)).isoformat()
+    stale = sorted((s_ for s_ in pairs if s_ not in held and have.get(s_, "") < yday), key=lambda s_: have.get(s_, ""))
+    want = sorted(held) + stale[:per_run]
+    since = feed_since()
+    recs: list[dict[str, Any]] = []
+    errors = []
+    for s_ in want:
+        try:
+            recs += feed_records("CRYPTO", s_, kraken_tokenized_bars(pairs[s_]), since, now)
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"instrument": f"kraken:{s_}", "error": str(exc)[:200]})
+    return {**push_feed(db, recs, "kraken"), "held": len(held), "fetched": len(want), "errors": errors[:5]}
 
 
 def push_venue_quotes(db: Database, symbols: list[str], venue: str = "coinbase") -> dict[str, Any]:

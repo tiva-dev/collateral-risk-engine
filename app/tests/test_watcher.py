@@ -75,3 +75,9 @@ def test_every_price_is_compared_with_the_loans_current_levels() -> None:
     # the re-check brings new levels (volatility rose: the call level is now higher)
     w.checked(due[0][0], 5, {**lv, "checked_value": 796_667, "call_value": 820_000, "warning_value": 900_000})
     assert w.loans["t:L"].levels["call_value"] == 820_000
+
+
+def test_kraken_tokenized_ticker() -> None:
+    msg = {"channel": "ticker", "type": "update", "data": [{"symbol": "TSLAx/USD", "bid": 354.1, "ask": 354.3, "last": 354.2}]}
+    assert W.kraken_ticker(msg) == [("TSLAX", 354.2, 354.1, 354.3)]
+    assert W.kraken_ticker({"channel": "heartbeat"}) == []

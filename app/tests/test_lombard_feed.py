@@ -100,3 +100,21 @@ def test_prices_are_fetched_on_demand_for_stocks_nobody_has_pledged(monkeypatch)
                           now=datetime(2026, 12, 10, 18, 0, tzinfo=UTC))
     assert asked == ["PLTR"] and out["fetched"] == ["US:PLTR"]           # AAPL is already current
     assert pushed["src"] == "alpaca_sip" and pushed["recs"][0]["symbol"] == "PLTR"
+
+
+def test_tokenized_stocks_are_fed_from_kraken_held_first(monkeypatch) -> None:
+    from app.lab import data as labdata
+    monkeypatch.setattr(labdata, "tokenized_pairs", lambda: {"TSLAX": "TSLAxUSD", "AAPLX": "AAPLxUSD", "NVDAX": "NVDAxUSD"})
+    monkeypatch.setattr(I, "product_symbols", lambda db, m: ["TSLAX", "BTC"])
+    monkeypatch.setattr(I, "feed_last_dates", lambda db, m, src=None: {"AAPLX": "2026-12-10"})
+    asked = []
+
+    def bars(pair):  # type: ignore[no-untyped-def]
+        asked.append(pair)
+        return [SimpleNamespace(timestamp=date(2026, 12, 10), open=1.0, high=2.0, low=0.5, close=1.5, adjusted_close=None,
+                                volume=10.0, trade_status="traded")]
+    monkeypatch.setattr(I, "kraken_tokenized_bars", bars)
+    monkeypatch.setattr(I, "push_feed", lambda db, recs, src: {"inserted": len(recs), "src": src})
+    out = I.feed_tokenized(None, datetime(2026, 12, 11, 9, 0, tzinfo=UTC))  # type: ignore[arg-type]
+    assert asked == ["TSLAxUSD", "NVDAxUSD"]                    # held first; AAPLX is current
+    assert out["src"] == "kraken" and out["held"] == 1

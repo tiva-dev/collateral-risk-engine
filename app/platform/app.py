@@ -1130,6 +1130,10 @@ def build_internal_router(p: Platform) -> APIRouter:
         elif bars:
             try:
                 feed["CRYPTO"] = ingestion.feed_crypto(p.db, bars)
+                try:
+                    feed["TOKENIZED"] = ingestion.feed_tokenized(p.db)
+                except Exception as exc:  # noqa: BLE001 - isolate the tokenized-stock feed
+                    feed["TOKENIZED"] = {"error": str(exc)[:300]}
             except Exception as exc:  # noqa: BLE001 - reported with the run
                 errors.append({"instrument": "feed:CRYPTO", "error": str(exc)[:300]})
         if want_crypto:

@@ -2,6 +2,7 @@
 
 Pledged collateral is watched on the markets' live streams instead of between scheduled passes:
 
+* tokenized stocks: Kraken's v2 ticker (xStocks);
 * crypto: Coinbase Exchange's public WebSocket (``ticker`` for every trade's price and the best
   bid and ask; ``level2_batch`` for the order book, from which the watcher keeps the bid depth
   within 2% of the mid);
@@ -37,6 +38,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 COINBASE_WS = "wss://ws-feed.exchange.coinbase.com"
+KRAKEN_WS = "wss://ws.kraken.com/v2"
 ALPACA_WS = "wss://stream.data.alpaca.markets/v2/{feed}"
 NGNMARKET_WS = "wss://api.ngnmarket.com/v1/ws/prices"
 DEPTH_BAND = 0.02
@@ -187,6 +189,20 @@ class Book:
         return sum(p * q for p, q in self.bids.items() if p >= mid * (1 - band))
 
 
+def kraken_ticker(msg: dict[str, Any]) -> list[tuple[str, float, float | None, float | None]]:
+    """(symbol, last, bid, ask) from a Kraken v2 ticker message (tokenized stocks: "TSLAx/USD"
+    -> TSLAX, the symbol Lombard uses)."""
+    if msg.get("channel") != "ticker" or msg.get("type") not in ("snapshot", "update"):
+        return []
+    out = []
+    for d in msg.get("data") or []:
+        sym = str(d.get("symbol", "")).split("/")[0].upper()
+        if sym and d.get("last"):
+            out.append((sym, float(d["last"]), float(d["bid"]) if d.get("bid") else None,
+                        float(d["ask"]) if d.get("ask") else None))
+    return out
+
+
 def alpaca_prices(msgs: list[dict[str, Any]]) -> list[tuple[str, float, float | None, float | None]]:
     """(symbol, last, bid, ask) from Alpaca stream messages: trades ("t") and quotes ("q")."""
     out: list[tuple[str, float, float | None, float | None]] = []
@@ -283,7 +299,7 @@ class Watcher:
         ws_lib = importlib.import_module("websockets")
         books: dict[str, Book] = {}
         while True:
-            syms = sorted(self.watch.symbols().get("CRYPTO", set()))
+            syms = sorted(self.watch.symbols().get("CRYPTO", set()) - set(self._tokenized()))
             if not syms:
                 await asyncio.sleep(15)
                 continue
@@ -304,10 +320,41 @@ class Watcher:
                             b.apply(m)
                             if m.get("type") == "l2update":
                                 self.on_depth("CRYPTO", sym, b.bid_depth())
-                        if time.monotonic() - started > 300 and sorted(self.watch.symbols().get("CRYPTO", set())) != syms:
+                        if time.monotonic() - started > 300 and sorted(self.watch.symbols().get("CRYPTO", set()) - set(self._tokenized())) != syms:
                             break                                    # resubscribe to the new set
             except Exception as exc:  # noqa: BLE001 - reconnect
                 print(json.dumps({"watcher": "coinbase_reconnect", "error": str(exc)[:200]}), flush=True)
+                await asyncio.sleep(5)
+
+    def _tokenized(self) -> dict[str, str]:
+        try:
+            from app.lab import data as labdata
+            return labdata.tokenized_pairs()
+        except Exception:  # noqa: BLE001
+            return {}
+
+    async def _kraken(self) -> None:
+        """Tokenized stocks on Kraken's v2 ticker (11 Dec 2026)."""
+        import importlib
+        ws_lib = importlib.import_module("websockets")
+        while True:
+            pairs = self._tokenized()
+            syms = sorted(self.watch.symbols().get("CRYPTO", set()) & set(pairs))
+            if not syms:
+                await asyncio.sleep(15)
+                continue
+            names = [pairs[s_][:-3] + "/USD" for s_ in syms]           # TSLAxUSD -> TSLAx/USD
+            try:
+                async with ws_lib.connect(KRAKEN_WS) as ws:
+                    await ws.send(json.dumps({"method": "subscribe", "params": {"channel": "ticker", "symbol": names}}))
+                    started = time.monotonic()
+                    async for raw in ws:
+                        for s_, last, bid, ask in kraken_ticker(json.loads(raw)):
+                            self.on_price("CRYPTO", s_, last, bid, ask)
+                        if time.monotonic() - started > 300 and sorted(self.watch.symbols().get("CRYPTO", set()) & set(pairs)) != syms:
+                            break
+            except Exception as exc:  # noqa: BLE001 - reconnect
+                print(json.dumps({"watcher": "kraken_reconnect", "error": str(exc)[:200]}), flush=True)
                 await asyncio.sleep(5)
 
     async def _alpaca(self) -> None:
@@ -369,7 +416,7 @@ class Watcher:
 
     async def run(self) -> None:
         await asyncio.gather(self._health(), self._refresh_loop(), self._rechecks(), self._coinbase(),
-                             self._alpaca(), self._ngx())
+                             self._kraken(), self._alpaca(), self._ngx())
 
 
 def main() -> None:
