@@ -48,6 +48,11 @@ SCOPE: dict[str, MarketScope] = {
     "US@NGN": MarketScope(currency="NGN", asset_types=("listed_equity", "etf")),
     "CRYPTO@NGN": MarketScope(currency="NGN", asset_types=("crypto",)),
     "US+CRYPTO@NGN": MarketScope(currency="NGN", asset_types=("listed_equity", "etf", "crypto")),
+    # All markets (founder, 11 Dec 2026: Lombard is market agnostic): any of Lombard's
+    # instruments in one portfolio. A naira loan takes everything; a dollar loan declines NGX
+    # shares (naira collateral for a dollar loan is not validated).
+    "ALL": MarketScope(currency="USD", asset_types=("listed_equity", "etf", "crypto")),
+    "ALL@NGN": MarketScope(currency="NGN", asset_types=("listed_equity", "etf", "crypto")),
 }
 
 # Contract structures the successor's single accounting and lifecycle model implements

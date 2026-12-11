@@ -68,7 +68,7 @@ PLANS: dict[str, dict[str, Any]] = {
 }
 CYCLES = ("monthly", "annual")
 MARKET_CCY = {"NGX": "NGN", "US": "USD", "CRYPTO": "USD", "US+CRYPTO": "USD", "US@NGN": "NGN",
-              "CRYPTO@NGN": "NGN", "US+CRYPTO@NGN": "NGN"}
+              "CRYPTO@NGN": "NGN", "US+CRYPTO@NGN": "NGN", "ALL": "USD", "ALL@NGN": "NGN"}
 
 M21 = """
 CREATE TABLE IF NOT EXISTS product_subscriptions (

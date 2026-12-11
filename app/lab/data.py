@@ -37,20 +37,25 @@ DATASETS = {"US": "examined/US/us-86aebc0b05a096b7", "NGX": "examined/NGX/ngx-75
             # instruments (31,678 rows, unchanged) plus USDT from Coinbase (2,032 rows from May 2021); 10 Dec:
             # plus USDC and USDG (Bitstamp) and OUSD (Kraken), 36,454 rows in all.
             "CRYPTO": os.environ.get("CRI_CRYPTO_DATASET", "examined/CRYPTO/crypto-f463cf4481da8cc2")}
-CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD", "US+CRYPTO": "USD"}
+CCY = {"US": "USD", "NGX": "NGN", "CRYPTO": "USD", "US+CRYPTO": "USD", "ALL": "USD"}
 # Multi-market collateral, step 1 (9 Dec 2026; docs/research/MULTI_MARKET_PROTOCOL.md): markets
 # of one currency in one loan. Crypto is aggregated onto the exchange's session calendar (the
 # grid): weekend and holiday moves and volume count at the next session. Cross-currency
 # collateral stays unsupported until separately validated.
-COMPOSITES = {"US+CRYPTO": ("US", "CRYPTO")}
-GRID = {"US+CRYPTO": "US"}
+COMPOSITES = {"US+CRYPTO": ("US", "CRYPTO"), "ALL": ("US", "NGX", "CRYPTO")}
+GRID = {"US+CRYPTO": "US", "ALL": "US"}
 
 
 # Cross-currency, step 2a (9 Dec 2026; docs/research/CROSS_CURRENCY_PROTOCOL.md): a loan in
 # another currency is written "<collateral market>@<loan currency>". Dollar collateral against
 # naira loans only; prices are converted at the official rate of each date, conversion costs 1.0%
 # and one settlement day. Naira collateral against dollar loans (2b) is not supported yet.
-CROSS_CURRENCY = {"NGN": ("US", "CRYPTO", "US+CRYPTO")}
+CROSS_CURRENCY = {"NGN": ("US", "CRYPTO", "US+CRYPTO", "ALL")}
+# All markets (founder, 11 Dec 2026: Lombard is market agnostic): one portfolio of any of
+# Lombard's instruments. Each holding's prices are converted from its own market's currency to
+# the loan's: a naira loan ("ALL@NGN") converts US shares and crypto at the official USD/NGN
+# rate and keeps NGX shares as they are; a dollar loan ("ALL") takes US shares and crypto, and
+# declines NGX shares (naira collateral for a dollar loan is not validated, step 2b).
 # Converting sale proceeds into the loan's currency is set by each institution's policy
 # ("currency_conversion": cost and days, 9 Dec 2026): an institution with treasury systems that
 # convert at once, or that keeps the proceeds in dollars, sets 0. Defaults: no cost, no delay.
@@ -442,19 +447,30 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                 bars_all[s_] = aggregate_to_grid(bars_all[s_], sessions)
     fx_at = None
     fx_cost, fx_days = conversion_terms(currency_conversion)
+    loan_ccy = lccy or CCY[base]
+    if lccy is None:
+        foreign = sorted(s_ for s_ in syms if CCY[mk_of[s_]] != loan_ccy)
+        if foreign:
+            raise LabDataError(f"{', '.join(foreign)}: {mk_of[foreign[0]]} collateral for a {loan_ccy} loan is not "
+                               "supported yet (choose a naira loan)")
+    converted: set[str] = set()
     if lccy is not None:
-        # Cross-currency: every price in the loan's currency at the official rate of its date.
-        pair = f"{CCY[components(market)[0]]}/{lccy}"
-        fx_at = _rate_lookup(fx_history, pair)
+        # Cross-currency: every price in the loan's currency at the official rate of its date;
+        # only holdings whose market is in another currency (All markets: NGX stays in naira).
+        fx_pair = f"{CCY[next(m for m in components(market) if CCY[m] != lccy)]}/{lccy}"
+        fx_at = _rate_lookup(fx_history, fx_pair)
         first = _first_rate(fx_history)
         for s_ in list(bars_all):
-            if s_ in mk_of or any(s_ in PRIOR_UNIVERSE[m] for m in components(market)):
-                try:
-                    bars_all[s_] = convert_rows([r for r in bars_all[s_] if r["date"] >= first], fx_at)
-                except LabDataError:
-                    if s_ in mk_of:
-                        raise
-                    bars_all.pop(s_)
+            m_s = mk_of.get(s_) or next((m for m in components(market) if s_ in PRIOR_UNIVERSE[m]), None)
+            if m_s is None or CCY[m_s] == lccy:
+                continue
+            try:
+                bars_all[s_] = convert_rows([r for r in bars_all[s_] if r["date"] >= first], fx_at)
+                converted.add(s_)
+            except LabDataError:
+                if s_ in mk_of:
+                    raise
+                bars_all.pop(s_)
     for s in syms:
         if s not in bars_all:
             raise LabDataError(f"{s} is not in the {market} dataset")
@@ -481,7 +497,7 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
         lq = (quotes or {}).get(s)
         if (lq and float(lq.get("bid") or 0) > 0 and float(lq.get("ask") or 0) >= float(lq["bid"])
                 and str(lq.get("quoted_at", ""))[:10] >= d.isoformat()):
-            if fx_at is not None:
+            if fx_at is not None and s in converted:
                 k = fx_at(date.fromisoformat(str(lq["quoted_at"])[:10]))
                 lq = {**lq, "bid": float(lq["bid"]) * k, "ask": float(lq["ask"]) * k, "fx_rate": k}
             live[s] = lq
@@ -550,13 +566,13 @@ def build_position(market: str, legs: list[dict[str, Any]], decision_date: date 
                                  "session; high, low and volume since the previous session)"}
         notes["markets"] = mk_of
     if fx_at is not None:
-        notes["fx"] = {"pair": f"{CCY[components(market)[0]]}/{lccy}", "rate_on_decision_date": fx_at(d),
+        notes["fx"] = {"pair": fx_pair, "converted": sorted(converted), "rate_on_decision_date": fx_at(d),
                        "basis": "official rate (CBN NFEM, else CBN central) of each date, carried forward",
                        "conversion_cost": fx_cost, "settlement_days_added": fx_days,
                        "conversion_terms_source": "the institution's policy" if currency_conversion else "default"}
     return Position(holdings=holdings, bars=bars, prices=prices, decision_date=elig_date,
                     priors=priors, currency=loan_currency(market), grid_market=grid,
-                    fx_costs={s: fx_cost for s in syms} if fx_at is not None and fx_cost else {},
+                    fx_costs={s: fx_cost for s in syms if s in converted} if fx_at is not None and fx_cost else {},
                     fx_settlement_days=fx_days if fx_at is not None else 0,
                     data_notes={**notes, "live_quotes": {s: {k: lq.get(k) for k in ("bid", "ask", "quoted_at", "source")}
                                                          for s, lq in live.items()} or None},

@@ -46,6 +46,7 @@ def datasets() -> Any:
     import app.lab.data as labdata
     d = Path(tempfile.mkdtemp())
     write_dataset(d / "US", market="US", n_sym=2, start=date(2022, 1, 3), seed=3)
+    write_dataset(d / "NGX", market="NGX", n_sym=2, start=date(2022, 1, 3), seed=7)
     _crypto_dataset(d / "CRYPTO")
     old = os.environ.get("CRI_LAB_DATASET_DIR")
     os.environ["CRI_LAB_DATASET_DIR"] = str(d)
@@ -226,3 +227,27 @@ def test_crypto_btc_is_not_labelled_as_the_added_us_trust(monkeypatch) -> None:
     monkeypatch.setattr(D, "dataset", ds)
     assert method_applied("US+CRYPTO", ["NYSE:AAPL", "CRYPTO:BTC"]) == []
     assert method_applied("US+CRYPTO", ["NYSE:PLTR", "CRYPTO:BTC"]) == ["PLTR"]
+
+
+def test_all_markets_in_one_portfolio(datasets: Path, monkeypatch) -> None:
+    """All markets (11 Dec 2026): US shares, NGX shares and crypto in one portfolio. A naira
+    loan converts only the dollar holdings; a dollar loan declines NGX shares."""
+    import app.lab.data as labdata
+    import app.lab.service as lab
+    from app.lab.data import build_position
+    monkeypatch.setenv("CRI_LAB_DATASET_DIR", str(datasets))
+    labdata._CACHE.clear()
+    fx = {date(2022, 1, 1) + timedelta(days=i): 450.0 * (1.0 + (i > 600) * 0.4 + (i > 760) * 0.9) for i in range(1800)}
+    legs = [{"symbol": "S0", "market": "US", "market_value": 1e6}, {"symbol": "S1", "market": "NGX", "quantity": 50_000},
+            {"symbol": "CBTC", "market": "CRYPTO", "market_value": 1e6}]
+    ngn = build_position("ALL@NGN", legs, date(2026, 11, 23), fx_history=fx)
+    assert ngn.currency == "NGN" and {h.exchange for h in ngn.holdings} == {"NYSE", "NGX", "CRYPTO"}
+    assert ngn.data_notes["fx"]["converted"] == ["CBTC", "S0"]            # NGX stays in naira
+    with pytest.raises(Exception, match="NGX collateral for a USD loan is not supported"):
+        build_position("ALL", legs, date(2026, 11, 23))
+    usd = build_position("ALL", [legs[0], legs[2]], date(2026, 11, 23))
+    assert usd.currency == "USD"
+    d = lab.ttc_decision({"market": "ALL@NGN", "positions": legs, "as_of": "2026-11-23", "n_paths": 200,
+                          "contract": {"tenor_days": 30, "annual_rate": 0.25},
+                          "fx_history": {k.isoformat(): r for k, r in fx.items()}})
+    assert d.get("approved_amount", 0) > 0, d
