@@ -59,8 +59,9 @@ export async function mount(root, params, ctx) {
   if (wm && !wm.querySelector(".mk")) { const mk = h("sup", { class: "mk" }, "MARKETS"); wm.append(mk); ctx.onLeave(() => mk.remove()); }
   let tab = params[0] === "offers" ? "offers" : "requests";
   const body = h("div");
-  const draw = () => body.replaceChildren(tab === "requests" ? requests(draw) : offers());
-  const seg = segmented([{ value: "requests", label: "Borrow requests" }, { value: "offers", label: "Your offers" }], tab, (v) => { tab = v; draw(); });
+  if (params[0] === "defi") tab = "defi";
+  const draw = () => body.replaceChildren(tab === "requests" ? requests(draw) : tab === "defi" ? defiBorrowers() : offers());
+  const seg = segmented([{ value: "requests", label: "Borrow requests" }, { value: "defi", label: "DeFi borrowers" }, { value: "offers", label: "Your offers" }], tab, (v) => { tab = v; draw(); });
   root.append(stagger(h("div", null,
     pageHead("Markets", [chip("info", "Test network · sample data")], [btn("New offer", { kind: "primary", icon: "plus", onclick: () => offerModal(draw) })]),
     h("div", { class: "mt16" }, seg), body)));
@@ -81,6 +82,30 @@ function requests(redraw) {
   });
   return h("div", { class: "panel mt24" }, panelHead("Borrow requests"),
     h("table", { class: "table" }, h("thead", null, h("tr", null, ...["Request", "Portfolio", "Amount", "Max LTV", "Offer", ""].map((t, i) => h("th", { class: i === 2 || i === 3 ? "r" : "" }, t)))), h("tbody", null, rows)));
+}
+
+// DeFi borrowers' open requests, live from Morpho Midnight's public order books (11 Dec 2026).
+function defiBorrowers() {
+  const box = h("div", { class: "panel mt24" }, panelHead("DeFi borrowers", chip("info", "Live · Morpho Midnight")), h("div", { class: "sk line mt12" }));
+  const short = (a) => (typeof a === "string" && a.startsWith("0x") ? `${a.slice(0, 6)}…${a.slice(-4)}` : String(a ?? "—"));
+  const terms = (o) => Object.entries(o || {}).filter(([, v]) => v != null && typeof v !== "object").slice(0, 4).map(([k, v]) => `${k.replace(/_/g, " ")} ${short(v)}`).join(" · ");
+  fetch("/markets/v1/defi/borrow-requests", { headers: { Accept: "application/json" }, cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Request failed (${r.status})`))))
+    .then((d) => {
+      const rows = (d.requests || []).map((q) => h("tr", null,
+        h("td", null, h("div", null, "DeFi borrower"), h("div", { class: "xs" }, `${q.protocol} · ${q.chain}`)),
+        h("td", null, (q.collaterals || []).map(short).join(", ") || "—"),
+        h("td", null, short(q.loan_token)),
+        h("td", null, q.maturity ? new Date(Number(q.maturity) * 1000).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "—"),
+        h("td", { class: "xs" }, terms(q.offer)),
+        h("td", { class: "xs" }, "Lombard's view: not assessed yet")));
+      box.replaceChildren(panelHead("DeFi borrowers", chip("info", "Live · Morpho Midnight")),
+        rows.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ...["Borrower", "Collateral", "Loan token", "Maturity", "Their terms", ""].map((t) => h("th", null, t)))), h("tbody", null, rows))
+          : h("div", { class: "muted small mt12" }, d.error ? `Couldn't read Morpho right now: ${d.error}` : "No open DeFi borrow requests right now."),
+        h("div", { class: "xs muted mt12" }, "Borrowers' open requests on Morpho Midnight (fixed rate, fixed maturity). Filling one from your liquidity vault comes next; Lombard prices these assets as its coverage grows."));
+    })
+    .catch((e) => box.replaceChildren(panelHead("DeFi borrowers"), h("div", { class: "muted small mt12" }, e.message)));
+  return box;
 }
 
 function approve(r, redraw) {

@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.onchain import terms, wallet
+from app.onchain import defi, terms, wallet
 from app.onchain.deployments import DEPLOYMENTS, MARKETS_POLICY, MARKETS_TENANT
 from app.platform.context import Principal, reset_principal, set_principal
 
@@ -144,6 +144,18 @@ def build_markets_router(platform: Any) -> APIRouter:
         if len(owner) != 42 or not owner.startswith("0x"):
             raise HTTPException(422, "owner must be an address")
         return _read(wallet.vault, d, owner)
+
+    @r.get("/defi/markets")
+    def defi_markets(collateral: str = "", loan: str | None = None, limit: int = 100) -> dict[str, Any]:
+        """Aave and Morpho markets that lend against these assets (comma-separated symbols; any
+        issuer's version of a stock counts), cheapest first. Lombard's view: not assessed yet."""
+        syms = [x for x in collateral.split(",") if x.strip()][:20]
+        return defi.markets(syms, loan, max(1, min(limit, 500)))
+
+    @r.get("/defi/borrow-requests")
+    def defi_borrow_requests() -> dict[str, Any]:
+        """DeFi borrowers' open requests (Morpho Midnight order books)."""
+        return defi.borrow_requests()
 
     @r.post("/repay/{network}")
     def repay(network: str, body: RepayIn) -> dict[str, Any]:

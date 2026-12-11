@@ -261,3 +261,29 @@ def test_wallet_reads_offers_and_the_vault_from_the_chain(monkeypatch):
     assert not v["exists"] and v["create_tx"]["to"] == d["factory"]
     txs = wallet.repay_txs(d, 0, 100.5)
     assert txs[0]["to"] == tusd and txs[1]["to"] == d["market"] and txs[1]["data"].endswith(hex(100_500_000)[2:])
+
+
+def test_defi_markets_from_aave_and_morpho_are_matched_by_asset_and_not_assessed(monkeypatch):
+    from app.onchain import defi
+    defi._cache.clear()
+    monkeypatch.setattr(defi, "morpho_blue", lambda: [
+        {"protocol": "Morpho", "collateral": "TSLAx", "loan": "USDC", "borrow_apy": 0.061, "lombard_view": defi.NOT_ASSESSED},
+        {"protocol": "Morpho", "collateral": "WETH", "loan": "USDC", "borrow_apy": 0.05, "lombard_view": defi.NOT_ASSESSED}])
+
+    def aave_down():
+        raise OSError("timed out")
+    monkeypatch.setattr(defi, "aave", aave_down)
+    out = defi.markets(["TSLA"])
+    assert [r["collateral"] for r in out["markets"]] == ["TSLAx"] and "aave" in out["errors"]
+    assert out["markets"][0]["lombard_view"] == "not assessed yet"
+    assert [defi._norm(x) for x in ("TSLAon", "GMX", "ETHx", "cbBTC")] == ["TSLA", "GMX", "ETHX", "BTC"]
+
+
+def test_midnight_borrow_offers_are_labelled_defi_borrower(monkeypatch):
+    from app.onchain import defi
+    defi._cache.clear()
+    monkeypatch.setattr(defi, "midnight_books", lambda: [
+        {"chain_id": 8453, "chain": "Base", "market_id": "0xm", "loan_token": "0xusdc", "maturity": 1_800_000_000,
+         "collaterals": [{"token": "0xcbbtc"}], "asks": [{"rate": "0.07", "size": "50000"}], "bids": []}])
+    r = defi.borrow_requests()["requests"]
+    assert r[0]["label"] == "DeFi borrower" and r[0]["collaterals"] == ["0xcbbtc"] and "KYC" not in str(r)

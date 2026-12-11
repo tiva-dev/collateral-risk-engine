@@ -13,7 +13,7 @@ const CHAIN = {
 const EXPLORER = CHAIN.blockExplorerUrls[0];
 const app = document.getElementById("app");
 const eth = window.ethereum || null;
-const S = { account: null, vault: null, offers: [], busy: false };
+const S = { account: null, vault: null, offers: [], defi: null, busy: false };
 
 const short = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "");
 const usd = (v) => money(v, "USD");
@@ -78,6 +78,9 @@ async function load() {
     S.account ? api("GET", `/vaults/${NETWORK}/${S.account}`).catch((e) => { toast(e.message, "sale"); return null; }) : null,
   ]);
   S.offers = offers; S.vault = vault;
+  draw();
+  const syms = (vault?.holdings || []).map((x) => x.symbol).join(",");
+  S.defi = await api("GET", `/defi/markets?limit=8${syms ? `&collateral=${encodeURIComponent(syms)}` : "&collateral=TSLA,NVDA,AAPL,BTC,ETH"}`).catch((e) => ({ error: e.message }));
   draw();
 }
 
@@ -180,6 +183,20 @@ function offersPanel() {
     h("div", { class: "xs muted mt16" }, "Lombard prices what your vault holds and signs the terms; the market contract checks them. On the test network, only invited wallets can borrow."));
 }
 
+function defiPanel() {
+  const d = S.defi;
+  if (!d) return null;
+  const rows = (d.markets || []).map((m) => h("tr", null,
+    h("td", null, m.protocol, h("div", { class: "xs muted" }, m.chain || "")),
+    h("td", null, `${m.collateral} → ${m.loan}`),
+    h("td", { class: "r num" }, m.max_ltv != null ? pct(m.max_ltv, 0) : "—", h("div", { class: "xs muted" }, "max LTV")),
+    h("td", { class: "r num" }, m.borrow_apy != null ? pct(m.borrow_apy, 2) : "—", h("div", { class: "xs muted" }, "a year, variable"))));
+  return h("div", { class: "panel" }, h("div", { class: "row", style: "justify-content:space-between;align-items:center" },
+      h("div", { class: "overline" }, "Also on Aave and Morpho"), chip("info", "Live")),
+    rows.length ? h("table", { class: "table mt12" }, h("tbody", null, rows)) : h("div", { class: "muted small mt12" }, d.error || "No Aave or Morpho market lends against these assets."),
+    h("div", { class: "xs muted mt12" }, "Their markets, their rules: a fixed liquidation LTV and a variable rate. Lombard's view: not assessed yet. Borrowing there from your vault comes next."));
+}
+
 function draw() {
   const btn = h("button", { class: "btn primary" }, icon("key", 16), h("span", null, S.account ? short(S.account) : "Connect wallet"));
   btn.onclick = () => guard(btn, connect);
@@ -190,7 +207,7 @@ function draw() {
     h("h2", { style: "font:500 40px/1.15 var(--serif);margin:24px 0 24px" }, "Borrow against your portfolio."),
     h("div", { class: "grid", style: "grid-template-columns:1fr 1fr;gap:24px;align-items:start" },
       h("div", { class: "col", style: "display:grid;gap:24px" }, vaultPanel(), loanPanel()),
-      offersPanel()))));
+      h("div", { class: "col", style: "display:grid;gap:24px" }, offersPanel(), defiPanel())))));
 }
 
 load();

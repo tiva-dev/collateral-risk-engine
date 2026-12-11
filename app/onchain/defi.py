@@ -1,0 +1,193 @@
+"""Aave and Morpho in Lombard Markets (founder, 11 Dec 2026): every market either protocol offers,
+market agnostic, read live from their public APIs and cached.
+
+- Borrowers see what Aave and Morpho would lend against what they hold, next to Lombard's
+  lenders (``markets``).
+- Institutions see DeFi borrowers' open requests: Morpho Midnight's public order books, the
+  borrowers' side (``borrow_requests``), labelled "DeFi borrower" only.
+Lombard has not priced these markets: every row says so until Lombard's risk engine covers the
+asset. Read-only; nothing here moves money."""
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+MORPHO_GRAPHQL = "https://blue-api.morpho.org/graphql"
+MORPHO_REST = "https://api.morpho.org"
+AAVE_GRAPHQL = "https://api.v3.aave.com/graphql"
+TTL = 600
+NOT_ASSESSED = "not assessed yet"
+MIDNIGHT_CHAINS = (1, 8453, 42161, 10, 137, 130, 747474, 4663)
+AAVE_CHAINS = [1, 8453, 42161, 10, 137, 56, 43114, 100, 59144, 324, 534352, 1088, 5000, 146, 57073, 9745, 4326]
+CHAIN_NAMES = {1: "Ethereum", 8453: "Base", 42161: "Arbitrum", 10: "Optimism", 137: "Polygon", 130: "Unichain",
+               747474: "Katana", 4663: "Robinhood Chain", 56: "BNB Chain", 43114: "Avalanche"}
+
+_cache: dict[str, tuple[float, Any]] = {}
+
+
+def _get(url: str, timeout: float = 30) -> Any:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"accept": "application/json"}),  # nosec B310 - fixed https URLs
+                                timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def _post(url: str, query: str, variables: dict[str, Any] | None = None, timeout: float = 60) -> Any:
+    body = json.dumps({"query": query, "variables": variables or {}}).encode()
+    req = urllib.request.Request(url, data=body, headers={"content-type": "application/json", "accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - fixed https URLs
+        js = json.loads(r.read())
+    if js.get("errors") and not js.get("data"):
+        raise RuntimeError(str(js["errors"])[:300])
+    return js["data"]
+
+
+def _cached(name: str, fn: Any) -> Any:
+    hit = _cache.get(name)
+    if hit and time.time() - hit[0] < TTL:
+        return hit[1]
+    val = fn()
+    _cache[name] = (time.time(), val)
+    return val
+
+
+def _f(x: Any) -> float | None:
+    try:
+        return None if x is None else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------- lenders' side
+
+MORPHO_Q = """query($skip:Int){ markets(first: 1000, skip: $skip, where: {listed: true}) {
+  items { marketId lltv morphoBlue { chain { id network } }
+          loanAsset { symbol address decimals } collateralAsset { symbol address decimals }
+          state { supplyAssetsUsd borrowAssetsUsd liquidityAssetsUsd borrowApy utilization } } } }"""
+
+AAVE_Q = """query($chains:[ChainId!]!) { markets(request: {chainIds: $chains}) {
+  name address chain { chainId name }
+  reserves { underlyingToken { symbol address decimals }
+             supplyInfo { maxLTV { value } liquidationThreshold { value } canBeCollateral }
+             borrowInfo { apy { value } borrowingState }
+             size { usd } } } }"""
+
+
+def morpho_blue() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for skip in range(0, 10_000, 1000):
+        page = (_post(MORPHO_GRAPHQL, MORPHO_Q, {"skip": skip}).get("markets") or {}).get("items") or []
+        items += page
+        if len(page) < 1000:
+            break
+    rows = []
+    for m in items:
+        col, loan = m.get("collateralAsset"), m.get("loanAsset")
+        if not col or not loan:
+            continue                                     # idle markets: nothing to borrow against
+        st = m.get("state") or {}
+        chain = (m.get("morphoBlue") or {}).get("chain") or {}
+        rows.append({
+            "protocol": "Morpho", "kind": "variable rate", "chain_id": chain.get("id"), "chain": chain.get("network"),
+            "market": m.get("marketId"), "collateral": col["symbol"], "collateral_address": col["address"],
+            "loan": loan["symbol"], "loan_address": loan["address"],
+            "liquidation_ltv": (_f(m.get("lltv")) or 0) / 1e18 or None,     # Morpho borrowers may go up to the LLTV
+            "max_ltv": (_f(m.get("lltv")) or 0) / 1e18 or None,
+            "borrow_apy": _f(st.get("borrowApy")), "available_usd": _f(st.get("liquidityAssetsUsd")),
+            "borrowed_usd": _f(st.get("borrowAssetsUsd")), "lombard_view": NOT_ASSESSED})
+    return rows
+
+
+def aave() -> list[dict[str, Any]]:
+    """Aave lends from a pool per market: each collateral reserve can back each borrowable reserve."""
+    rows = []
+    for mk in _post(AAVE_GRAPHQL, AAVE_Q, {"chains": AAVE_CHAINS}).get("markets") or []:
+        reserves = mk.get("reserves") or []
+        borrowable = [r for r in reserves if ((r.get("borrowInfo") or {}).get("borrowingState") or "").upper() == "ENABLED"]
+        chain = mk.get("chain") or {}
+        for c in reserves:
+            si = c.get("supplyInfo") or {}
+            if not si.get("canBeCollateral"):
+                continue
+            for b in borrowable:
+                if b is c:
+                    continue
+                rows.append({
+                    "protocol": "Aave", "kind": "variable rate", "market": mk.get("name"), "pool": mk.get("address"),
+                    "chain_id": chain.get("chainId"), "chain": chain.get("name"),
+                    "collateral": c["underlyingToken"]["symbol"], "collateral_address": c["underlyingToken"]["address"],
+                    "loan": b["underlyingToken"]["symbol"], "loan_address": b["underlyingToken"]["address"],
+                    "max_ltv": _f((si.get("maxLTV") or {}).get("value")),
+                    "liquidation_ltv": _f((si.get("liquidationThreshold") or {}).get("value")),
+                    "borrow_apy": _f(((b.get("borrowInfo") or {}).get("apy") or {}).get("value")),
+                    "available_usd": None, "borrowed_usd": None, "pool_size_usd": _f((b.get("size") or {}).get("usd")),
+                    "lombard_view": NOT_ASSESSED})
+    return rows
+
+
+def markets(collateral: list[str] | None = None, loan: str | None = None, limit: int = 200) -> dict[str, Any]:
+    """Every Aave and Morpho market that lends against ``collateral`` (symbols, any of them),
+    cheapest first. Each protocol is fetched separately so one outage does not hide the other."""
+    rows, errors = [], {}
+    for name, fn in (("morpho", morpho_blue), ("aave", aave)):
+        try:
+            rows += _cached(name, fn)
+        except (OSError, RuntimeError, ValueError, urllib.error.URLError) as exc:
+            errors[name] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    want = {_norm(s) for s in collateral or []}
+    if want:
+        rows = [r for r in rows if _norm(r["collateral"]) in want]
+    if loan:
+        rows = [r for r in rows if _norm(r["loan"]) == _norm(loan)]
+    rows = sorted(rows, key=lambda r: (r["borrow_apy"] is None, r["borrow_apy"] or 0))
+    return {"markets": rows[:limit], "count": len(rows), "errors": errors, "lombard_view": NOT_ASSESSED,
+            "cached_for_seconds": TTL}
+
+
+def _norm(sym: str) -> str:
+    """TSLA, TSLAx (xStocks), TSLAon (Ondo) and Robinhood's TSLA token count as the same stock;
+    WETH as ETH. Only the issuers' lowercase suffixes are stripped (GMX stays GMX)."""
+    s = (sym or "").strip()
+    for suffix in ("on", "x"):
+        base = s[:-len(suffix)]
+        if (s.endswith(suffix) and 1 <= len(base) <= 5 and base.isalpha() and base.isupper()
+                and base not in ("ETH", "BTC", "SOL", "USD")):     # ETHx is staked ETH, not a stock
+            return base
+    s = s.upper()
+    return {"WETH": "ETH", "WBTC": "BTC", "CBBTC": "BTC", "TBTC": "BTC"}.get(s, s)
+
+
+# ---------------------------------------------------------------------------- borrowers' side
+
+def midnight_books() -> list[dict[str, Any]]:
+    books = []
+    for chain in MIDNIGHT_CHAINS:
+        cursor = None
+        for _ in range(100):
+            js = _get(f"{MORPHO_REST}/v0/midnight/books?chain_ids={chain}&limit=20" + (f"&cursor={cursor}" if cursor else ""))
+            for b in js.get("data") or []:
+                if b.get("asks") or b.get("bids"):
+                    books.append({"chain_id": chain, "chain": CHAIN_NAMES.get(chain, str(chain)), **b})
+            cursor = js.get("cursor") or (js.get("pagination") or {}).get("next_cursor") or (js.get("meta") or {}).get("next_cursor")
+            if not cursor:
+                break
+    return books
+
+
+def borrow_requests() -> dict[str, Any]:
+    """DeFi borrowers' open requests on Morpho Midnight (fixed rate, fixed maturity): what each
+    borrower posts to borrow, against which collateral. Institutions can fill them."""
+    try:
+        books = _cached("midnight", midnight_books)
+    except (OSError, RuntimeError, ValueError, urllib.error.URLError) as exc:
+        return {"requests": [], "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    out = []
+    for b in books:
+        for a in b.get("asks") or []:
+            out.append({"label": "DeFi borrower", "protocol": "Morpho Midnight", "chain_id": b["chain_id"], "chain": b["chain"],
+                        "market": b.get("market_id"), "loan_token": b.get("loan_token"), "maturity": b.get("maturity"),
+                        "collaterals": [c.get("token") for c in b.get("collaterals") or []], "offer": a,
+                        "lombard_view": NOT_ASSESSED})
+    return {"requests": out, "books_with_offers": len(books), "cached_for_seconds": TTL}
