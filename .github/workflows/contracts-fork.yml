@@ -40,14 +40,19 @@ jobs:
           forge build
       - name: Sale adapter against Uniswap on Base
         working-directory: contracts
+        shell: bash
         run: |
+          set -euo pipefail
           FORK_POOLS=true forge test --match-path test/ForkPools.t.sol --fork-url https://base-rpc.publicnode.com -vv \
             | tee pools.txt
           grep -E "PASS|FAIL|FORKPOOLS" pools.txt
       - name: Liquidity vault against Morpho Blue on Base
         working-directory: contracts
+        shell: bash
         run: |
-          eval "$(python3 -I ../research/fork/morpho_market.py)"
+          set -euo pipefail
+          exports=$(python3 -I ../research/fork/morpho_market.py)
+          eval "$exports"
           echo "market $MB_ID ($MB_SYMBOL/USDC, LLTV $MB_LLTV)"
           FORK_MORPHO=true forge test --match-path test/ForkLiquidity.t.sol --fork-url https://base-rpc.publicnode.com -vv \
             | tee morpho.txt
