@@ -214,6 +214,93 @@ def build_crypto_dataset(out: Path, *, start: date = date(2018, 1, 1), boundary:
         sorted(s for s in syms if not series.get(s) or not series[s].bars))
 
 
+def kraken_tokenized_pairs() -> dict[str, str]:
+    """Kraken's tokenized stocks against USD (xStocks): {symbol: pair}, e.g. TSLAX -> TSLAxUSD.
+    The SPV pairs mirror the x pairs (same trades) and are left out."""
+    import urllib.request
+    url = "https://api.kraken.com/0/public/AssetPairs?aclass_base=tokenized_asset"
+    with urllib.request.urlopen(url, timeout=60) as r:  # nosec B310 - fixed public endpoint
+        res = json.loads(r.read().decode())
+    if res.get("error"):
+        raise DatasetError(f"Kraken AssetPairs: {res['error']}")
+    out = {}
+    for k, v in res["result"].items():
+        ws = str(v.get("wsname") or "")
+        if ws.endswith("x/USD") and v.get("status", "online") == "online":
+            out[ws.split("/")[0].upper()] = k
+    return dict(sorted(out.items()))
+
+
+def extend_crypto_tokenized(existing: Path, out: Path, *, boundary: date = EXAMINED_THROUGH,
+                            pace: float = 1.1) -> dict[str, Any]:
+    """Tokenized stocks (11 Dec 2026): Kraken's xStocks added to the crypto dataset. They trade
+    on a crypto venue around the clock (24/5, the busiest 24/7), so they take the crypto
+    market's calendar and method; their liquidity is the token's own volume on Kraken, not the
+    share's. The existing instruments' rows and rates are kept byte for byte. Kraken's daily
+    bars go back about two years (720 bars), cut at the boundary."""
+    import csv
+    import time
+    import urllib.request
+    with gzip.open(existing / "bars.csv.gz", "rt", newline="") as f:
+        base = list(csv.reader(f))
+    if base[0] != BAR_FIELDS:
+        raise DatasetError("the existing dataset's columns differ")
+    rows: list[list[Any]] = base[1:]
+    have = {r[0] for r in rows}
+    added: dict[str, dict[str, Any]] = {}
+    failed: dict[str, str] = {}
+    pairs = kraken_tokenized_pairs()
+    for sym, pair in pairs.items():
+        if sym in have:
+            continue
+        time.sleep(pace)
+        url = f"https://api.kraken.com/0/public/OHLC?asset_class=tokenized_asset&pair={pair}&interval=1440"
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:  # nosec B310
+                res = json.loads(r.read().decode())
+            if res.get("error"):
+                raise DatasetError(str(res["error"]))
+            bars = next(v for k, v in res["result"].items() if k != "last")
+        except Exception as exc:  # noqa: BLE001 - recorded, not fatal
+            failed[sym] = str(exc)[:200]
+            continue
+        n = 0
+        first = last = None
+        for b in bars:
+            d = datetime.fromtimestamp(int(b[0]), UTC).date()
+            if d > boundary:
+                continue
+            o, hi, lo, c, vwap, vol = (float(b[1]), float(b[2]), float(b[3]), float(b[4]), float(b[5]), float(b[6]))
+            if c <= 0:
+                continue
+            rows.append([sym, d.isoformat(), o, hi, lo, c, c, vol, round(vwap * vol, 2) if vwap > 0 else "",
+                         "USD", "traded" if vol > 0 else "no_trade", 1, 1, 1.0])
+            n += 1
+            first = first or d.isoformat()
+            last = d.isoformat()
+        if n:
+            added[sym] = {"sessions": n, "first": first, "last": last, "venue": "kraken", "pair": pair,
+                          "kind": "tokenized_stock"}
+        else:
+            failed[sym] = "no bars on or before the boundary"
+    out.mkdir(parents=True, exist_ok=True)
+    _gz_csv(out / "bars.csv.gz", BAR_FIELDS, rows)
+    (out / "fx.csv.gz").write_bytes((existing / "fx.csv.gz").read_bytes())
+    files = [{"name": n_, "sha256": _sha256(out / n_), "bytes": (out / n_).stat().st_size}
+             for n_ in ("bars.csv.gz", "fx.csv.gz")]
+    ds_id = hashlib.sha256("".join(str(f["sha256"]) for f in files).encode()).hexdigest()[:16]
+    old = json.loads((existing / "DATASET.json").read_text())
+    dates = [r[1] for r in rows]
+    meta = {**old, "dataset_id": f"crypto-{ds_id}", "first_date": min(dates), "last_date": max(dates),
+            "rows": len(rows), "instruments": len({r[0] for r in rows}), "files": files,
+            "created_at": datetime.now(UTC).isoformat(),
+            "extends": {"dataset_id": old["dataset_id"], "instruments_kept_unchanged": sorted(have),
+                        "provider": "Kraken xStocks daily bars (public market data)", "added": added,
+                        "not_added": failed, "listed_tokenized": len(pairs)}}
+    (out / "DATASET.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
+    return meta
+
+
 def extend_ngx_dataset(existing: Path, out: Path, *, start: date = date(2018, 1, 1),
                        boundary: date = EXAMINED_THROUGH, symbols: list[str] | None = None,
                        pace: float = 1.2) -> dict[str, Any]:
@@ -582,6 +669,9 @@ def main() -> None:
     e = sub.add_parser("extend-ngx")
     e.add_argument("existing")
     e.add_argument("--out", required=True)
+    k = sub.add_parser("extend-crypto-tokenized")
+    k.add_argument("existing")
+    k.add_argument("--out", required=True)
     u = sub.add_parser("build-us-all")
     u.add_argument("existing")
     u.add_argument("--out", required=True)
@@ -592,6 +682,8 @@ def main() -> None:
     if a.cmd == "build":
         meta = build_research_dataset(Path(a.manifest), a.market, Path(a.out), source_run=a.source_run,
                                       snapshot_id=a.snapshot_id)
+    elif a.cmd == "extend-crypto-tokenized":
+        meta = extend_crypto_tokenized(Path(a.existing), Path(a.out))
     elif a.cmd == "build-us-all":
         meta = build_us_all(Path(a.existing), Path(a.out), limit=a.limit)
     elif a.cmd == "extend-ngx":
