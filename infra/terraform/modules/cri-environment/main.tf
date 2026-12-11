@@ -132,6 +132,28 @@ resource "google_project_iam_member" "deployer_roles" {
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 
+# Custom domains (uselombard.io): roles/run.developer has no domain-mapping
+# permissions, and roles/run.admin would also grant IAM-policy changes.
+resource "google_project_iam_custom_role" "domain_mapper" {
+  project     = var.project_id
+  role_id     = "criDomainMapper"
+  title       = "CRI domain mapper"
+  description = "Create and read Cloud Run domain mappings for verified domains."
+  permissions = [
+    "run.authorizeddomains.list",
+    "run.domainmappings.create",
+    "run.domainmappings.get",
+    "run.domainmappings.list",
+    "run.domainmappings.delete",
+  ]
+}
+
+resource "google_project_iam_member" "deployer_domain_mapper" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.domain_mapper.name
+  member  = "serviceAccount:${google_service_account.deployer.email}"
+}
+
 resource "google_service_account_iam_member" "deployer_acts_as" {
   for_each           = { api = google_service_account.api.name, worker = google_service_account.worker.name, jobs = google_service_account.jobs.name, migrator = google_service_account.migrator.name }
   service_account_id = each.value
