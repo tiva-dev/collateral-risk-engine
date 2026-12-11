@@ -24,8 +24,9 @@ contract ForkPoolsTest is Test {
 
     function test_fork_sells_weth_for_usdc_through_uniswap_on_base() public {
         deal(WETH, address(pools), 1e18);                  // the market sends the collateral first
+        uint256 before = IERC20(USDC).balanceOf(address(this));   // the default test address holds dust on Base
         uint256 out = pools.sell(WETH, USDC, 1e18, 500e6, address(this), abi.encodePacked(WETH, uint24(500), USDC));
-        assertEq(IERC20(USDC).balanceOf(address(this)), out);
+        assertEq(IERC20(USDC).balanceOf(address(this)) - before, out);
         assertGt(out, 500e6);
         assertEq(IERC20(WETH).balanceOf(address(pools)), 0);
         assertEq(IERC20(WETH).allowance(address(pools), ROUTER), 0);
