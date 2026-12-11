@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: enable the Site Verification API (verifying uselombard.io for Cloud Run domain mappings)."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: Site Verification API. Plan reviewed in run 48774988067: 1 to add (siteverification.googleapis.com), 3 in-place (cri-api, cri-worker, cri-watcher: the deploy-time CRI_GIT_SHA env var, re-added by the next deploy), 0 to destroy."}
