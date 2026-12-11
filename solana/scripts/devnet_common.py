@@ -18,7 +18,7 @@ RPC = "https://api.devnet.solana.com"
 SYSTEM = Pubkey.from_string("11111111111111111111111111111111")
 TOKEN = Pubkey.from_string("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
 TOKEN22 = Pubkey.from_string("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb")
-ATA = Pubkey.from_string("ATokenGPvbd2nKbUqVgSDLsPvDsU1TqvS3Ra8HTbxvJ")
+ATA = Pubkey.from_string("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
 RENT = Pubkey.from_string("SysvarRent111111111111111111111111111111111")
 MINT_LEN = 82
 
