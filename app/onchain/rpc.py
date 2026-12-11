@@ -10,10 +10,12 @@ from app.onchain import evm
 
 
 def call(rpc: str, to: str, data: bytes, timeout: float = 20.0) -> bytes:
+    if not rpc.startswith("https://"):
+        raise ValueError("RPC endpoints must be https")
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
                        "params": [{"to": to, "data": "0x" + data.hex()}, "latest"]}).encode()
     req = urllib.request.Request(rpc, data=body, headers={"content-type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - https only (checked above)
         out = json.loads(r.read())
     if "error" in out:
         raise RuntimeError(f"eth_call failed: {str(out['error'])[:200]}")
