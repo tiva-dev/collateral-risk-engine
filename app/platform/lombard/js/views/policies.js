@@ -1,4 +1,4 @@
-import { h, icon, pct, toast, chip, stagger, emptyState, dateFmt, field, toggle, modal, reasonModal, segmented } from "../ui.js";
+import { h, icon, pct, toast, chip, stagger, emptyState, dateFmt, field, toggle, modal, reasonModal, segmented, marketName } from "../ui.js";
 import { api, session } from "../api.js";
 import { withData } from "../main.js";
 import { pageHead, panelHead, btn, setPeople, personName } from "./common.js";
@@ -64,7 +64,7 @@ function render(all, guide, ctx, refresh, extra) {
     const diff = (path, v) => { if (!base) return null; const old = path.split(".").reduce((o, k) => o?.[k], base.body); return JSON.stringify(old) !== JSON.stringify(v) ? h("span", { class: "chip notice plain", style: "height:22px;font-size:11.5px;margin-left:8px" }, `was ${fmtVal(path, old)}`) : null; };
     const row = (label, path, v, help) => h("div", { class: "ev", style: "grid-template-columns:1fr auto;padding:16px 0" }, h("div", null, h("div", { class: "t" }, label), help ? h("div", { class: "d", style: "font-family:var(--sans);font-size:12.5px;line-height:1.5" }, help) : null),
       h("div", { class: "row", style: "gap:0;justify-content:flex-end" }, h("span", { class: "mono" }, fmtVal(path, v)), diff(path, v)));
-    const capKey = String(b.market).split("@")[0] === "CRYPTO" ? "crypto_ltv" : "listed_equity_ltv";   // US+CRYPTO: shares' cap (crypto's shown with it)
+    const capKey = String(b.market).split("@")[0] === "CRYPTO" ? "crypto_ltv" : "listed_equity_ltv";   // multi-market: shares' cap (crypto's shown with it)
     const approveBtn = isDraft ? btn("Approve version", { kind: "primary", onclick: () => reasonModal({ title: `Approve ${b.label || p.policy_id} v${p.version}?`, lead: "Approval applies this version to new assessments. Existing loans keep the version they were booked under. The author of a version can't approve it.", confirm: "Approve",
       run: async (reason) => { await api.post(`/policies/${encodeURIComponent(p.policy_id)}/${p.version}/approve`, { reason }); toast(`v${p.version} approved`, "ok", b.label || p.policy_id); await refresh(); } }) }) : null;
     const editBtn = !isDraft ? btn("New version", { icon: "plus", onclick: () => edit(p) }) : null;
@@ -131,8 +131,8 @@ function render(all, guide, ctx, refresh, extra) {
     const ccy = ms.currency || (m === "NGX" || cross ? "NGN" : "USD");
     return h("div", { class: "col" },
       pageCard(p, "Markets & currencies", null,
-        prow("Collateral market", bm === "CRYPTO" ? "Spot crypto, trading 24/7" : bm === "US" ? "NYSE and Nasdaq" : bm === "US+CRYPTO" ? "NYSE and Nasdaq with spot crypto, on the NYSE session calendar" : "Nigerian Exchange", val(bm === "US+CRYPTO" ? "US + Crypto" : bm)),
-        prow("Eligible collateral", null, h("span", null, types || (bm === "CRYPTO" ? "Crypto" : bm === "US" ? "Listed shares, exchange-traded funds" : bm === "US+CRYPTO" ? "Listed shares, exchange-traded funds, crypto" : "Listed shares"))),
+        prow("Collateral market", bm === "CRYPTO" ? "Spot crypto, trading 24/7" : bm === "US" ? "NYSE and Nasdaq" : bm === "US+CRYPTO" ? "NYSE and Nasdaq with spot crypto" : bm === "ALL" ? "Every market Lombard covers" : "Nigerian Exchange", val(marketName(b.market))),
+        prow("Eligible collateral", null, h("span", null, types || (bm === "CRYPTO" ? "Crypto" : bm === "US" ? "Listed shares, exchange-traded funds" : bm === "US+CRYPTO" || bm === "ALL" ? "Listed shares, exchange-traded funds, crypto" : "Listed shares"))),
         prow("Loan currency", cross ? "Collateral is valued in naira at the CBN official rate of each day" : "Loans and collateral share a currency", val(ccy)),
         prow("Settlement of sales", null, val(`T+${b.contract?.settlement_days ?? (bm === "CRYPTO" ? 0 : bm === "NGX" ? 2 : 1)}`)),
         cross ? prow("Currency conversion after a sale", "Your cost and delay in turning dollar proceeds into naira. Zero if your treasury takes dollars or the loan is settled in dollars.", val(fmtVal("currency_conversion", b.currency_conversion || {})))
@@ -165,12 +165,17 @@ function render(all, guide, ctx, refresh, extra) {
     const isNew = !p;
     const b = structuredClone(p?.body || { market: "NGX", monitoring: { monitoring: "cri", restore_to: "escalation_clear" } });
     const num = (v, step) => h("input", { type: "number", value: v ?? "", step: step || "any" });
-    const defaults = { NGX: [50, 24.5], US: [50, 9.5], CRYPTO: [20, 12], "US+CRYPTO": [50, 9.5], "US@NGN": [45, 24.5], "CRYPTO@NGN": [20, 25], "US+CRYPTO@NGN": [45, 24.5] };
+    const defaults = { NGX: [50, 24.5], US: [50, 9.5], CRYPTO: [20, 12], ALL: [50, 9.5], "US+CRYPTO": [50, 9.5], "US@NGN": [45, 24.5], "CRYPTO@NGN": [20, 25], "US+CRYPTO@NGN": [45, 24.5], "ALL@NGN": [45, 24.5] };
+    // Market and loan currency are two choices (11 Dec 2026); the policy's market string joins them.
+    const baseOf = (m) => { const x = String(m || "NGX").split("@")[0]; return x === "US+CRYPTO" ? "ALL" : x; };
+    const loanCcyOf = (m) => (String(m || "").includes("@") ? String(m).split("@")[1] : baseOf(m) === "NGX" ? "NGN" : "USD");
+    const joinMarket = (base, c) => (base === "NGX" ? "NGX" : c === "NGN" ? `${base}@NGN` : base);
     const capKeyOf = (m) => (String(m).split("@")[0] === "CRYPTO" ? "crypto_ltv" : "listed_equity_ltv");
     const capNow = b.lender_policy?.[capKeyOf(b.market)];
     const f = { label: h("input", { value: b.label || "", placeholder: "e.g. NGX margin lending" }),
       id: h("input", { value: p?.policy_id || "", placeholder: "ngx-margin", pattern: "[A-Za-z0-9._-]{1,80}" }),
-      market: h("select", null, ["NGX", "US", "CRYPTO", "US+CRYPTO", "US@NGN", "CRYPTO@NGN", "US+CRYPTO@NGN"].map((m) => h("option", { value: m, selected: b.market === m }, { CRYPTO: "Crypto", "US+CRYPTO": "US + Crypto (one USD loan)", "US@NGN": "US shares, naira loan", "CRYPTO@NGN": "Crypto, naira loan", "US+CRYPTO@NGN": "US + Crypto, naira loan" }[m] || m))),
+      market: h("select", null, [["ALL", "All markets"], ["NGX", "NGX"], ["US", "US"], ["CRYPTO", "Crypto"]].map(([v, t]) => h("option", { value: v, selected: baseOf(b.market) === v }, t))),
+      loanCcy: h("select", null, ["USD", "NGN"].map((c) => h("option", { value: c, selected: loanCcyOf(b.market) === c }, c))),
       capCrypto: num(b.lender_policy?.crypto_ltv != null ? +(b.lender_policy.crypto_ltv * 100).toFixed(2) : 20, 0.5),
       cap: num(capNow != null ? +(capNow * 100).toFixed(2) : defaults[b.market]?.[0], 0.5), tenor: num(b.contract?.tenor_days ?? 91, 1),
       rate: num(b.contract?.annual_rate != null ? +(b.contract.annual_rate * 100).toFixed(3) : defaults[b.market]?.[1], 0.05),
@@ -183,15 +188,19 @@ function render(all, guide, ctx, refresh, extra) {
     const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
     f.label.addEventListener("input", () => { if (!idTouched) f.id.value = slug(f.label.value); });
     f.id.addEventListener("input", () => (idTouched = true));
-    const cryptoCapField = field("Maximum LTV, crypto", f.capCrypto, "%", "Multi-market policies: crypto holdings");
+    const cryptoCapField = field("Maximum LTV, crypto", f.capCrypto, "%", "Crypto holdings");
     const convFields = [field("Conversion cost", f.convCost, "%", "Turning sale proceeds into naira; 0 if your treasury takes dollars"), field("Conversion delay", f.convDays, "days", "Extra days before naira is in hand; 0 for same-day")];
-    const showCrypto = () => { const m = String(isNew ? f.market.value : b.market);
-      cryptoCapField.classList.toggle("hide", !m.startsWith("US+CRYPTO")); convFields.forEach((x) => x.classList.toggle("hide", !m.includes("@"))); };
-    f.market.addEventListener("change", () => { const d = defaults[f.market.value]; if (d) { f.cap.value = d[0]; f.rate.value = d[1]; } showCrypto(); });
+    const chosen = () => (isNew ? joinMarket(f.market.value, f.loanCcy.value) : b.market);
+    const showCrypto = () => { const m = String(chosen());
+      if (isNew) { const ngx = f.market.value === "NGX"; f.loanCcy.value = ngx ? "NGN" : f.loanCcy.value; f.loanCcy.disabled = ngx; }
+      cryptoCapField.classList.toggle("hide", !(m.startsWith("US+CRYPTO") || m.startsWith("ALL"))); convFields.forEach((x) => x.classList.toggle("hide", !m.includes("@"))); };
+    const onMarket = () => { const d = defaults[chosen()]; if (d) { f.cap.value = d[0]; f.rate.value = d[1]; } showCrypto(); };
+    f.market.addEventListener("change", onMarket); f.loanCcy.addEventListener("change", onMarket);
     const err = h("div", { class: "banner sale hide mt16" });
     const body = h("div", { class: "grid", style: "grid-template-columns:1fr 1fr;gap:14px;max-height:62vh;overflow:auto;padding-right:4px" },
       h("div", { style: "grid-column:1/-1" }, field("Name", f.label)),
-      isNew ? field("Policy ID", f.id, null, "Letters, numbers, dots, dashes") : null, isNew ? field("Collateral market", f.market) : null,
+      isNew ? field("Policy ID", f.id, null, "Letters, numbers, dots, dashes") : null, isNew ? field("Market", f.market) : null,
+      isNew ? field("Loan currency", f.loanCcy, null, f.market.value === "NGX" ? "NGX loans are in naira" : null) : null,
       field("Maximum LTV", f.cap, "%"), cryptoCapField, field("Tenor", f.tenor, "days"), field("Interest", f.rate, "% p.a."), field("Grace after a call", f.grace, "sessions"),
       field("Approvals for a sale", f.approvals), field("Re-check loans", f.cadence), field("First-month calls", f.share, "% of loans"), h("div", { style: "grid-column:1/-1" }, field("Stop selling when", f.target)),
       ...convFields, field("Rotation stress test", f.rotation, "sessions", "Blank: only loans in trouble"),
@@ -202,14 +211,14 @@ function render(all, guide, ctx, refresh, extra) {
       actions: [{ label: "Cancel", kind: "ghost" }, { label: "Submit for approval", kind: "primary", run: async () => {
         err.classList.add("hide");
         const n = (el, k = 1) => (el.value === "" ? undefined : Number(el.value) / k);
-        const market = isNew ? f.market.value : b.market;
+        const market = chosen();
         const id = isNew ? f.id.value.trim() : p.policy_id;
         if (!f.label.value.trim()) { err.textContent = "Give the policy a name."; err.classList.remove("hide"); return false; }
         if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) { err.textContent = "The policy ID may use letters, numbers, dots and dashes."; err.classList.remove("hide"); return false; }
         if (isNew && ids.includes(id)) { err.textContent = "A policy with this ID exists; add a new version to it instead."; err.classList.remove("hide"); return false; }
         b.label = f.label.value.trim(); b.market = market;
         b.lender_policy = { ...(isNew ? {} : b.lender_policy || {}), [capKeyOf(market)]: n(f.cap, 100),
-          ...(String(market).startsWith("US+CRYPTO") ? { etf_ltv: n(f.cap, 100), crypto_ltv: n(f.capCrypto, 100) } : {}) };
+          ...(String(market).startsWith("US+CRYPTO") || String(market).startsWith("ALL") ? { etf_ltv: n(f.cap, 100), crypto_ltv: n(f.capCrypto, 100) } : {}) };
         const c = { ...(b.contract || {}), tenor_days: n(f.tenor), annual_rate: n(f.rate, 100), margin_call_grace_sessions: n(f.grace) };
         delete c.immediate_recovery_allowed;
         b.contract = c;

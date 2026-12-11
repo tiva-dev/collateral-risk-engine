@@ -1253,6 +1253,42 @@ def pending_jobs(db: Any, limit: int = 20, part: tuple[int, int] | None = None) 
     return [{k: v for k, v in r.items() if k != "request"} for r in out[:limit]]
 
 
+def search_instruments(q: str, market: str = "ALL", limit: int = 20) -> dict[str, Any]:
+    """Instruments Lombard can value, by symbol prefix or name (11 Dec 2026: one search across
+    every market; a symbol in two markets is listed once per market)."""
+    require_principal()
+    from app.lab import data as labdata
+    qq = q.strip().upper()
+    mkts = list(labdata.components(market)) if market not in labdata.DATASETS else [market]
+    exact: list[dict[str, Any]] = []
+    prefix: list[dict[str, Any]] = []
+    named: list[dict[str, Any]] = []
+    for m_ in mkts:
+        try:
+            ds = labdata.dataset(m_)
+        except Exception:  # noqa: BLE001, S112 - no dataset for this market here
+            continue
+        index = getattr(ds["bars"], "index", None)
+        for sym in ds["bars"]:
+            name = str((index or {}).get(sym, {}).get("name") or "")
+            row = {"symbol": sym, "market": m_, "name": name or None,
+                   "asset_type": labdata.asset_type(m_, sym).value}
+            if not qq:
+                prefix.append(row)
+            elif sym == qq:
+                exact.append(row)
+            elif sym.startswith(qq):
+                prefix.append(row)
+            elif len(qq) >= 3 and qq in name.upper():
+                named.append(row)
+            if len(exact) + len(prefix) + len(named) > 4 * limit and qq:
+                break
+    order = {"CRYPTO": 0, "NGX": 1, "US": 2}
+    rows = (sorted(exact, key=lambda x: order.get(x["market"], 9)) + sorted(prefix, key=lambda x: (len(x["symbol"]), x["symbol"]))
+            + sorted(named, key=lambda x: x["symbol"]))
+    return {"query": q, "market": market, "instruments": rows[:limit]}
+
+
 def watchlist(db: Any) -> list[dict[str, Any]]:
     """Every loan whose collateral the live watcher follows (all institutions): active and in
     recovery, with each holding's market and quantity (app.platform.watcher)."""

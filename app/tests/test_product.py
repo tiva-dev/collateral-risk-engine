@@ -1086,3 +1086,11 @@ def test_live_watcher_rechecks_a_loan_on_live_prices(env) -> None:
     with as_(env, "op"):
         ev = [e for e in S.list_events(lw.loan_id) if e.get("event_type", e.get("type")) == "loan.live_recheck"]
     assert ev, S.list_events(lw.loan_id)[:3]
+
+
+def test_instrument_search_across_markets(env) -> None:
+    with as_(env, "op"):
+        out = S.search_instruments("S", "ALL", 5)
+        assert out["instruments"] and all(i["market"] in ("US", "NGX", "CRYPTO") for i in out["instruments"])
+        one = S.search_instruments(out["instruments"][0]["symbol"], "NGX", 5)["instruments"][0]
+        assert one["symbol"] == out["instruments"][0]["symbol"] and one["market"] == "NGX"

@@ -408,6 +408,11 @@ def build_product_router(platform: Any) -> APIRouter:
     def execute_transaction(loan_id: str, tx_id: str, req: Reason) -> dict[str, Any]:
         return _call(S.execute_transaction, loan_id, tx_id, req.reason)
 
+    @r.get("/instruments")
+    def instruments(q: str = "", market: str = "ALL", limit: int = 20) -> dict[str, Any]:
+        """Lombard's instruments matching a symbol or name (every market by default)."""
+        return _call(S.search_instruments, q, market.upper(), max(1, min(limit, 50)))
+
     @r.get("/market-data/status")
     def market_data_status(market: str) -> dict[str, Any]:
         return _call(S.market_data_status, market.upper())

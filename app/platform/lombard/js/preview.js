@@ -30,12 +30,12 @@ const INSTR = {
 };
 const MKT = { NGX: { ccy: "NGN", call: 0.776, notice: 0.74, sell: 0.85, cap: 0.6 }, US: { ccy: "USD", call: 0.77, notice: 0.735, sell: 0.84, cap: 0.6 }, CRYPTO: { ccy: "USD", call: 0.70, notice: 0.66, sell: 0.78, cap: 0.4 },
   // Multi-market collateral and naira loans on dollar collateral (9 Dec 2026).
-  "US+CRYPTO": { ccy: "USD", call: 0.74, notice: 0.705, sell: 0.815, cap: 0.5 }, "US@NGN": { ccy: "NGN", call: 0.75, notice: 0.715, sell: 0.82, cap: 0.55 },
+  "US+CRYPTO": { ccy: "USD", call: 0.74, notice: 0.705, sell: 0.815, cap: 0.5 }, ALL: { ccy: "USD", call: 0.74, notice: 0.705, sell: 0.815, cap: 0.5 }, "ALL@NGN": { ccy: "NGN", call: 0.74, notice: 0.705, sell: 0.815, cap: 0.5 }, "US@NGN": { ccy: "NGN", call: 0.75, notice: 0.715, sell: 0.82, cap: 0.55 },
   "CRYPTO@NGN": { ccy: "NGN", call: 0.68, notice: 0.64, sell: 0.76, cap: 0.35 }, "US+CRYPTO@NGN": { ccy: "NGN", call: 0.72, notice: 0.685, sell: 0.795, cap: 0.45 } };
-const SPY = { NGX: 252, US: 252, CRYPTO: 365, "US+CRYPTO": 252, "US@NGN": 252, "CRYPTO@NGN": 365, "US+CRYPTO@NGN": 252 };
+const SPY = { NGX: 252, US: 252, CRYPTO: 365, "US+CRYPTO": 252, ALL: 252, "ALL@NGN": 252, "US@NGN": 252, "CRYPTO@NGN": 365, "US+CRYPTO@NGN": 252 };
 const USD_NGN = 1393.67;   // sample official rate for preview runs
 const baseOf = (m) => String(m).split("@")[0];
-const partsOf = (m) => baseOf(m).split("+");
+const partsOf = (m) => (baseOf(m) === "ALL" ? ["CRYPTO", "NGX", "US"] : baseOf(m).split("+"));
 const symMarket = (m, sym) => partsOf(m).find((x) => INSTR[x]?.[sym]) || partsOf(m)[0];
 // An instrument as the loan sees it: prices in the loan's currency (naira loans convert dollars).
 function ins(m, sym) {
@@ -80,7 +80,7 @@ function assess(pf, policy, requested) {
   const cushion = 1.28 * sigma * Math.sqrt(21);
   const cri_ltv = call * (1 - cushion);
   const lp = policy.body.lender_policy || {};
-  const cap = (baseOf(m) === "CRYPTO" ? lp.crypto_ltv : baseOf(m) === "US+CRYPTO" ? Math.min(lp.listed_equity_ltv ?? 1, lp.crypto_ltv ?? 1) : lp.listed_equity_ltv) ?? MKT[m].cap;
+  const cap = (baseOf(m) === "CRYPTO" ? lp.crypto_ltv : (baseOf(m) === "US+CRYPTO" || baseOf(m) === "ALL") ? Math.min(lp.listed_equity_ltv ?? 1, lp.crypto_ltv ?? 1) : lp.listed_equity_ltv) ?? MKT[m].cap;
   const cri = Math.floor((v * cri_ltv) / 1000) * 1000, inst = Math.floor((v * cap) / 1000) * 1000;
   const rec = Math.min(cri, inst);
   const sessions = Math.round((policy.body.contract?.tenor_days || 91) * (SPY[m] / 365));
@@ -144,7 +144,7 @@ function seed() {
   pol("ngx-margin", 3, "approved", "NGX", "NGX margin lending", "listed_equity_ltv", 0.6);
   pol("us-margin", 2, "approved", "US", "US securities-backed lending", "listed_equity_ltv", 0.6);
   pol("crypto-lombard", 1, "approved", "CRYPTO", "Crypto-backed lending", "crypto_ltv", 0.4);
-  pol("us-crypto", 1, "approved", "US+CRYPTO", "US shares and crypto, one dollar loan", "listed_equity_ltv", 0.6, { lender_policy: { listed_equity_ltv: 0.6, etf_ltv: 0.6, crypto_ltv: 0.4 } });
+  pol("us-crypto", 1, "approved", "ALL", "All markets, dollar loans", "listed_equity_ltv", 0.6, { lender_policy: { listed_equity_ltv: 0.6, etf_ltv: 0.6, crypto_ltv: 0.4 } });
   pol("naira-on-dollar", 1, "approved", "US+CRYPTO@NGN", "Naira loans on US shares and crypto", "listed_equity_ltv", 0.55,
     { lender_policy: { listed_equity_ltv: 0.55, etf_ltv: 0.55, crypto_ltv: 0.35 }, currency_conversion: { cost: 0, settlement_days: 0 } });
   pol("ngx-margin", 4, "draft", "NGX", "NGX margin lending", "listed_equity_ltv", 0.55, { recovery_target: "notice_1in10" });
@@ -168,7 +168,7 @@ function seed() {
     ["LN-20395", "Alder & Finch", "CRYPTO", [["ETH", 140]], 0.36, 63, "crypto-lombard"],
     ["LN-20380", "Aisha Bello", "NGX", [["DANGCEM", 210000]], 0.46, 71, "ngx-margin"],
     ["LN-20366", "Westmere Group", "US", [["JPM", 52000], ["KO", 140000], ["SPY", 9000]], 0.5, 84, "us-margin"],
-    ["LN-20521", "Meridian Ventures LLC", "US+CRYPTO", [["AAPL", 9000], ["SPY", 2500], ["BTC", 14]], 0.47, 5, "us-crypto"],
+    ["LN-20521", "Meridian Ventures LLC", "ALL", [["AAPL", 9000], ["SPY", 2500], ["BTC", 14]], 0.47, 5, "us-crypto"],
     ["LN-20526", "Chukwuma Okoro", "US+CRYPTO@NGN", [["MSFT", 2400], ["ETH", 260]], 0.42, 3, "naira-on-dollar"],
   ];
   for (const [id, borrower, market, hs, ltv, daysAgo, policyId] of L) {
@@ -269,7 +269,7 @@ function jobView(j) {
 const routes = [
   ["GET", /^\/whoami$/, () => preview.who],
   ["GET", /^\/members$/, () => ({ members: S.members.filter((x) => x.status === "active").concat(S.invites.filter((i) => i.status === "confirmed").map((i) => ({ email: i.email, display_name: i.display_name, access: i.access, status: "active", last_signin_at: null }))) })],
-  ["GET", /^\/scope$/, () => ({ scope: { version: "preview", markets: { NGX: { currency: "NGN" }, US: { currency: "USD" }, CRYPTO: { currency: "USD" }, "US+CRYPTO": { currency: "USD" }, "US@NGN": { currency: "NGN" }, "CRYPTO@NGN": { currency: "NGN" }, "US+CRYPTO@NGN": { currency: "NGN" } }, cross_currency: "naira loans on dollar collateral" }, engine: "rc2-v0.6.2 (preview)", product: "lombard-preview" })],
+  ["GET", /^\/scope$/, () => ({ scope: { version: "preview", markets: { NGX: { currency: "NGN" }, US: { currency: "USD" }, CRYPTO: { currency: "USD" }, ALL: { currency: "USD" }, "ALL@NGN": { currency: "NGN" }, "US+CRYPTO": { currency: "USD" }, "US@NGN": { currency: "NGN" }, "CRYPTO@NGN": { currency: "NGN" }, "US+CRYPTO@NGN": { currency: "NGN" } }, cross_currency: "naira loans on dollar collateral" }, engine: "rc2-v0.6.2 (preview)", product: "lombard-preview" })],
   ["GET", /^\/policies$/, () => ({ policies: S.policies })],
   ["GET", /^\/policy-guide$/, () => GUIDE],
   ["POST", /^\/policies$/, (m, b) => {
@@ -426,6 +426,13 @@ const routes = [
       ev("loan.recovery_order_approved", l.loan_id, { rec_id: r.rec_id, order: r.body.plan.order_quantity }, "critical", 0);
     } else { r.status = "executed"; if (r.kind === "issue_formal_call") { l.call_open = 1; ev("loan.call_issued", l.loan_id, { rec_id: r.rec_id, grace_sessions: 1 }, "warning", 0); } }
     return { rec_id: r.rec_id, status: r.status, approvals: r.approvals.length };
+  }],
+  ["GET", /^\/instruments\?q=([^&]*)&market=([^&]*)(?:&limit=\d+)?$/, (m) => {
+    const q = decodeURIComponent(m[1]).toUpperCase(); const mk = decodeURIComponent(m[2]);
+    const mkts = partsOf(mk);
+    const out = [];
+    for (const x of mkts) for (const [sym, i] of Object.entries(INSTR[x] || {})) if (sym.startsWith(q) || (q.length > 2 && String(i[4] || "").toUpperCase().includes(q))) out.push({ symbol: sym, market: x, name: i[4] || null });
+    return { query: q, market: mk, instruments: out.slice(0, 12) };
   }],
   ["GET", /^\/market-data\/status\?market=(\w+)$/, (m) => ({ market: m[1], as_of: iso(today), source: "preview sample", symbols: Object.fromEntries(Object.keys(INSTR[m[1]] || {}).map((s) => [s, { last_session: iso(today), sessions_behind: 0, fresh: true, last_ingested_at: at(m[1] === "CRYPTO" ? 2 : 6) }])),
     quotes: Object.fromEntries(Object.entries(INSTR[m[1]] || {}).map(([s, i]) => [s, { bid: i[1], ask: +(2 * i[0] - i[1]).toFixed(4), price: i[0], name: i[4] }])) })],
