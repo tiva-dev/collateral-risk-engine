@@ -1,1 +1,1 @@
-{"action": "tokens", "network": "solana-devnet", "note": "Test tokens on devnet (tUSD, Token-2022 TSLA and NVDA), the deployer vault with 2 of each, a 500k tUSD offer."}
+{"action": "loan", "network": "solana-devnet", "note": "First Solana test loan: terms from Lombard API on the deployer vault (2 TSLA + 2 NVDA test stocks), borrow 100 tUSD, repay."}
