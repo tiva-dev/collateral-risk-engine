@@ -5,6 +5,7 @@ import base64
 import json
 import struct
 import time
+import urllib.error
 import urllib.request
 
 from solders.hash import Hash
@@ -26,8 +27,15 @@ MINT_LEN = 82
 def rpc(method: str, params: list) -> dict:
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
     req = urllib.request.Request(RPC, data=body, headers={"content-type": "application/json", "user-agent": "rpc-client/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as r:  # nosec B310 - fixed https URL
-        out = json.loads(r.read())
+    for attempt in range(8):                 # the public devnet RPC rate-limits (429): back off and retry
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:  # nosec B310 - fixed https URL
+                out = json.loads(r.read())
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 or attempt == 7:
+                raise
+            time.sleep(2 * (attempt + 1))
     if "error" in out:
         raise RuntimeError(f"{method}: {out['error']}")
     return out["result"]
