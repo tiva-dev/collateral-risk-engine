@@ -124,6 +124,28 @@ A tokenized stock's price follows the stock, because the issuer creates and rede
 3. **Loan currencies:** USDC, USDT and cNGN (naira stablecoin). A cNGN loan against dollar-priced collateral is a naira loan on crypto or US-share collateral, which is already approved. The cNGN/USD rate and cNGN's own liquidity become data inputs.
 4. **Domain:** the founder buys it (Go54 or Namecheap). Lombard then provides the DNS records for Lombard and markets.\<domain\>.
 
+## 7a. Chain study result (11 Dec 2026)
+
+Data-sources run 48779014367, top 60 tokens by 24h volume across every CoinGecko tokenized-stock category. Rootstock-ecosystem tokens (LINK, USDT0, RIF) are excluded because they are not stocks.
+
+| Venue | On-chain 24h volume | Tokens over $0.1M | Issuer |
+|---|---|---|---|
+| Base | $160.1M | 13 | Coinbase Tokenized Stocks (B20, 1:1 shares at Alpaca) |
+| Robinhood Chain | $73.8M | 6 | Robinhood Stock Tokens (ERC-20 debt securities) |
+| Solana | $36.7M | 11 | xStocks, Backpack |
+| BNB Chain | $34.3M | 13 | bStocks (BEP-20, 1:1 shares) |
+| Ethereum, Arbitrum | ≈ $0 | 0 | |
+| Centralised exchanges | $579.7M | 43 | mostly bStocks and Remora |
+
+Recommended order (all EVM chains run the same LombardMarket contract):
+
+1. **Base.** Most on-chain liquidity. Holding and secondary trading are permissionless, with only a blocklist policy (a blocked sender or receiver reverts). Chainlink NAV feeds exist for some stocks; they follow US hours and hold their last value off-hours, so Lombard's watcher prices outside those hours.
+2. **Robinhood Chain.** Plain ERC-20, a Chainlink feed per token, permissionless L2. These are economic exposure only (no shareholder rights). That counts against them in qualification.
+3. **BNB Chain.** Large exchange volume but thin on-chain volume. The tokens carry embedded transfer restrictions and a freeze capability.
+4. **Solana.** A separate program, later.
+
+Before deployment, check on test networks that each issuer's transfer policy lets the vault contract receive tokens.
+
 ## 8. Limits that still apply
 
 * Test networks only until the security audit and legal view.
