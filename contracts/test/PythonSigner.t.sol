@@ -5,6 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {LombardMarket} from "../src/LombardMarket.sol";
 import {LombardMarketV2} from "../src/v2/LombardMarketV2.sol";
+import {QuoteAdapter} from "../src/adapters/QuoteAdapter.sol";
+import {ISwapAdapter} from "../src/Interfaces.sol";
 
 /// Signatures made by Lombard's back end (app/onchain/evm.py, fixed inputs, key 0xA11CE) are
 /// accepted by the contract's own hashing: portfolio hash, EIP-712 domain, LoanTerms and
@@ -59,5 +61,24 @@ contract PythonSignerTest is Test {
         bytes32 d = keccak256(abi.encodePacked("\x19\x01", mkt.domainSeparator(), sh));
         assertEq(d, 0x8d26aa61f066fa6796b41d368f7577ec43d90586d91affc6633bd1b9c386dd6c);
         assertEq(ECDSA.recover(d, hex"126854aefa070aa5f701157d3557d8205f41cead639d72cf7a045f5dd50121094be9009bc2facc53b0dbb68dd2e0504effc6b1f49bd9d6c86c13b1e496e465471b"), vm.addr(0xA11CE));
+    }
+
+    /// The keeper's market-maker quote (app/onchain/keeper.py: quote_digest, quote_data, key
+    /// 0x3A4E, chain 31337) and its liquidate call encode as the contracts expect.
+    function test_python_quote_and_liquidate_call() public {
+        vm.chainId(31337);
+        deployCodeTo("QuoteAdapter.sol:QuoteAdapter", abi.encode(address(0x0B)), address(0xbEEF));
+        QuoteAdapter qa = QuoteAdapter(address(0xbEEF));
+        bytes memory data = hex"0000000000000000000000009930a70df3e2f54f3be954c348feabc192009bf500000000000000000000000000000000000000000000000000000000000000a100000000000000000000000000000000000000000000000000000000000000a20000000000000000000000000000000000000000000000000de0b6b3a764000000000000000000000000000000000000000000000000000000000000075bb290000000000000000000000000000000000000000000000000000000006b49d278000000000000000000000000000000000000000000000000000000000000004d00000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000041364431ce3f80bca3973c67ab5beeb0fe91754a5b5c201d3fe6088b3813249e3124f2b3e06c2d9bfdd2d4123ef0a0df0069c08c3ba45c1535a542ccb20035b3cb1b00000000000000000000000000000000000000000000000000000000000000";
+        (QuoteAdapter.Quote memory q, bytes memory sig) = abi.decode(data, (QuoteAdapter.Quote, bytes));
+        assertEq(q.maker, vm.addr(0x3A4E));
+        assertEq(q.amountIn, 1e18);
+        assertEq(q.amountOut, 123_450_000);
+        assertEq(q.nonce, 77);
+        bytes32 d = qa.quoteDigest(q);
+        assertEq(d, 0x200a9566623b0d88e9f8ce691f81f72b0a3a1ea47a04dfb403e47fae8cdce610);
+        assertEq(ECDSA.recover(d, sig), vm.addr(0x3A4E));
+        bytes memory liq = hex"89c80eea000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000a10000000000000000000000000000000000000000000000000de0b6b3a7640000000000000000000000000000000000000000000000000000000000000000beef00000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000030102030000000000000000000000000000000000000000000000000000000000";
+        assertEq(liq, abi.encodeCall(LombardMarketV2.liquidate, (5, address(0xA1), 1e18, ISwapAdapter(address(0xbEEF)), hex"010203")));
     }
 }

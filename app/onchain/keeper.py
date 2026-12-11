@@ -5,8 +5,13 @@ Run by the live watcher every minute:
     more than PUSH_MOVE or the last push is older than PUSH_AGE (the contracts refuse stale prices);
   - reads every open loan and sends a margin call when its LTV is past the call level and no call
     is open (the contract itself checks, and estimateGas stops a call it would refuse).
-Liquidation sales wait for the selling routes (adapters); a loan past its liquidation level is
-reported. The keeper key comes from Secret Manager (CRI_MARKETS_KEEPER_KEY); test networks only.
+  - sells collateral of a loan past its liquidation level (or called out and not cured, or past
+    maturity): enough of the largest holding to bring it back to its target LTV (all of the debt
+    after maturity), through whichever route pays most right now: on-chain pools (the pool
+    adapter, priced with the pool's quoter) or a market maker's signed quote (the quote
+    adapter). The market contract still refuses a sale below its own price floor.
+The keeper key comes from Secret Manager (CRI_MARKETS_KEEPER_KEY); test networks only. On test
+networks the keeper also stands in as the market maker (test dollars, no value).
 """
 from __future__ import annotations
 
@@ -19,7 +24,10 @@ from app.onchain.deployments import DEPLOYMENTS
 
 PUSH_MOVE = 0.005           # 0.5%
 PUSH_AGE = 6 * 3600         # seconds
-SCALE_18_6 = 10**24         # dollars -> tUSD (6 dp) per base unit of an 18-dp token, x 1e36
+TEST_MAKER_DISCOUNT_BPS = 50   # the test market maker buys 0.5% under Lombard's price
+QUOTE_TTL = 120                # seconds
+QUOTE_TYPE = (b"Quote(address maker,address collateralToken,address loanToken,uint256 amountIn,uint256 amountOut,"
+              b"uint256 expiry,uint256 nonce)")
 
 
 def keeper_key() -> int | None:
@@ -56,6 +64,122 @@ def push_prices(network: str, prices: dict[str, float], key: int, now: float | N
     return out
 
 
+# ---------------------------------------------------------------------------- selling
+
+def _abi_bytes(b: bytes) -> bytes:
+    return evm.encode((len(b), "uint256")) + b + b"\0" * (-len(b) % 32)
+
+
+def liquidate_calldata(loan_id: int, asset: str, amount: int, adapter: str, data: bytes) -> bytes:
+    head = evm.encode((loan_id, "uint256"), (asset, "address"), (amount, "uint256"), (adapter, "address"), (5 * 32, "uint256"))
+    return rpc.selector("liquidate(uint256,address,uint256,address,bytes)") + head + _abi_bytes(data)
+
+
+def quote_digest(chain_id: int, adapter: str, q: dict[str, Any]) -> bytes:
+    struct = evm.keccak256(evm.keccak256(QUOTE_TYPE) + evm.encode(
+        (q["maker"], "address"), (q["collateral"], "address"), (q["loan_token"], "address"), (q["amount_in"], "uint256"),
+        (q["amount_out"], "uint256"), (q["expiry"], "uint256"), (q["nonce"], "uint256")))
+    return evm.typed_digest(evm.domain_separator("LombardQuote", "1", chain_id, adapter), struct)
+
+
+def quote_data(q: dict[str, Any], sig: bytes) -> bytes:
+    """abi.encode(Quote, bytes): the quote is all static words, then the signature's offset (8 words)."""
+    head = evm.encode((q["maker"], "address"), (q["collateral"], "address"), (q["loan_token"], "address"),
+                      (q["amount_in"], "uint256"), (q["amount_out"], "uint256"), (q["expiry"], "uint256"),
+                      (q["nonce"], "uint256"), (8 * 32, "uint256"))
+    return head + _abi_bytes(sig)
+
+
+def sale_size(debt: int, value: int, target_bps: int, matured: bool) -> int:
+    """Loan-token value to raise: back to the target LTV, or all of the debt after maturity
+    (the contract's own ceiling, _toTarget)."""
+    if matured:
+        return debt
+    keep = value * target_bps // 10_000
+    return 0 if debt <= keep else (debt - keep) * 10_000 // (10_000 - target_bps)
+
+
+def _test_maker_quote(d: dict[str, Any], adapter: str, key: int, asset: str, loan_token: str, amount: int,
+                      value: int, now: float) -> dict[str, Any]:
+    q = {"maker": evm.address_of(key), "collateral": asset, "loan_token": loan_token, "amount_in": amount,
+         "amount_out": value * (10_000 - TEST_MAKER_DISCOUNT_BPS) // 10_000, "expiry": int(now) + QUOTE_TTL,
+         "nonce": int(now * 1000)}
+    sig = evm.sign_digest(key, quote_digest(d["chain_id"], adapter, q))
+    return {"route": "market maker (test)", "adapter": adapter, "out": q["amount_out"],
+            "data": quote_data(q, sig.r.to_bytes(32, "big") + sig.s.to_bytes(32, "big") + bytes([sig.v]))}
+
+
+def _ensure_maker_allowance(d: dict[str, Any], key: int, loan_token: str, adapter: str, need: int) -> None:
+    me = evm.address_of(key)
+    raw = rpc.call(d["rpc"], loan_token, rpc.selector("allowance(address,address)") + evm.encode((me, "address"), (adapter, "address")))
+    if int.from_bytes(raw[:32], "big") < need:
+        rpc.send(d["rpc"], d["chain_id"], key, loan_token,
+                 rpc.selector("approve(address,uint256)") + evm.encode((adapter, "address"), (2**256 - 1, "uint256")))
+
+
+def routes(d: dict[str, Any], key: int, asset: str, loan_token: str, amount: int, value: int,
+           now: float) -> list[dict[str, Any]]:
+    """Every route's price for selling ``amount`` of ``asset`` now, best first."""
+    out: list[dict[str, Any]] = []
+    sale = d.get("sale") or {}
+    pool = sale.get("pool")
+    if pool and (path := (pool.get("paths") or {}).get(asset)):
+        try:
+            raw = rpc.call(d["rpc"], pool["quoter"], rpc.selector("quoteExactInput(bytes,uint256)")
+                           + evm.encode((2 * 32, "uint256"), (amount, "uint256")) + _abi_bytes(bytes.fromhex(path[2:])))
+            out.append({"route": "on-chain pool", "adapter": pool["adapter"], "out": int.from_bytes(raw[:32], "big"),
+                        "data": bytes.fromhex(path[2:])})
+        except (RuntimeError, OSError) as exc:
+            out.append({"route": "on-chain pool", "error": str(exc)[:160], "out": 0})
+    quote = sale.get("quote")
+    if quote and quote.get("test_maker") and d.get("test_network"):
+        out.append(_test_maker_quote(d, quote["adapter"], key, asset, loan_token, amount, value, now))
+    return sorted(out, key=lambda r: -r["out"])
+
+
+def liquidate(d: dict[str, Any], key: int, loan_id: int, st: dict[str, Any], target_bps: int, matured: bool,
+              now: float) -> dict[str, Any]:
+    loan_token = next(iter(d["loan_tokens"]))
+    assets, amounts = rpc.collateral(d["rpc"], d["market"], loan_id)
+    held = []
+    for a, q in zip(assets, amounts, strict=True):
+        oracle = lookup_oracle(d, a)
+        if not q or not oracle:
+            continue
+        price, _ = oracle_price(d["rpc"], oracle)
+        held.append((q * price // 10**36, a, q, price))
+    if not held:
+        return {"sale": "nothing to sell"}
+    value = sum(h[0] for h in held)
+    raise_ = sale_size(st["debt"], value, target_bps, matured)
+    if raise_ <= 0:
+        return {"sale": "nothing to raise"}
+    _, asset, bal, price = max(held)
+    amount = min(bal, raise_ * 10**36 // price) if price else bal
+    sell_value = amount * price // 10**36
+    floor = sell_value * (10_000 - d.get("max_slippage_bps", 500)) // 10_000
+    options = routes(d, key, asset, loan_token, amount, sell_value, now)
+    best = next((r for r in options if r.get("out", 0) >= floor and r.get("adapter")), None)
+    row: dict[str, Any] = {"asset": asset, "amount": amount, "value": sell_value, "floor": floor,
+                           "routes": [{k: r[k] for k in ("route", "out", "error") if k in r} for r in options]}
+    if best is None:
+        row["sale"] = "no route at or above the floor"
+        return row
+    if best["route"].startswith("market maker (test)"):
+        _ensure_maker_allowance(d, key, loan_token, best["adapter"], best["out"])
+    row["route"] = best["route"]
+    row["liquidate_tx"] = rpc.send(d["rpc"], d["chain_id"], key, d["market"],
+                                   liquidate_calldata(loan_id, asset, amount, best["adapter"], best["data"]))
+    return row
+
+
+def lookup_oracle(d: dict[str, Any], token: str) -> str | None:
+    for k, v in (d.get("oracles") or {}).items():
+        if k.lower() == token.lower():
+            return str(v)
+    return None
+
+
 def check_loans(network: str, key: int, max_loans: int = 500) -> list[dict[str, Any]]:
     d = DEPLOYMENTS[network]
     out = []
@@ -70,6 +194,7 @@ def check_loans(network: str, key: int, max_loans: int = 500) -> list[dict[str, 
                                       + evm.encode((loan_id, "uint256")))[:32], "big")
         lv = rpc.call(d["rpc"], d["market"], rpc.selector("levelsNow(uint256)") + evm.encode((loan_id, "uint256")))
         call_bps, liq_bps = int.from_bytes(lv[:32], "big"), int.from_bytes(lv[32:64], "big")
+        target_bps = int.from_bytes(lv[64:96], "big")
         row: dict[str, Any] = {"network": network, "loan_id": loan_id, "ltv_bps": ltv, "call_bps": call_bps,
                                "liquidation_bps": liq_bps, "call_open": bool(st.get("call_deadline"))}
         if ltv > call_bps and not st.get("call_deadline"):
@@ -78,8 +203,15 @@ def check_loans(network: str, key: int, max_loans: int = 500) -> list[dict[str, 
                                                  rpc.selector("marginCall(uint256)") + evm.encode((loan_id, "uint256")))
             except RuntimeError as exc:
                 row["margin_call_refused"] = str(exc)[:200]
-        if ltv > liq_bps:
-            row["past_liquidation_level"] = True         # sales wait for the selling routes
+        now = time.time()
+        matured = bool(st.get("maturity")) and now > st["maturity"]
+        called_out = bool(st.get("call_deadline")) and now >= st["call_deadline"] and ltv > call_bps
+        if ltv > liq_bps or called_out or matured:
+            row["past_liquidation_level"] = ltv > liq_bps
+            try:
+                row["sale"] = liquidate(d, key, loan_id, st, target_bps, matured, now)
+            except RuntimeError as exc:
+                row["sale"] = {"refused": str(exc)[:200]}
         out.append(row)
     return out
 

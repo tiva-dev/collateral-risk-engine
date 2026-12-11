@@ -100,3 +100,24 @@ jobs:
           forge script script/DeployV2Testnet.s.sol --rpc-url "${{ steps.cfg.outputs.rpc }}" --broadcast --slow 2>&1 \
             | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" || true
           echo "MARKETSDEPLOY deployer balance $(cast balance $(cast wallet address --private-key "$PRIVATE_KEY") --ether --rpc-url "${{ steps.cfg.outputs.rpc }}")"
+      - name: Sale adapters (key from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'deploy-adapters'
+        working-directory: contracts
+        env:
+          KEEPER: "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a"
+        run: |
+          set -euo pipefail
+          R=../infra/requests/markets_deploy.json
+          export TUSD=$(jq -r .tusd $R)
+          export MARKETS=$(jq -r '.markets | join(",")' $R)
+          export TEST_MAKER_TUSD=$(jq -r .test_maker_tusd $R)
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"
+          export PRIVATE_KEY
+          forge script script/DeployAdaptersTestnet.s.sol --rpc-url "${{ steps.cfg.outputs.rpc }}" --broadcast --slow 2>&1 \
+            | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" || true
+          # gas for the keeper's sales, approvals and the test maker's fills
+          cast send "$KEEPER" --value 0.002ether --rpc-url "${{ steps.cfg.outputs.rpc }}" --private-key "$PRIVATE_KEY" >/dev/null \
+            && echo "MARKETSDEPLOY keeper topped up 0.002 test ETH"
+          echo "MARKETSDEPLOY keeper balance $(cast balance $KEEPER --ether --rpc-url "${{ steps.cfg.outputs.rpc }}")"
+          echo "MARKETSDEPLOY deployer balance $(cast balance $(cast wallet address --private-key "$PRIVATE_KEY") --ether --rpc-url "${{ steps.cfg.outputs.rpc }}")"

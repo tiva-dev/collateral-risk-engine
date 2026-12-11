@@ -196,3 +196,29 @@ def test_keeper_pushes_moved_or_stale_prices_and_calls_margins(monkeypatch):
     rows = keeper.check_loans("robinhood-testnet", key=1)
     assert rows[0]["ltv_bps"] == 7000 and rows[0]["margin_call_tx"] == "0xtx"
     assert sent[-1][1] == rpc.selector("marginCall(uint256)")
+
+
+def test_keeper_sale_size_matches_the_contract_ceiling():
+    from app.onchain import keeper
+    # debt 1,500, value 1,820, target 55%: raise 1,108.9 to get back to 55%
+    r = keeper.sale_size(1_500_000_000, 1_820_000_000, 5500, matured=False)
+    assert abs((1_500_000_000 - r) / (1_820_000_000 - r) - 0.55) < 1e-6
+    assert keeper.sale_size(1_000, 5_000, 5500, matured=False) == 0
+    assert keeper.sale_size(1_000, 5_000, 5500, matured=True) == 1_000
+
+
+def test_keeper_sells_through_the_best_route_above_the_floor(monkeypatch):
+    from app.onchain import keeper, rpc
+    d = {**keeper.DEPLOYMENTS["robinhood-testnet-v2"], "max_slippage_bps": 500,
+         "sale": {"quote": {"adapter": "0x" + "ad" * 20, "test_maker": True}}}
+    tsla = "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E"
+    sent = []
+    monkeypatch.setattr(rpc, "collateral", lambda url, m, i: ([tsla], [10 * 10**18]))
+    monkeypatch.setattr(keeper, "oracle_price", lambda url, o: (keeper.wanted_price(182.0), 0))
+    monkeypatch.setattr(keeper, "_ensure_maker_allowance", lambda *a: None)
+    monkeypatch.setattr(rpc, "send", lambda url, chain, key, to, data: sent.append((to, data)) or "0xliq")
+    row = keeper.liquidate(d, 0x3A4E, 4, {"debt": 1_500_000_000}, 5500, False, 1_800_000_000)
+    assert row["route"] == "market maker (test)" and row["liquidate_tx"] == "0xliq"
+    assert abs(row["value"] - 1_108_888_888) < 200_000            # back to the 55% target
+    assert row["routes"][0]["out"] >= row["floor"]
+    assert sent[0][0] == d["market"] and sent[0][1][:4] == rpc.selector("liquidate(uint256,address,uint256,address,bytes)")
