@@ -205,8 +205,9 @@ Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves
 | Borrower vault (one per borrower; the address is known before the vault exists) | Deployed; tests pass | `contracts/src/v2/`, factory `0x0B07…2c45`, market `0x4CB5…70c4` |
 | Lombard-signed terms, priced from what the vault actually holds | Live in the API | `/markets/v1/terms` (risk signer key in Secret Manager) |
 | Partial withdrawal while a loan is open (to saved addresses, after Lombard's check) | Contract and API built | `withdrawCollateral`, `/markets/v1/withdrawals` |
-| Keeper in the live watcher: pushes prices on-chain (0.5% move or 6 hours), margin calls, sales | Built; deploying with the RPC fix (the test network's RPC refuses Python's default user agent) | `app/onchain/keeper.py` |
+| Keeper in the live watcher: pushes prices on-chain (0.5% move or 6 hours), margin calls, sales | Live. Its RPC calls were refused until 21:45 UTC (the test network's RPC refuses Python's default user agent); fixed. Prices are pushed while US stocks trade; on-chain prices stay valid 4 days | `app/onchain/keeper.py` |
 | First on-chain loan | Done: 200 tUSD against 2 TSLA + 2 AMZN, tx `0xf7a3…df37`; terms signed up to 74.4% LTV, call 89.7%, sale 92.55% | v1 market |
+| First vault loan (collateral stays in the borrower's vault) | Done: 100 tUSD against the vault's 2 PLTR + 2 NFLX ($483.44 read on-chain), tx `0x67f8…bdb3`; LTV 21.05%, call 89.21%, sale 91.13% | v2 market |
 | Sales through public pools (Uniswap; Aerodrome Slipstream uses the same router shape) | Built; proven on a fork of Base (1 WETH sold for about 1,440 USDC through the real router) | `PoolAdapter` |
 | Sales to market makers at a firm, signed price (RFQ) | Built; deployed on the test network with the keeper as test market maker | `QuoteAdapter` `0x2f05…1ff5` |
 | Best route chosen automatically; the contract refuses any sale below its price floor | Built | `keeper.routes` |
@@ -218,7 +219,8 @@ Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves
 | Aave and Morpho offers next to Lombard's lenders; DeFi borrowers' requests for institutions | Live feed built; deploying. Lombard's view: not assessed yet | `/markets/v1/defi/*` |
 | Issuer redemption (third sale route) | Not built | needs each issuer's terms |
 | Solana vault (the borrower's Solana address; SPL and Token-2022; owner withdrawals to saved addresses; the market can only pledge and release) | Built; native tests pass | `solana/lombard-vault` |
-| Solana loans (market program: offers, signed terms, repay, sales) | Not built | next |
+| Solana loans: funded offers, borrow with Lombard's Ed25519-signed terms (bound to the vault's holdings; nonce used once), vault pledged while open, repay to the lender | Built; native tests pass | `solana/lombard-market` |
+| Solana prices, margin calls and sales; a Solana devnet deployment | Not built | next |
 | Aave V4 Equities Hub source | Not built | the v3 API does not include it |
 
 ## 8. Limits that still apply
