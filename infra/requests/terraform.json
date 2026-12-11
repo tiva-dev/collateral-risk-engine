@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: the Solana Ed25519 risk signer key into the job runner and worker (CRI_MARKETS_SOLANA_RISK_SIGNER_KEY)."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: the Solana risk signer key into the job runner and worker (plan: 0 add, 4 change)."}
