@@ -8,6 +8,8 @@ on:
     branches: ["**"]
     paths:
       - "contracts/test/ForkCustody.t.sol"
+      - "contracts/test/ForkPools.t.sol"
+      - "contracts/src/adapters/**"
       - "research/data_sources/fork_tokens.py"
       - ".github/workflows/contracts-fork.yml"
   workflow_dispatch:
@@ -33,6 +35,12 @@ jobs:
           forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
           forge install foundry-rs/forge-std@v1.9.4 --no-git
           forge build
+      - name: Sale adapter against Uniswap on Base
+        working-directory: contracts
+        run: |
+          FORK_POOLS=true forge test --match-path test/ForkPools.t.sol --fork-url https://base-rpc.publicnode.com -vv \
+            | tee pools.txt
+          grep -E "PASS|FAIL|FORKPOOLS" pools.txt
       - name: Find real tokens and holders
         run: python -I research/data_sources/fork_tokens.py | tee targets.jsonl
       - name: Fork tests
