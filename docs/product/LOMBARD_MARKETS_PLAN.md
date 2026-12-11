@@ -62,7 +62,7 @@ The loan is paid to an address the borrower chooses, which can be their exchange
 * **Deposits are plain transfers,** so an exchange withdrawal works with no approval step. Only listed assets count toward the vault's value. Anything else can be sent back but is never lent against.
 * **Withdrawals and swaps** need the vault owner plus, while a loan is open, Lombard's risk check. They go only to the owner's saved withdrawal addresses.
 * **Liquidation** follows the same rules as v1: only past the liquidation level, after an unanswered margin call, or at maturity, and only enough to restore the target. The market contract instructs the vault; Lombard's keys cannot take the assets.
-* **Vault owner without a wallet:** this decides who controls the vault. The recommended option is a passkey smart account (sign-in with a passkey, no seed phrase, non-custodial). The alternative is Lombard holding the key, which is custodial and needs a licence.
+* **Vault owner (founder decision, 11 Dec 2026: both).** By default a passkey smart account owns the vault: the borrower signs in with a passkey, there is no seed phrase, and it is non-custodial. A borrower who has a wallet can use that instead. To the contract both are just an owner address. Lombard never holds the borrower's key.
 * **Chain matching:** a vault holds tokens on one chain, so the screen shows which networks each token can be sent on, warning against sending on the wrong network. Exchanges may ask for travel-rule details for a withdrawal to a contract address.
 
 ### Proposed defaults (change any)
