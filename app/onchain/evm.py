@@ -198,8 +198,9 @@ LEVEL_UPDATE_TYPE = b"LevelUpdate(uint256 loanId,Levels levels,uint64 nonce,uint
 WITHDRAWAL_TYPE = b"Withdrawal(uint256 loanId,address asset,uint256 amount,uint16 maxLtvBps,uint64 nonce,uint64 deadline)"
 
 
-def market_domain(chain_id: int, market: str) -> bytes:
-    return domain_separator("LombardMarket", "1", chain_id, market)
+def market_domain(chain_id: int, market: str, version: int = 1) -> bytes:
+    """EIP-712 domain of LombardMarket (version 1) or LombardMarketV2 (version 2, vaults)."""
+    return domain_separator("LombardMarket", str(version), chain_id, market)
 
 
 def levels_hash(call_bps: int, liquidation_bps: int, target_bps: int) -> bytes:
@@ -220,24 +221,36 @@ def portfolio_hash(assets: list[str], amounts: list[int]) -> bytes:
     return keccak256(head + a + q)
 
 
+def portfolio_hash_vault(vault: str, assets: list[str], amounts: list[int]) -> bytes:
+    """keccak256(abi.encode(address vault, address[], uint256[])), as LombardMarketV2.portfolioHash."""
+    n = len(assets)
+    if n != len(amounts) or n == 0:
+        raise ValueError("assets and amounts")
+    head = encode((vault, "address"), (96, "uint256"), (96 + 32 * (n + 1), "uint256"))
+    a = encode((n, "uint256"), *[(x, "address") for x in assets])
+    q = encode((n, "uint256"), *[(x, "uint256") for x in amounts])
+    return keccak256(head + a + q)
+
+
 def loan_terms_digest(chain_id: int, market: str, *, borrower: str, offer_id: int, portfolio: bytes, amount: int,
-                      max_ltv_bps: int, levels: tuple[int, int, int], nonce: int, deadline: int) -> bytes:
+                      max_ltv_bps: int, levels: tuple[int, int, int], nonce: int, deadline: int,
+                      version: int = 1) -> bytes:
     sh = keccak256(keccak256(LOAN_TERMS_TYPE) + encode(
         (borrower, "address"), (offer_id, "uint64"), (portfolio, "bytes32"), (amount, "uint256"),
         (max_ltv_bps, "uint16"), (levels_hash(*levels), "bytes32"), (nonce, "uint64"), (deadline, "uint64")))
-    return typed_digest(market_domain(chain_id, market), sh)
+    return typed_digest(market_domain(chain_id, market, version), sh)
 
 
 def level_update_digest(chain_id: int, market: str, *, loan_id: int, levels: tuple[int, int, int], nonce: int,
-                        deadline: int) -> bytes:
+                        deadline: int, version: int = 1) -> bytes:
     sh = keccak256(keccak256(LEVEL_UPDATE_TYPE) + encode(
         (loan_id, "uint256"), (levels_hash(*levels), "bytes32"), (nonce, "uint64"), (deadline, "uint64")))
-    return typed_digest(market_domain(chain_id, market), sh)
+    return typed_digest(market_domain(chain_id, market, version), sh)
 
 
 def withdrawal_digest(chain_id: int, market: str, *, loan_id: int, asset: str, amount: int, max_ltv_bps: int,
-                      nonce: int, deadline: int) -> bytes:
+                      nonce: int, deadline: int, version: int = 1) -> bytes:
     sh = keccak256(keccak256(WITHDRAWAL_TYPE) + encode(
         (loan_id, "uint256"), (asset, "address"), (amount, "uint256"), (max_ltv_bps, "uint16"), (nonce, "uint64"),
         (deadline, "uint64")))
-    return typed_digest(market_domain(chain_id, market), sh)
+    return typed_digest(market_domain(chain_id, market, version), sh)

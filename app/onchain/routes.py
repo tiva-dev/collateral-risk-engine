@@ -20,7 +20,7 @@ class TermsIn(BaseModel):
     borrower: str = Field(..., min_length=42, max_length=42)
     offer_id: int = Field(0, ge=0)
     assets: list[str] = Field(..., min_length=1, max_length=16)
-    amounts: list[str] = Field(..., min_length=1, max_length=16)
+    amounts: list[str] = Field(default_factory=list, max_length=16)   # vault markets read the vault instead
     amount: str = Field(..., min_length=1, max_length=40)
     loan_token: str | None = None
 

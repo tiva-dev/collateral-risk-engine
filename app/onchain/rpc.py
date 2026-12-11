@@ -46,3 +46,14 @@ def collateral(rpc: str, market: str, loan_id: int) -> tuple[list[str], list[int
     assets = [evm.checksum("0x" + raw[a_off + 32 * (i + 1) + 12:a_off + 32 * (i + 2)].hex()) for i in range(n)]
     amounts = [_word(raw[q_off:], i + 1) for i in range(n)]
     return assets, amounts
+
+
+def balance_of(rpc: str, token: str, holder: str) -> int:
+    raw = call(rpc, token, selector("balanceOf(address)") + evm.encode((holder, "address")))
+    return _word(raw, 0)
+
+
+def vault_of(rpc: str, factory: str, owner: str) -> str:
+    """VaultFactory.vaultOf(owner): the owner's vault address (it may not be deployed yet)."""
+    raw = call(rpc, factory, selector("vaultOf(address)") + evm.encode((owner, "address")))
+    return evm.checksum("0x" + raw[12:32].hex())

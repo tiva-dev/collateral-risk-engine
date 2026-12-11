@@ -123,3 +123,28 @@ def test_rpc_decoding_of_collateral_and_loan():
     with mock.patch.object(rpc, "call", return_value=raw):
         st = rpc.loan_state("x", "0x" + "0" * 40, 0)
     assert st["open"] and st["debt"] == 123456 and st["levels"] == (6500, 7500, 5500)
+
+
+def test_vault_terms_price_what_the_vault_holds_and_bind_the_vault(monkeypatch):
+    from app.onchain import deployments, terms
+    monkeypatch.setitem(deployments.DEPLOYMENTS, "test-v2", {
+        **deployments.DEPLOYMENTS["robinhood-testnet"], "version": 2, "factory": "0x" + "fa" * 20,
+        "market": "0x00000000000000000000000000000000000bEEF2", "chain_id": 31337})
+    monkeypatch.setenv("CRI_MARKETS_RISK_SIGNER_KEY", hex(0xA11CE))
+    vault = "0x000000000000000000000000000000000000c0de"
+
+    class Chain:
+        def vault_of(self, rpc, factory, owner):
+            return vault
+
+        def balance_of(self, rpc, token, holder):
+            assert holder == vault
+            return 3 * 10**18
+
+    req = terms.build_request("test-v2", {"borrower": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
+                                          "assets": [_Chain.TSLA], "amount": str(100 * 10**6)}, reader=Chain())
+    assert req["holdings"] == [{"symbol": "TSLA", "market": "US", "quantity": 3.0}]
+    out = terms.compute(req, lambda _r: {"status": "LEVELS", "collateral_value": 1_000.0, "target_ltv": 0.5,
+                                         "call_ltv": 0.6, "liquidation_ltv": 0.7, "approved_ltv": 0.5})
+    assert out["outcome"] == "SIGNED" and out["vault"] == vault and out["version"] == 2
+    assert out["terms"]["portfolio"] == "0x" + evm.portfolio_hash_vault(vault, [_Chain.TSLA], [3 * 10**18]).hex()

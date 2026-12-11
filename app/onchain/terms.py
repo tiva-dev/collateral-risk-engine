@@ -22,8 +22,10 @@ class TermsError(ValueError):
     pass
 
 
-def build_request(network: str, body: dict[str, Any]) -> dict[str, Any]:
-    """Validate a borrower's request against the deployment and turn the tokens into holdings."""
+def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dict[str, Any]:
+    """Validate a borrower's request against the deployment and turn the tokens into holdings.
+    Vault markets (version 2): Lombard prices what the borrower's vault holds, read from the chain;
+    the request only names which of the vault's tokens to borrow against."""
     d = deployment(network)
     borrower = str(body.get("borrower") or "")
     if not borrower.startswith("0x") or len(borrower) != 42:
@@ -34,7 +36,18 @@ def build_request(network: str, body: dict[str, Any]) -> dict[str, Any]:
     loan_token = lookup(d["loan_tokens"], str(body.get("loan_token") or next(iter(d["loan_tokens"]))))
     if loan_token is None:
         raise TermsError("loan_token is not a loan currency on this network")
-    assets, amounts = list(body.get("assets") or []), [int(str(x)) for x in body.get("amounts") or []]
+    assets = list(body.get("assets") or [])
+    vault = None
+    if int(d.get("version", 1)) >= 2:
+        from app.onchain import rpc as R
+        reader = reader or R
+        vault = reader.vault_of(d["rpc"], d["factory"], borrower)
+        amounts = []
+        for a in assets:
+            info = lookup(d["assets"], str(a))
+            amounts.append(reader.balance_of(d["rpc"], info["address"], vault) if info else 0)
+    else:
+        amounts = [int(str(x)) for x in body.get("amounts") or []]
     if not assets or len(assets) != len(amounts) or len(assets) > 16:
         raise TermsError("assets and amounts: one amount per asset, at most 16")
     holdings: list[dict[str, Any]] = []
@@ -45,7 +58,8 @@ def build_request(network: str, body: dict[str, Any]) -> dict[str, Any]:
         if info is None:
             raise TermsError(f"{a} is not listed on this network")
         if info["address"] in seen or q <= 0:
-            raise TermsError("each asset once, with a positive amount")
+            raise TermsError("each asset once, with a positive amount" + (" (the vault holds none of "
+                                                                         f"{info['symbol']})" if vault else ""))
         seen.add(info["address"])
         addrs.append(info["address"])
         holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": q / 10 ** info["decimals"]})
@@ -57,7 +71,8 @@ def build_request(network: str, body: dict[str, Any]) -> dict[str, Any]:
             "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "borrower": borrower,
                         "offer_id": int(body.get("offer_id", 0)), "assets": addrs,
                         "amounts": [str(q) for q in amounts], "amount": str(amount),
-                        "loan_token": loan_token["address"], "loan_decimals": loan_token["decimals"]}}
+                        "loan_token": loan_token["address"], "loan_decimals": loan_token["decimals"],
+                        "version": int(d.get("version", 1)), "vault": vault}}
 
 
 def bps(x: float) -> int:
@@ -111,17 +126,21 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
         return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}
     nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
     lvl = (L["call_bps"], L["liquidation_bps"], L["target_bps"])
-    port = evm.portfolio_hash(oc["assets"], [int(x) for x in oc["amounts"]])
+    version = int(oc.get("version", 1))
+    q = [int(x) for x in oc["amounts"]]
+    port = evm.portfolio_hash_vault(oc["vault"], oc["assets"], q) if version >= 2 else evm.portfolio_hash(oc["assets"], q)
     digest = evm.loan_terms_digest(int(oc["chain_id"]), oc["market"], borrower=oc["borrower"],
                                    offer_id=int(oc["offer_id"]), portfolio=port, amount=int(oc["amount"]),
-                                   max_ltv_bps=L["max_ltv_bps"], levels=lvl, nonce=nonce, deadline=deadline)
+                                   max_ltv_bps=L["max_ltv_bps"], levels=lvl, nonce=nonce, deadline=deadline,
+                                   version=version)
     sig = evm.sign_digest(key, digest)
     terms = {"borrower": oc["borrower"], "offerId": int(oc["offer_id"]), "portfolio": "0x" + port.hex(),
              "amount": oc["amount"], "maxLtvBps": L["max_ltv_bps"],
              "levels": {"callBps": lvl[0], "liquidationBps": lvl[1], "targetBps": lvl[2]},
              "nonce": str(nonce), "deadline": deadline}
     return {**out, "outcome": "SIGNED", "network": oc["network"], "chain_id": oc["chain_id"], "market": oc["market"],
-            "assets": oc["assets"], "amounts": oc["amounts"], "terms": terms, "signature": sig.hex(),
+            "assets": oc["assets"], "amounts": oc["amounts"], "vault": oc.get("vault"), "version": version,
+            "terms": terms, "signature": sig.hex(),
             "signer": evm.address_of(key), "digest": "0x" + digest.hex()}
 
 
@@ -160,7 +179,7 @@ def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None) -> 
     return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": after,
             "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
                         "asset": asset["address"], "amount": str(amount), "debt": str(st["debt"]),
-                        "loan_decimals": lt["decimals"]}}
+                        "loan_decimals": lt["decimals"], "version": int(d.get("version", 1))}}
 
 
 def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
@@ -190,7 +209,7 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
     digest = evm.withdrawal_digest(int(oc["chain_id"]), oc["market"], loan_id=int(oc["loan_id"]), asset=oc["asset"],
                                    amount=int(oc["amount"]), max_ltv_bps=L["max_ltv_bps"], nonce=nonce,
-                                   deadline=deadline)
+                                   deadline=deadline, version=int(oc.get("version", 1)))
     sig = evm.sign_digest(key, digest)
     return {**out, "outcome": "SIGNED", "network": oc["network"], "market": oc["market"],
             "withdrawal": {"loanId": int(oc["loan_id"]), "asset": oc["asset"], "amount": oc["amount"],
