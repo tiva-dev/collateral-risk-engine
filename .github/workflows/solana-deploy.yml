@@ -90,7 +90,8 @@ jobs:
             if solana program show "$id" >/dev/null 2>&1; then
               have=$(solana program show "$id" | awk '/Data Length/{print $3}'); need=$(stat -c %s "$so")
               if [ "$need" -gt "$have" ]; then
-                solana program extend "$id" $((need - have + 4096)) 2>&1 | tail -1 | sed "s/^/SOLDEPLOY $name extend: /"
+                more=$((need - have + 4096)); [ "$more" -lt 10240 ] && more=10240   # Solana's minimum step
+                solana program extend "$id" "$more" 2>&1 | tail -1 | sed "s/^/SOLDEPLOY $name extend: /"
               fi
             fi
             solana program deploy "$so" --program-id "$K/$name-program.json" 2>&1 | tail -3 | sed "s/^/SOLDEPLOY $name: /"
