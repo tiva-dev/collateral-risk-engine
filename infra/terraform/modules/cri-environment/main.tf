@@ -1002,9 +1002,9 @@ resource "google_cloud_run_v2_service" "watcher" {
       egress = "PRIVATE_RANGES_ONLY"
     }
     containers {
-      image   = var.placeholder_image
-      command = ["python"]
-      args    = ["-m", "app.platform.watcher"]
+      # The placeholder image runs until the first deploy, which sets the image and the command
+      # (python -m app.platform.watcher); both are then left to deploys.
+      image = var.placeholder_image
       resources {
         cpu_idle = false
         limits   = {
@@ -1046,6 +1046,8 @@ resource "google_cloud_run_v2_service" "watcher" {
   lifecycle {
     ignore_changes = [
       template[0].containers[0].image,
+      template[0].containers[0].command,
+      template[0].containers[0].args,
       template[0].labels,
       template[0].revision,
       client,

@@ -162,6 +162,7 @@ jobs:
           # The live price watcher (when the environment runs one): same image as the job runner.
           if gcloud run services describe cri-watcher --project $P --region $REGION --format='value(name)' >/dev/null 2>&1; then
             gcloud run deploy cri-watcher --project $P --region $REGION --image "$RESEARCH_IMAGE" \
+              --command python --args=-m,app.platform.watcher \
               --update-env-vars CRI_GIT_SHA=${{ steps.cfg.outputs.tag }} --quiet
           fi
       - name: Deploy new revisions without traffic
