@@ -196,6 +196,27 @@ The custodial route (BitGo and similar, path 1 in section 2) remains possible fo
 
 Each asset's time-to-cash and liquidation level already depend on how much can be sold within an hour. The routes above make that real, and qualification will use each asset's actual route.
 
+## 7d. What is built (11 Dec 2026, evening)
+
+Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves real money. The external security audit and legal view still come first.
+
+| Part | State | Where |
+|---|---|---|
+| Borrower vault (one per borrower; the address is known before the vault exists) | Deployed; tests pass | `contracts/src/v2/`, factory `0x0B07…2c45`, market `0x4CB5…70c4` |
+| Lombard-signed terms, priced from what the vault actually holds | Live in the API | `/markets/v1/terms` (risk signer key in Secret Manager) |
+| Partial withdrawal while a loan is open (to saved addresses, after Lombard's check) | Contract and API built | `withdrawCollateral`, `/markets/v1/withdrawals` |
+| Keeper in the live watcher: pushes prices on-chain (0.5% move or 6 hours), margin calls, sales | Built; deploying | `app/onchain/keeper.py` |
+| Sales through public pools (Uniswap; Aerodrome Slipstream uses the same router shape) | Built; proven on a fork of Base (1 WETH sold for 1,437.67 USDC through the real router) | `PoolAdapter` |
+| Sales to market makers at a firm, signed price (RFQ) | Built; deployed on the test network with the keeper as test market maker | `QuoteAdapter` `0x2f05…1ff5` |
+| Best route chosen automatically; the contract refuses any sale below its price floor | Built | `keeper.routes` |
+| Institution liquidity vault (only the institution withdraws; Lombard allocates within the institution's caps, max LTV, max term and approved collateral/oracle pairs) | Deployed with 1M tUSD; offer 1 lends 600k | `LiquidityVault` `0xfEF2…6fb1` |
+| Liquidity vault lending to DeFi borrowers: Morpho Blue supply, Midnight take | Contract built and unit-tested; **not yet run against the live Morpho contracts** | `lendMidnight`, `supplyMorpho` |
+| Borrower page: real wallet, vault, live offers, borrow, the loan and its levels, repay | Built; deploying | `markets.html` |
+| Aave and Morpho offers next to Lombard's lenders; DeFi borrowers' requests for institutions | Live feed built; deploying. Lombard's view: not assessed yet | `/markets/v1/defi/*` |
+| Issuer redemption (third sale route) | Not built | needs each issuer's terms |
+| Solana version (program, Solana vault address) | Not built | next |
+| Aave V4 Equities Hub source | Not built | the v3 API does not include it |
+
 ## 8. Limits that still apply
 
 * Test networks only until the security audit and legal view.
