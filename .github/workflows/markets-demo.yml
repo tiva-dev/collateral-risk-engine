@@ -76,3 +76,8 @@ jobs:
           echo "MARKETSLOAN ltv_bps $(cast call "$M" "ltvBps(uint256)(uint256)" 0 --rpc-url "$RPC")"
           echo "MARKETSLOAN levels_now $(cast call "$M" "levelsNow(uint256)((uint16,uint16,uint16))" 0 --rpc-url "$RPC")"
           echo "MARKETSLOAN collateral $(cast call "$M" "collateral(uint256)(address[],uint256[])" 0 --rpc-url "$RPC")"
+      - name: API errors (tracebacks behind a 5xx)
+        if: failure()
+        run: |
+          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-api" AND severity>=ERROR' \
+            --project tiva-cri-stg-cda9 --freshness=30m --limit=6 --format='value(timestamp, textPayload, jsonPayload.message)' || true
