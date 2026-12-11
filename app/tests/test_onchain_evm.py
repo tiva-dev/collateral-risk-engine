@@ -324,12 +324,13 @@ def test_solana_addresses_terms_and_signature(monkeypatch):
     assert S.find_program_address([b"offer", S.key("HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf"), struct.pack("<Q", 0)],
                                   "2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X")[0] == "DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i"
     assert S.b58encode(S.b58decode("11111111111111111111111111111111")) == "11111111111111111111111111111111"
-    t = {"borrower": "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf", "vault": "Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD",
+    t = {"program": "2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X",
+         "borrower": "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf", "vault": "Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD",
          "offer": "DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i", "amount": 100_000_000, "max_ltv_bps": 6000,
          "levels": {"call_bps": 6500, "liquidation_bps": 7500, "target_bps": 5500},
          "collateral": [{"mint": "5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw", "amount": 2_000_000}], "nonce": 7, "deadline": 1_800_000_000}
     b = S.terms_bytes(t)
-    assert len(b) == 32 * 3 + 8 + 2 + 6 + 4 + 40 + 8 + 8
+    assert len(b) == 32 * 4 + 8 + 2 + 6 + 4 + 40 + 8 + 8
     seed = bytes(range(32))
     sig, pub = S.sign(seed, S.terms_message("2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X", t))
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey

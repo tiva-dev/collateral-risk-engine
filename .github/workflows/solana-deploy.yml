@@ -85,8 +85,16 @@ jobs:
           cargo build-sbf --manifest-path lombard-vault/Cargo.toml 2>&1 | tail -5
           cargo build-sbf --manifest-path lombard-market/Cargo.toml 2>&1 | tail -5
           ls -la target/deploy/*.so | sed 's/^/SOLDEPLOY built /'
-          solana program deploy target/deploy/lombard_vault.so --program-id "$K/vault-program.json" 2>&1 | tail -3 | sed 's/^/SOLDEPLOY vault: /'
-          solana program deploy target/deploy/lombard_market.so --program-id "$K/market-program.json" 2>&1 | tail -3 | sed 's/^/SOLDEPLOY market: /'
+          for prog in market:lombard_market vault:lombard_vault; do
+            name=${prog%%:*}; so=target/deploy/${prog##*:}.so; id=$(solana-keygen pubkey "$K/$name-program.json")
+            if solana program show "$id" >/dev/null 2>&1; then
+              have=$(solana program show "$id" | awk '/Data Length/{print $3}'); need=$(stat -c %s "$so")
+              if [ "$need" -gt "$have" ]; then
+                solana program extend "$id" $((need - have + 4096)) 2>&1 | tail -1 | sed "s/^/SOLDEPLOY $name extend: /"
+              fi
+            fi
+            solana program deploy "$so" --program-id "$K/$name-program.json" 2>&1 | tail -3 | sed "s/^/SOLDEPLOY $name: /"
+          done
           echo "SOLDEPLOY balance after $(solana balance)"
       - name: One-time setup (keys from Secret Manager, never printed)
         if: steps.cfg.outputs.action == 'init'

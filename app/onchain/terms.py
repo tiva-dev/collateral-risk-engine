@@ -126,7 +126,7 @@ def _sign_solana(oc: dict[str, Any], L: dict[str, Any]) -> dict[str, Any]:
     if seed is None:
         return {"outcome": "NO_SIGNER", "reason": "the Solana risk signer key is not available to this process"}
     d = deployment(oc["network"])
-    t = {"borrower": oc["borrower"], "vault": oc["vault"], "offer": oc["offer"], "amount": int(oc["amount"]),
+    t = {"program": d["loan_program"], "borrower": oc["borrower"], "vault": oc["vault"], "offer": oc["offer"], "amount": int(oc["amount"]),
          "max_ltv_bps": L["max_ltv_bps"],
          "levels": {"call_bps": L["call_bps"], "liquidation_bps": L["liquidation_bps"], "target_bps": L["target_bps"]},
          "collateral": [{"mint": m, "amount": int(q)} for m, q in zip(oc["assets"], oc["amounts"], strict=True)],
@@ -134,6 +134,7 @@ def _sign_solana(oc: dict[str, Any], L: dict[str, Any]) -> dict[str, Any]:
     sig, pub = SOL.sign(seed, SOL.terms_message(d["loan_program"], t))
     return {"outcome": "SIGNED", "chain": "solana", "network": oc["network"], "loan_program": d["loan_program"],
             "vault": oc["vault"], "terms": {**t, "nonce": str(t["nonce"])}, "signature": SOL.b58encode(sig),
+            "note": "send both instructions in this order (the signature check reads the terms from the Borrow instruction)",
             "signer": SOL.b58encode(pub),
             "instructions": SOL.borrow_instructions(d, t, sig, pub, oc["receiver"], oc["collateral_accounts"])}
 

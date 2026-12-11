@@ -3,8 +3,7 @@ terms for the lombard-market program (solana/lombard-market).
 
 - Addresses: base58, program-derived addresses (the vault, the loan, the nonce, the authority).
 - The vault's holdings, read from the chain (SPL Token and Token-2022 accounts the vault owns).
-- Terms: borsh-serialised exactly as the program reads them, prefixed with the domain and the
-  program id, signed with Lombard's Ed25519 risk signer (CRI_MARKETS_SOLANA_RISK_SIGNER_KEY,
+- Terms: borsh-serialised exactly as the program reads them (they name the loan program), signed with Lombard's Ed25519 risk signer (CRI_MARKETS_SOLANA_RISK_SIGNER_KEY,
   Secret Manager; test networks only).
 - The two instructions a wallet sends together: the Ed25519 check, then Borrow.
 """
@@ -23,7 +22,6 @@ TOKEN22 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 SYSTEM = "11111111111111111111111111111111"
 INSTRUCTIONS_SYSVAR = "Sysvar1nstructions1111111111111111111111111"
 ED25519_PROGRAM = "Ed25519SigVerify111111111111111111111111111"
-DOMAIN = b"lombard-markets-solana-v1"
 HEADERS = {"content-type": "application/json", "accept": "application/json", "user-agent": "rpc-client/1.0"}
 
 _B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -122,7 +120,7 @@ def holdings(url: str, owner: str) -> dict[str, dict[str, Any]]:
 def terms_bytes(t: dict[str, Any]) -> bytes:
     """borsh(Terms), field for field as solana/lombard-market reads it."""
     lv = t["levels"]
-    out = key(t["borrower"]) + key(t["vault"]) + key(t["offer"])
+    out = key(t["program"]) + key(t["borrower"]) + key(t["vault"]) + key(t["offer"])
     out += struct.pack("<QH", int(t["amount"]), int(t["max_ltv_bps"]))
     out += struct.pack("<HHH", int(lv["call_bps"]), int(lv["liquidation_bps"]), int(lv["target_bps"]))
     out += struct.pack("<I", len(t["collateral"]))
@@ -132,7 +130,9 @@ def terms_bytes(t: dict[str, Any]) -> bytes:
 
 
 def terms_message(loan_program: str, t: dict[str, Any]) -> bytes:
-    return DOMAIN + key(loan_program) + terms_bytes(t)
+    if t.get("program") != loan_program:
+        raise ValueError("terms must name the loan program")
+    return terms_bytes(t)
 
 
 def signer_seed() -> bytes | None:
@@ -152,10 +152,11 @@ def sign(seed: bytes, message: bytes) -> tuple[bytes, bytes]:
     return k.sign(message), k.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 
-def ed25519_ix_data(signature: bytes, pubkey: bytes, message: bytes) -> bytes:
-    """The Ed25519 program's instruction: one signature, everything inline."""
-    head = bytes([1, 0]) + struct.pack("<7H", 16, 0xFFFF, 80, 0xFFFF, 112, len(message), 0xFFFF)
-    return head + signature + pubkey + message
+def ed25519_ix_data(signature: bytes, pubkey: bytes, message_len: int, borrow_ix_index: int = 1) -> bytes:
+    """The Ed25519 program's instruction: signature and key inline, the message read from the Borrow
+    instruction's data (after its variant byte), so the terms are not carried twice."""
+    head = bytes([1, 0]) + struct.pack("<7H", 16, 0xFFFF, 80, 0xFFFF, 1, message_len, borrow_ix_index)
+    return head + signature + pubkey
 
 
 def borrow_instructions(d: dict[str, Any], t: dict[str, Any], signature: bytes, pubkey: bytes, receiver_token_account: str,
@@ -174,5 +175,5 @@ def borrow_instructions(d: dict[str, Any], t: dict[str, Any], signature: bytes, 
                 acct(usd_tp), acct(vprog), acct(find_program_address([b"config"], vprog)[0]), acct(auth),
                 acct(INSTRUCTIONS_SYSVAR), acct(SYSTEM)] + [acct(a) for a in collateral_accounts]
     dec = int(d["loan_tokens"][usd].get("decimals", 6))
-    return [{"program": ED25519_PROGRAM, "accounts": [], "data": base64.b64encode(ed25519_ix_data(signature, pubkey, msg)).decode()},
+    return [{"program": ED25519_PROGRAM, "accounts": [], "data": base64.b64encode(ed25519_ix_data(signature, pubkey, len(msg))).decode()},
             {"program": prog, "accounts": accounts, "data": base64.b64encode(bytes([3]) + terms_bytes(t) + bytes([dec])).decode()}]

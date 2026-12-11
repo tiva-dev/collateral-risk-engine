@@ -33,7 +33,6 @@ use spl_token_2022::{extension::StateWithExtensions, state::Account as TokenAcco
 
 pub const BPS: u128 = 10_000;
 pub const YEAR: u128 = 365 * 24 * 3600;
-pub const DOMAIN: &[u8] = b"lombard-markets-solana-v1";
 pub const MARKET_SEED: &[u8] = b"market";
 pub const AUTHORITY_SEED: &[u8] = b"authority";
 pub const OFFER_SEED: &[u8] = b"offer";
@@ -57,9 +56,12 @@ pub struct Collateral {
     pub amount: u64,
 }
 
-/// What Lombard's risk signer signs: DOMAIN || market program id || borsh(Terms).
+/// What Lombard's risk signer signs: borsh(Terms). The terms name this program (``program``), so
+/// they can't be used with any other. The Ed25519 check reads them straight from the Borrow
+/// instruction's data (no second copy: a Solana transaction is at most 1,232 bytes).
 #[derive(BorshSerialize, BorshDeserialize, Debug, Clone, PartialEq)]
 pub struct Terms {
+    pub program: Pubkey,
     pub borrower: Pubkey,
     pub vault: Pubkey,
     pub offer: Pubkey,
@@ -154,12 +156,10 @@ pub fn nonce_address(p: &Pubkey, nonce: u64) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[NONCE_SEED, &nonce.to_le_bytes()], p)
 }
 
-/// The exact bytes Lombard's risk signer signs for these terms.
+/// The exact bytes Lombard's risk signer signs for these terms (they must name ``program_id``).
 pub fn terms_message(program_id: &Pubkey, t: &Terms) -> Vec<u8> {
-    let mut m = DOMAIN.to_vec();
-    m.extend_from_slice(program_id.as_ref());
-    m.extend_from_slice(&borsh::to_vec(t).expect("terms serialize"));
-    m
+    debug_assert_eq!(&t.program, program_id);
+    borsh::to_vec(t).expect("terms serialize")
 }
 
 fn load<T: BorshDeserialize>(a: &AccountInfo, owner: &Pubkey) -> Result<T, ProgramError> {
@@ -207,7 +207,8 @@ fn transfer<'a>(token_program: &AccountInfo<'a>, from: &AccountInfo<'a>, mint: &
 }
 
 /// The instruction just before this one must be the Ed25519 program verifying one signature by
-/// ``signer`` over exactly ``message`` (all of its data inline).
+/// ``signer`` over exactly ``message``. The signature and key are inline; the message may be inline
+/// or read from another instruction of the same transaction (this one's data).
 fn check_signed(sysvar: &AccountInfo, signer: &Pubkey, message: &[u8]) -> ProgramResult {
     if sysvar.key != &ix_sysvar::ID {
         return Err(MarketError::WrongAccount.into());
@@ -223,12 +224,11 @@ fn check_signed(sysvar: &AccountInfo, signer: &Pubkey, message: &[u8]) -> Progra
     }
     let u16_at = |i: usize| u16::from_le_bytes([d[i], d[i + 1]]) as usize;
     let (sig_ix, pk_off, pk_ix, msg_off, msg_len, msg_ix) = (u16_at(4), u16_at(6), u16_at(8), u16_at(10), u16_at(12), u16_at(14));
-    if sig_ix != 0xFFFF || pk_ix != 0xFFFF || msg_ix != 0xFFFF {
-        return Err(MarketError::BadSignature.into());      // everything inline in the Ed25519 instruction
+    if sig_ix != 0xFFFF || pk_ix != 0xFFFF || d.len() < pk_off + 32 || &d[pk_off..pk_off + 32] != signer.as_ref() {
+        return Err(MarketError::BadSignature.into());      // signature and key inline, the key Lombard's
     }
-    if d.len() < pk_off + 32 || d.len() < msg_off + msg_len || &d[pk_off..pk_off + 32] != signer.as_ref()
-        || &d[msg_off..msg_off + msg_len] != message
-    {
+    let source = if msg_ix == 0xFFFF { ed.data.clone() } else { ix_sysvar::load_instruction_at_checked(msg_ix, sysvar)?.data };
+    if source.len() < msg_off + msg_len || &source[msg_off..msg_off + msg_len] != message {
         return Err(MarketError::BadSignature.into());
     }
     Ok(())
@@ -319,6 +319,9 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
                 return Err(MarketError::WrongAccount.into());
             }
             let cfg: MarketConfig = load(cfg_ai, program_id)?;
+            if t.program != *program_id {
+                return Err(MarketError::BadSignature.into());   // terms for another program
+            }
             check_signed(sysvar, &cfg.risk_signer, &terms_message(program_id, &t))?;
             if !borrower.is_signer || borrower.key != &t.borrower || vault_ai.key != &t.vault || offer_ai.key != &t.offer
                 || vault_program.key != &cfg.vault_program
