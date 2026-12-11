@@ -146,6 +146,25 @@ Recommended order (all EVM chains run the same LombardMarket contract):
 
 Before deployment, check on test networks that each issuer's transfer policy lets the vault contract receive tokens.
 
+## 7b. Can the contract hold real tokens? (fork custody, 11 Dec 2026)
+
+`contracts/test/ForkCustody.t.sol` runs on copies (forks) of the live chains, using a real holder's tokens. The workflow is "Lombard Markets fork custody". For each token it tests three things: deposit into the market contract, return when the loan is repaid, and a liquidation sale through the adapter.
+
+| Issuer | Chain | Tokens tested | Result |
+|---|---|---|---|
+| Coinbase Tokenized Stocks | Base | NVDAc, AAPLc | Pass |
+| bStocks | BNB Chain | NVDAb, TSLAb | Pass |
+| Ondo Global Markets | BNB Chain, Ethereum | GOOGLon, NVDAon | Pass |
+| xStocks | Ethereum, BNB Chain | NVDAx | Pass after a contract fix |
+| Robinhood Stock Tokens | Robinhood Chain | NVDA, SPY | Not run: the public RPCs refuse GitHub's servers (HTTP 403). The docs describe them as plain ERC-20. |
+
+The contract fix: xStocks deliver one unit less than the amount sent, and their balances follow a multiplier. The contract now credits each loan with what actually arrived and holds collateral as shares of its balance. Dividends paid in tokens therefore go to the borrower. Pre-funded offer money is never counted as collateral.
+
+Founder decision, 11 Dec 2026: **support Solana and Ondo.**
+
+* **Ondo** runs on Ethereum, BNB Chain and Solana. The EVM contract already holds it (see above).
+* **Solana** needs its own program, which ports the same rules. xStocks on Solana use Token-2022 with a permanent delegate (the issuer can move or burn any balance) and a pause switch. Qualification must count that issuer power.
+
 ## 8. Limits that still apply
 
 * Test networks only until the security audit and legal view.
