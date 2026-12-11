@@ -205,16 +205,20 @@ Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves
 | Borrower vault (one per borrower; the address is known before the vault exists) | Deployed; tests pass | `contracts/src/v2/`, factory `0x0B07…2c45`, market `0x4CB5…70c4` |
 | Lombard-signed terms, priced from what the vault actually holds | Live in the API | `/markets/v1/terms` (risk signer key in Secret Manager) |
 | Partial withdrawal while a loan is open (to saved addresses, after Lombard's check) | Contract and API built | `withdrawCollateral`, `/markets/v1/withdrawals` |
-| Keeper in the live watcher: pushes prices on-chain (0.5% move or 6 hours), margin calls, sales | Built; deploying | `app/onchain/keeper.py` |
-| Sales through public pools (Uniswap; Aerodrome Slipstream uses the same router shape) | Built; proven on a fork of Base (1 WETH sold for 1,437.67 USDC through the real router) | `PoolAdapter` |
+| Keeper in the live watcher: pushes prices on-chain (0.5% move or 6 hours), margin calls, sales | Built; deploying with the RPC fix (the test network's RPC refuses Python's default user agent) | `app/onchain/keeper.py` |
+| First on-chain loan | Done: 200 tUSD against 2 TSLA + 2 AMZN, tx `0xf7a3…df37`; terms signed up to 74.4% LTV, call 89.7%, sale 92.55% | v1 market |
+| Sales through public pools (Uniswap; Aerodrome Slipstream uses the same router shape) | Built; proven on a fork of Base (1 WETH sold for about 1,440 USDC through the real router) | `PoolAdapter` |
 | Sales to market makers at a firm, signed price (RFQ) | Built; deployed on the test network with the keeper as test market maker | `QuoteAdapter` `0x2f05…1ff5` |
 | Best route chosen automatically; the contract refuses any sale below its price floor | Built | `keeper.routes` |
 | Institution liquidity vault (only the institution withdraws; Lombard allocates within the institution's caps, max LTV, max term and approved collateral/oracle pairs) | Deployed with 1M tUSD; offer 1 lends 600k | `LiquidityVault` `0xfEF2…6fb1` |
-| Liquidity vault lending to DeFi borrowers: Morpho Blue supply, Midnight take | Contract built and unit-tested; **not yet run against the live Morpho contracts** | `lendMidnight`, `supplyMorpho` |
+| Liquidity vault lending through Morpho Blue | Proven on a fork of Base: 10,000 USDC supplied in the vault's name to the live cbBTC/USDC market (86% LLTV), 10,001.05 back a day later | `supplyMorpho`, `ForkLiquidity.t.sol` |
+| Liquidity vault lending to DeFi borrowers on Morpho Midnight | Contract built and unit-tested against a stand-in; **not yet run against the live Midnight contract** (needs a takeable offer with its ratifier proof from Morpho's API) | `lendMidnight` |
+| Allocator: keeps each liquidity vault's Lombard offer funded from its idle money | Built (keeper) | `keeper.allocate` |
 | Borrower page: real wallet, vault, live offers, borrow, the loan and its levels, repay | Built; deploying | `markets.html` |
 | Aave and Morpho offers next to Lombard's lenders; DeFi borrowers' requests for institutions | Live feed built; deploying. Lombard's view: not assessed yet | `/markets/v1/defi/*` |
 | Issuer redemption (third sale route) | Not built | needs each issuer's terms |
-| Solana version (program, Solana vault address) | Not built | next |
+| Solana vault (the borrower's Solana address; SPL and Token-2022; owner withdrawals to saved addresses; the market can only pledge and release) | Built; native tests pass | `solana/lombard-vault` |
+| Solana loans (market program: offers, signed terms, repay, sales) | Not built | next |
 | Aave V4 Equities Hub source | Not built | the v3 API does not include it |
 
 ## 8. Limits that still apply
