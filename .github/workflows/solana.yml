@@ -1,0 +1,34 @@
+name: Lombard Markets Solana
+
+# The Solana half of a borrower's vault: build and test the program natively
+# (solana-program-test, no validator). Test networks only until the security audit.
+on:
+  push:
+    branches: ["**"]
+    paths: ["solana/**", ".github/workflows/solana.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: solana/lombard-vault
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: solana/lombard-vault
+      - name: Build
+        run: cargo build --all-targets 2>&1 | tail -60
+      - name: Tests
+        run: cargo test 2>&1 | tail -80; exit ${PIPESTATUS[0]}
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings 2>&1 | tail -40; exit ${PIPESTATUS[0]}
