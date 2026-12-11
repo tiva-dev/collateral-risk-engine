@@ -1,0 +1,598 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.24;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+
+import {IPriceOracle, ISwapAdapter} from "../Interfaces.sol";
+import {LombardVault, IVaultMarket} from "./LombardVault.sol";
+import {VaultFactory} from "./VaultFactory.sol";
+
+/// @title Lombard Markets v2: loans against a borrower's own vault (test networks only)
+/// @notice Founder decisions, 11 Dec 2026: borrowing starts from a vault, not a wallet. The
+/// borrower sends tokens from anywhere (an exchange that does not lend, a wallet) to their vault;
+/// the collateral is whatever listed tokens the vault holds, valued live, and stays in the vault
+/// (never pooled with other borrowers). The loan is paid to any address the borrower names,
+/// such as an exchange deposit address.
+///
+/// Lombard's rights are those of v1, limited by code:
+///   - the risk signer signs loan terms, withdrawals and level updates; it cannot move assets;
+///   - levels move through the loan's life; looser apply at once, a tighter liquidation level
+///     only after the offer's cure window; a margin call may follow the tighter call level;
+///   - the keeper calls margins past the call level and liquidates only past the effective
+///     liquidation level, after an unanswered call, or after maturity, selling only enough to
+///     restore the target (all of the debt after maturity), through allow-listed adapters that
+///     return at least the oracle value less the asset's slippage limit;
+///   - proceeds pay the lender up to the debt; anything over goes back to the vault;
+///   - nothing lets the owner, the keeper or the risk signer take a vault's tokens or a
+///     lender's money.
+/// One open loan (or pending request) per vault. Not audited. Not for real funds.
+contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step {
+    using SafeERC20 for IERC20;
+
+    uint256 internal constant BPS = 10_000;
+    uint256 internal constant ORACLE_SCALE = 1e36;
+    uint256 internal constant YEAR = 365 days;
+    uint256 public constant APPROVAL_WINDOW = 24 hours;
+    uint256 public constant MAX_ASSETS = 16;
+
+    struct AssetConfig {
+        IPriceOracle oracle;        // price of the asset in the loan token, scaled 1e36
+        uint32 maxOracleAge;
+        uint16 maxSlippageBps;
+        bool listed;
+    }
+
+    struct Offer {
+        address lender;
+        IERC20 loanToken;
+        bool allAssets;             // market agnostic: every asset listed for this loan token
+        bool automatic;             // pre-funded: pays at once
+        bool open;
+        uint16 maxLtvBps;           // the lender's own ceiling; 0 = whatever Lombard allows
+        uint16 rateBps;             // simple annual interest
+        uint32 term;
+        uint32 cureWindow;
+        uint256 available;
+    }
+
+    struct Levels {
+        uint16 callBps;
+        uint16 liquidationBps;
+        uint16 targetBps;
+    }
+
+    struct Loan {
+        uint64 offerId;
+        address vault;
+        uint64 maturity;
+        uint64 accruedAt;
+        uint64 callDeadline;
+        uint64 pendingFrom;
+        uint16 rateBps;
+        bool open;
+        Levels levels;
+        Levels pending;
+        uint256 debt;
+        address[] assets;           // the listed tokens of the vault that count for this loan
+    }
+
+    struct Request {
+        uint64 offerId;
+        address vault;
+        address receiver;
+        uint64 createdAt;
+        bool pending;
+        Levels levels;
+        uint256 amount;
+        address[] assets;
+    }
+
+    /// ``portfolio`` = keccak256(abi.encode(vault, assets, amounts)): the vault and the least of
+    /// each token it must hold when the loan opens (what Lombard priced).
+    struct LoanTerms {
+        address borrower;
+        uint64 offerId;
+        bytes32 portfolio;
+        uint256 amount;
+        uint16 maxLtvBps;
+        Levels levels;
+        uint64 nonce;
+        uint64 deadline;
+    }
+
+    bytes32 public constant LEVELS_TYPEHASH = keccak256("Levels(uint16 callBps,uint16 liquidationBps,uint16 targetBps)");
+    bytes32 public constant LOAN_TERMS_TYPEHASH = keccak256(
+        "LoanTerms(address borrower,uint64 offerId,bytes32 portfolio,uint256 amount,uint16 maxLtvBps,Levels levels,"
+        "uint64 nonce,uint64 deadline)Levels(uint16 callBps,uint16 liquidationBps,uint16 targetBps)");
+    bytes32 public constant LEVEL_UPDATE_TYPEHASH = keccak256(
+        "LevelUpdate(uint256 loanId,Levels levels,uint64 nonce,uint64 deadline)"
+        "Levels(uint16 callBps,uint16 liquidationBps,uint16 targetBps)");
+    bytes32 public constant WITHDRAWAL_TYPEHASH = keccak256(
+        "Withdrawal(uint256 loanId,address asset,uint256 amount,uint16 maxLtvBps,uint64 nonce,uint64 deadline)");
+
+    VaultFactory public immutable factory;
+    address public riskSigner;
+    address public keeper;
+    mapping(address => bool) public adapterAllowed;
+    mapping(uint64 => bool) public usedNonce;
+    mapping(address => mapping(address => AssetConfig)) internal _asset;
+    mapping(uint64 => mapping(address => bool)) public offerAccepts;
+    /// a vault's open loan (loan id + 1) or pending request (request id + 1); 0 = none
+    mapping(address => uint256) public loanOf;
+    mapping(address => uint256) public requestOf;
+
+    Offer[] internal _offers;
+    Loan[] internal _loans;
+    Request[] internal _requests;
+
+    event AssetListed(address indexed asset, address indexed loanToken, address oracle);
+    event OfferPosted(uint64 indexed offerId, address indexed lender, address loanToken, bool allAssets, bool automatic);
+    event OfferFunded(uint64 indexed offerId, uint256 amount);
+    event OfferWithdrawn(uint64 indexed offerId, uint256 amount);
+    event OfferClosed(uint64 indexed offerId);
+    event LoanRequested(uint256 indexed requestId, uint64 indexed offerId, address indexed vault, uint256 amount);
+    event RequestCancelled(uint256 indexed requestId);
+    event LoanOpened(uint256 indexed loanId, uint64 indexed offerId, address indexed vault, uint256 amount,
+                     address receiver);
+    event AssetIncluded(uint256 indexed loanId, address asset);
+    event LevelsUpdated(uint256 indexed loanId, Levels levels, uint64 effectiveFrom);
+    event MarginCall(uint256 indexed loanId, uint256 ltvBps, uint64 deadline);
+    event MarginCallCleared(uint256 indexed loanId);
+    event CollateralWithdrawn(uint256 indexed loanId, address asset, uint256 amount, address to);
+    event Repaid(uint256 indexed loanId, address payer, uint256 amount, uint256 debtLeft);
+    event Liquidated(uint256 indexed loanId, address asset, uint256 sold, uint256 proceeds, uint256 toLender,
+                     uint256 toVault, uint256 debtLeft);
+    event LoanClosed(uint256 indexed loanId);
+    event KeysSet(address riskSigner, address keeper);
+    event AdapterSet(address adapter, bool allowed);
+
+    error NotAllowed();
+    error NotAVault();
+    error VaultBusy();
+    error BadSignature();
+    error Expired();
+    error NonceUsed();
+    error OverLtv();
+    error NotLiquidatable();
+    error StaleOracle();
+    error TooMuch();
+    error Closed();
+    error Pending();
+    error BadLevels();
+    error NotAccepted(address asset);
+    error Short(address asset);
+
+    constructor(address owner_, address riskSigner_, address keeper_, VaultFactory factory_)
+        EIP712("LombardMarket", "2") Ownable(owner_)
+    {
+        factory = factory_;
+        _setKeys(riskSigner_, keeper_);
+    }
+
+    // ------------------------------------------------------------------ configuration (owner)
+
+    function setKeys(address riskSigner_, address keeper_) external onlyOwner { _setKeys(riskSigner_, keeper_); }
+
+    function _setKeys(address riskSigner_, address keeper_) internal {
+        if (riskSigner_ == address(0) || keeper_ == address(0)) revert NotAllowed();
+        riskSigner = riskSigner_;
+        keeper = keeper_;
+        emit KeysSet(riskSigner_, keeper_);
+    }
+
+    function setAdapter(address adapter, bool allowed) external onlyOwner {
+        adapterAllowed[adapter] = allowed;
+        emit AdapterSet(adapter, allowed);
+    }
+
+    function listAsset(address asset, address loanToken, IPriceOracle oracle, uint32 maxOracleAge,
+                       uint16 maxSlippageBps, bool listed) external onlyOwner {
+        if (maxSlippageBps >= BPS || asset == loanToken || address(oracle) == address(0)) revert NotAllowed();
+        _asset[asset][loanToken] = AssetConfig(oracle, maxOracleAge, maxSlippageBps, listed);
+        emit AssetListed(asset, loanToken, address(oracle));
+    }
+
+    // ------------------------------------------------------------------ lenders
+
+    function postOffer(IERC20 loanToken, bool allAssets, address[] calldata assets, uint16 maxLtvBps,
+                       uint16 rateBps, uint32 term, uint32 cureWindow, bool automatic, uint256 amount)
+        external nonReentrant returns (uint64 id)
+    {
+        if (maxLtvBps >= BPS || term == 0 || cureWindow < 1 hours || (!allAssets && assets.length == 0)) {
+            revert NotAllowed();
+        }
+        id = uint64(_offers.length);
+        _offers.push(Offer(msg.sender, loanToken, allAssets, automatic, true, maxLtvBps, rateBps, term, cureWindow, 0));
+        for (uint256 i; i < assets.length; ++i) offerAccepts[id][assets[i]] = true;
+        emit OfferPosted(id, msg.sender, address(loanToken), allAssets, automatic);
+        if (amount > 0) _fund(id, amount);
+    }
+
+    function fundOffer(uint64 offerId, uint256 amount) external nonReentrant {
+        if (_offers[offerId].lender != msg.sender) revert NotAllowed();
+        _fund(offerId, amount);
+    }
+
+    function _fund(uint64 offerId, uint256 amount) internal {
+        Offer storage o = _offers[offerId];
+        if (!o.open) revert Closed();
+        if (o.automatic) o.loanToken.safeTransferFrom(msg.sender, address(this), amount);
+        o.available += amount;
+        emit OfferFunded(offerId, amount);
+    }
+
+    function withdrawOffer(uint64 offerId, uint256 amount) external nonReentrant {
+        Offer storage o = _offers[offerId];
+        if (o.lender != msg.sender) revert NotAllowed();
+        if (amount > o.available) revert TooMuch();
+        o.available -= amount;
+        if (o.automatic) o.loanToken.safeTransfer(msg.sender, amount);
+        emit OfferWithdrawn(offerId, amount);
+    }
+
+    function closeOffer(uint64 offerId) external nonReentrant {
+        Offer storage o = _offers[offerId];
+        if (o.lender != msg.sender) revert NotAllowed();
+        o.open = false;
+        uint256 left = o.available;
+        o.available = 0;
+        if (o.automatic && left > 0) o.loanToken.safeTransfer(msg.sender, left);
+        emit OfferClosed(offerId);
+    }
+
+    // ------------------------------------------------------------------ borrowers
+
+    /// The vault's owner opts in to an offer with Lombard's signed terms for the vault. The vault
+    /// must hold at least the amounts Lombard priced; the loan's value is what it holds now.
+    /// Automatic offers pay ``receiver`` at once (any address: an exchange deposit address);
+    /// approval offers hold the vault's tokens in place for up to 24 hours.
+    function borrow(LoanTerms calldata t, bytes calldata sig, address vault, address[] calldata assets,
+                    uint256[] calldata amounts, address receiver) external nonReentrant returns (uint256 id, bool opened)
+    {
+        if (!factory.isVault(vault)) revert NotAVault();
+        if (LombardVault(payable(vault)).owner() != msg.sender || t.borrower != msg.sender) revert NotAllowed();
+        if (loanOf[vault] != 0 || requestOf[vault] != 0) revert VaultBusy();
+        if (receiver == address(0) || assets.length == 0 || assets.length > MAX_ASSETS
+            || assets.length != amounts.length || keccak256(abi.encode(vault, assets, amounts)) != t.portfolio) {
+            revert NotAllowed();
+        }
+        _useTerms(t, sig);
+        Offer storage o = _offers[t.offerId];
+        if (!o.open) revert Closed();
+        if (t.amount > o.available) revert TooMuch();
+        uint16 cap = (o.maxLtvBps == 0 || t.maxLtvBps < o.maxLtvBps) ? t.maxLtvBps : o.maxLtvBps;
+        _checkLevels(t.levels, cap);
+        uint256 value;
+        for (uint256 i; i < assets.length; ++i) {
+            for (uint256 j; j < i; ++j) if (assets[j] == assets[i]) revert NotAllowed();
+            AssetConfig storage c = _asset[assets[i]][address(o.loanToken)];
+            if (!c.listed || (!o.allAssets && !offerAccepts[t.offerId][assets[i]])) revert NotAccepted(assets[i]);
+            uint256 held = IERC20(assets[i]).balanceOf(vault);
+            if (held < amounts[i]) revert Short(assets[i]);
+            value += _valueOf(c, held);
+        }
+        if (t.amount * BPS > value * cap) revert OverLtv();
+        if (o.automatic) {
+            o.available -= t.amount;
+            id = _open(t.offerId, vault, t.amount, t.levels, assets);
+            o.loanToken.safeTransfer(receiver, t.amount);
+            emit LoanOpened(id, t.offerId, vault, t.amount, receiver);
+            return (id, true);
+        }
+        id = _requests.length;
+        Request storage r = _requests.push();
+        (r.offerId, r.vault, r.receiver, r.createdAt, r.pending, r.levels, r.amount) =
+            (t.offerId, vault, receiver, uint64(block.timestamp), true, t.levels, t.amount);
+        r.assets = assets;
+        requestOf[vault] = id + 1;
+        emit LoanRequested(id, t.offerId, vault, t.amount);
+        return (id, false);
+    }
+
+    function approveRequest(uint256 requestId) external nonReentrant returns (uint256 id) {
+        Request storage r = _requests[requestId];
+        Offer storage o = _offers[r.offerId];
+        if (o.lender != msg.sender) revert NotAllowed();
+        if (!r.pending) revert Closed();
+        if (block.timestamp > r.createdAt + APPROVAL_WINDOW) revert Expired();
+        if (r.amount > o.available) revert TooMuch();
+        r.pending = false;
+        requestOf[r.vault] = 0;
+        o.available -= r.amount;
+        id = _open(r.offerId, r.vault, r.amount, r.levels, r.assets);
+        // the tokens never left the vault; the loan must still be within the call level now
+        if (_ltv(_loans[id]) >= r.levels.callBps) revert OverLtv();
+        o.loanToken.safeTransferFrom(msg.sender, r.receiver, r.amount);
+        emit LoanOpened(id, r.offerId, r.vault, r.amount, r.receiver);
+    }
+
+    /// The borrower or the lender at any time; anyone after the approval window.
+    function cancelRequest(uint256 requestId) external nonReentrant {
+        Request storage r = _requests[requestId];
+        if (!r.pending) revert Closed();
+        bool byParty = msg.sender == LombardVault(payable(r.vault)).owner() || msg.sender == _offers[r.offerId].lender;
+        if (!byParty && block.timestamp <= r.createdAt + APPROVAL_WINDOW) revert Pending();
+        r.pending = false;
+        requestOf[r.vault] = 0;
+        emit RequestCancelled(requestId);
+    }
+
+    /// Deposits need no call: send the token to the vault. A listed token the loan does not yet
+    /// count is added by anyone (it can only raise the collateral).
+    function includeAsset(uint256 loanId, address asset) external nonReentrant {
+        Loan storage l = _loans[loanId];
+        if (!l.open) revert Closed();
+        Offer storage o = _offers[l.offerId];
+        AssetConfig storage c = _asset[asset][address(o.loanToken)];
+        if (!c.listed || (!o.allAssets && !offerAccepts[l.offerId][asset])) revert NotAccepted(asset);
+        if (_slot(l, asset) != l.assets.length) return;
+        if (l.assets.length == MAX_ASSETS) revert TooMuch();
+        l.assets.push(asset);
+        emit AssetIncluded(loanId, asset);
+        _clearCallIfCured(loanId, l);
+    }
+
+    /// A deposit answered a margin call: anyone may clear it once the loan is back within the call level.
+    function refresh(uint256 loanId) external nonReentrant {
+        Loan storage l = _loans[loanId];
+        if (!l.open) revert Closed();
+        _accrue(l);
+        _clearCallIfCured(loanId, l);
+    }
+
+    /// Collateral out while a loan is open: the owner, Lombard's signed check, and only to the
+    /// vault's saved withdrawal addresses.
+    function withdrawCollateral(uint256 loanId, address asset, uint256 amount, address to, uint16 maxLtvBps,
+                                uint64 nonce, uint64 deadline, bytes calldata sig) external nonReentrant {
+        Loan storage l = _loans[loanId];
+        LombardVault v = LombardVault(payable(l.vault));
+        if (!l.open || v.owner() != msg.sender || !v.withdrawalAddress(to)) revert NotAllowed();
+        if (block.timestamp > deadline) revert Expired();
+        if (usedNonce[nonce]) revert NonceUsed();
+        bytes32 h = _hashTypedDataV4(keccak256(abi.encode(WITHDRAWAL_TYPEHASH, loanId, asset, amount, maxLtvBps, nonce,
+                                                          deadline)));
+        if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
+        usedNonce[nonce] = true;
+        _accrue(l);
+        v.release(asset, amount, to);
+        if (maxLtvBps >= _effective(l).callBps || l.debt * BPS > _value(l) * maxLtvBps) revert OverLtv();
+        emit CollateralWithdrawn(loanId, asset, amount, to);
+    }
+
+    function repay(uint256 loanId, uint256 amount) external nonReentrant {
+        Loan storage l = _loans[loanId];
+        if (!l.open) revert Closed();
+        _accrue(l);
+        if (amount > l.debt) amount = l.debt;
+        l.debt -= amount;
+        Offer storage o = _offers[l.offerId];
+        o.loanToken.safeTransferFrom(msg.sender, o.lender, amount);
+        emit Repaid(loanId, msg.sender, amount, l.debt);
+        if (l.debt == 0) _close(loanId, l);
+        else _clearCallIfCured(loanId, l);
+    }
+
+    // ------------------------------------------------------------------ Lombard's risk engine
+
+    function updateLevels(uint256 loanId, Levels calldata lv, uint64 nonce, uint64 deadline, bytes calldata sig)
+        external nonReentrant
+    {
+        Loan storage l = _loans[loanId];
+        if (!l.open) revert Closed();
+        if (block.timestamp > deadline) revert Expired();
+        if (usedNonce[nonce]) revert NonceUsed();
+        bytes32 h = _hashTypedDataV4(keccak256(abi.encode(LEVEL_UPDATE_TYPEHASH, loanId, _hashLevels(lv), nonce, deadline)));
+        if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
+        usedNonce[nonce] = true;
+        _checkLevels(lv, 0);
+        Levels memory now_ = _effective(l);
+        l.levels = now_;
+        if (lv.liquidationBps < now_.liquidationBps || lv.callBps < now_.callBps || lv.targetBps < now_.targetBps) {
+            l.pending = lv;
+            l.pendingFrom = uint64(block.timestamp) + _offers[l.offerId].cureWindow;
+            emit LevelsUpdated(loanId, lv, l.pendingFrom);
+        } else {
+            l.levels = lv;
+            l.pendingFrom = 0;
+            emit LevelsUpdated(loanId, lv, uint64(block.timestamp));
+        }
+    }
+
+    function marginCall(uint256 loanId) external nonReentrant {
+        if (msg.sender != keeper) revert NotAllowed();
+        Loan storage l = _loans[loanId];
+        if (!l.open || l.callDeadline != 0) revert NotAllowed();
+        _accrue(l);
+        uint256 ltv = _ltv(l);
+        Levels memory lv = _effective(l);
+        uint16 callAt = l.pendingFrom != 0 && l.pending.callBps < lv.callBps ? l.pending.callBps : lv.callBps;
+        if (ltv <= callAt) revert NotLiquidatable();
+        l.callDeadline = uint64(block.timestamp) + _offers[l.offerId].cureWindow;
+        emit MarginCall(loanId, ltv, l.callDeadline);
+    }
+
+    function liquidate(uint256 loanId, address asset, uint256 amount, ISwapAdapter adapter, bytes calldata data)
+        external nonReentrant
+    {
+        if (msg.sender != keeper || !adapterAllowed[address(adapter)]) revert NotAllowed();
+        Loan storage l = _loans[loanId];
+        if (!l.open || amount == 0 || _slot(l, asset) == l.assets.length) revert NotAllowed();
+        if (amount > IERC20(asset).balanceOf(l.vault)) revert TooMuch();
+        _accrue(l);
+        Levels memory lv = _effective(l);
+        uint256 ltv = _ltv(l);
+        bool matured = block.timestamp > l.maturity;
+        bool calledOut = l.callDeadline != 0 && block.timestamp >= l.callDeadline && ltv > lv.callBps;
+        if (ltv <= lv.liquidationBps && !calledOut && !matured) revert NotLiquidatable();
+        Offer storage o = _offers[l.offerId];
+        AssetConfig storage c = _asset[asset][address(o.loanToken)];
+        uint256 floor = _valueOf(c, amount) * (BPS - c.maxSlippageBps) / BPS;
+        uint256 maxRaise = matured ? l.debt : _toTarget(l.debt, _value(l), lv.targetBps);
+        if (floor > maxRaise + maxRaise / 1000 + 1) revert TooMuch();
+        uint256 before = o.loanToken.balanceOf(address(this));
+        LombardVault(payable(l.vault)).release(asset, amount, address(adapter));
+        adapter.sell(asset, address(o.loanToken), amount, floor, address(this), data);
+        uint256 proceeds = o.loanToken.balanceOf(address(this)) - before;
+        if (proceeds < floor) revert TooMuch();
+        uint256 toLender = proceeds < l.debt ? proceeds : l.debt;
+        uint256 toVault = proceeds - toLender;
+        l.debt -= toLender;
+        o.loanToken.safeTransfer(o.lender, toLender);
+        if (toVault > 0) o.loanToken.safeTransfer(l.vault, toVault);
+        emit Liquidated(loanId, asset, amount, proceeds, toLender, toVault, l.debt);
+        if (l.debt == 0) _close(loanId, l);
+        else _clearCallIfCured(loanId, l);
+    }
+
+    // ------------------------------------------------------------------ the vault's question
+
+    /// Whether the vault's owner must not move ``token`` now: it counts for the vault's open loan,
+    /// or the vault has a pending request.
+    function pledged(address vault, address token) external view returns (bool) {
+        uint256 r = requestOf[vault];
+        if (r != 0) {
+            Request storage q = _requests[r - 1];
+            for (uint256 i; i < q.assets.length; ++i) if (q.assets[i] == token) return true;
+        }
+        uint256 id = loanOf[vault];
+        if (id == 0) return false;
+        Loan storage l = _loans[id - 1];
+        return _slot(l, token) != l.assets.length;
+    }
+
+    // ------------------------------------------------------------------ views
+
+    function offer(uint64 id) external view returns (Offer memory) { return _offers[id]; }
+    function request(uint256 id) external view returns (Request memory) { return _requests[id]; }
+    function assetConfig(address a, address loanToken) external view returns (AssetConfig memory) { return _asset[a][loanToken]; }
+
+    function loan(uint256 id) external view returns (Loan memory l) {
+        l = _loans[id];
+        if (l.open) l.debt = _debtNow(l.debt, l.rateBps, l.accruedAt);
+    }
+
+    /// A loan's collateral: the vault's balance of each token the loan counts.
+    function collateral(uint256 id) external view returns (address[] memory assets, uint256[] memory amounts) {
+        Loan storage l = _loans[id];
+        assets = l.assets;
+        amounts = new uint256[](assets.length);
+        for (uint256 i; i < assets.length; ++i) amounts[i] = IERC20(assets[i]).balanceOf(l.vault);
+    }
+
+    function levelsNow(uint256 id) external view returns (Levels memory) { return _effective(_loans[id]); }
+
+    function ltvBps(uint256 id) external view returns (uint256) {
+        Loan storage l = _loans[id];
+        uint256 v = _value(l);
+        return v == 0 ? type(uint256).max : _debtNow(l.debt, l.rateBps, l.accruedAt) * BPS / v;
+    }
+
+    function portfolioHash(address vault, address[] calldata assets, uint256[] calldata amounts)
+        external pure returns (bytes32)
+    {
+        return keccak256(abi.encode(vault, assets, amounts));
+    }
+
+    function domainSeparator() external view returns (bytes32) { return _domainSeparatorV4(); }
+
+    // ------------------------------------------------------------------ internals
+
+    function _useTerms(LoanTerms calldata t, bytes calldata sig) internal {
+        if (block.timestamp > t.deadline) revert Expired();
+        if (usedNonce[t.nonce]) revert NonceUsed();
+        bytes32 h = _hashTypedDataV4(keccak256(abi.encode(LOAN_TERMS_TYPEHASH, t.borrower, t.offerId, t.portfolio,
+                                                          t.amount, t.maxLtvBps, _hashLevels(t.levels), t.nonce,
+                                                          t.deadline)));
+        if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
+        usedNonce[t.nonce] = true;
+    }
+
+    function _hashLevels(Levels calldata lv) internal pure returns (bytes32) {
+        return keccak256(abi.encode(LEVELS_TYPEHASH, lv.callBps, lv.liquidationBps, lv.targetBps));
+    }
+
+    function _checkLevels(Levels calldata lv, uint16 cap) internal pure {
+        if (!(lv.targetBps < lv.callBps && lv.callBps < lv.liquidationBps && lv.liquidationBps < BPS)
+            || (cap != 0 && cap >= lv.callBps)) revert BadLevels();
+    }
+
+    function _open(uint64 offerId, address vault, uint256 amount, Levels memory lv, address[] memory assets)
+        internal returns (uint256 id)
+    {
+        Offer storage o = _offers[offerId];
+        id = _loans.length;
+        Loan storage l = _loans.push();
+        l.offerId = offerId;
+        l.vault = vault;
+        l.maturity = uint64(block.timestamp) + o.term;
+        l.accruedAt = uint64(block.timestamp);
+        l.rateBps = o.rateBps;
+        l.open = true;
+        l.levels = lv;
+        l.debt = amount;
+        l.assets = assets;
+        loanOf[vault] = id + 1;
+    }
+
+    function _close(uint256 loanId, Loan storage l) internal {
+        l.open = false;
+        l.callDeadline = 0;
+        loanOf[l.vault] = 0;
+        emit LoanClosed(loanId);
+    }
+
+    function _clearCallIfCured(uint256 loanId, Loan storage l) internal {
+        if (l.callDeadline != 0 && _ltv(l) <= _effective(l).callBps) {
+            l.callDeadline = 0;
+            emit MarginCallCleared(loanId);
+        }
+    }
+
+    function _effective(Loan storage l) internal view returns (Levels memory) {
+        if (l.pendingFrom != 0 && block.timestamp >= l.pendingFrom) return l.pending;
+        return l.levels;
+    }
+
+    function _slot(Loan storage l, address a) internal view returns (uint256 i) {
+        for (; i < l.assets.length; ++i) if (l.assets[i] == a) return i;
+    }
+
+    function _value(Loan storage l) internal view returns (uint256 v) {
+        address lt = address(_offers[l.offerId].loanToken);
+        for (uint256 i; i < l.assets.length; ++i) {
+            uint256 held = IERC20(l.assets[i]).balanceOf(l.vault);
+            if (held > 0) v += _valueOf(_asset[l.assets[i]][lt], held);
+        }
+    }
+
+    function _valueOf(AssetConfig storage c, uint256 amount) internal view returns (uint256) {
+        (uint256 price, uint256 updatedAt) = c.oracle.latest();
+        if (price == 0 || block.timestamp > updatedAt + c.maxOracleAge) revert StaleOracle();
+        return amount * price / ORACLE_SCALE;
+    }
+
+    function _ltv(Loan storage l) internal view returns (uint256) {
+        uint256 v = _value(l);
+        return v == 0 ? type(uint256).max : l.debt * BPS / v;
+    }
+
+    function _toTarget(uint256 debt, uint256 value, uint16 targetBps) internal pure returns (uint256) {
+        uint256 keep = value * targetBps / BPS;
+        if (debt <= keep) return 0;
+        return (debt - keep) * BPS / (BPS - targetBps);
+    }
+
+    function _debtNow(uint256 debt, uint16 rateBps, uint64 accruedAt) internal view returns (uint256) {
+        return debt + debt * rateBps * (block.timestamp - accruedAt) / (BPS * YEAR);
+    }
+
+    function _accrue(Loan storage l) internal {
+        l.debt = _debtNow(l.debt, l.rateBps, l.accruedAt);
+        l.accruedAt = uint64(block.timestamp);
+    }
+}
