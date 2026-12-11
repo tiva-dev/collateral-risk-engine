@@ -196,8 +196,9 @@ contract AdaptersTest is Test {
         uint256 price = 3e18 * oTsla.price() / 1e36 * 99 / 100;  // 1% under Lombard's price
         uint256 before = usdc.balanceOf(lender);
         uint256 debt = mkt.loan(id).debt;
+        bytes memory q = _quote(3e18, price, 1);                  // signing calls the adapter: before the prank
         vm.prank(keeper);
-        mkt.liquidate(id, address(tsla), 3e18, quotes, _quote(3e18, price, 1));
+        mkt.liquidate(id, address(tsla), 3e18, quotes, q);
         assertEq(tsla.balanceOf(maker), 3e18);
         assertEq(tsla.balanceOf(vault), 7e18);
         assertEq(usdc.balanceOf(lender) - before + mkt.loan(id).debt, debt);
@@ -227,14 +228,16 @@ contract AdaptersTest is Test {
         uint256 price = 1e18 * oTsla.price() / 1e36;
         vm.prank(owner);
         quotes.setMaker(maker, false);
+        bytes memory q1 = _quote(1e18, price, 1);
+        bytes memory q2 = _quote(2e18, price * 2, 2);
         vm.prank(keeper);
         vm.expectRevert(QuoteAdapter.NotMaker.selector);
-        mkt.liquidate(id, address(tsla), 1e18, quotes, _quote(1e18, price, 1));
+        mkt.liquidate(id, address(tsla), 1e18, quotes, q1);
         vm.prank(owner);
         quotes.setMaker(maker, true);
         vm.prank(keeper);
         vm.expectRevert(QuoteAdapter.BadQuote.selector);         // the quote was for 2, the sale is 1
-        mkt.liquidate(id, address(tsla), 1e18, quotes, _quote(2e18, price * 2, 2));
+        mkt.liquidate(id, address(tsla), 1e18, quotes, q2);
         (QuoteAdapter.Quote memory q, bytes memory sig) = abi.decode(_quote(1e18, price, 3), (QuoteAdapter.Quote, bytes));
         q.amountOut = price + 1;                                  // changed after signing
         vm.prank(keeper);
