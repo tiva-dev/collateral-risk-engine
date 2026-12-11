@@ -539,6 +539,87 @@ def chains() -> dict[str, Any]:
     return out
 
 
+def protocols() -> dict[str, Any]:
+    """Aave and Morpho (founder, 11 Dec 2026): every market either protocol offers, read-only:
+    collateral, loan token, liquidation LTV, size and rate, per chain; Morpho Midnight's public
+    order books (open borrow and lend offers). First pass: what each public API returns."""
+    def post(url: str, query: str, variables: dict[str, Any] | None = None) -> tuple[int, Any]:
+        body = json.dumps({"query": query, "variables": variables or {}}).encode()
+        req = urllib.request.Request(url, data=body, headers={"content-type": "application/json",
+                                                               "User-Agent": "tiva-cri/1.0 (research)"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:  # nosec B310 - fixed research URLs
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", "replace")[:1500]
+        except Exception as exc:  # noqa: BLE001
+            return -1, f"{type(exc).__name__}: {exc}"[:400]
+
+    out: dict[str, Any] = {}
+    # Morpho Blue (variable rate): every listed market on every chain.
+    q = """query($skip:Int){ markets(first: 1000, skip: $skip, where: {whitelisted: true}) {
+      pageInfo { countTotal }
+      items { uniqueKey lltv morphoBlue { chain { id network } }
+              loanAsset { symbol address } collateralAsset { symbol address }
+              state { supplyAssetsUsd borrowAssetsUsd liquidityAssetsUsd borrowApy utilization } } } }"""
+    items: list[Any] = []
+    for skip in range(0, 5000, 1000):
+        code, js = post("https://blue-api.morpho.org/graphql", q, {"skip": skip})
+        if code != 200 or not isinstance(js, dict) or "data" not in js:
+            out["morpho_blue_error"] = {"code": code, "body": str(js)[:800]}
+            break
+        page = ((js.get("data") or {}).get("markets") or {}).get("items") or []
+        items += page
+        if len(page) < 1000:
+            break
+    if items:
+        by_chain: dict[str, Any] = {}
+        for m in items:
+            ch = ((m.get("morphoBlue") or {}).get("chain") or {}).get("network") or "?"
+            c = by_chain.setdefault(ch, {"markets": 0, "collaterals": set(), "borrow_usd": 0.0, "supply_usd": 0.0})
+            c["markets"] += 1
+            if m.get("collateralAsset"):
+                c["collaterals"].add(m["collateralAsset"]["symbol"])
+            st = m.get("state") or {}
+            c["borrow_usd"] += float(st.get("borrowAssetsUsd") or 0)
+            c["supply_usd"] += float(st.get("supplyAssetsUsd") or 0)
+        out["morpho_blue"] = {"markets": len(items), "by_chain": {
+            k: {**v, "collaterals": len(v["collaterals"]), "sample": sorted(v["collaterals"])[:40],
+                "borrow_usd": round(v["borrow_usd"]), "supply_usd": round(v["supply_usd"])}
+            for k, v in sorted(by_chain.items(), key=lambda kv: -kv[1]["borrow_usd"])},
+            "example": items[0]}
+    # Morpho Midnight (fixed rate): markets and public books.
+    for path in ("/v0/midnight/markets", "/v0/midnight/books?chain_ids=8453", "/v0/midnight/books?chain_ids=1"):
+        code, body = _http("https://api.morpho.org" + path, accept="application/json")
+        try:
+            js = json.loads(body)
+            data = js.get("data") if isinstance(js, dict) else js
+            out[f"midnight {path}"] = {"code": code, "count": len(data) if isinstance(data, list) else None,
+                                       "first": (data[0] if isinstance(data, list) and data else data)}
+        except ValueError:
+            out[f"midnight {path}"] = {"code": code, "body": body[:600]}
+    # Aave: the public API (markets and reserves on every chain).
+    aq = """query { markets(request: {chainIds: [1, 8453, 42161, 10, 137, 56, 43114, 100, 59144, 324, 534352, 1088, 5000, 146, 57073, 9745, 4326]}) {
+      name address chain { chainId name }
+      reserves { underlyingToken { symbol address }
+                 supplyInfo { maxLTV { value } liquidationThreshold { value } canBeCollateral }
+                 borrowInfo { borrowingState }
+                 size { usd } } } }"""
+    code, js = post("https://api.v3.aave.com/graphql", aq)
+    if code == 200 and isinstance(js, dict) and js.get("data"):
+        mk = js["data"].get("markets") or []
+        rows = []
+        for m in mk:
+            col = [r["underlyingToken"]["symbol"] for r in m.get("reserves") or []
+                   if (r.get("supplyInfo") or {}).get("canBeCollateral")]
+            rows.append({"market": m.get("name"), "chain": (m.get("chain") or {}).get("name"),
+                         "reserves": len(m.get("reserves") or []), "collaterals": len(col), "sample": col[:40]})
+        out["aave"] = {"markets": len(mk), "by_market": rows, "errors": js.get("errors")}
+    else:
+        out["aave_error"] = {"code": code, "body": str(js)[:1500]}
+    return out
+
+
 def main() -> None:
     req = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else {}
     parts = req.get("parts", ["crypto", "fx"])
@@ -552,6 +633,8 @@ def main() -> None:
         emit("stablecoins_15m", stablecoins_15m())
     if "chains" in parts:
         emit("chains", chains())
+    if "protocols" in parts:
+        emit("protocols", protocols())
     if "tokenized" in parts:
         emit("tokenized", tokenized())
     if "universe" in parts:

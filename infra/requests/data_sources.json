@@ -1,1 +1,1 @@
-{"parts": ["chains"], "note": "Where tokenized stocks trade: CoinGecko tokenized-stock categories, issuing chains and 24h volume by venue grouped by chain. Read-only. All categories (Ondo, Robinhood Chain), top 60."}
+{"parts": ["protocols"], "note": "Aave and Morpho (founder, 11 Dec 2026): every market both protocols offer and Morpho Midnight public order books, read-only. First pass: what each public API returns."}
