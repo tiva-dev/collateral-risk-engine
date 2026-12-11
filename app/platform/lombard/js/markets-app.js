@@ -13,7 +13,9 @@ const CHAIN = {
 const EXPLORER = CHAIN.blockExplorerUrls[0];
 const app = document.getElementById("app");
 const eth = window.ethereum || null;
-const S = { account: null, vault: null, offers: [], defi: null, busy: false };
+const S = { account: null, vault: null, offers: [], defi: null, sol: null, solVault: null, busy: false };
+const SOLANA_NETWORK = "solana-devnet";
+const phantom = () => window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null) || window.solana || null;
 
 const short = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "");
 const usd = (v) => money(v, "USD");
@@ -118,7 +120,8 @@ async function borrow(offer, amount, receiver, btn, out) {
 function vaultPanel() {
   const v = S.vault;
   if (!S.account) return h("div", { class: "panel" }, h("div", { class: "overline" }, "Your vault"),
-    h("p", { class: "muted small mt12" }, "Connect a wallet to see your vault. Your vault is yours: Lombard's keys can't move what's in it. Lombard can only sell collateral from it if the loan goes past its sale level."));
+    h("p", { class: "muted small mt12" }, "Connect a wallet to see your vault. Your vault is yours: Lombard's keys can't move what's in it. Lombard can only sell collateral from it if the loan goes past its sale level."),
+    solanaBlock());
   if (!v) return h("div", { class: "panel" }, h("div", { class: "overline" }, "Your vault"), h("div", { class: "sk line mt12" }));
   const copy = h("button", { class: "iconbtn", "aria-label": "Copy address", onclick: () => { navigator.clipboard?.writeText(v.vault); toast("Vault address copied", "ok"); } }, icon("copy", 14));
   const create = h("button", { class: "btn" }, h("span", null, "Create vault"));
@@ -128,13 +131,42 @@ function vaultPanel() {
       v.exists ? chip("ok", "Active") : chip("info", "Not created yet")),
     h("div", { class: "mt12 xs muted" }, "EVM address (Robinhood Chain testnet)"),
     h("div", { class: "row mono", style: "gap:8px;align-items:center;word-break:break-all" }, h("span", null, v.vault), copy),
-    h("div", { class: "xs muted mt8" }, "Solana address: comes with the Solana version."),
+
     h("div", { class: "banner notice mt12 xs" }, "Send tokens to this address on Robinhood Chain testnet only. Tokens sent on another network won't arrive in this vault."),
     v.exists ? null : h("div", { class: "mt12 small" }, "You can send tokens before the vault exists; create it to borrow. ", create),
     h("div", { class: "mt16" }, v.holdings.length ? h("table", { class: "table" }, h("tbody", null, v.holdings.map((x) => h("tr", null,
       h("td", null, x.symbol), h("td", { class: "r num" }, x.amount.toLocaleString("en-US", { maximumFractionDigits: 6 })), h("td", { class: "r num" }, usd(x.value))))))
       : h("div", { class: "muted small" }, "Nothing here yet. Withdraw tokenized stocks to this address from your exchange or wallet.")),
-    v.holdings.length ? h("div", { class: "row mt8", style: "justify-content:space-between" }, h("span", { class: "muted small" }, "Value at Lombard's prices"), h("span", { class: "num" }, usd(v.value))) : null);
+    v.holdings.length ? h("div", { class: "row mt8", style: "justify-content:space-between" }, h("span", { class: "muted small" }, "Value at Lombard's prices"), h("span", { class: "num" }, usd(v.value))) : null,
+    solanaBlock());
+}
+
+// The vault's Solana address (one vault, two addresses: EVM and Solana). Solana devnet, read-only
+// on this page for now; Solana borrowing from the page comes next.
+async function connectSolana() {
+  const p = phantom();
+  if (!p) { toast("No Solana wallet found", "sale", "Install a Solana wallet such as Phantom, then reload."); return; }
+  const r = await p.connect();
+  S.sol = (r?.publicKey || p.publicKey).toString();
+  S.solVault = await api("GET", `/vaults/${SOLANA_NETWORK}/${S.sol}`).catch((e) => { toast(e.message, "sale"); return null; });
+  draw();
+}
+
+function solanaBlock() {
+  const btn = h("button", { class: "btn" }, h("span", null, S.sol ? `Solana ${short(S.sol)}` : "Connect a Solana wallet"));
+  btn.onclick = () => guard(btn, connectSolana);
+  const v = S.solVault;
+  return h("div", { class: "mt16", style: "border-top:1px solid var(--line);padding-top:16px" },
+    h("div", { class: "row", style: "justify-content:space-between;align-items:center" }, h("div", { class: "xs muted" }, "Solana address (Solana devnet)"), btn),
+    v ? h("div", null,
+      h("div", { class: "row mono mt8", style: "gap:8px;align-items:center;word-break:break-all" }, h("span", null, v.vault),
+        h("button", { class: "iconbtn", "aria-label": "Copy Solana address", onclick: () => { navigator.clipboard?.writeText(v.vault); toast("Solana vault address copied", "ok"); } }, icon("copy", 14))),
+      h("div", { class: "banner notice mt8 xs" }, "Send tokens to this address on Solana devnet only. Wallets that ask for the owner should use this address; the tokens land in its token accounts."),
+      v.holdings.length ? h("table", { class: "table mt8" }, h("tbody", null, v.holdings.map((x) => h("tr", null,
+        h("td", null, x.symbol || short(x.mint)), h("td", { class: "r num" }, x.amount.toLocaleString("en-US", { maximumFractionDigits: 6 })),
+        h("td", { class: "r xs muted" }, x.listed ? "listed" : "not listed")))))
+        : h("div", { class: "muted small mt8" }, "Nothing on the Solana side yet."))
+      : h("div", { class: "muted small mt8" }, "Connect a Solana wallet to see this vault's Solana address."));
 }
 
 function loanPanel() {
