@@ -289,6 +289,37 @@ contract LombardMarketV2Test is Test {
         assertLt(mkt.ltvBps(id), before);
     }
 
+    function _withdrawSig(uint256 id, address asset, uint256 amount, uint16 maxLtv) internal returns (uint64 n, uint64 dl, bytes memory sig) {
+        (n, dl) = (nonce++, uint64(block.timestamp + 600));
+        sig = _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, asset, amount, maxLtv, n, dl)));
+    }
+
+    /// Part of the collateral back to the exchange while the loan stays open: Lombard's check
+    /// signs it, the contract re-checks the LTV after, and it only goes to a saved address.
+    function test_part_of_the_collateral_goes_back_to_the_exchange_when_lombard_approves() public {
+        uint256 id = _open();                                   // 10 TSLAx, $1,500 loan: 42.9%
+        vm.prank(borrower);
+        LombardVault(payable(vault)).setWithdrawalAddress(exchange, true);
+        (uint64 n, uint64 dl, bytes memory sig) = _withdrawSig(id, address(tsla), 2e18, 6000);
+        vm.prank(borrower);
+        mkt.withdrawCollateral(id, address(tsla), 2e18, exchange, 6000, n, dl, sig);
+        assertEq(tsla.balanceOf(vault), 8e18);
+        assertEq(mkt.ltvBps(id), 5357);                          // 1,500 / 2,800
+        // too much: the contract refuses even with a signature (LTV after would pass the signed limit)
+        (n, dl, sig) = _withdrawSig(id, address(tsla), 4e18, 6000);
+        vm.prank(borrower);
+        vm.expectRevert(LombardMarketV2.OverLtv.selector);
+        mkt.withdrawCollateral(id, address(tsla), 4e18, exchange, 6000, n, dl, sig);
+        // without Lombard's signature, or to an address the borrower has not saved: refused
+        (n, dl, sig) = _withdrawSig(id, address(tsla), 1e18, 6000);
+        vm.prank(borrower);
+        vm.expectRevert(LombardMarketV2.NotAllowed.selector);
+        mkt.withdrawCollateral(id, address(tsla), 1e18, address(0xBAD), 6000, n, dl, sig);
+        vm.prank(borrower);
+        vm.expectRevert(LombardMarketV2.BadSignature.selector);
+        mkt.withdrawCollateral(id, address(tsla), 1e18, exchange, 6000, n, dl, hex"00");
+    }
+
     /// Whatever the fall and the sale, the lender never gets more than the debt.
     function testFuzz_lender_never_paid_more_than_the_debt(uint256 fallBps, uint256 sell) public {
         uint256 id = _open();
