@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: Lombard Markets keeper key into the live watcher (env CRI_MARKETS_KEEPER_KEY from markets-testnet-keeper-key; the watcher runs as cri-jobs, which already reads it)."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: Lombard Markets keeper key into the live watcher (plan 48868187288: 0 add, 3 change, 0 destroy)."}
