@@ -37,6 +37,7 @@ module "cri" {
 
   monthly_budget_usd       = 120
   live_watcher_enabled     = true # founder, 11 Dec 2026: the live watcher is how Lombard works
+  markets_testnet_keys_enabled = true # founder, 11 Dec 2026: test-network deployer wallet approved
   db_tier                  = "db-g1-small"
   db_backup_retention_days = 7
   db_deletion_protection   = true

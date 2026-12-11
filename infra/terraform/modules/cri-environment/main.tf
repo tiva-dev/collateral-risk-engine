@@ -504,6 +504,55 @@ resource "google_secret_manager_secret_iam_member" "provider_writer" {
   member    = "serviceAccount:${google_service_account.deployer.email}"
 }
 
+# ------------------------------------------------------------------- Lombard Markets test-network keys
+# Containers only. The markets-keys workflow generates each key into its secret (never printed,
+# never in Terraform state). Test networks only: these keys must never hold real funds.
+locals {
+  markets_keys = var.markets_testnet_keys_enabled ? {
+    "markets-testnet-deployer-key"    = [google_service_account.deployer.email]
+    "markets-testnet-risk-signer-key" = [google_service_account.api.email, google_service_account.jobs.email]
+    "markets-testnet-keeper-key"      = [google_service_account.jobs.email]
+  } : {}
+  markets_key_readers = merge([for k, v in local.markets_keys : { for e in v : "${k}|${e}" => [k, e] }]...)
+}
+
+resource "google_secret_manager_secret" "markets_key" {
+  for_each  = local.markets_keys
+  project   = var.project_id
+  secret_id = each.key
+  labels    = merge(local.labels, { purpose = "markets-testnet" })
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_iam_member" "markets_key_reader" {
+  for_each  = local.markets_key_readers
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.markets_key[each.value[0]].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${each.value[1]}"
+}
+
+# The workflow adds the first version; the deployer can add, not read, the signer and keeper keys.
+resource "google_secret_manager_secret_iam_member" "markets_key_writer" {
+  for_each  = local.markets_keys
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.markets_key[each.key].secret_id
+  role      = "roles/secretmanager.secretVersionAdder"
+  member    = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+# Listing versions (to refuse to overwrite a key) needs secretmanager.versions.list.
+resource "google_secret_manager_secret_iam_member" "markets_key_viewer" {
+  for_each  = local.markets_keys
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.markets_key[each.key].secret_id
+  role      = "roles/secretmanager.viewer"
+  member    = "serviceAccount:${google_service_account.deployer.email}"
+}
+
 # ------------------------------------------------------------------- storage
 
 resource "google_storage_bucket" "research" {
