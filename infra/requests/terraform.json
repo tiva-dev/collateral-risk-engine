@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: Lombard Markets test-network key secrets. Plan reviewed in run 48795541891: 13 to add (3 secret containers, IAM for readers, deployer version-adder and viewer), 0 to change, 0 to destroy."}
+{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: Lombard Markets risk signer key into the job runner (cri-product) and the worker (secret env CRI_MARKETS_RISK_SIGNER_KEY), worker read access."}

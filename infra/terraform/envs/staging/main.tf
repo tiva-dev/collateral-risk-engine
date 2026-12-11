@@ -35,15 +35,15 @@ module "cri" {
   wif_pool_name   = var.wif_pool_name
   alert_emails    = ["gilchrist.e@tivafinance.com"]
 
-  monthly_budget_usd       = 120
-  live_watcher_enabled     = true # founder, 11 Dec 2026: the live watcher is how Lombard works
+  monthly_budget_usd           = 120
+  live_watcher_enabled         = true # founder, 11 Dec 2026: the live watcher is how Lombard works
   markets_testnet_keys_enabled = true # founder, 11 Dec 2026: test-network deployer wallet approved
-  db_tier                  = "db-g1-small"
-  db_backup_retention_days = 7
-  db_deletion_protection   = true
-  api_max_instances        = 3
-  worker_max_instances     = 2
-  schedules_enabled        = true
+  db_tier                      = "db-g1-small"
+  db_backup_retention_days     = 7
+  db_deletion_protection       = true
+  api_max_instances            = 3
+  worker_max_instances         = 2
+  schedules_enabled            = true
   # Staging rotation 1: 27 Nov 2026, after hardening Stage 2 (old shared Terraform identity
   # could read these values from state).
   db_credential_rotation = "2026-11-27"

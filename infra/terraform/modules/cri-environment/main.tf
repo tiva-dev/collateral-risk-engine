@@ -510,10 +510,13 @@ resource "google_secret_manager_secret_iam_member" "provider_writer" {
 locals {
   markets_keys = var.markets_testnet_keys_enabled ? {
     "markets-testnet-deployer-key"    = [google_service_account.deployer.email]
-    "markets-testnet-risk-signer-key" = [google_service_account.api.email, google_service_account.jobs.email]
+    "markets-testnet-risk-signer-key" = [google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
     "markets-testnet-keeper-key"      = [google_service_account.jobs.email]
   } : {}
   markets_key_readers = merge([for k, v in local.markets_keys : { for e in v : "${k}|${e}" => [k, e] }]...)
+
+  # Lombard Markets (11 Dec 2026): the risk signer signs on-chain loan terms (test networks).
+  markets_signer_env = var.markets_testnet_keys_enabled ? { CRI_MARKETS_RISK_SIGNER_KEY = ["markets", "markets-testnet-risk-signer-key"] } : {}
 }
 
 resource "google_secret_manager_secret" "markets_key" {
@@ -816,6 +819,19 @@ resource "google_cloud_run_v2_service" "worker" {
         }
       }
       dynamic "env" {
+        # Lombard Markets: the worker sweep also runs markets_terms jobs (test networks).
+        for_each = var.markets_testnet_keys_enabled ? { CRI_MARKETS_RISK_SIGNER_KEY = "markets-testnet-risk-signer-key" } : {}
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.markets_key[env.value].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+      dynamic "env" {
         for_each = {
           ALPACA_API_KEY        = "alpaca-api-key"
           ALPACA_SECRET_KEY     = "alpaca-secret-key"
@@ -1034,7 +1050,7 @@ locals {
       timeout = "3600s"
       memory  = "4Gi"
       cpu     = "2"
-      secrets = {
+      secrets = merge({
         CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
         CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
         # Prices on demand (10 Dec 2026): an evaluation fetches recent bars for a stock nobody
@@ -1042,7 +1058,7 @@ locals {
         ALPACA_API_KEY    = ["provider", "alpaca-api-key"]
         ALPACA_SECRET_KEY = ["provider", "alpaca-secret-key"]
         NGNMARKET_API_KEY = ["provider", "ngnmarket-api-key"]
-      }
+      }, local.markets_signer_env)
     }
   }
 }
@@ -1080,7 +1096,7 @@ resource "google_cloud_run_v2_service" "watcher" {
       image = var.placeholder_image
       resources {
         cpu_idle = false
-        limits   = {
+        limits = {
           cpu    = "1"
           memory = "1Gi"
         }
@@ -1180,7 +1196,7 @@ resource "google_cloud_run_v2_job" "jobs" {
             name = env.key
             value_source {
               secret_key_ref {
-                secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
+                secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : env.value[0] == "markets" ? google_secret_manager_secret.markets_key[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
                 version = "latest"
               }
             }
