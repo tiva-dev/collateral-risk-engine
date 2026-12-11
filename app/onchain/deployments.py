@@ -32,6 +32,10 @@ DEPLOYMENTS: dict[str, dict[str, Any]] = {
             "0x3b8262A63d25f0477c4DDE23F83cfe22Cb768C93": "0x9A8df2c729cfB0Fd6FEDb720B2e5115168ef3afC",
             "0x71178BAc73cBeb415514eB542a8995b82669778d": "0xf67F51CCa62BDB78598c1AdAd4a334Eae20C7831",
         },
+        # Selling routes (keeper): Robinhood Chain testnet has no pools for the test stocks, so only
+        # market-maker quotes, with the keeper standing in as the test market maker.
+        "max_slippage_bps": 500,
+        "sale": {"quote": {"adapter": "0x2f052B19b67fd1ED985a29cAd4c7d0ee22FC1ff5", "test_maker": True}},
         # Test networks: who may ask for signed terms (KYC replaces this before real money).
         "borrowers": ["0x85f2b87F17F8a9c911200E6364a1dd3dF229861F"],
     },

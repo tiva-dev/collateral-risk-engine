@@ -51,5 +51,16 @@
       "vault_holds": "2 PLTR + 2 NFLX (plain transfers)",
       "oracles": "same pushed prices as v1"
     }
+  },
+  "sale_adapters": {
+    "robinhood-testnet": {
+      "quote_adapter": "0x2f052B19b67fd1ED985a29cAd4c7d0ee22FC1ff5",
+      "callers": [
+        "v1 market",
+        "v2 market"
+      ],
+      "test_market_maker": "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a (keeper; 200k tUSD, no value)",
+      "deployed": "2026-12-11"
+    }
   }
 }
