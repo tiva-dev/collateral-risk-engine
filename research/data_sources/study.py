@@ -557,9 +557,9 @@ def protocols() -> dict[str, Any]:
 
     out: dict[str, Any] = {}
     # Morpho Blue (variable rate): every listed market on every chain.
-    q = """query($skip:Int){ markets(first: 1000, skip: $skip, where: {whitelisted: true}) {
+    q = """query($skip:Int){ markets(first: 1000, skip: $skip, where: {listed: true}) {
       pageInfo { countTotal }
-      items { uniqueKey lltv morphoBlue { chain { id network } }
+      items { marketId lltv morphoBlue { chain { id network } }
               loanAsset { symbol address } collateralAsset { symbol address }
               state { supplyAssetsUsd borrowAssetsUsd liquidityAssetsUsd borrowApy utilization } } } }"""
     items: list[Any] = []
@@ -589,7 +589,23 @@ def protocols() -> dict[str, Any]:
             for k, v in sorted(by_chain.items(), key=lambda kv: -kv[1]["borrow_usd"])},
             "example": items[0]}
     # Morpho Midnight (fixed rate): markets and public books.
-    for path in ("/v0/midnight/markets", "/v0/midnight/books?chain_ids=8453", "/v0/midnight/books?chain_ids=1"):
+    # every Midnight book with open offers (asks = borrowers' offers, bids = lenders')
+    open_books = []
+    for chain in (1, 8453, 42161, 10, 137, 130, 747474):
+        code, raw = _http(f"https://api.morpho.org/v0/midnight/books?chain_ids={chain}&limit=500")
+        try:
+            data = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)).get("data") or []
+        except (ValueError, AttributeError):
+            data = []
+        for b in data:
+            if b.get("asks") or b.get("bids"):
+                open_books.append({"chain": chain, "market": b.get("market_id"), "loan": b.get("loan_token"),
+                                   "collaterals": [c.get("token") for c in b.get("collaterals") or []],
+                                   "maturity": b.get("maturity"), "asks": (b.get("asks") or [])[:3],
+                                   "bids": (b.get("bids") or [])[:3]})
+        out[f"midnight books chain {chain}"] = {"code": code, "books": len(data)}
+    out["midnight_open_books"] = {"count": len(open_books), "sample": open_books[:8]}
+    for path in ("/v0/midnight/markets",):
         code, raw = _http("https://api.morpho.org" + path)
         body = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
         try:
