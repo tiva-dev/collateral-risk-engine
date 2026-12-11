@@ -29,10 +29,10 @@ def build_markets_router(platform: Any) -> APIRouter:
     r = APIRouter(prefix="/markets/v1", tags=["markets"])
 
     def _tenant() -> None:
+        from app.platform.keys import create_tenant
         with platform.db.transaction("*") as conn:
-            conn.execute("INSERT INTO tenants (tenant_id, name, kind, status, created_at) VALUES "
-                         "(%s, 'Lombard Markets', 'internal', 'active', now()::text) ON CONFLICT (tenant_id) DO NOTHING",
-                         (MARKETS_TENANT,))
+            if conn.fetchone("SELECT tenant_id FROM tenants WHERE tenant_id=%s", (MARKETS_TENANT,)) is None:
+                create_tenant(conn, MARKETS_TENANT, "Lombard Markets", "internal")
 
     @r.get("/deployments")
     def deployments() -> dict[str, Any]:
