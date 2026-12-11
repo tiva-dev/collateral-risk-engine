@@ -474,6 +474,71 @@ def tokenized() -> dict[str, Any]:
     return out
 
 
+def chains() -> dict[str, Any]:
+    """Where tokenized stocks trade (11 Dec 2026): CoinGecko's tokenized-stock categories, the
+    chains each token is issued on, and its last-24h volume by venue grouped into chains (DEX
+    venues) and centralised exchanges. Public CoinGecko API, paced for its free limit."""
+    import time
+    base = "https://api.coingecko.com/api/v3"
+
+    def get(path: str) -> Any:
+        for attempt in range(4):
+            code, body = _http(f"{base}/{path}", timeout=60)
+            if code == 200:
+                return json.loads(body)
+            time.sleep(20 * (attempt + 1))
+        raise RuntimeError(f"{path}: HTTP {code}")
+    cats = [c for c in get("coins/categories/list") if "stock" in c["category_id"] or "stock" in c["name"].lower()]
+    out: dict[str, Any] = {"categories": cats}
+    coins: dict[str, dict[str, Any]] = {}
+    for c in cats[:6]:
+        time.sleep(3)
+        try:
+            for m in get(f"coins/markets?vs_currency=usd&category={c['category_id']}&order=volume_desc&per_page=100&page=1"):
+                coins.setdefault(m["id"], {"id": m["id"], "symbol": m["symbol"], "name": m["name"],
+                                           "volume_24h": m.get("total_volume") or 0, "market_cap": m.get("market_cap") or 0,
+                                           "category": c["category_id"]})
+        except Exception as exc:  # noqa: BLE001
+            out.setdefault("errors", []).append(f"{c['category_id']}: {exc}"[:200])
+    top = sorted(coins.values(), key=lambda x: -x["volume_24h"])[:40]
+    def chain_of(market: str) -> str:
+        m = market.lower()
+        for k, v in (("raydium", "Solana"), ("orca", "Solana"), ("meteora", "Solana"), ("jupiter", "Solana"),
+                     ("phoenix", "Solana"), ("solana", "Solana"), ("pancakeswap", "BNB Chain"), ("bsc", "BNB Chain"),
+                     ("bnb", "BNB Chain"), ("(ethereum)", "Ethereum"), ("ethereum", "Ethereum"), ("(base)", "Base"),
+                     ("aerodrome", "Base"), ("(arbitrum", "Arbitrum"), ("camelot", "Arbitrum"), ("ink", "Ink"),
+                     ("robinhood", "Robinhood Chain"), ("(polygon", "Polygon"), ("ston", "TON"), ("dedust", "TON")):
+            if k in m:
+                return v
+        return "CEX"
+    by_chain: dict[str, float] = {}
+    issued: dict[str, int] = {}
+    detail = []
+    for c in top:
+        time.sleep(4)
+        try:
+            d = get(f"coins/{c['id']}?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false")
+        except Exception as exc:  # noqa: BLE001
+            detail.append({**c, "error": str(exc)[:200]})
+            continue
+        plat = sorted(k for k, v in (d.get("platforms") or {}).items() if k and v)
+        for k in plat:
+            issued[k] = issued.get(k, 0) + 1
+        vol: dict[str, float] = {}
+        for t in d.get("tickers") or []:
+            v = float((t.get("converted_volume") or {}).get("usd") or 0)
+            ch = chain_of(str((t.get("market") or {}).get("name") or ""))
+            vol[ch] = vol.get(ch, 0) + v
+            by_chain[ch] = by_chain.get(ch, 0) + v
+        detail.append({"symbol": c["symbol"], "name": c["name"], "category": c["category"], "issued_on": plat,
+                       "volume_by_venue_kind": {k: round(v) for k, v in sorted(vol.items(), key=lambda x: -x[1])}})
+    out["tokens_examined"] = len(detail)
+    out["volume_24h_by_chain"] = {k: round(v) for k, v in sorted(by_chain.items(), key=lambda x: -x[1])}
+    out["issued_on_count"] = dict(sorted(issued.items(), key=lambda x: -x[1]))
+    out["detail"] = detail
+    return out
+
+
 def main() -> None:
     req = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else {}
     parts = req.get("parts", ["crypto", "fx"])
@@ -485,6 +550,8 @@ def main() -> None:
         emit("stablecoins", stablecoins())
     if "stablecoins_15m" in parts:
         emit("stablecoins_15m", stablecoins_15m())
+    if "chains" in parts:
+        emit("chains", chains())
     if "tokenized" in parts:
         emit("tokenized", tokenized())
     if "universe" in parts:

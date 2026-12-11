@@ -1,1 +1,1 @@
-{"parts": ["tokenized"], "note": "Tokenized stocks (xStocks on Kraken): pairs, 24h volume, daily and 15-minute prices, order-book depth, premium or discount to the share's SIP close on trading and non-trading days. Read-only. (rerun) (asset class)"}
+{"parts": ["chains"], "note": "Where tokenized stocks trade: CoinGecko tokenized-stock categories, issuing chains and 24h volume by venue grouped by chain. Read-only."}
