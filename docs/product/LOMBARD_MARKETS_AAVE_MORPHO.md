@@ -1,6 +1,6 @@
 # Lombard Markets × Aave and Morpho
 
-Status: plan, 11 Dec 2026 (founder request). Test networks only until the security audit and legal view.
+Status: plan, 11 Dec 2026 (founder request). Built through to production; opened to users only after legal and compliance approve, and real money only after the security audit.
 
 **Scope (founder, 11 Dec 2026): every asset Aave or Morpho supports as collateral, not only tokenized stocks.** Lombard is market agnostic. That covers:
 
@@ -106,15 +106,21 @@ As you put it: with Aave and Morpho, the protocol's limits stand in for Lombard'
 * Lombard will show those open borrow offers to Lombard institutions: collateral, amount, fixed rate, maturity and Lombard's own view of the collateral.
 * An institution that wants one takes it. The loan is then made on Midnight, under Midnight's rules: collateral held by the market, liquidation if the debt passes its limit or is unpaid at maturity. Lombard monitors it like any other loan.
 * Offers marked for direct sharing (peer-to-peer) are not in the public book, so Lombard cannot see them.
-* **How an institution lends to one (Lombard facilitates, never holds the money).**
-  1. The institution picks a request in Lombard → Markets.
-  2. Lombard checks it against the institution's policy: the collateral qualifies, the LTV is within its limit, and the borrower's wallet passes sanctions screening.
-  3. Lombard builds the transaction from Morpho's open-source contracts and SDK, so no Morpho account is needed.
-  4. The institution signs with its own wallet or custodian (Fireblocks, BitGo or similar), and the money goes straight from it to the loan.
-  5. Lombard records the loan in the institution's book, monitors it and reports on it.
-  * The institution needs a wallet holding stablecoins on that chain.
-  * Midnight supports gated markets (KYC and allow-lists). Lombard can show a regulated institution only requests from gated markets, or from borrowers who passed Lombard's KYC.
-  * The loan follows Midnight's rules: a fixed limit, and liquidation by Midnight's liquidators. Lombard's view informs the decision and the monitoring but cannot change those rules.
+* **What is there today** (read-only study, 11 Dec 2026, data-sources run 48861886686):
+  * Midnight has 2,552 order books: 1,737 on Ethereum, 521 on Base, 155 on Arbitrum and 139 on Robinhood Chain.
+  * 169 books have resting offers. Only 9 of them hold borrowers' offers; the other 160 hold lenders' offers. Open borrow requests are few, because lenders currently outnumber borrowers.
+  * The larger pool of borrowers is in existing loans: about $3.8bn borrowed across 769 listed Morpho Blue markets, plus Aave's markets. They are reached by refinancing.
+* **How an institution lends to one (founder, 11 Dec 2026: from the money it already has with Lombard).**
+  * **Each institution has a lender vault.** This is the original plan's lender liquidity vault, built like the borrower vault: one per institution, owned by the institution's wallet or custodian, holding the money it has pre-funded with Lombard.
+  * **The same money funds any loan the institution chooses:**
+    * a Lombard borrower's request, as with automatic offers today;
+    * a Morpho Midnight borrow request;
+    * a Morpho or Aave market.
+  * **Positions stay the institution's.** A DeFi position is opened in the lender vault's name. Repayments and interest come back to the vault. The institution can withdraw unlent money at any time.
+  * **Who approves.** The institution approves each loan. An "automatic" setting will let it pre-approve DeFi requests that match its own rules: collateral, maximum LTV, minimum rate, maturity, and size per request and in total. Lombard's keeper fills those within the rules, as it does for automatic Lombard offers. Lombard's keys can only act within those rules; they can never move the money elsewhere.
+  * **Labels, not filters (founder decision).** DeFi requests are shown as what they are: "DeFi borrower, no KYC". Lombard does not hide them and does not require KYC; the institution decides. Sanctions screening of borrower wallets is a setting each institution turns on or off.
+  * Lombard builds every transaction from Morpho's and Aave's open-source contracts, so no Morpho or Aave account is needed.
+  * The loan follows the protocol's rules (Midnight: a fixed limit, and liquidation by its liquidators). Lombard's view informs the decision and the monitoring but cannot change those rules.
 * **Aave has no borrow requests.** Its markets are pools, and a loan is taken instantly from the pool, so nothing waits to be filled. Aave's borrowers can only be reached through refinancing (above).
 * **Morpho Blue (variable rate)** is also pool-based: no open requests, only existing positions.
 
@@ -179,8 +185,11 @@ Steps 1 and 2 can start now in parallel with the vault work. Steps 3–5 sit on 
 
 ## 7. Decisions and limits
 
-* **Curator role (founder decision needed before step 6).** Curating a Morpho vault means Lombard chooses where other people's money is lent. It is a different role from scoring loans and needs a legal view.
+**Founder mandate, 11 Dec 2026.** Engineering builds everything, through to production. Nothing is marketed or opened to users until legal and compliance approve. Legal review is not an engineering blocker. Real-money deployment still follows the security audit (founder's condition, 10 Dec), and its cost and gas are escalated first.
+
+
+* **Curator role.** Curating a Morpho vault means Lombard chooses where other people's money is lent. Engineering builds it; whether it is offered is for legal and compliance at go-live.
 * **Eligibility.** Aave's Equities Hub and the Coinbase, Ondo and xStocks tokens exclude US persons; Lombard's KYC must enforce the same restriction for those offers.
 * **Lombard's revenue on protocol loans.** Neither protocol pays a referral fee today. Lombard can charge for monitoring and protection on protocol-funded loans; refinancing earns the institution's loan.
 * **Responsibility.** On an Aave or Morpho loan the protocol's rules decide liquidation, not Lombard's. Lombard's warnings and optional protection reduce the risk but cannot override the protocol. The screens will say so plainly.
-* **Test networks only** until the audit (now including the adapters) and the legal view.
+* **Real money** only after the security audit, which now includes the adapters and the lender vault. Go-live is decided by legal and compliance.
