@@ -1,6 +1,6 @@
 name: Lombard Markets Solana
 
-# The Solana half of a borrower's vault: build and test the program natively
+# Lombard Markets on Solana (vault and loans): build and test the programs natively
 # (solana-program-test, no validator). Test networks only until the security audit.
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 45
     defaults:
       run:
-        working-directory: solana/lombard-vault
+        working-directory: solana
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -25,10 +25,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: solana/lombard-vault
+          workspaces: solana
       - name: Build
-        run: cargo build --all-targets 2>&1 | tail -60
+        run: cargo build --workspace --all-targets 2>&1 | tail -60
       - name: Tests
-        run: cargo test 2>&1 | tail -80; exit ${PIPESTATUS[0]}
+        run: cargo test --workspace 2>&1 | grep -vE 'DEBUG|TRACE' | tail -80; exit ${PIPESTATUS[0]}
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+        run: cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -40; exit ${PIPESTATUS[0]}

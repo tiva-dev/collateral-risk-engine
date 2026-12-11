@@ -1,0 +1,3 @@
+[workspace]
+members = ["lombard-vault", "lombard-market"]
+resolver = "2"
