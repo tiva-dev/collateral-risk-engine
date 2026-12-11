@@ -593,8 +593,8 @@ def protocols() -> dict[str, Any]:
     open_books = []
     for chain in (1, 8453, 42161, 10, 137, 130, 747474, 4663):
         data, cursor, code, err = [], None, 0, None
-        for _ in range(30):
-            url = f"https://api.morpho.org/v0/midnight/books?chain_ids={chain}&limit=100" + (f"&cursor={cursor}" if cursor else "")
+        for _ in range(100):
+            url = f"https://api.morpho.org/v0/midnight/books?chain_ids={chain}&limit=20" + (f"&cursor={cursor}" if cursor else "")
             code, raw = _http(url)
             try:
                 js = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw))
