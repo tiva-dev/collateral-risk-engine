@@ -46,6 +46,10 @@ DEPLOYMENTS["robinhood-testnet-v2"] = {
     "version": 2,                                   # vaults: LombardMarketV2 + VaultFactory (11 Dec 2026)
     "market": "0x4CB529b2392B4175d0C17Ff1Bc1080c6f87570c4",
     "factory": "0x0B07160ad5c353D804671255cF528ACe3b702c45",
+    # Institutions' liquidity vaults that Lombard allocates for (keeper = allocator): keep each
+    # Lombard offer funded between ``low`` and ``high`` from the vault's idle money.
+    "liquidity_vaults": [{"vault": "0xfEF24176051B5007a4b082d21BCb96a387386fb1", "offer_id": 1,
+                          "low": 100_000 * 10**6, "high": 600_000 * 10**6}],
 }
 
 # Lombard's own terms for a Markets loan (the lender's offer may only be stricter).

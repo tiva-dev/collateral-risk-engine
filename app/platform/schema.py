@@ -425,7 +425,7 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
           "quotes (its account only) and exchange rates with their source"),
      {"postgres": _sources.M22 + _sources.rls() + _grants() + _intel.revoke() + _credits.revoke()
       + _billing.revoke() + _sources.revoke(), "sqlite": _sources.M22}),
-    (23, "Lombard Markets: signed terms for on-chain loans (markets_terms product jobs)",
+    (23, "Lombard Markets: signed terms and withdrawal approvals for on-chain loans (product jobs)",
      {"postgres": _product.M23_POSTGRES, "sqlite": ""}),
 ]
 

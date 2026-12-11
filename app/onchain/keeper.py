@@ -216,11 +216,37 @@ def check_loans(network: str, key: int, max_loans: int = 500) -> list[dict[str, 
     return out
 
 
+# ---------------------------------------------------------------------------- allocation
+
+def allocate(d: dict[str, Any], key: int) -> list[dict[str, Any]]:
+    """Keep each liquidity vault's Lombard offer funded: below ``low``, top it up to ``high`` from
+    the vault's idle money. The vault only lets the allocator move money to venues the
+    institution allowed; nothing here can send money anywhere else."""
+    out = []
+    loan_token = next(iter(d["loan_tokens"]))
+    for lv in d.get("liquidity_vaults") or []:
+        o = rpc.call(d["rpc"], d["market"], rpc.selector("offer(uint64)") + evm.encode((lv["offer_id"], "uint64")))
+        available, is_open = int.from_bytes(o[288:320], "big"), bool(int.from_bytes(o[128:160], "big"))
+        if not is_open or available >= lv["low"]:
+            continue
+        idle = rpc.balance_of(d["rpc"], loan_token, lv["vault"])
+        amount = min(lv["high"] - available, idle)
+        if amount <= 0:
+            out.append({"vault": lv["vault"], "offer_id": lv["offer_id"], "available": available, "idle": 0})
+            continue
+        tx = rpc.send(d["rpc"], d["chain_id"], key, lv["vault"],
+                      rpc.selector("fundLombardOffer(address,address,uint64,uint256)")
+                      + evm.encode((d["market"], "address"), (loan_token, "address"), (lv["offer_id"], "uint64"),
+                                   (amount, "uint256")))
+        out.append({"vault": lv["vault"], "offer_id": lv["offer_id"], "available": available, "funded": amount, "tx": tx})
+    return out
+
+
 def tick(prices: dict[str, float]) -> dict[str, Any]:
     key = keeper_key()
     if key is None:
         return {"keeper": "no key"}
-    pushed, loans, errors = [], [], []
+    pushed, loans, errors, allocated = [], [], [], []
     done_oracles: set[str] = set()
     for network, d in DEPLOYMENTS.items():
         if not d.get("test_network"):
@@ -230,9 +256,10 @@ def tick(prices: dict[str, float]) -> dict[str, Any]:
                 pushed += push_prices(network, prices, key)
                 done_oracles |= set((d.get("oracles") or {}).values())
             loans += check_loans(network, key)
+            allocated += allocate(d, key)
         except Exception as exc:  # noqa: BLE001 - one network's failure must not stop the rest
             errors.append(f"{network}: {type(exc).__name__}: {str(exc)[:200]}")
-    return {"pushed": pushed, "loans": loans, "errors": errors}
+    return {"pushed": pushed, "loans": loans, "allocated": allocated, "errors": errors}
 
 
 def symbols() -> set[str]:

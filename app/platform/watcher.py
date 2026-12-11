@@ -402,7 +402,7 @@ class Watcher:
             prices = {s_: float(q["last"]) for (m, s_), q in self.quotes.items() if m == "US" and q.get("last")}
             try:
                 out = await asyncio.to_thread(keeper.tick, prices)
-                acted = out.get("pushed") or out.get("errors") or [r for r in out.get("loans") or []
+                acted = out.get("pushed") or out.get("errors") or out.get("allocated") or [r for r in out.get("loans") or []
                                                                    if r.get("margin_call_tx") or r.get("past_liquidation_level")]
                 if acted:
                     print(json.dumps({"watcher": "markets", **out}, default=str)[:4000], flush=True)

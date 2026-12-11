@@ -1,4 +1,7 @@
-"""Lombard Markets terms API (11 Dec 2026): public, invited wallets only on test networks; a
+"""Runs after test_monitoring_v04 (as test_product_api does): building the platform app first leaves
+shared router state the legacy monitoring test is sensitive to.
+
+Lombard Markets terms API (11 Dec 2026): public, invited wallets only on test networks; a
 request becomes a markets_terms job in the Lombard Markets tenant."""
 from __future__ import annotations
 

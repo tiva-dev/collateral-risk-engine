@@ -287,3 +287,28 @@ def test_midnight_borrow_offers_are_labelled_defi_borrower(monkeypatch):
          "collaterals": [{"token": "0xcbbtc"}], "asks": [{"rate": "0.07", "size": "50000"}], "bids": []}])
     r = defi.borrow_requests()["requests"]
     assert r[0]["label"] == "DeFi borrower" and r[0]["collaterals"] == ["0xcbbtc"] and "KYC" not in str(r)
+
+
+def test_allocator_tops_up_a_liquidity_vault_offer_from_idle_money(monkeypatch):
+    from app.onchain import keeper, rpc
+    d = keeper.DEPLOYMENTS["robinhood-testnet-v2"]
+    lv = d["liquidity_vaults"][0]
+    state = {"available": 50_000 * 10**6}
+    sent = []
+
+    def fake_call(url, to, data):
+        words = [0] * 10
+        words[4], words[9] = 1, state["available"]
+        return b"".join(w.to_bytes(32, "big") for w in words)
+
+    monkeypatch.setattr(rpc, "call", fake_call)
+    idle = {"v": 1_000_000 * 10**6}
+    monkeypatch.setattr(rpc, "balance_of", lambda url, token, who: idle["v"])
+    monkeypatch.setattr(rpc, "send", lambda url, chain, key, to, data: sent.append((to, data)) or "0xfund")
+    out = keeper.allocate(d, 1)
+    assert out[0]["funded"] == lv["high"] - 50_000 * 10**6 and sent[0][0] == lv["vault"]
+    idle["v"] = 300_000 * 10**6
+    assert keeper.allocate(d, 1)[0]["funded"] == 300_000 * 10**6      # never more than the vault holds
+    assert sent[0][1][:4] == rpc.selector("fundLombardOffer(address,address,uint64,uint256)")
+    state["available"] = 200_000 * 10**6
+    assert keeper.allocate(d, 1) == []                  # above the low mark: nothing to do
