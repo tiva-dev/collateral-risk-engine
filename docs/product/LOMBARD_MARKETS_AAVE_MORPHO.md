@@ -118,6 +118,13 @@ As you put it: with Aave and Morpho, the protocol's limits stand in for Lombard'
   * **Manual.** The institution keeps its own cash. When it accepts a loan, it pays from its own wallet or custodian and the loan is booked. Lombard monitors it the same way.
     * This is the approval mode Lombard offers already have: the lender pays when it approves.
     * For a Morpho request, Lombard prepares the transaction and the institution signs it.
+  * **Loan currency and chain (11 Dec 2026).**
+    * Every request is shown, whatever it is lent in. Each is marked "fundable now" or "needs conversion" for the institution's money.
+    * A request in the same stablecoin on the same chain is funded directly.
+    * A request in another stablecoin (a USDC lender, a USDT loan) is funded by swapping at funding time through the deepest pool (USDC/USDT trades at about 0.01%), with a worst-price limit the institution sets.
+      * The loan is then in USDT, and repayments come back in USDT. They can be swapped back to USDC automatically under the same limit.
+      * The institution therefore holds the USDT/USDC difference for the life of the loan. This is why conversion is a setting the institution switches on, with the currencies it accepts, rather than a default.
+    * Another chain: USDC moves between chains through Circle's own transfer protocol (CCTP: burn on one chain, mint on the other) without a third-party bridge. Other tokens need a bridge, so they are offered only where a canonical route exists.
   * **Labels, not filters (founder decision).** DeFi requests are labelled "DeFi borrower" (founder, 11 Dec 2026: no other wording). Lombard does not hide them; the institution decides. Sanctions screening of borrower wallets is a setting each institution turns on or off.
   * Lombard builds every transaction from Morpho's and Aave's open-source contracts, so no Morpho or Aave account is needed.
   * The loan follows the protocol's rules (Midnight: a fixed limit, and liquidation by its liquidators). Lombard's view informs the decision and the monitoring but cannot change those rules.
