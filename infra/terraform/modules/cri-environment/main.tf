@@ -44,6 +44,8 @@ locals {
     "storage.googleapis.com",
     "billingbudgets.googleapis.com",
     "cloudresourcemanager.googleapis.com",
+    # Verifying the public domain (uselombard.io) for Cloud Run domain mappings (11 Dec 2026).
+    "siteverification.googleapis.com",
   ]
 }
 
