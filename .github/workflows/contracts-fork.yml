@@ -9,6 +9,9 @@ on:
     paths:
       - "contracts/test/ForkCustody.t.sol"
       - "contracts/test/ForkPools.t.sol"
+      - "contracts/test/ForkLiquidity.t.sol"
+      - "contracts/src/liquidity/**"
+      - "research/fork/**"
       - "contracts/src/adapters/**"
       - "research/data_sources/fork_tokens.py"
       - ".github/workflows/contracts-fork.yml"
@@ -41,6 +44,14 @@ jobs:
           FORK_POOLS=true forge test --match-path test/ForkPools.t.sol --fork-url https://base-rpc.publicnode.com -vv \
             | tee pools.txt
           grep -E "PASS|FAIL|FORKPOOLS" pools.txt
+      - name: Liquidity vault against Morpho Blue on Base
+        working-directory: contracts
+        run: |
+          eval "$(python3 -I ../research/fork/morpho_market.py)"
+          echo "market $MB_ID ($MB_SYMBOL/USDC, LLTV $MB_LLTV)"
+          FORK_MORPHO=true forge test --match-path test/ForkLiquidity.t.sol --fork-url https://base-rpc.publicnode.com -vv \
+            | tee morpho.txt
+          grep -E "PASS|FAIL|FORKMORPHO" morpho.txt
       - name: Find real tokens and holders
         run: python -I research/data_sources/fork_tokens.py | tee targets.jsonl
       - name: Fork tests
