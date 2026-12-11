@@ -7,6 +7,10 @@ on:
     branches: [consolidated/institutional]
     paths: ["infra/requests/markets_demo.json"]
   workflow_dispatch:
+    inputs:
+      request:
+        description: "request file under infra/requests"
+        default: "markets_demo.json"
 
 permissions:
   contents: read
@@ -20,10 +24,11 @@ jobs:
       - uses: actions/checkout@v4
       - id: cfg
         run: |
-          R=infra/requests/markets_demo.json
+          R=infra/requests/${{ inputs.request || 'markets_demo.json' }}
+          echo "request=$R" >> "$GITHUB_OUTPUT"
           echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
           echo "network=$(jq -r .network $R)" >> "$GITHUB_OUTPUT"
-          [ "$(jq -r .network $R)" = "robinhood-testnet" ] || { echo "::error::test networks only"; exit 1; }
+          case "$(jq -r .network $R)" in robinhood-testnet|robinhood-testnet-v2) ;; *) echo "::error::test networks only"; exit 1 ;; esac
           echo "rpc=https://rpc.testnet.chain.robinhood.com" >> "$GITHUB_OUTPUT"
       - uses: google-github-actions/auth@v2
         with:
@@ -37,9 +42,9 @@ jobs:
         id: terms
         run: |
           set -euo pipefail
-          R=infra/requests/markets_demo.json
+          R=${{ steps.cfg.outputs.request }}
           API=https://uselombard.io/markets/v1
-          body=$(jq -c '{borrower, offer_id, assets: [.collateral[].token], amounts: [.collateral[].amount], amount}' $R)
+          body=$(jq -c '{borrower, offer_id, assets: [.collateral[].token], amounts: [.collateral[] | select(.amount) | .amount], amount}' $R)
           echo "request $body"
           job=$(curl -sS -X POST -H 'content-type: application/json' -d "$body" "$API/terms/${{ steps.cfg.outputs.network }}")
           echo "queued $job"
@@ -61,18 +66,26 @@ jobs:
           echo "::add-mask::$PK"
           r=$(jq -c .result terms.json)
           M=$(jq -r .market <<<"$r")
-          for a in $(jq -r '.assets[]' <<<"$r"); do
-            cast send "$a" "approve(address,uint256)" "$M" "$(cast max-uint)" --rpc-url "$RPC" --private-key "$PK" >/dev/null
-          done
+          V=$(jq -r '.version // 1' <<<"$r")
+          if [ "$V" = "1" ]; then
+            for a in $(jq -r '.assets[]' <<<"$r"); do
+              cast send "$a" "approve(address,uint256)" "$M" "$(cast max-uint)" --rpc-url "$RPC" --private-key "$PK" >/dev/null
+            done
+          fi
           t=$(jq -r '.terms | "(\(.borrower),\(.offerId),\(.portfolio),\(.amount),\(.maxLtvBps),(\(.levels.callBps),\(.levels.liquidationBps),\(.levels.targetBps)),\(.nonce),\(.deadline))"' <<<"$r")
           assets="[$(jq -r '.assets | join(",")' <<<"$r")]"
           amounts="[$(jq -r '.amounts | join(",")' <<<"$r")]"
           B=$(jq -r .terms.borrower <<<"$r")
-          tx=$(cast send "$M" "borrow((address,uint64,bytes32,uint256,uint16,(uint16,uint16,uint16),uint64,uint64),bytes,address[],uint256[],address)" \
-                 "$t" "$(jq -r .signature <<<"$r")" "$assets" "$amounts" "$B" --rpc-url "$RPC" --private-key "$PK" --json)
+          if [ "$V" = "1" ]; then
+            tx=$(cast send "$M" "borrow((address,uint64,bytes32,uint256,uint16,(uint16,uint16,uint16),uint64,uint64),bytes,address[],uint256[],address)" \
+                   "$t" "$(jq -r .signature <<<"$r")" "$assets" "$amounts" "$B" --rpc-url "$RPC" --private-key "$PK" --json)
+          else
+            # vault loan: the tokens stay in the vault; the loan is paid to the receiver (here the borrower's wallet)
+            tx=$(cast send "$M" "borrow((address,uint64,bytes32,uint256,uint16,(uint16,uint16,uint16),uint64,uint64),bytes,address,address[],uint256[],address)" \
+                   "$t" "$(jq -r .signature <<<"$r")" "$(jq -r .vault <<<"$r")" "$assets" "$amounts" "$B" --rpc-url "$RPC" --private-key "$PK" --json)
+          fi
           echo "MARKETSLOAN tx $(jq -r .transactionHash <<<"$tx") status $(jq -r .status <<<"$tx")"
-          n=$(cast call "$M" "loan(uint256)((uint64,address,uint64,uint64,uint64,uint64,uint16,bool,(uint16,uint16,uint16),(uint16,uint16,uint16),uint256,address[],uint256[]))" 0 --rpc-url "$RPC" | head -c 600)
-          echo "MARKETSLOAN loan 0 $n"
+          echo "MARKETSLOAN version $V vault $(jq -r '.vault // "-"' <<<"$r")"
           echo "MARKETSLOAN ltv_bps $(cast call "$M" "ltvBps(uint256)(uint256)" 0 --rpc-url "$RPC")"
           echo "MARKETSLOAN levels_now $(cast call "$M" "levelsNow(uint256)((uint16,uint16,uint16))" 0 --rpc-url "$RPC")"
           echo "MARKETSLOAN collateral $(cast call "$M" "collateral(uint256)(address[],uint256[])" 0 --rpc-url "$RPC")"

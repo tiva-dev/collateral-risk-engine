@@ -29,6 +29,13 @@ DEPLOYMENTS: dict[str, dict[str, Any]] = {
     },
 }
 
+DEPLOYMENTS["robinhood-testnet-v2"] = {
+    **DEPLOYMENTS["robinhood-testnet"],
+    "version": 2,                                   # vaults: LombardMarketV2 + VaultFactory (11 Dec 2026)
+    "market": "0x4CB529b2392B4175d0C17Ff1Bc1080c6f87570c4",
+    "factory": "0x0B07160ad5c353D804671255cF528ACe3b702c45",
+}
+
 # Lombard's own terms for a Markets loan (the lender's offer may only be stricter).
 MARKETS_POLICY: dict[str, Any] = {
     "label": "Lombard Markets (on-chain loans)",

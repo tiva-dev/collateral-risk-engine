@@ -38,6 +38,18 @@
           "oracle": "0xf67F51CCa62BDB78598c1AdAd4a334Eae20C7831"
         }
       }
+    },
+    "robinhood-testnet-v2": {
+      "chain_id": 46630,
+      "deployed": "2026-12-11",
+      "version": 2,
+      "market": "0x4CB529b2392B4175d0C17Ff1Bc1080c6f87570c4",
+      "factory": "0x0B07160ad5c353D804671255cF528ACe3b702c45",
+      "tUSD": "0x76E37Ed1bB59561f1ED9C73c8Aff6D55cA90b52C",
+      "offer_0": "all markets, automatic, 500,000 tUSD, 12% a year, 90 days, 1-day cure window",
+      "deployer_vault": "0xF04f23B8600d9C39928596f052A024a06dC01301",
+      "vault_holds": "2 PLTR + 2 NFLX (plain transfers)",
+      "oracles": "same pushed prices as v1"
     }
   }
 }
