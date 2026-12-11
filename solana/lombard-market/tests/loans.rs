@@ -267,3 +267,20 @@ async fn only_the_lender_withdraws_unlent_money() {
     s.env.send(&[good], &[&lender]).await.unwrap();
     assert_eq!(s.env.balance(&s.lender_ta).await, 500_000 * USD + 100 * USD);
 }
+
+/// The back end's terms bytes (app/onchain/solana.py, terms_message) are what this program signs over.
+#[test]
+fn python_terms_message_matches() {
+    use std::str::FromStr;
+    let k = |s: &str| Pubkey::from_str(s).unwrap();
+    let t = Terms { borrower: k("HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf"), vault: k("Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD"),
+                    offer: k("DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i"), amount: 100_000_000, max_ltv_bps: 6000,
+                    levels: Levels { call_bps: 6500, liquidation_bps: 7500, target_bps: 5500 },
+                    collateral: vec![Collateral { mint: k("5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw"), amount: 2_000_000 },
+                                     Collateral { mint: k("B1w9H2kkNK5gFNYV9zCEjqTyCYERjJqg35jrhAsVRUUn"), amount: 2_000_000 }],
+                    nonce: 7, deadline: 1_800_000_000 };
+    let msg = terms_message(&k("2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X"), &t);
+    let py = "6c6f6d626172642d6d61726b6574732d736f6c616e612d76311411dc269e0dca1f4e37d749e29ad4ae89af3904ca73e1e20a31b4830c3872caf8ae6833ca3aea9807b63aa247971b846a1aea963f2bcf779aac4327987493a4cd79179df084a4c5798e9102f1e9a8002c81095b003ec30ac84aa6bb9eace8bebcdbafed8316c3bee2766a84980684a47991eb35e88a82c5f01d213bad083bd900e1f50500000000701764194c1d7c1502000000425829d80410e6763bc8e72590498f63a9a989bcc9904d0ac6defe652a9cabfa80841e000000000094d216aed75740857666adc51cc6bfe08acbc45630fbf0f1da56ac43d8a2a51780841e0000000000070000000000000000d2496b00000000";
+    let hex: String = msg.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, py);
+}

@@ -18,8 +18,10 @@ PRINCIPAL = Principal(tenant_id=MARKETS_TENANT, role="system", key_id="markets-a
 
 
 class TermsIn(BaseModel):
-    borrower: str = Field(..., min_length=42, max_length=42)
+    borrower: str = Field(..., min_length=32, max_length=44)   # EVM 0x… (checked) or a Solana address
     offer_id: int = Field(0, ge=0)
+    offer: str | None = Field(None, max_length=44)              # Solana: the offer account
+    receiver: str | None = Field(None, max_length=44)           # Solana: the token account the loan is paid to
     assets: list[str] = Field(..., min_length=1, max_length=16)
     amounts: list[str] = Field(default_factory=list, max_length=16)   # vault markets read the vault instead
     amount: str = Field(..., min_length=1, max_length=40)
@@ -48,8 +50,9 @@ def build_markets_router(platform: Any) -> APIRouter:
 
     @r.get("/deployments")
     def deployments() -> dict[str, Any]:
-        return {"deployments": {k: {x: v[x] for x in ("chain_id", "test_network", "market", "loan_tokens", "assets")}
-                                for k, v in DEPLOYMENTS.items()},
+        keep = ("chain", "chain_id", "test_network", "market", "factory", "vault_program", "loan_program", "offers",
+                "loan_tokens", "assets")
+        return {"deployments": {k: {x: v[x] for x in keep if x in v} for k, v in DEPLOYMENTS.items()},
                 "test_networks_only": True}
 
     def _queue(kind: str, network: str, req: dict[str, Any], poll: str) -> dict[str, Any]:
@@ -102,6 +105,8 @@ def build_markets_router(platform: Any) -> APIRouter:
         paid to ``receiver`` (an exchange deposit address, say), or to the borrower."""
         out = _result("markets_terms", network, job_id)
         res = out.get("result") or {}
+        if res.get("outcome") == "SIGNED" and res.get("chain") == "solana":
+            return out                                   # the result carries the Solana instructions
         if res.get("outcome") == "SIGNED" and int(res.get("version") or 1) >= 2:
             to = receiver or res["terms"]["borrower"]
             if len(to) != 42 or not to.startswith("0x"):
@@ -129,6 +134,8 @@ def build_markets_router(platform: Any) -> APIRouter:
     def offers(network: str) -> dict[str, Any]:
         """Open lender offers, read from the market contract (cached 30 seconds)."""
         d = _chain(network)
+        if d.get("chain") == "solana":
+            raise HTTPException(404, "Solana offers: see /deployments (the offer list) for now")
         hit = cache.get(("offers", network))
         if hit and time.time() - hit[0] < 30:
             return hit[1]
@@ -141,6 +148,16 @@ def build_markets_router(platform: Any) -> APIRouter:
         """A borrower's vault: address (the same before it exists), holdings at Lombard's prices,
         open loan, and the transaction that creates it if it does not exist yet."""
         d = _chain(network)
+        if d.get("chain") == "solana":
+            from app.onchain import solana as SOL
+            try:
+                v = SOL.vault_address(d["vault_program"], owner)
+                held = _read(SOL.holdings, d["rpc"], v)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return {"owner": owner, "vault": v, "network": network, "chain": "solana",
+                    "holdings": [{"mint": m, "symbol": (d["assets"].get(m) or {}).get("symbol"), "amount": h["amount"] / 10 ** h["decimals"],
+                                  "amount_raw": str(h["amount"]), "listed": m in d["assets"]} for m, h in held.items()]}
         if "factory" not in d:
             raise HTTPException(404, f"{network} has no vaults (use the vault version)")
         if len(owner) != 42 or not owner.startswith("0x"):

@@ -249,8 +249,8 @@ def tick(prices: dict[str, float]) -> dict[str, Any]:
     pushed, loans, errors, allocated = [], [], [], []
     done_oracles: set[str] = set()
     for network, d in DEPLOYMENTS.items():
-        if not d.get("test_network"):
-            continue
+        if not d.get("test_network") or d.get("chain") == "solana":
+            continue                                     # Solana prices and sales come later
         try:
             if not set((d.get("oracles") or {}).values()) <= done_oracles:
                 pushed += push_prices(network, prices, key)

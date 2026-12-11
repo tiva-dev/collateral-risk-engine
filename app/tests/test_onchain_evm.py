@@ -312,3 +312,29 @@ def test_allocator_tops_up_a_liquidity_vault_offer_from_idle_money(monkeypatch):
     assert sent[0][1][:4] == rpc.selector("fundLombardOffer(address,address,uint64,uint256)")
     state["available"] = 200_000 * 10**6
     assert keeper.allocate(d, 1) == []                  # above the low mark: nothing to do
+
+
+def test_solana_addresses_terms_and_signature(monkeypatch):
+    import struct
+
+    from app.onchain import solana as S
+    # program addresses as devnet derived them
+    assert S.vault_address("HVGMqbMo71t9EnTTEs2pwH7TapKDZD6n4yEtxmUVjTVD", "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf") \
+        == "Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD"
+    assert S.find_program_address([b"offer", S.key("HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf"), struct.pack("<Q", 0)],
+                                  "2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X")[0] == "DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i"
+    assert S.b58encode(S.b58decode("11111111111111111111111111111111")) == "11111111111111111111111111111111"
+    t = {"borrower": "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf", "vault": "Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD",
+         "offer": "DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i", "amount": 100_000_000, "max_ltv_bps": 6000,
+         "levels": {"call_bps": 6500, "liquidation_bps": 7500, "target_bps": 5500},
+         "collateral": [{"mint": "5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw", "amount": 2_000_000}], "nonce": 7, "deadline": 1_800_000_000}
+    b = S.terms_bytes(t)
+    assert len(b) == 32 * 3 + 8 + 2 + 6 + 4 + 40 + 8 + 8
+    seed = bytes(range(32))
+    sig, pub = S.sign(seed, S.terms_message("2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X", t))
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    Ed25519PublicKey.from_public_bytes(pub).verify(sig, S.terms_message("2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X", t))
+    from app.onchain.deployments import DEPLOYMENTS
+    ixs = S.borrow_instructions(DEPLOYMENTS["solana-devnet"], t, sig, pub, "11111111111111111111111111111111",
+                                ["11111111111111111111111111111111"])
+    assert ixs[0]["program"] == S.ED25519_PROGRAM and len(ixs[1]["accounts"]) == 16

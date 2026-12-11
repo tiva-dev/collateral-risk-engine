@@ -27,6 +27,8 @@ def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dic
     Vault markets (version 2): Lombard prices what the borrower's vault holds, read from the chain;
     the request only names which of the vault's tokens to borrow against."""
     d = deployment(network)
+    if d.get("chain") == "solana":
+        return _build_solana(network, d, body)
     borrower = str(body.get("borrower") or "")
     if not borrower.startswith("0x") or len(borrower) != 42:
         raise TermsError("borrower must be a wallet address")
@@ -75,6 +77,67 @@ def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dic
                         "version": int(d.get("version", 1)), "vault": vault}}
 
 
+def _build_solana(network: str, d: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Solana: Lombard prices what the borrower's vault holds, read from the chain."""
+    from app.onchain import solana as SOL
+    borrower = str(body.get("borrower") or "")
+    try:
+        SOL.key(borrower)
+    except (ValueError, IndexError) as exc:
+        raise TermsError("borrower must be a Solana wallet address") from exc
+    if d.get("borrowers") is not None and borrower not in d["borrowers"]:
+        raise TermsError("this wallet is not enabled on this network (test networks: invited wallets only; "
+                         "KYC before real money)")
+    usd = next(iter(d["loan_tokens"]))
+    lt = d["loan_tokens"][usd]
+    vault = SOL.vault_address(d["vault_program"], borrower)
+    held = SOL.holdings(d["rpc"], vault)
+    wanted = [str(a) for a in body.get("assets") or []] or [m for m in d["assets"] if m in held]
+    holdings, mints, amounts, accounts = [], [], [], []
+    for m in wanted:
+        info = d["assets"].get(m)
+        if info is None:
+            raise TermsError(f"{m} is not listed on this network")
+        h = held.get(m)
+        if not h or h["amount"] <= 0:
+            raise TermsError(f"the vault holds none of {info['symbol']}")
+        holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": h["amount"] / 10 ** h["decimals"]})
+        mints.append(m)
+        amounts.append(str(h["amount"]))
+        accounts.append(h["account"])
+    if not holdings:
+        raise TermsError("the vault holds no listed asset")
+    amount = int(str(body.get("amount") or 0))
+    if amount <= 0:
+        raise TermsError("amount (in the loan token's smallest units) must be positive")
+    offers = d.get("offers") or []
+    offer = str(body.get("offer") or (offers[int(body.get("offer_id", 0))] if offers else ""))
+    receiver = str(body.get("receiver") or SOL.associated_token_address(borrower, usd, lt.get("token_program", SOL.TOKEN)))
+    markets = {h["market"] for h in holdings}
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings,
+            "onchain": {"network": network, "chain": "solana", "borrower": borrower, "vault": vault, "offer": offer,
+                        "assets": mints, "amounts": amounts, "collateral_accounts": accounts, "amount": str(amount),
+                        "loan_token": usd, "loan_decimals": lt["decimals"], "receiver": receiver}}
+
+
+def _sign_solana(oc: dict[str, Any], L: dict[str, Any]) -> dict[str, Any]:
+    from app.onchain import solana as SOL
+    seed = SOL.signer_seed()
+    if seed is None:
+        return {"outcome": "NO_SIGNER", "reason": "the Solana risk signer key is not available to this process"}
+    d = deployment(oc["network"])
+    t = {"borrower": oc["borrower"], "vault": oc["vault"], "offer": oc["offer"], "amount": int(oc["amount"]),
+         "max_ltv_bps": L["max_ltv_bps"],
+         "levels": {"call_bps": L["call_bps"], "liquidation_bps": L["liquidation_bps"], "target_bps": L["target_bps"]},
+         "collateral": [{"mint": m, "amount": int(q)} for m, q in zip(oc["assets"], oc["amounts"], strict=True)],
+         "nonce": secrets.randbits(63), "deadline": int(time.time()) + TERMS_TTL}
+    sig, pub = SOL.sign(seed, SOL.terms_message(d["loan_program"], t))
+    return {"outcome": "SIGNED", "chain": "solana", "network": oc["network"], "loan_program": d["loan_program"],
+            "vault": oc["vault"], "terms": {**t, "nonce": str(t["nonce"])}, "signature": SOL.b58encode(sig),
+            "signer": SOL.b58encode(pub),
+            "instructions": SOL.borrow_instructions(d, t, sig, pub, oc["receiver"], oc["collateral_accounts"])}
+
+
 def bps(x: float) -> int:
     return math.floor(float(x) * BPS)
 
@@ -121,6 +184,8 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     if asked > most * 1.0001:
         return {**out, "outcome": "DECLINED", "reason": f"asked {asked:,.2f}; Lombard's limit for this portfolio is "
                                                           f"{most:,.2f} ({L['max_ltv_bps'] / 100:.2f}% of {value:,.2f})"}
+    if oc.get("chain") == "solana":
+        return {**out, **_sign_solana(oc, L)}
     key = signer_key()
     if key is None:
         return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}

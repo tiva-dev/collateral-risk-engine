@@ -52,6 +52,23 @@ DEPLOYMENTS["robinhood-testnet-v2"] = {
                           "low": 100_000 * 10**6, "high": 600_000 * 10**6}],
 }
 
+# Solana devnet (11 Dec 2026): lombard-vault + lombard-market (solana/), test tokens with no value.
+DEPLOYMENTS["solana-devnet"] = {
+    "chain": "solana",
+    "test_network": True,
+    "rpc": "https://api.devnet.solana.com",
+    "vault_program": "HVGMqbMo71t9EnTTEs2pwH7TapKDZD6n4yEtxmUVjTVD",
+    "loan_program": "2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X",
+    "offers": ["DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i"],
+    "loan_tokens": {"DGNpaXZiCFKPida5DNVcFXqyXej3drx1T41GonpRaBBg": {
+        "symbol": "tUSD", "decimals": 6, "currency": "USD", "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"}},
+    "assets": {   # Token-2022, as xStocks
+        "5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw": {"symbol": "TSLA", "market": "US", "decimals": 6},
+        "B1w9H2kkNK5gFNYV9zCEjqTyCYERjJqg35jrhAsVRUUn": {"symbol": "NVDA", "market": "US", "decimals": 6},
+    },
+    "borrowers": ["HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf"],
+}
+
 # Lombard's own terms for a Markets loan (the lender's offer may only be stricter).
 MARKETS_POLICY: dict[str, Any] = {
     "label": "Lombard Markets (on-chain loans)",
@@ -72,6 +89,6 @@ def deployment(network: str) -> dict[str, Any]:
 def lookup(table: dict[str, Any], address: str) -> dict[str, Any] | None:
     a = address.lower()
     for k, v in table.items():
-        if k.lower() == a:
+        if k.lower() == a or k == address:
             return {**v, "address": k}
     return None
