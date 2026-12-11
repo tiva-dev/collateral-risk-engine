@@ -315,9 +315,12 @@ contract LombardMarketV2Test is Test {
         vm.prank(borrower);
         vm.expectRevert(LombardMarketV2.NotAllowed.selector);
         mkt.withdrawCollateral(id, address(tsla), 1e18, address(0xBAD), 6000, n, dl, sig);
+        bytes32 d = keccak256(abi.encodePacked("\x19\x01", mkt.domainSeparator(), keccak256(abi.encode(
+            mkt.WITHDRAWAL_TYPEHASH(), id, address(tsla), uint256(1e18), uint16(6000), n, dl))));
+        (uint8 v, bytes32 r, bytes32 s_) = vm.sign(0xB0B, d);          // the borrower signing for Lombard
         vm.prank(borrower);
         vm.expectRevert(LombardMarketV2.BadSignature.selector);
-        mkt.withdrawCollateral(id, address(tsla), 1e18, exchange, 6000, n, dl, hex"00");
+        mkt.withdrawCollateral(id, address(tsla), 1e18, exchange, 6000, n, dl, abi.encodePacked(r, s_, v));
     }
 
     /// Whatever the fall and the sale, the lender never gets more than the debt.
