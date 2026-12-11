@@ -177,6 +177,25 @@ Founder decision, 11 Dec 2026: **support Solana and Ondo.**
 * **Ondo** runs on Ethereum, BNB Chain and Solana. The EVM contract already holds it (see above).
 * **Solana** needs its own program, which ports the same rules. xStocks on Solana use Token-2022 with a permanent delegate (the issuer can move or burn any balance) and a pause switch. Qualification must count that issuer power.
 
+## 7c. How collateral is sold in a liquidation (11 Dec 2026)
+
+**Built.** The contract decides when a sale is allowed and how much may be sold: only past the liquidation level, after an unanswered call, or at maturity, and only enough to restore the target. Every sale goes through an allow-listed **swap adapter** and must return at least the oracle value less the asset's slippage limit, or it reverts. Proceeds go to the lender up to the debt, and the rest goes back to the borrower. Tested with stand-in adapters, and on forks with the real tokens sent to an adapter.
+
+**Not built yet: the adapters that actually sell.** One route per asset, chosen by where it can be sold:
+
+1. **On-chain pools.** Where on-chain liquidity is deep enough: Coinbase tokens on Base (Aerodrome, Uniswap), Robinhood tokens on Robinhood Chain, xStocks on Solana, crypto and stablecoins everywhere. The contract sells directly; no exchange account is involved.
+2. **Professional buyers (request for quote).** Where most trading is on exchanges (bStocks on Binance; Ondo and xStocks on Kraken and Bybit):
+   * market makers quote a price for the tokens being sold;
+   * the adapter takes the best signed quote and settles on-chain in one transaction, tokens against stablecoins;
+   * the contract's minimum price still applies;
+   * the buyer hedges or sells on its exchange.
+   This is how DeFi protocols sell collateral that trades mostly off-chain, and Lombard never needs an exchange account or custody.
+3. **Issuer redemption.** Where the issuer redeems tokens for cash for approved participants (Ondo, Coinbase, Robinhood under their own conditions), once Lombard or a partner is onboarded with the issuer.
+
+The custodial route (BitGo and similar, path 1 in section 2) remains possible for institutions that need it.
+
+Each asset's time-to-cash and liquidation level already depend on how much can be sold within an hour. The routes above make that real, and qualification will use each asset's actual route.
+
 ## 8. Limits that still apply
 
 * Test networks only until the security audit and legal view.
