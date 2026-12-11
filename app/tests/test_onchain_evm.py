@@ -163,7 +163,6 @@ def test_eip155_transaction_example():
 def test_keeper_pushes_moved_or_stale_prices_and_calls_margins(monkeypatch):
     from app.onchain import keeper, rpc
     sent = []
-    tsla = "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E"
     oracle = "0xDF3E197B05c559D6c3E2274AE909084517CE8765"
     now = 2_000_000_000
 
