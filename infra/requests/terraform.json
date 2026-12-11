@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: custom role criDomainMapper (Cloud Run domain-mapping permissions only) granted to cri-deployer, so the domain workflow can map uselombard.io, www and markets."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: custom role criDomainMapper granted to cri-deployer. Plan reviewed in run 48789209175: 2 to add (custom role, IAM member), 0 to change, 0 to destroy."}
