@@ -46,13 +46,24 @@ The lender sees the borrow requests that match their offers, with the amount, th
 
 ### Borrowers (markets.\<domain\>)
 
-1. Connect a wallet.
-2. Deposit collateral into their vault.
-3. Request an amount.
-4. See the offers they qualify for, with the rate, the maximum loan for their collateral, and the margin-call and liquidation levels.
+1. Get a Lombard vault: an address of their own, the same on every EVM chain.
+2. Send assets to it from wherever they are held. That includes an exchange that doesn't lend and isn't a Lombard client (a plain withdrawal to the vault address) as well as a self-custody wallet.
+3. See the vault's value and Lombard's LTV for it, updated live.
+4. See the offers they qualify for, with the rate, the maximum loan, and the margin-call and liquidation levels.
 5. Opt in.
 
-The loan is paid into the borrower's liquidity vault and forwarded straight to the external wallet they chose. The liquidity vault is never counted as collateral.
+The loan is paid to an address the borrower chooses, which can be their exchange deposit address. A borrower never needs a wallet of their own.
+
+**Founder decision, 11 Dec 2026:** borrowers' assets may sit on exchanges that don't lend, so the vault, not the wallet, is where borrowing starts.
+
+**Design consequences** (they replace the pooled collateral of contract v1):
+
+* **One vault contract per borrower.** Its address is deterministic (CREATE2) and identical on every EVM chain. Collateral is never commingled. Rebases and dividends paid in tokens land in the borrower's own vault.
+* **Deposits are plain transfers,** so an exchange withdrawal works with no approval step. Only listed assets count toward the vault's value. Anything else can be sent back but is never lent against.
+* **Withdrawals and swaps** need the vault owner plus, while a loan is open, Lombard's risk check. They go only to the owner's saved withdrawal addresses.
+* **Liquidation** follows the same rules as v1: only past the liquidation level, after an unanswered margin call, or at maturity, and only enough to restore the target. The market contract instructs the vault; Lombard's keys cannot take the assets.
+* **Vault owner without a wallet:** this decides who controls the vault. The recommended option is a passkey smart account (sign-in with a passkey, no seed phrase, non-custodial). The alternative is Lombard holding the key, which is custodial and needs a licence.
+* **Chain matching:** a vault holds tokens on one chain, so the screen shows which networks each token can be sent on, warning against sending on the wrong network. Exchanges may ask for travel-rule details for a withdrawal to a contract address.
 
 ### Proposed defaults (change any)
 
