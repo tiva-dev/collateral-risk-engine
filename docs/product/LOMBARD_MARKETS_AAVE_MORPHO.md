@@ -111,13 +111,13 @@ As you put it: with Aave and Morpho, the protocol's limits stand in for Lombard'
   * 169 books have resting offers. Only 9 of them hold borrowers' offers; the other 160 hold lenders' offers. Open borrow requests are few, because lenders currently outnumber borrowers.
   * The larger pool of borrowers is in existing loans: about $3.8bn borrowed across 769 listed Morpho Blue markets, plus Aave's markets. They are reached by refinancing.
 * **How an institution lends to one (founder, 11 Dec 2026: from the money it already has with Lombard).**
-  * **Each institution has a lender vault.** This is the original plan's lender liquidity vault, built like the borrower vault: one per institution, owned by the institution's wallet or custodian, holding the money it has pre-funded with Lombard.
-  * **The same money funds any loan the institution chooses:**
-    * a Lombard borrower's request, as with automatic offers today;
-    * a Morpho Midnight borrow request;
-    * a Morpho or Aave market.
-  * **Positions stay the institution's.** A DeFi position is opened in the lender vault's name. Repayments and interest come back to the vault. The institution can withdraw unlent money at any time.
-  * **Who approves.** The institution approves each loan. An "automatic" setting will let it pre-approve DeFi requests that match its own rules: collateral, maximum LTV, minimum rate, maturity, and size per request and in total. Lombard's keeper fills those within the rules, as it does for automatic Lombard offers. Lombard's keys can only act within those rules; they can never move the money elsewhere.
+  * **Automatic (founder, 11 Dec 2026).** The institution deposits stablecoins (USDC, USDT...) into its Lombard liquidity vault: a non-custodial smart contract, on-chain, which nobody holds.
+    * The institution's own address is the only one that can withdraw money not yet lent. Lombard cannot.
+    * When a loan that fits the institution's offer appears, Lombard facilitates it at once from that money. The loan can come from a Lombard borrower, or from a Morpho borrower Lombard has imported (a Midnight request, or a refinancing).
+    * DeFi positions are opened in the vault's name. Repayments and interest come back to it.
+  * **Manual.** The institution keeps its own cash. When it accepts a loan, it pays from its own wallet or custodian and the loan is booked. Lombard monitors it the same way.
+    * This is the approval mode Lombard offers already have: the lender pays when it approves.
+    * For a Morpho request, Lombard prepares the transaction and the institution signs it.
   * **Labels, not filters (founder decision).** DeFi requests are shown as what they are: "DeFi borrower, no KYC". Lombard does not hide them and does not require KYC; the institution decides. Sanctions screening of borrower wallets is a setting each institution turns on or off.
   * Lombard builds every transaction from Morpho's and Aave's open-source contracts, so no Morpho or Aave account is needed.
   * The loan follows the protocol's rules (Midnight: a fixed limit, and liquidation by its liquidators). Lombard's view informs the decision and the monitoring but cannot change those rules.
