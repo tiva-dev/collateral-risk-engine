@@ -99,5 +99,6 @@ jobs:
           for n in deployer vault-program market-program risk-signer; do
             gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
           done
-          pip install --quiet solders==0.26.0
-          python3 -I solana/scripts/init_devnet.py "$K"
+          python3 -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" install --quiet solders==0.26.0
+          "$RUNNER_TEMP/v/bin/python" -I solana/scripts/init_devnet.py "$K"
