@@ -62,5 +62,23 @@
       "test_market_maker": "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a (keeper; 200k tUSD, no value)",
       "deployed": "2026-12-11"
     }
+  },
+  "liquidity_vaults": {
+    "robinhood-testnet-v2": [
+      {
+        "vault": "0xfEF24176051B5007a4b082d21BCb96a387386fb1",
+        "institution": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F (deployer, test institution)",
+        "allocator": "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a (keeper)",
+        "funding_tusd": 1000000,
+        "lombard_offer": {
+          "id": 1,
+          "amount_tusd": 600000,
+          "rate_bps": 1100,
+          "term_days": 90,
+          "automatic": true
+        },
+        "deployed": "2026-12-11"
+      }
+    ]
   }
 }
