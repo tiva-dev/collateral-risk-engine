@@ -384,6 +384,7 @@ def tokenized() -> dict[str, Any]:
     15-minute prices, order-book depth near the price, and the token's premium or discount to
     the underlying share's consolidated (SIP) close; separately for weekdays and weekends."""
     import statistics
+
     from app.historical_data.crypto_venues import KRAKEN
     out: dict[str, Any] = {}
 
@@ -409,7 +410,7 @@ def tokenized() -> dict[str, Any]:
     for usd_24h, k in vols[:12]:
         ws = usd.get(k, {}).get("wsname") or k
         base = ws.split("/")[0]
-        under = base[:-1] if base.endswith("x") else base
+        under = base.removesuffix("x")
         d: dict[str, Any] = {"pair": ws, "underlying": under, "usd_24h": round(usd_24h)}
         try:
             daily = kget(f"OHLC?pair={k}&interval=1440")
