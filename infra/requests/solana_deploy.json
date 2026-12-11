@@ -1,1 +1,1 @@
-{"action": "keys", "network": "solana-devnet", "note": "Generate the Solana devnet keys (deployer, vault and market program keys, Ed25519 risk signer) into Secret Manager."}
+{"action": "deploy", "network": "solana-devnet", "note": "Deploy lombard-vault and lombard-market to Solana devnet (faucet SOL; no value)."}
