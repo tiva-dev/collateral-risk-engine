@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: Solana devnet key secrets (deployer, two program keys, Ed25519 risk signer) for Lombard Markets on Solana; test network only."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: Solana devnet key secrets for Lombard Markets (plan: 19 to add, 3 in-place service updates from the deploy's version tag)."}
