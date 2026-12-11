@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -80,6 +80,21 @@ def _json_error(status: int, detail: Any) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=status)
 
 
+PUBLIC_DOMAIN = os.environ.get("CRI_PUBLIC_DOMAIN", "uselombard.io")
+
+
+def public_home(host: str) -> str | None:
+    """Where the root of a public host leads (None: not a public host)."""
+    h = host.split(":")[0].lower().rstrip(".")
+    if h == PUBLIC_DOMAIN:
+        return "/lombard/"
+    if h == f"www.{PUBLIC_DOMAIN}":
+        return f"https://{PUBLIC_DOMAIN}/lombard/"
+    if h == f"markets.{PUBLIC_DOMAIN}":
+        return "/lombard/markets.html"
+    return None
+
+
 class PlatformMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: Any, platform: Platform) -> None:
         super().__init__(app)
@@ -88,6 +103,12 @@ class PlatformMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Any) -> Response:
         path = request.url.path
         s = self.p.settings
+        if s.role == "api" and path == "/":
+            # Lombard's public domain (11 Dec 2026): uselombard.io opens Lombard, markets. opens
+            # Lombard Markets; www. goes to the bare domain.
+            dest = public_home(request.headers.get("host", ""))
+            if dest:
+                return RedirectResponse(dest, status_code=302)
         if path in PUBLIC_PATHS or (path.startswith(("/console", "/lombard")) and s.role == "api"):
             response = await call_next(request)
             if path.startswith("/lombard"):

@@ -1,0 +1,82 @@
+name: Public domain (uselombard.io)
+
+# Connects Lombard's public domain to the staging services with Cloud Run domain mappings
+# (founder, 11 Dec 2026: uselombard.io, registered at Namecheap). The domain's DNS is managed at
+# Namecheap; this workflow prints the records to add there and never changes them.
+#   token:  the Google site-verification TXT record for the domain
+#   verify: verify ownership (after the TXT record is live), then create the mappings
+#   status: the mappings, their certificates and the DNS records they expect
+on:
+  push:
+    branches: ["**"]
+    paths: ["infra/requests/domain.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: domain
+
+jobs:
+  domain:
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      P: tiva-cri-stg-cda9
+      REGION: europe-west1
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+          echo "action=$(jq -r .action infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
+          echo "domain=$(jq -r .domain infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
+          echo "hosts=$(jq -r '.hosts | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: beta
+      - name: Site-verification token
+        if: steps.cfg.outputs.action == 'token'
+        env:
+          TOK: ${{ steps.auth.outputs.access_token }}
+          D: ${{ steps.cfg.outputs.domain }}
+        run: |
+          gcloud services enable siteverification.googleapis.com --project $P || echo "enable failed (may already be enabled)"
+          curl -sS -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
+            -d "{\"site\":{\"type\":\"INET_DOMAIN\",\"identifier\":\"$D\"},\"verificationMethod\":\"DNS_TXT\"}" \
+            https://www.googleapis.com/siteVerification/v1/token | tee token.json
+          echo "ADD_AT_NAMECHEAP TXT @ $(jq -r .token token.json)"
+      - name: Verify ownership and create the mappings
+        if: steps.cfg.outputs.action == 'verify'
+        env:
+          TOK: ${{ steps.auth.outputs.access_token }}
+          D: ${{ steps.cfg.outputs.domain }}
+          HOSTS: ${{ steps.cfg.outputs.hosts }}
+        run: |
+          curl -sS -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
+            -d "{\"site\":{\"type\":\"INET_DOMAIN\",\"identifier\":\"$D\"}}" \
+            "https://www.googleapis.com/siteVerification/v1/webResource?verificationMethod=DNS_TXT" | tee verify.json
+          jq -e '.id' verify.json >/dev/null || { echo "not verified yet: the TXT record may not be live"; exit 1; }
+          for h in $HOSTS; do
+            gcloud beta run domain-mappings describe --domain "$h" --project $P --region $REGION >/dev/null 2>&1 \
+              || gcloud beta run domain-mappings create --service cri-api --domain "$h" --project $P --region $REGION --quiet
+          done
+      - name: Mappings and the DNS records they expect
+        if: always()
+        env:
+          HOSTS: ${{ steps.cfg.outputs.hosts }}
+        run: |
+          for h in $HOSTS; do
+            echo "== $h"
+            gcloud beta run domain-mappings describe --domain "$h" --project $P --region $REGION \
+              --format='json(status.conditions,status.resourceRecords)' 2>&1 | head -60 || true
+          done
