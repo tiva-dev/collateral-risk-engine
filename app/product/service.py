@@ -1258,7 +1258,7 @@ def watchlist(db: Any) -> list[dict[str, Any]]:
     recovery, with each holding's market and quantity (app.platform.watcher)."""
     from app.lab.data import components, market_of_symbol, split_market
     with db.transaction("*") as conn:
-        rows = conn.fetchall("SELECT l.tenant_id, l.loan_id, l.market, p.holdings FROM product_loans l JOIN "
+        rows = conn.fetchall("SELECT l.tenant_id, l.loan_id, l.market, l.body, p.holdings FROM product_loans l JOIN "
                              "product_portfolios p ON p.tenant_id=l.tenant_id AND p.portfolio_id=l.portfolio_id "
                              "JOIN tenants t ON t.tenant_id=l.tenant_id WHERE t.status='active' AND "
                              "l.state IN ('active','in_recovery')")
@@ -1270,7 +1270,27 @@ def watchlist(db: Any) -> list[dict[str, Any]]:
         for h in _load(r["holdings"]) or []:
             m_ = str(h.get("market") or (comps[0] if len(comps) == 1 else market_of_symbol(base, str(h["symbol"]))))
             hold.append({"market": m_, "symbol": str(h["symbol"]).upper(), "quantity": float(h["quantity"])})
-        out.append({"tenant_id": r["tenant_id"], "loan_id": r["loan_id"], "market": r["market"], "holdings": hold})
+        lm = (_load(r["body"]) or {}).get("latest_monitoring") or {}
+        out.append({"tenant_id": r["tenant_id"], "loan_id": r["loan_id"], "market": r["market"], "holdings": hold,
+                     "levels": watch_levels(lm)})
+    return out
+
+
+def watch_levels(lm: dict[str, Any]) -> dict[str, Any] | None:
+    """The live levels for the watcher from the loan's latest check (11 Dec 2026). The method's
+    warning and margin-call levels are the most the obligation may be for the collateral as it
+    stood at that check; recomputed at every check (volatility, liquidity, the portfolio, the
+    debt), so they move through the loan's life. As collateral values: the warning (or call)
+    is reached when the collateral's live value falls to obligation x value / level."""
+    v = lm.get("collateral_value")
+    ob = (lm.get("margin_call_warning") or {}).get("obligation_with_interest") or lm.get("debt")
+    if not v or not ob:
+        return None
+    out: dict[str, Any] = {"checked_value": float(v), "obligation": float(ob), "as_of": lm.get("as_of"),
+                           "stage": lm.get("stage")}
+    for name, lvl in (("warning_value", lm.get("warning_level")), ("call_value", lm.get("call_threshold"))):
+        if lvl and float(lvl) > 0:
+            out[name] = float(ob) * float(v) / float(lvl)
     return out
 
 
@@ -2441,6 +2461,7 @@ def monitor_loan(loan_id: str, force: bool = False) -> dict[str, Any]:
                "stage_label": res.get("stage_label"), "recommended_action": action, "debt": debt(loan),
                "pending_proceeds": pending, "collateral_value": res.get("collateral_value"),
                "safe_waiting_sessions": res.get("safe_waiting_sessions"), "warning_level": res.get("warning_level"),
+               "call_threshold": res.get("call_threshold"),
                "warning_basis": res.get("warning_basis"), "restoration_level": res.get("restoration_level"),
                "recoverable_by_action_delay": res.get("recoverable_by_action_delay"), "seconds": secs,
                "simulated_prices": bool(req["overlay"]), "execution": ex,

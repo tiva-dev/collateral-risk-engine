@@ -9,12 +9,16 @@ Pledged collateral is watched on the markets' live streams instead of between sc
   Plus);
 * NGX: NGNMarket's prices channel (NGNMarket refreshes NGX prices about every 20 minutes).
 
-For each loan the watcher keeps the collateral's value at the prices of its last check. When the
-live value has fallen by ``move`` (default 1%) since then, or the order book behind a pledged
-coin has thinned to under ``thin`` (default 40%) of its recent level, it records the live quotes
-in Lombard's store and re-checks that loan at once (the same monitoring pass as the scheduled
-one, on the live prices). A loan is re-checked at most once every ``cooldown`` seconds. The
-scheduled passes continue as before; the watcher adds checks between them.
+Every price update is compared with each loan's current levels: the warning and margin-call
+levels from the loan's latest check, which Lombard recomputes at every check (volatility,
+liquidity, the portfolio, the debt), so they move through the loan's life (founder, 11 Dec
+2026). The moment the live collateral value passes a level, the loan is re-checked at once:
+the live quotes are recorded in Lombard's store and the same monitoring pass as the scheduled
+one runs on them. The levels are refreshed by that re-check, and also when the collateral has
+moved ``move`` (default 1%) since the last check or the order book behind a pledged coin has
+thinned to under ``thin`` (default 40%) of its recent level. Moves and thinning wait
+``cooldown`` seconds between re-checks of one loan; crossing a level does not. The scheduled
+passes continue as before.
 
 Run: ``python -m app.platform.watcher`` (an always-on service; it holds the WebSocket
 connections). It needs the database and the provider keys, as the job runner does.
@@ -47,6 +51,8 @@ class LoanWatch:
     holdings: dict[tuple[str, str], float]          # (market, symbol) -> quantity
     ref: dict[tuple[str, str], float] = field(default_factory=dict)
     last_check: float = 0.0
+    levels: dict[str, Any] | None = None             # the latest check's levels (moving, see watch_levels)
+    crossed: str | None = None                       # the level the live value is past, if any
 
 
 @dataclass
@@ -67,9 +73,9 @@ class Watch:
             hold = {(str(h["market"]).upper(), str(h["symbol"]).upper()): float(h["quantity"])
                     for h in w["holdings"] if float(h["quantity"]) > 0}
             old = self.loans.get(key)
-            lw = LoanWatch(w["tenant_id"], w["loan_id"], hold)
+            lw = LoanWatch(w["tenant_id"], w["loan_id"], hold, levels=w.get("levels"))
             if old and old.holdings == hold:
-                lw.ref, lw.last_check = old.ref, old.last_check
+                lw.ref, lw.last_check, lw.crossed = old.ref, old.last_check, old.crossed
             keep[key] = lw
         self.loans = keep
 
@@ -96,9 +102,26 @@ class Watch:
                 continue
             ref = sum(q * lw.ref[hk] for hk, q in lw.holdings.items())
             live = sum(q * self.prices[hk] for hk, q in lw.holdings.items())
+            # Every price against the loan's current levels: the levels were set for the value at
+            # the last check, so the live collateral value is that value moved as prices moved.
+            lv = lw.levels or {}
+            value = float(lv.get("checked_value") or 0.0) * live / ref if lv.get("checked_value") else None
+            crossed = None
+            if value is not None:
+                for name in ("call_value", "warning_value"):
+                    if lv.get(name) and value <= float(lv[name]):
+                        crossed = name.replace("_value", "")
+                        break
+            if crossed and crossed != lw.crossed:
+                lw.crossed = crossed
+                due.append((lw, (f"live collateral value {value:,.0f} is past the {crossed} level "
+                                 f"{float(lv[crossed + '_value']):,.0f}")))
+                continue
+            if not crossed:
+                lw.crossed = None
             fall = 1.0 - live / ref
             if fall >= self.move and now - lw.last_check >= self.cooldown:
-                due.append((lw, f"collateral value down {fall:.1%} since the last check"))
+                due.append((lw, f"collateral value down {fall:.1%} since the last check: levels refreshed"))
         return due
 
     def book(self, market: str, symbol: str, bid_depth: float, now: float) -> list[tuple[LoanWatch, str]]:
@@ -116,9 +139,11 @@ class Watch:
         hist.append(bid_depth)
         return due
 
-    def checked(self, lw: LoanWatch, now: float) -> None:
+    def checked(self, lw: LoanWatch, now: float, levels: dict[str, Any] | None = None) -> None:
         lw.last_check = now
         lw.ref = {hk: self.prices.get(hk, lw.ref.get(hk, 0.0)) for hk in lw.holdings}
+        if levels is not None:
+            lw.levels = levels
 
 
 # --------------------------------------------------------------------------- the streams
@@ -217,14 +242,25 @@ class Watcher:
                 S.emit("loan.live_recheck", lw.loan_id, {"reason": reason, "stage": res.get("stage")}, "info")
         finally:
             reset_principal(token)
-        self.watch.checked(lw, time.monotonic())
+        levels = None
+        try:
+            with self.platform.db.transaction(lw.tenant_id):
+                token = set_principal(S.principal_for_job({"tenant_id": lw.tenant_id}))
+                try:
+                    levels = S.watch_levels(S._loan(lw.loan_id)["body"].get("latest_monitoring") or {})
+                finally:
+                    reset_principal(token)
+        except Exception:  # noqa: BLE001, S110 - the next watchlist refresh brings them
+            pass
+        self.watch.checked(lw, time.monotonic(), levels)
         self.stats["rechecks"] += 1
         return res
 
     async def _rechecks(self) -> None:
         while True:
             lw, reason = await self.queue.get()
-            if time.monotonic() - lw.last_check < self.watch.cooldown:
+            urgent = reason.startswith("live collateral value")          # a level crossed: never waits
+            if not urgent and time.monotonic() - lw.last_check < self.watch.cooldown:
                 continue
             try:
                 await asyncio.to_thread(self.recheck, lw, reason)

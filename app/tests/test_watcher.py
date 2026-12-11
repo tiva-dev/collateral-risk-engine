@@ -53,3 +53,25 @@ def test_stream_messages() -> None:
     assert b.bid_depth() == 99.5 * 4 + 99 * 1
     assert W.alpaca_prices([{"T": "t", "S": "AAPL", "p": 230.1}, {"T": "q", "S": "AAPL", "bp": 230.0, "ap": 230.2},
                             {"T": "success"}]) == [("AAPL", 230.1, None, None), ("AAPL", 230.1, 230.0, 230.2)]
+
+
+def test_every_price_is_compared_with_the_loans_current_levels() -> None:
+    w = W.Watch(move=0.05, cooldown=60)
+    # last check: collateral 1,000,000 for an obligation of 600,000; warning at 650,000 and margin
+    # call at 750,000 of obligation for that collateral, i.e. values 923,077 and 800,000.
+    from app.product.service import watch_levels
+    lv = watch_levels({"collateral_value": 1_000_000, "debt": 600_000, "warning_level": 650_000,
+                       "call_threshold": 750_000, "as_of": "2026-12-11"})
+    assert round(lv["warning_value"]) == 923_077 and round(lv["call_value"]) == 800_000
+    w.load([{"tenant_id": "t", "loan_id": "L", "holdings": [{"market": "CRYPTO", "symbol": "ETH", "quantity": 300}],
+             "levels": lv}])
+    assert w.price("CRYPTO", "ETH", 3_000.0, 0) == []                 # reference at the check
+    assert w.price("CRYPTO", "ETH", 2_800.0, 1) == []                 # value 933,333: above the warning
+    due = w.price("CRYPTO", "ETH", 2_760.0, 2)                        # 920,000: past the warning
+    assert len(due) == 1 and "past the warning level" in due[0][1]
+    assert w.price("CRYPTO", "ETH", 2_750.0, 3) == []                 # still past it: no repeat
+    due = w.price("CRYPTO", "ETH", 2_390.0, 4)                        # 796,667: past the margin call
+    assert len(due) == 1 and "past the call level" in due[0][1]       # no cooldown for a level
+    # the re-check brings new levels (volatility rose: the call level is now higher)
+    w.checked(due[0][0], 5, {**lv, "checked_value": 796_667, "call_value": 820_000, "warning_value": 900_000})
+    assert w.loans["t:L"].levels["call_value"] == 820_000
