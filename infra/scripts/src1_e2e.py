@@ -489,20 +489,20 @@ def _analyst(run: Run, loan_a: str, loan_b: str | None) -> dict[str, Any]:
     return out
 
 
-def _repay_open(run: Run) -> int:
-    """Close every active simulated loan of the demonstration tenant by a simulated borrower
-    repayment of its full obligation."""
+def _repay_open(run: Run, role: str = "op") -> int:
+    """Close every active simulated loan of the tenant ``role`` belongs to (the demonstration
+    tenant by default) by a simulated borrower repayment of its full obligation."""
     n = 0
     # Unbooked proposals of earlier runs hold collateral reservations (F28): withdraw them.
     for state in ("proposed", "evaluating", "evaluated"):
-        for ln in run.call("op", "GET", f"/product/loans?state={state}")["loans"]:
-            run.call("op", "POST", f"/product/loans/{ln['loan_id']}/withdraw",
+        for ln in run.call(role, "GET", f"/product/loans?state={state}")["loans"]:
+            run.call(role, "POST", f"/product/loans/{ln['loan_id']}/withdraw",
                      {"reason": "end of a demonstration run: unbooked proposal withdrawn"}, ok=(200, 409))
     for state in ("active", "in_recovery"):
-        for ln in run.call("op", "GET", f"/product/loans?state={state}")["loans"]:
-            v = run.call("op", "GET", f"/product/loans/{ln['loan_id']}")
+        for ln in run.call(role, "GET", f"/product/loans?state={state}")["loans"]:
+            v = run.call(role, "GET", f"/product/loans/{ln['loan_id']}")
             if (v.get("debt") or 0) > 0:
-                run.call("op", "POST", f"/product/loans/{ln['loan_id']}/borrower-payment",
+                run.call(role, "POST", f"/product/loans/{ln['loan_id']}/borrower-payment",
                          {"amount": float(v["debt"]) * 1.01 + 1.0, "reason": "end of a demonstration run: repaid"})
                 n += 1
     return n
@@ -565,6 +565,8 @@ def _successor_workload(run: Run, policy_id: str) -> dict[str, Any]:
     run.call("bap", "POST", f"/product/policies/{bpid}/1/approve", {"reason": "approved for the successor workload"})
     clk = run.call("op", "GET", "/product/sandbox/clock?market=NGX")
     _clear_overlays(run, "bop")
+    # loans this tenant kept from an earlier run would stop its clock moving back
+    _repay_open(run, "bop")
     run.call("bop", "PUT", "/product/sandbox/clock", {"market": "NGX", "as_of": clk["as_of"]})
     out: dict[str, Any] = {"tenants": [TENANT, other]}
     # Overlapping collateral: the same borrower account cannot pledge the same shares twice.
