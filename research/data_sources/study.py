@@ -379,6 +379,92 @@ def universe() -> dict[str, Any]:
     return out
 
 
+def tokenized() -> dict[str, Any]:
+    """Tokenized stocks on Kraken (xStocks, 11 Dec 2026): which pairs trade, their daily and
+    15-minute prices, order-book depth near the price, and the token's premium or discount to
+    the underlying share's consolidated (SIP) close; separately for weekdays and weekends."""
+    import statistics
+    from app.historical_data.crypto_venues import KRAKEN
+    out: dict[str, Any] = {}
+
+    def kget(path: str) -> Any:
+        code, body = _http(f"{KRAKEN}/{path}")
+        if code != 200:
+            raise RuntimeError(f"{path}: HTTP {code}")
+        j = json.loads(body)
+        if j.get("error"):
+            raise RuntimeError(f"{path}: {j['error']}")
+        return j["result"]
+    pairs = kget("AssetPairs?aclass_base=tokenized_asset")
+    usd = {k: v for k, v in pairs.items() if str(v.get("quote", "")).endswith("USD") and v.get("status", "online") == "online"}
+    out["pairs_total"] = len(pairs)
+    out["usd_pairs"] = len(usd)
+    out["sample_pairs"] = sorted(v.get("wsname") or k for k, v in usd.items())[:400]
+    tick = kget("Ticker?pair=" + ",".join(list(usd)[:200]))
+    vols = sorted(((float(v["v"][1]) * float(v["c"][0]), k) for k, v in tick.items()), reverse=True)
+    out["top_by_24h_usd_volume"] = [{"pair": usd.get(k, {}).get("wsname", k), "usd_24h": round(x)} for x, k in vols[:25]]
+    key, sec = os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", "")
+    hdr = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": sec}
+    detail = {}
+    for usd_24h, k in vols[:12]:
+        ws = usd.get(k, {}).get("wsname") or k
+        base = ws.split("/")[0]
+        under = base[:-1] if base.endswith("x") else base
+        d: dict[str, Any] = {"pair": ws, "underlying": under, "usd_24h": round(usd_24h)}
+        try:
+            daily = kget(f"OHLC?pair={k}&interval=1440")
+            rows = next(v for kk, v in daily.items() if kk != "last")
+            d["daily_bars"] = len(rows)
+            d["first_day"] = datetime.fromtimestamp(int(rows[0][0]), UTC).date().isoformat() if rows else None
+            q = kget(f"OHLC?pair={k}&interval=15")
+            r15 = next(v for kk, v in q.items() if kk != "last")
+            moves = [abs(float(b[4]) / float(a[4]) - 1) for a, b in zip(r15, r15[1:], strict=False) if float(a[4]) > 0]
+            hours = [abs(float(r15[i + 4][4]) / float(r15[i][4]) - 1) for i in range(len(r15) - 4) if float(r15[i][4]) > 0]
+            d["bars_15m"] = len(r15)
+            d["worst_1h_move_15m"] = round(max(hours), 4) if hours else None
+            d["median_15m_move"] = round(statistics.median(moves), 5) if moves else None
+            book = kget(f"Depth?pair={k}&count=200")
+            bk = next(iter(book.values()))
+            bids = [(float(px), float(qty)) for px, qty, *_ in bk["bids"]]
+            asks = [(float(px), float(qty)) for px, qty, *_ in bk["asks"]]
+            if bids and asks:
+                mid = (bids[0][0] + asks[0][0]) / 2
+                d["spread_bps"] = round((asks[0][0] - bids[0][0]) / mid * 1e4, 1)
+                for band in (0.005, 0.01, 0.02):
+                    d[f"bid_usd_within_{int(band * 1000) / 10}pct"] = round(sum(p_ * q_ for p_, q_ in bids if p_ >= mid * (1 - band)))
+            # premium or discount to the share's SIP close, by day of week
+            start = datetime.fromtimestamp(int(rows[0][0]), UTC).date().isoformat()
+            url = (f"https://data.alpaca.markets/v2/stocks/{under}/bars?timeframe=1Day&feed=sip&adjustment=raw"
+                   f"&start={start}&limit=10000")
+            req = urllib.request.Request(url, headers=hdr)
+            with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310
+                sbars = json.loads(resp.read().decode()).get("bars") or []
+            share = {str(b["t"])[:10]: float(b["c"]) for b in sbars}
+            prem_wd, prem_we = [], []
+            last_share = None
+            for b in rows:
+                day = datetime.fromtimestamp(int(b[0]), UTC).date()
+                px = float(b[4])
+                if day.isoformat() in share:
+                    last_share = share[day.isoformat()]
+                    prem_wd.append(px / last_share - 1)
+                elif last_share:
+                    prem_we.append(px / last_share - 1)       # weekend/holiday close vs the last share close
+            def summ(xs: list[float]) -> dict[str, Any] | None:
+                if not xs:
+                    return None
+                ys = sorted(xs)
+                return {"n": len(ys), "median": round(statistics.median(ys), 5), "p01": round(ys[int(0.01 * (len(ys) - 1))], 4),
+                        "p99": round(ys[int(0.99 * (len(ys) - 1))], 4), "worst_abs": round(max(abs(x) for x in ys), 4)}
+            d["premium_trading_days"] = summ(prem_wd)
+            d["drift_non_trading_days"] = summ(prem_we)
+        except Exception as exc:  # noqa: BLE001
+            d["error"] = str(exc)[:300]
+        detail[ws] = d
+    out["detail"] = detail
+    return out
+
+
 def main() -> None:
     req = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else {}
     parts = req.get("parts", ["crypto", "fx"])
@@ -390,6 +476,8 @@ def main() -> None:
         emit("stablecoins", stablecoins())
     if "stablecoins_15m" in parts:
         emit("stablecoins_15m", stablecoins_15m())
+    if "tokenized" in parts:
+        emit("tokenized", tokenized())
     if "universe" in parts:
         emit("universe", universe())
     if "depeg" in parts:

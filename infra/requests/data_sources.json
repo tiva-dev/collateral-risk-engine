@@ -1,1 +1,1 @@
-{"parts": ["universe"], "note": "Universe check for loading every stock with data: NGNMarket plan, quota, NGX company list and history depth for names outside Lombard's list; Alpaca active US-listed assets and a many-symbol daily request. Read-only."}
+{"parts": ["tokenized"], "note": "Tokenized stocks (xStocks on Kraken): pairs, 24h volume, daily and 15-minute prices, order-book depth, premium or discount to the share's SIP close on trading and non-trading days. Read-only."}
