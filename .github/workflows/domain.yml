@@ -80,3 +80,13 @@ jobs:
             gcloud beta run domain-mappings describe --domain "$h" --project $P --region $REGION \
               --format='json(status.conditions,status.resourceRecords)' 2>&1 | head -60 || true
           done
+      - name: What each host serves
+        if: always()
+        env:
+          HOSTS: ${{ steps.cfg.outputs.hosts }}
+        run: |
+          for h in $HOSTS; do
+            for path in / /lombard/ /lombard/markets.html; do
+              echo "SERVES https://$h$path -> $(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 20 "https://$h$path" 2>&1)"
+            done
+          done
