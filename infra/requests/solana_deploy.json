@@ -1,1 +1,1 @@
-{"action": "deploy", "network": "solana-devnet", "note": "Deploy lombard-vault and lombard-market to Solana devnet (faucet SOL; no value)."}
+{"action": "init", "network": "solana-devnet", "note": "One-time setup: the vault program trusts the loan program authority; the loan program trusts Lombard's Ed25519 risk signer."}

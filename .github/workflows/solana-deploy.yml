@@ -78,7 +78,7 @@ jobs:
           for i in 1 2 3 4; do
             bal=$(solana balance | awk '{print $1}')
             echo "SOLDEPLOY balance $bal SOL"
-            awk "BEGIN{exit !($bal >= 6)}" && break
+            awk "BEGIN{exit !($bal >= 1)}" && break
             solana airdrop 2 2>&1 | tail -1 | sed 's/^/SOLDEPLOY airdrop: /' || true
             sleep 15
           done
@@ -88,3 +88,16 @@ jobs:
           solana program deploy target/deploy/lombard_vault.so --program-id "$K/vault-program.json" 2>&1 | tail -3 | sed 's/^/SOLDEPLOY vault: /'
           solana program deploy target/deploy/lombard_market.so --program-id "$K/market-program.json" 2>&1 | tail -3 | sed 's/^/SOLDEPLOY market: /'
           echo "SOLDEPLOY balance after $(solana balance)"
+      - name: One-time setup (keys from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'init'
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          K=$(mktemp -d); trap 'find "$K" -type f -exec shred -u {} +' EXIT
+          for n in deployer vault-program market-program risk-signer; do
+            gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
+          done
+          pip install --quiet solders==0.26.0
+          python3 -I solana/scripts/init_devnet.py "$K"
