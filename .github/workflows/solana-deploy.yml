@@ -116,3 +116,17 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/v"
           "$RUNNER_TEMP/v/bin/pip" install --quiet solders==0.26.0
           cd solana/scripts && "$RUNNER_TEMP/v/bin/python" devnet_tokens.py "$K"
+      - name: Solana test loan through Lombard's API (keys from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'loan'
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          K=$(mktemp -d); trap 'find "$K" -type f -exec shred -u {} +' EXIT
+          for n in deployer vault-program market-program risk-signer; do
+            gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
+          done
+          python3 -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" install --quiet solders==0.26.0
+          cd solana/scripts && "$RUNNER_TEMP/v/bin/python" devnet_loan.py "$K"
