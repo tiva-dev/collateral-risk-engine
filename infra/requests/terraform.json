@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: the live price watcher (cri-watcher: one always-on instance, about USD 50 a month; founder approved 11 Dec 2026)."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: the live price watcher (cri-watcher). Plan reviewed in run 48738342736: 1 to add (cri-watcher), 2 in-place (cri-api and cri-worker: the deploy-time CRI_GIT_SHA env var, re-added by the next deploy), 0 to destroy."}
