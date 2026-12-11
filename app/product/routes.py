@@ -301,6 +301,15 @@ def build_product_router(platform: Any) -> APIRouter:
     # portfolios
     @r.post("/portfolios", status_code=201)
     def create_portfolio(req: PortfolioIn) -> dict[str, Any]:
+        # Tokenized stocks' recent prices come from Kraken's public data, which needs no key, so a
+        # new portfolio is valued on them at once (stocks wait for the job runner or the feed).
+        try:
+            from app.platform import ingestion
+            crypto = [h.model_dump() for h in req.holdings if (h.model_dump().get("market") or req.market).upper().startswith(("CRYPTO", "ALL"))]
+            if crypto:
+                ingestion.ensure_prices(platform.db, "CRYPTO", [{**x, "market": "CRYPTO"} for x in crypto])
+        except Exception:  # noqa: BLE001, S110 - the data checks say so if a price is still stale
+            pass
         return _call(S.create_portfolio, req.portfolio_id, req.borrower_ref, req.market.upper(),
                      [h.model_dump() for h in req.holdings], req.cash)
 

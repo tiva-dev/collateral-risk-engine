@@ -221,7 +221,13 @@ def values(market: str, holdings: list[dict[str, Any]], on: date,
     """Holding values at ``on`` in the loan's currency (converted at the official rate when the
     loan is in another currency)."""
     k = fx_rate(market, on)
-    return {s_: v * k for s_, v in _values(market, holdings, on, overlay).items()}
+    lccy = labdata.split_market(market)[1]
+    if k == 1.0 or lccy is None:
+        return _values(market, holdings, on, overlay)
+    # All markets (11 Dec 2026): only holdings priced in another currency are converted (NGX shares
+    # in a naira loan are already in naira).
+    own = {str(h["symbol"]).upper(): labdata.CCY[holding_market(market, h)] == lccy for h in holdings}
+    return {s_: v if own.get(s_) else v * k for s_, v in _values(market, holdings, on, overlay).items()}
 
 
 def _values(market: str, holdings: list[dict[str, Any]], on: date,
@@ -253,10 +259,14 @@ def _values(market: str, holdings: list[dict[str, Any]], on: date,
 def eligibility(market: str, holdings: list[dict[str, Any]], on: date,
                 overlay: dict[str, list[tuple[date, float]]] | None,
                 supplement: dict[str, list[dict[str, Any]]] | None = None) -> list[dict[str, Any]]:
-    """Per-holding eligibility under the data contract (rc2-eligibility-1.0) at ``on``."""
+    """Per-holding eligibility under the data contract (rc2-eligibility-1.0) at ``on``. Each
+    holding is checked on its own data (11 Dec 2026: one holding without a recent price must
+    not make the others look stale)."""
     from app.candidate.engine import data_key
     from app.lab.service import LabDataError
     from app.rc2.eligibility import check_instrument
+    if len(holdings) > 1:
+        return [e for h in holdings for e in eligibility(market, [h], on, overlay, supplement)]
     try:
         pos = labdata.build_position(market, [{"symbol": h["symbol"], "quantity": h["quantity"],
                                                **({"market": h["market"]} if h.get("market") else {})}
