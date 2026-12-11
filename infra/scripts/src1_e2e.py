@@ -325,6 +325,9 @@ def _run(run: Run, a: argparse.Namespace, ev: dict[str, Any]) -> None:
     st["naira_loan_on_dollar_collateral"] = _naira_loan(run)
     st["added_ngx_stock"] = _added_stock(run)
     st["added_us_stock"] = _added_stock(run, "US", [("PLTR", 3000), ("AAPL", 1000)])
+    # All markets, naira loan (11 Dec 2026): US and NGX shares, crypto and a tokenized stock in one portfolio.
+    st["all_markets"] = _added_stock(run, "ALL@NGN", [("AAPL", 500, "US"), ("GTCO", 200000, "NGX"), ("BTC", 1, "CRYPTO"),
+                                                      ("TSLAX", 200, "CRYPTO")])
     # 8d. Intelligence governance: the scheduled workflow (federated cure / slippage / recovery
     # duration on synthetic institutions), registry, signed transcript, privacy ledger.
     # The cycle now evaluates learned recovery duration through rebuilt surfaces (F41): it can
@@ -712,22 +715,24 @@ def _naira_loan(run: Run) -> dict[str, Any]:
                                                    "explanation")}}
 
 
-def _added_stock(run: Run, m: str = "NGX", holdings: list[tuple[str, float]] | None = None) -> dict[str, Any]:
+def _added_stock(run: Run, m: str = "NGX", holdings: list[tuple[Any, ...]] | None = None) -> dict[str, Any]:
     """A loan on a stock added with every listed stock (10 Dec 2026) next to one the method was
-    tested on: valued, checked and assessed like any other, labelled 'method applied'."""
+    tested on, or across all markets: valued, checked and assessed like any other."""
     holdings = holdings or [("ARADEL", 20000), ("GTCO", 100000)]
     pol = {**FAST, "label": f"SRC-1 added {m} stock", "market": m,
-           "contract": {**FAST["contract"], "annual_rate": 0.25 if m == "NGX" else 0.10},
-           "lender_policy": {"listed_equity_ltv": 0.6, "etf_ltv": 0.6}}
-    pid = f"{m.lower()}-all-{run.tag}"
+           "contract": {**FAST["contract"], "annual_rate": 0.25 if m == "NGX" or m.endswith("@NGN") else 0.10},
+           **({"currency_conversion": {"cost": 0, "settlement_days": 0}} if "@" in m else {}),
+           "lender_policy": {"listed_equity_ltv": 0.6, "etf_ltv": 0.6, "crypto_ltv": 0.5}}
+    pid = f"{m.lower().replace('@', '-')}-all-{run.tag}"
     run.call("op", "POST", "/product/policies", {"policy_id": pid, "body": pol})
     run.call("ap1", "POST", f"/product/policies/{pid}/1/approve", {"reason": "approved for the added-stock demonstration"})
-    pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"pf-{m.lower()}all-{run.tag}",
-                                                        "borrower_ref": f"borrower-{m.lower()}all-{run.tag}", "market": m,
-                                                        "holdings": [{"symbol": s_, "quantity": q_}
-                                                                     for s_, q_ in holdings]})
+    pf = run.call("op", "POST", "/product/portfolios", {"portfolio_id": f"pf-{m.lower().replace('@', '-')}all-{run.tag}",
+                                                        "borrower_ref": f"borrower-{m.lower().replace('@', '-')}all-{run.tag}", "market": m,
+                                                        "holdings": [{"symbol": x[0], "quantity": x[1],
+                                                                      **({"market": x[2]} if len(x) > 2 else {})}
+                                                                     for x in holdings]})
     el = run.call("op", "GET", f"/product/portfolios/{pf['portfolio_id']}")
-    loan_id = f"loan-{m.lower()}all-{run.tag}"
+    loan_id = f"loan-{m.lower().replace('@', '-')}all-{run.tag}"
     prop = run.call("op", "POST", "/product/loans", {"loan_id": loan_id, "portfolio_id": pf["portfolio_id"],
                                                      "policy_id": pid,
                                                      "requested_amount": 0.2 * pf["valuation"]["total"]})
