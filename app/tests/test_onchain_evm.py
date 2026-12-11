@@ -59,6 +59,7 @@ def test_markets_terms_are_signed_by_the_configured_signer_and_ordered(monkeypat
 
 def test_markets_terms_refuse_too_much_and_uninvited_wallets():
     import pytest
+
     from app.onchain import terms
     with pytest.raises(terms.TermsError):
         terms.build_request("robinhood-testnet", {"borrower": "0x" + "1" * 40, "assets": [

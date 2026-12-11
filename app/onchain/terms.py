@@ -37,7 +37,9 @@ def build_request(network: str, body: dict[str, Any]) -> dict[str, Any]:
     assets, amounts = list(body.get("assets") or []), [int(str(x)) for x in body.get("amounts") or []]
     if not assets or len(assets) != len(amounts) or len(assets) > 16:
         raise TermsError("assets and amounts: one amount per asset, at most 16")
-    holdings, seen = [], set()
+    holdings: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    addrs: list[str] = []
     for a, q in zip(assets, amounts, strict=True):
         info = lookup(d["assets"], str(a))
         if info is None:
@@ -45,6 +47,7 @@ def build_request(network: str, body: dict[str, Any]) -> dict[str, Any]:
         if info["address"] in seen or q <= 0:
             raise TermsError("each asset once, with a positive amount")
         seen.add(info["address"])
+        addrs.append(info["address"])
         holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": q / 10 ** info["decimals"]})
     amount = int(str(body.get("amount") or 0))
     if amount <= 0:
@@ -52,8 +55,7 @@ def build_request(network: str, body: dict[str, Any]) -> dict[str, Any]:
     markets = {h["market"] for h in holdings}
     return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings,
             "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "borrower": borrower,
-                        "offer_id": int(body.get("offer_id", 0)), "assets": [lookup(d["assets"], a)["address"]
-                                                                              for a in assets],
+                        "offer_id": int(body.get("offer_id", 0)), "assets": addrs,
                         "amounts": [str(q) for q in amounts], "amount": str(amount),
                         "loan_token": loan_token["address"], "loan_decimals": loan_token["decimals"]}}
 
