@@ -614,7 +614,12 @@ def protocols() -> dict[str, Any]:
                                    "maturity": b.get("maturity"), "asks": (b.get("asks") or [])[:3],
                                    "bids": (b.get("bids") or [])[:3]})
         out[f"midnight books chain {chain}"] = {"code": code, "books": len(data), "error": err}
-    out["midnight_open_books"] = {"count": len(open_books), "sample": open_books[:8]}
+    with_asks = [b for b in open_books if b["asks"]]
+    out["midnight_open_books"] = {"count": len(open_books), "with_borrow_offers": len(with_asks),
+                                  "with_lend_offers": sum(1 for b in open_books if b["bids"]),
+                                  "by_chain": {c: sum(1 for b in open_books if b["chain"] == c)
+                                               for c in sorted({b["chain"] for b in open_books})},
+                                  "borrow_offer_sample": with_asks[:6], "sample": open_books[:3]}
     for path in ("/v0/midnight/markets",):
         code, raw = _http("https://api.morpho.org" + path)
         body = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
