@@ -344,13 +344,17 @@ def build_markets_router(platform: Any) -> APIRouter:
                     row = current_connection().fetchone(
                         "SELECT job_id, status, result, created_at FROM product_jobs WHERE tenant_id=%s AND kind='markets_view' "
                         "ORDER BY created_at DESC LIMIT 1", (p.tenant_id,))
-                    if row and row.get("result"):
-                        views = (S._load(row["result"]) or {}).get("views") or {}
-                    stale = row is None or (time.time() - _epoch(row["created_at"]) > 86_400)
+                    res = (S._load(row["result"]) or {}) if row and row.get("result") else {}
+                    views = res.get("views") or {}
+                    stale = row is None or (time.time() - _epoch(row["created_at"]) > 86_400) \
+                        or (row["status"] == "succeeded" and "as_of_by_market" not in res)      # before per-market dates
                     if stale:
                         items = defi.view_items()
                         if items:
-                            _queue("markets_view", "defi", {"market": "US", "holdings": [], "items": items}, "defi-views")
+                            # each collateral on its own market's date (crypto trades at weekends)
+                            dates = {m: S.clock(m).isoformat() for m in sorted({it["market"] for it in items})}
+                            _queue("markets_view", "defi", {"market": "US", "holdings": [], "items": items,
+                                                            "as_of_by_market": dates}, "defi-views")
             finally:
                 reset_principal(token)
         except Exception as exc:  # noqa: BLE001 - the feed still works without Lombard's view

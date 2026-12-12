@@ -361,11 +361,13 @@ def markets_view(req: dict[str, Any]) -> dict[str, Any]:
     protocol's fixed liquidation LTV."""
     from app.onchain import terms
     pol = req["policy"]
-    as_of = date.fromisoformat(req["as_of"])
+    by_market = req.get("as_of_by_market") or {}
     t0 = time.perf_counter()
     views: dict[str, Any] = {}
     for it in req["items"]:
-        def levels(qty: float, it: dict[str, Any] = it) -> dict[str, Any]:
+        as_of = date.fromisoformat(by_market.get(it["market"]) or req["as_of"])     # crypto: today; US: last session
+
+        def levels(qty: float, it: dict[str, Any] = it, as_of: date = as_of) -> dict[str, Any]:
             lr = _lab_request(pol, it["market"], [{"symbol": it["symbol"], "quantity": qty}], 0.0, as_of, "admissible")
             lr["time_to_cash"] = pol.get("time_to_cash") or {}
             return lab.onchain_levels(lr)
@@ -386,7 +388,8 @@ def markets_view(req: dict[str, Any]) -> dict[str, Any]:
                                 "sale_ltv": L["liquidation_bps"] / 10_000}
         except Exception as exc:  # noqa: BLE001 - one symbol's failure must not hide the rest
             views[it["key"]] = {"status": f"{type(exc).__name__}: {str(exc)[:160]}"}
-    return {"outcome": "ASSESSED", "views": views, "as_of": req["as_of"], "seconds": time.perf_counter() - t0}
+    return {"outcome": "ASSESSED", "views": views, "as_of": req["as_of"], "as_of_by_market": by_market,
+            "seconds": time.perf_counter() - t0}
 
 
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:
