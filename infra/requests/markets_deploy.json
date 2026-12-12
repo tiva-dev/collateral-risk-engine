@@ -1,1 +1,1 @@
-{"action": "deploy-liquidity-factory", "network": "robinhood-testnet", "note": "Liquidity vault factory on Robinhood Chain testnet (keeper as default allocator)."}
+{"action": "lender-demo", "network": "robinhood-testnet", "note": "Institution flow through the API transactions: liquidity vault, approval offer, request, approve and pay, repay."}
