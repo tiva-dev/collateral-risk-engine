@@ -385,7 +385,9 @@ def build_markets_router(platform: Any) -> APIRouter:
             out.append({"job_id": row["job_id"], "status": row["status"], "created_at": str(row["created_at"]),
                         "error": (row.get("error") or "")[:300] or None, "as_of": res.get("as_of"),
                         "assessed": sorted(k for k, x in v.items() if x.get("status") == "assessed"),
-                        "not_assessed": {k: x.get("status") for k, x in v.items() if x.get("status") != "assessed"}})
+                        "as_of_by_market": res.get("as_of_by_market"),
+                        "not_assessed": {k: x.get("status") for k, x in v.items() if x.get("status") != "assessed"},
+                        "detail": {k: x.get("detail") for k, x in v.items() if x.get("detail") and k.startswith("CRYPTO:")}})
         return {"jobs": out}
 
     @r.get("/defi/markets")

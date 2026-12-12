@@ -4,6 +4,7 @@ from its stored request."""
 
 from __future__ import annotations
 
+import json
 import time
 from contextvars import ContextVar
 from datetime import UTC, date, datetime
@@ -374,7 +375,10 @@ def markets_view(req: dict[str, Any]) -> dict[str, Any]:
         try:
             first = levels(1.0)
             if first.get("status") != "LEVELS" or not float(first.get("collateral_value") or 0):
-                views[it["key"]] = {"status": first.get("message") or first.get("status") or "not covered"}
+                # keep the engine's own reasons (e.g. the last close and the session it is measured against)
+                detail = json.dumps({k: v for k, v in first.items() if k not in ("explanation_lines",)}, default=str)[:900]
+                views[it["key"]] = {"status": first.get("message") or first.get("status") or "not covered",
+                                    "as_of": as_of.isoformat(), "detail": detail}
                 continue
             qty = 100_000.0 / float(first["collateral_value"])
             lv = levels(qty)
