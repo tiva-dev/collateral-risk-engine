@@ -97,7 +97,7 @@
       "TSLA (Token-2022)": "5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw",
       "NVDA (Token-2022)": "B1w9H2kkNK5gFNYV9zCEjqTyCYERjJqg35jrhAsVRUUn",
       "deployer_vault": "Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD",
-      "offer": "DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i"
+      "offer": "FQBLUCU5SHntvBez18VGECQsfG3gqpy7JewiJsacSfVG (offer 1: 400k tUSD, 12%, 90 days, one-day cure window; offer 0 predates the upgrade and is unreadable, its test tUSD stays in escrow)"
     },
     "first_loan": {
       "date": "2026-12-12",
@@ -113,6 +113,39 @@
       "borrow_tx": "3dKe9QiAX6U5nst9NzEEVUYwVCsvGK38Zc1QnW1hEpZtVACVsz1oSfQqjbA3xp8ie1QY2Cc1gHw9JgkDAvrszAUw",
       "repay_tx": "4nFdaGNdDFk6K1TRcbx5eVJtstNtMSxwjy2DLRhrEJcQYEGTi2r7dzs3iasy13vQorZape4dt1tnN54UBtR1CHL9",
       "result": "vault pledged while open; repaid in full; vault released; loan account closed"
+    },
+    "keeper": "HA1rBNJY7V3HTbg2dPFbQc8DPJTRxZasnJJHKJexrXYY (keeper role; also the test market maker: 0.3 SOL, 100k tUSD)",
+    "listed": {
+      "TSLA": {
+        "price_account": "27Ah2Pi3h1EvJHpdNTY6daY19fgkPtKbogDDe4EFzcXU",
+        "first_price_usd": 349.17,
+        "max_slippage_bps": 500
+      },
+      "NVDA": {
+        "price_account": "3HGfvBi5XEQFTuuzBKQtNFwvLfQUmXxphcH4N4xhYTFw",
+        "first_price_usd": 127.53,
+        "max_slippage_bps": 500
+      }
+    },
+    "wallet_style_loan": {
+      "date": "2026-12-12",
+      "transaction_bytes": 1125,
+      "borrow_tx": "3CkkwhFWXCYjCPM52JmvYmSxiLg16iuTX8SxuzzsKpW5ExaPR5N5a9B3VVM7P9HwDGdTu5o2azNbLPCDdkAuMaGw",
+      "repay_tx": "63z7GRX44M8NsFYuNcZTsfAy9iCoDmrhYzngTf9jivxX8QYuZX5VV6u3or9EnyKdT1UnNrLjvVPcvvuZW65HokRW"
+    },
+    "keeper_drill": {
+      "date": "2026-12-12",
+      "note": "prices lowered to 55% on purpose; everything else real",
+      "borrowed_tusd": 500,
+      "ltv_bps_after_fall": 9535,
+      "margin_call_tx": "4kz4pcZDSV9NTX1xwD7v2xbAbSAwS2KtxeP5SfHgjBQreYxQA35tY8kns2uJxc2WmPPyu63nt8UFBKWwfHMFf2CG",
+      "sale": {
+        "sold": "2 TSLA",
+        "paid_to_lender_tusd": 382.17,
+        "tx": "27Fco2RCpUH2dG6foYzZ3mxUwrCxgRDAwBQQftAFgogyw3STatzPucXxiuY1fYbBCU57YZNV1dGFpzM182tAZh1y"
+      },
+      "debt_after_sale_tusd": 117.83,
+      "then": "prices restored, repaid, loan closed, vault restored to 2 TSLA + 2 NVDA"
     }
   }
 }

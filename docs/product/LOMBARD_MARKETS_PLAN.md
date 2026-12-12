@@ -224,8 +224,10 @@ Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves
 | Solana test setup | tUSD, test TSLA and NVDA on Token-2022, the deployer's Solana vault holding 2 of each, a 500k tUSD offer | `solana/scripts/devnet_tokens.py` |
 | The API prices a Solana vault and Lombard's Ed25519 signer signs the terms (bytes checked against the program in Rust) | Live | `app/onchain/solana.py` |
 | First Solana loan | Done on devnet: the vault's 2 TSLA + 2 NVDA (Token-2022) valued $953.40, terms up to $636.20 (call 85.8%, sale 88.7%); 100 tUSD borrowed (tx `3dKe9Q…AUw`), the vault pledged; repaid (tx `4nFdaG…CHL9`), the vault released and the loan closed | `solana/scripts/devnet_loan.py` |
-| The vault's Solana address and holdings on the borrower page (Solana wallet) | Live. Solana borrowing from the page needs the API to assemble the transaction (the page may only talk to Lombard's own server) | `markets-app.js` |
-| Solana prices, margin calls and sales | Not built | next |
+| The vault's Solana address and holdings on the borrower page (Solana wallet) | Live | `markets-app.js` |
+| Solana prices, margin calls and sales: keeper-pushed prices (stale after 4 days), margin calls with the offer's cure window, sales to a co-signing market maker (floor: Lombard's price less the token's slippage; ceiling: back to target) | Built, 11 tests; on devnet; drilled: prices lowered to 55% on purpose, the keeper code margin-called and sold 2 TSLA for 382.17 tUSD, debt 500 to 117.83 | `solana/lombard-market`, `app/onchain/solana_keeper.py` |
+| Solana keeper in the live watcher | Deployed with its own key; pushes prices while US stocks trade | watcher |
+| Solana borrowing from the page | Live: the API builds the whole transaction (1,125 of 1,232 bytes), the wallet signs; Lombard signs the terms' SHA-256 inline, so wallets may add their own instructions. Proven with the same transactions from a script | `markets-app.js`, `/markets/v1/solana/*` |
 | Aave V4 Equities Hub source | Not built | the v3 API does not include it |
 
 ## 8. Limits that still apply
