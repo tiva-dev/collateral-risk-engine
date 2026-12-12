@@ -1,1 +1,1 @@
-{"action": "keys", "network": "solana-devnet", "note": "Generate the Solana devnet keeper key (existing keys are not replaced)."}
+{"action": "deploy", "network": "solana-devnet", "note": "Upgrade both programs: prices, margin calls, sales to a co-signing market maker; terms digest signed inline."}
