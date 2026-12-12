@@ -1,1 +1,1 @@
-{"action": "loan", "mode": "loan", "network": "solana-devnet", "note": "Solana test loan through the API-built transactions (borrow and repay), as a wallet does it."}
+{"action": "loan", "mode": "drill", "network": "solana-devnet", "note": "Keeper drill on devnet: borrow 500, prices lowered to 55% on purpose, the keeper code margin-calls and sells to the test market maker, prices restored, repay."}
