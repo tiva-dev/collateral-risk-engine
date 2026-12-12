@@ -355,10 +355,19 @@ def build_markets_router(platform: Any) -> APIRouter:
                         if items:
                             # each collateral on its own market's date (crypto trades at weekends)
                             dates = {m: S.clock(m).isoformat() for m in sorted({it["market"] for it in items})}
+                            # each collateral's ingested sessions since the examined dataset, by its own
+                            # market (the crypto BTC is not the US bitcoin trust), bound into the request
+                            from app.product import datasources
+                            sup = {}
+                            for it in items:
+                                rows = datasources.supplement_rows(current_connection(), it["market"], it["symbol"],
+                                                                   dates[it["market"]])
+                                if rows:
+                                    sup[it["key"]] = rows
                             # the hour makes a retry a new job (identical requests return the existing job)
                             _queue("markets_view", "defi", {"market": "US", "holdings": [], "items": items,
-                                                            "as_of_by_market": dates, "hour": int(time.time() // 3600)},
-                                   "defi-views")
+                                                            "as_of_by_market": dates, "supplements": sup,
+                                                            "hour": int(time.time() // 3600)}, "defi-views")
             finally:
                 reset_principal(token)
         except Exception as exc:  # noqa: BLE001 - the feed still works without Lombard's view

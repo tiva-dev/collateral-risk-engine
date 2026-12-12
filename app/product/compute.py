@@ -368,8 +368,14 @@ def markets_view(req: dict[str, Any]) -> dict[str, Any]:
     for it in req["items"]:
         as_of = date.fromisoformat(by_market.get(it["market"]) or req["as_of"])     # crypto: today; US: last session
 
-        def levels(qty: float, it: dict[str, Any] = it, as_of: date = as_of) -> dict[str, Any]:
-            lr = _lab_request(pol, it["market"], [{"symbol": it["symbol"], "quantity": qty}], 0.0, as_of, "admissible")
+        rows = (req.get("supplements") or {}).get(it["key"])
+
+        def levels(qty: float, it: dict[str, Any] = it, as_of: date = as_of, rows: Any = rows) -> dict[str, Any]:
+            tok = _SUPPLEMENT.set({it["symbol"].upper(): rows} if rows else None)    # this collateral's recent sessions
+            try:
+                lr = _lab_request(pol, it["market"], [{"symbol": it["symbol"], "quantity": qty}], 0.0, as_of, "admissible")
+            finally:
+                _SUPPLEMENT.reset(tok)
             lr["time_to_cash"] = pol.get("time_to_cash") or {}
             return lab.onchain_levels(lr)
         try:
