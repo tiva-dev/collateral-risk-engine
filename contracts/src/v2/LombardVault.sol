@@ -9,6 +9,10 @@ import {MarketParams, IMorphoBlue, IAavePool} from "../liquidity/DeFi.sol";
 /// What the vault asks the market before it lets its owner move a token.
 interface IVaultMarket {
     function pledged(address vault, address token) external view returns (bool);
+}
+
+/// The market calls a vault makes for its owner (DeFi venues list, refinancing).
+interface IMarketCalls {
     function factory() external view returns (IVenueList);
     function borrow(LoanTermsLite calldata t, bytes calldata sig, address vault, address[] calldata assets,
                     uint256[] calldata amounts, address receiver) external returns (uint256 id, bool opened);
@@ -121,7 +125,7 @@ contract LombardVault is Initializable {
     address private _flashFrom;      // the Morpho the vault itself called (only it may call back)
 
     function _venue(address v) internal view {
-        if (!market.factory().defiVenue(v)) revert NotAVenue();
+        if (!IMarketCalls(address(market)).factory().defiVenue(v)) revert NotAVenue();
     }
 
     function _free(address token) internal view {
@@ -214,13 +218,13 @@ contract LombardVault is Initializable {
             (, uint128 shares,) = IMorphoBlue(morpho).position(_id(p), address(this));
             IMorphoBlue(morpho).repay(p, 0, shares, address(this), "");
             IMorphoBlue(morpho).withdrawCollateral(p, collateral, address(this), address(this));
-            market.borrow(t, sig, address(this), xs, qs, address(this));
+            IMarketCalls(address(market)).borrow(t, sig, address(this), xs, qs, address(this));
             // Morpho takes the flash loan back (approved above)
         } else if (_flash == 2) {
             (address morpho, MarketParams memory p, uint256 loanId, uint256 collateral, uint256 borrowAssets) =
                 abi.decode(data, (address, MarketParams, uint256, uint256, uint256));
             IERC20(p.loanToken).forceApprove(address(market), assets);
-            market.repay(loanId, assets);
+            IMarketCalls(address(market)).repay(loanId, assets);
             IERC20(p.loanToken).forceApprove(address(market), 0);
             _free(p.collateralToken);
             IERC20(p.collateralToken).forceApprove(morpho, collateral);
