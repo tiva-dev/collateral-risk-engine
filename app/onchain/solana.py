@@ -24,6 +24,7 @@ from typing import Any
 TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 TOKEN22 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 SYSTEM = "11111111111111111111111111111111"
+ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
 INSTRUCTIONS_SYSVAR = "Sysvar1nstructions1111111111111111111111111"
 ED25519_PROGRAM = "Ed25519SigVerify111111111111111111111111111"
 HEADERS = {"content-type": "application/json", "accept": "application/json", "user-agent": "rpc-client/1.0"}
@@ -333,7 +334,13 @@ def withdraw_instructions(d: dict[str, Any], w: dict[str, Any], signature: bytes
     for ta, px in valuation:
         accounts += [acct(ta), acct(px)]
     data = bytes([10]) + withdrawal_bytes(w) + bytes([decimals])
-    return [{"program": ED25519_PROGRAM, "accounts": [], "data": base64.b64encode(ed25519_ix_data(signature, pubkey, withdrawal_digest(w))).decode()},
+    # the owner's token account for that asset may not exist yet (everything sits in the vault):
+    # create it if missing (idempotent; the owner pays the small rent and keeps the account)
+    ata_ix = {"program": ATA_PROGRAM, "data": base64.b64encode(bytes([1])).decode(),
+              "accounts": [acct(owner, True, True), acct(dest, wr=True), acct(owner), acct(w["mint"]), acct(SYSTEM), acct(token_program)]}
+    if dest != associated_token_address(owner, w["mint"], token_program):
+        ata_ix = None                                            # a saved address's own account: it must exist already
+    return ([ata_ix] if ata_ix else []) + [{"program": ED25519_PROGRAM, "accounts": [], "data": base64.b64encode(ed25519_ix_data(signature, pubkey, withdrawal_digest(w))).decode()},
             {"program": prog, "accounts": accounts, "data": base64.b64encode(data).decode()}]
 
 

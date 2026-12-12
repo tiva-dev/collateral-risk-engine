@@ -545,3 +545,19 @@ def test_keeper_prices_crypto_collateral_from_live_quotes_or_coinbase() -> None:
     assert keeper.price_of(btc, {}, fetch=lambda s: 1 / 0) is None
     # 1 BTC (8 decimals) at $90,000 in tUSD (6 decimals), scaled 1e36 per base unit
     assert keeper.wanted_price(90_000.0, 8) == 90_000 * 10**6 * 10**36 // 10**8
+
+
+def test_solana_withdrawal_creates_the_owners_token_account_first() -> None:
+    from app.onchain import solana as SOL
+    from app.onchain.deployments import DEPLOYMENTS
+
+    d = DEPLOYMENTS["solana-devnet"]
+    owner, mint = "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf", "5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw"
+    w = {"program": d["loan_program"], "loan": owner, "mint": mint, "amount": 5, "max_ltv_bps": 6000, "nonce": 7, "deadline": 1}
+    mine = SOL.associated_token_address(owner, mint, SOL.TOKEN22)
+    ixs = SOL.withdraw_instructions(d, w, b"\0" * 64, b"\0" * 32, owner, owner, owner, mine, SOL.TOKEN22, 6, [])
+    assert [i["program"] for i in ixs] == [SOL.ATA_PROGRAM, SOL.ED25519_PROGRAM, d["loan_program"]]
+    assert ixs[0]["accounts"][1] == {"pubkey": mine, "signer": False, "writable": True}
+    other = SOL.associated_token_address(d["vault_program"], mint, SOL.TOKEN22)       # a saved address's account
+    assert SOL.withdraw_instructions(d, w, b"\0" * 64, b"\0" * 32, owner, owner, owner, other, SOL.TOKEN22, 6, [])[0]["program"] \
+        == SOL.ED25519_PROGRAM

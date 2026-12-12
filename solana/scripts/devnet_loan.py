@@ -98,7 +98,10 @@ def main() -> None:
         return
 
     if mode == "withdraw":
-        borrow(payer, 100 * 10**6)
+        if not loan_view(me).get("loan"):
+            borrow(payer, 100 * 10**6)
+        else:
+            print("SOLWITHDRAW using the loan already open")
         v = loan_view(me)
         tsla = next(h for h in v["holdings"] if h["mint"] == STOCKS[0])
         part = int(tsla["amount_raw"]) // 4
