@@ -1,1 +1,1 @@
-{"action": "deploy", "network": "solana-devnet", "note": "Upgrade both programs in place: terms name the loan program and are read from the Borrow instruction (fits Solana transaction size)."}
+{"action": "loan", "network": "solana-devnet", "note": "First Solana test loan (retry after the transaction-size fix): terms from Lombard API on the deployer vault, borrow 100 tUSD, repay."}
