@@ -91,6 +91,28 @@
     "loan_config": "9vfnFqfSt7kBtHABMPgzXAozmhQW3V27PG6RutqWBbaM",
     "loan_program_authority": "BjypoTCa1S72gLREWLyAG4zxKob3EQZzNpfsHitABukJ (the only key the vault program lets pledge or release)",
     "risk_signer_ed25519": "H11UB3rhGvA3rKhQGc5Vvq5EFKpcYpUHgyP5gDUF1czH",
-    "funding": "2.5 devnet SOL from the faucet (founder); about 0.56 spent on deployment"
+    "funding": "2.5 devnet SOL from the faucet (founder); about 0.56 spent on deployment",
+    "test_setup": {
+      "tUSD": "DGNpaXZiCFKPida5DNVcFXqyXej3drx1T41GonpRaBBg",
+      "TSLA (Token-2022)": "5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw",
+      "NVDA (Token-2022)": "B1w9H2kkNK5gFNYV9zCEjqTyCYERjJqg35jrhAsVRUUn",
+      "deployer_vault": "Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD",
+      "offer": "DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i"
+    },
+    "first_loan": {
+      "date": "2026-12-12",
+      "collateral": "2 TSLA + 2 NVDA in the deployer's vault",
+      "value_usd": 953.4,
+      "approved_up_to_usd": 636.2,
+      "levels_bps": {
+        "call": 8582,
+        "liquidation": 8869,
+        "target": 6673
+      },
+      "borrowed_tusd": 100,
+      "borrow_tx": "3dKe9QiAX6U5nst9NzEEVUYwVCsvGK38Zc1QnW1hEpZtVACVsz1oSfQqjbA3xp8ie1QY2Cc1gHw9JgkDAvrszAUw",
+      "repay_tx": "4nFdaGNdDFk6K1TRcbx5eVJtstNtMSxwjy2DLRhrEJcQYEGTi2r7dzs3iasy13vQorZape4dt1tnN54UBtR1CHL9",
+      "result": "vault pledged while open; repaid in full; vault released; loan account closed"
+    }
   }
 }

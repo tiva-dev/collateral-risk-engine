@@ -222,8 +222,9 @@ Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves
 | Solana loans: funded offers, borrow with Lombard's Ed25519-signed terms (bound to the vault's holdings; nonce used once), vault pledged while open, repay to the lender | Built; native tests pass | `solana/lombard-market` |
 | Solana on devnet | Deployed and set up: vault program `HVGMqb…jVD`, loan program `2MLx4m…E1X`; the vault program trusts only the loan program, the loan program trusts Lombard's Ed25519 signer `H11UB3…1czH` | `infra/markets/testnet.json` |
 | Solana test setup | tUSD, test TSLA and NVDA on Token-2022, the deployer's Solana vault holding 2 of each, a 500k tUSD offer | `solana/scripts/devnet_tokens.py` |
-| The API prices a Solana vault and Lombard's Ed25519 signer signs the terms (bytes checked against the program in Rust) | Built; deploying | `app/onchain/solana.py` |
-| The vault's Solana address and holdings on the borrower page (Solana wallet) | Built; deploying. Solana borrowing from the page needs the API to assemble the transaction (the page may only talk to Lombard's own server) | `markets-app.js` |
+| The API prices a Solana vault and Lombard's Ed25519 signer signs the terms (bytes checked against the program in Rust) | Live | `app/onchain/solana.py` |
+| First Solana loan | Done on devnet: the vault's 2 TSLA + 2 NVDA (Token-2022) valued $953.40, terms up to $636.20 (call 85.8%, sale 88.7%); 100 tUSD borrowed (tx `3dKe9Q…AUw`), the vault pledged; repaid (tx `4nFdaG…CHL9`), the vault released and the loan closed | `solana/scripts/devnet_loan.py` |
+| The vault's Solana address and holdings on the borrower page (Solana wallet) | Live. Solana borrowing from the page needs the API to assemble the transaction (the page may only talk to Lombard's own server) | `markets-app.js` |
 | Solana prices, margin calls and sales | Not built | next |
 | Aave V4 Equities Hub source | Not built | the v3 API does not include it |
 
