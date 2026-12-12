@@ -31,7 +31,11 @@ def check(name: str, ok: bool, detail: object) -> None:
 
 def main() -> None:
     s, jv = call("GET", "/defi/views")
-    print("APICHECK info Lombard's view jobs |", json.dumps(jv)[:1500])
+    for j in jv.get("jobs") or []:
+        print("APICHECK info view job |", j.get("job_id"), j.get("status"), j.get("created_at"), "| dates", j.get("as_of_by_market"),
+              "| assessed", j.get("assessed"), "| error", j.get("error"))
+        for k, det in (j.get("detail") or {}).items():
+            print("APICHECK info   ", k, det)
     s, d = call("GET", "/defi/markets?limit=8&collateral=BTC,ETH")
     notes = [m.get("lombard_note") for m in d.get("markets") or []]
     check("Aave/Morpho markets listed", s == 200 and bool(d.get("markets")), {"status": s, "count": len(d.get("markets") or [])})
