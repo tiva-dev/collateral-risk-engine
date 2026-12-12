@@ -15,6 +15,22 @@ interface IMorphoBlue {
         external returns (uint256 assetsSupplied, uint256 sharesSupplied);
     function withdraw(MarketParams memory marketParams, uint256 assets, uint256 shares, address onBehalf, address receiver)
         external returns (uint256 assetsWithdrawn, uint256 sharesWithdrawn);
+    function supplyCollateral(MarketParams memory marketParams, uint256 assets, address onBehalf, bytes memory data) external;
+    function withdrawCollateral(MarketParams memory marketParams, uint256 assets, address onBehalf, address receiver) external;
+    function borrow(MarketParams memory marketParams, uint256 assets, uint256 shares, address onBehalf, address receiver)
+        external returns (uint256 assetsBorrowed, uint256 sharesBorrowed);
+    function repay(MarketParams memory marketParams, uint256 assets, uint256 shares, address onBehalf, bytes memory data)
+        external returns (uint256 assetsRepaid, uint256 sharesRepaid);
+    function flashLoan(address token, uint256 assets, bytes calldata data) external;
+    function position(bytes32 id, address user) external view returns (uint256 supplyShares, uint128 borrowShares, uint128 collateral);
+}
+
+/// Aave v3 Pool.
+interface IAavePool {
+    function supply(address asset, uint256 amount, address onBehalfOf, uint16 referralCode) external;
+    function withdraw(address asset, uint256 amount, address to) external returns (uint256);
+    function borrow(address asset, uint256 amount, uint256 interestRateMode, uint16 referralCode, address onBehalfOf) external;
+    function repay(address asset, uint256 amount, uint256 interestRateMode, address onBehalfOf) external returns (uint256);
 }
 
 /// Morpho Midnight (fixed rate, fixed maturity), from docs.morpho.org/developers/contracts/midnight

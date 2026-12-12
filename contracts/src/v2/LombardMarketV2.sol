@@ -255,7 +255,9 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
                     uint256[] calldata amounts, address receiver) external nonReentrant returns (uint256 id, bool opened)
     {
         if (!factory.isVault(vault)) revert NotAVault();
-        if (LombardVault(payable(vault)).owner() != msg.sender || t.borrower != msg.sender) revert NotAllowed();
+        // the owner, or the vault itself acting for its owner (a refinancing it runs in one transaction)
+        address owner_ = LombardVault(payable(vault)).owner();
+        if ((msg.sender != owner_ && msg.sender != vault) || t.borrower != owner_) revert NotAllowed();
         if (loanOf[vault] != 0 || requestOf[vault] != 0) revert VaultBusy();
         if (receiver == address(0) || assets.length == 0 || assets.length > MAX_ASSETS
             || assets.length != amounts.length || keccak256(abi.encode(vault, assets, amounts)) != t.portfolio) {

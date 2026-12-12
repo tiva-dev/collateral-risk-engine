@@ -14,6 +14,11 @@ contract VaultFactory {
     address public immutable admin;
     address public market;
     mapping(address => bool) public isVault;
+    /// The DeFi protocols vault owners may borrow from with their vault (Morpho Blue, Aave pools on
+    /// this chain). A list, so a stolen owner key can't move tokens to an arbitrary contract.
+    mapping(address => bool) public defiVenue;
+
+    event DefiVenueSet(address venue, bool allowed);
 
     event VaultCreated(address indexed owner, address vault);
     event MarketSet(address market);
@@ -30,6 +35,12 @@ contract VaultFactory {
         require(msg.sender == admin && market == address(0) && market_ != address(0), "market already set");
         market = market_;
         emit MarketSet(market_);
+    }
+
+    function setDefiVenue(address venue, bool allowed) external {
+        require(msg.sender == admin, "admin only");
+        defiVenue[venue] = allowed;
+        emit DefiVenueSet(venue, allowed);
     }
 
     function vaultOf(address owner) public view returns (address) {
