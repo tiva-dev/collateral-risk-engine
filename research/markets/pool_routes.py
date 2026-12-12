@@ -9,7 +9,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, ".")
-from research.data_sources.fork_tokens import TARGETS, token_address  # noqa: E402
+from research.data_sources.fork_tokens import TARGETS, token_address
 
 GT = "https://api.geckoterminal.com/api/v2"
 GT_NET = {"base": "base", "ethereum": "eth", "bnb": "bsc", "robinhood": "robinhood", "solana": "solana"}

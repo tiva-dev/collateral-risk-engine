@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, ".")
-from app.onchain import evm, rpc  # noqa: E402
+from app.onchain import evm, rpc
 
 API = "https://uselombard.io/markets/v1"
 NET = "robinhood-testnet-v2"

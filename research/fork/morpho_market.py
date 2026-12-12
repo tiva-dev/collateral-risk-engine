@@ -4,11 +4,10 @@ study already runs, and tries the known spellings of the oracle and rate-model f
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
-
-import os
 
 CHAIN = int(os.environ.get("MB_CHAIN", "8453"))
 USDC_BASE = {8453: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", 1: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"}[CHAIN]
