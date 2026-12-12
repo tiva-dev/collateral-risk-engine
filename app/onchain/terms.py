@@ -218,6 +218,8 @@ def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None) -> 
     the request."""
     from app.onchain import rpc as R
     d = deployment(network)
+    if d.get("chain") == "solana":
+        return _build_solana_withdrawal(network, d, body)
     reader = reader or R
     loan_id = int(body.get("loan_id", -1))
     asset = lookup(d["assets"], str(body.get("asset") or ""))
@@ -248,6 +250,65 @@ def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None) -> 
                         "loan_decimals": lt["decimals"], "version": int(d.get("version", 1))}}
 
 
+def _build_solana_withdrawal(network: str, d: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Solana: the loan, the vault's holdings and the debt read from the chain, never from the request."""
+    import time as _t
+
+    from app.onchain import solana as SOL
+    owner, mint = str(body.get("owner") or ""), str(body.get("asset") or "")
+    amount = int(str(body.get("amount") or 0))
+    if mint not in d["assets"] or amount <= 0:
+        raise TermsError("owner, a listed asset and a positive amount are required")
+    try:
+        vault = SOL.vault_address(d["vault_program"], owner)
+    except (ValueError, IndexError) as exc:
+        raise TermsError("owner must be a Solana wallet address") from exc
+    loan_addr = SOL.find_program_address([b"loan", SOL.key(vault)], d["loan_program"])[0]
+    raw = SOL.account_data(d["rpc"], loan_addr)
+    if raw is None:
+        raise TermsError("this vault has no open loan (withdraw from the vault directly)")
+    loan = SOL.parse_loan(raw)
+    held = SOL.holdings(d["rpc"], vault)
+    have = (held.get(mint) or {}).get("amount", 0)
+    if amount > have:
+        raise TermsError(f"the vault holds {have} of that asset; {amount} asked")
+    after, pairs = [], []
+    for m in loan["collateral"]:
+        h = held.get(m) or {"amount": 0, "decimals": 6, "account": SOL.associated_token_address(vault, m, SOL.TOKEN22)}
+        left = h["amount"] - (amount if m == mint else 0)
+        info = d["assets"].get(m)
+        if info and left > 0:
+            after.append({"symbol": info["symbol"], "market": info["market"], "quantity": left / 10 ** h["decimals"]})
+        pairs.append((h["account"], SOL.price_account(d["loan_program"], m)))
+    if not after:
+        raise TermsError("withdrawing everything: repay the loan instead")
+    lt = next(iter(d["loan_tokens"].values()))
+    src = held[mint]
+    markets = {h["market"] for h in after}
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": after,
+            "onchain": {"network": network, "chain": "solana", "owner": owner, "vault": vault, "loan": loan_addr, "asset": mint,
+                        "amount": str(amount), "debt": str(SOL.debt_now(loan, _t.time())), "loan_decimals": lt["decimals"],
+                        "source": src["account"], "token_program": src["token_program"], "decimals": src["decimals"],
+                        "valuation": pairs, "call_bps": loan["levels"]["call_bps"]}}
+
+
+def _sign_solana_withdrawal(oc: dict[str, Any], L: dict[str, Any]) -> dict[str, Any]:
+    from app.onchain import solana as SOL
+    seed = SOL.signer_seed()
+    if seed is None:
+        return {"outcome": "NO_SIGNER", "reason": "the Solana risk signer key is not available to this process"}
+    d = deployment(oc["network"])
+    w = {"program": d["loan_program"], "loan": oc["loan"], "mint": oc["asset"], "amount": int(oc["amount"]),
+         "max_ltv_bps": min(L["max_ltv_bps"], int(oc["call_bps"]) - 1), "nonce": secrets.randbits(63),
+         "deadline": int(time.time()) + TERMS_TTL}
+    sig, pub = SOL.sign(seed, SOL.withdrawal_digest(w))
+    dest = SOL.associated_token_address(oc["owner"], oc["asset"], oc["token_program"])
+    return {"outcome": "SIGNED", "chain": "solana", "network": oc["network"], "withdrawal": {**w, "nonce": str(w["nonce"])},
+            "signature": SOL.b58encode(sig), "signer": SOL.b58encode(pub), "owner": oc["owner"], "destination": dest,
+            "instructions": SOL.withdraw_instructions(d, w, sig, pub, oc["owner"], oc["vault"], oc["source"], dest,
+                                                      oc["token_program"], int(oc["decimals"]), [tuple(x) for x in oc["valuation"]])}
+
+
 def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     """Approve when the debt is within what Lombard would lend today against what remains; sign
     that limit, which the contract re-checks after moving the tokens."""
@@ -269,6 +330,8 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
                 "reason": (f"after the withdrawal the debt ({debt:,.2f}) would exceed Lombard's limit for what remains "
                            f"({limit:,.2f}, {L['max_ltv_bps'] / 100:.2f}% of {value_after:,.2f}); withdraw less or "
                            "repay part of the loan first")}
+    if oc.get("chain") == "solana":
+        return {**out, **_sign_solana_withdrawal(oc, L)}
     key = signer_key()
     if key is None:
         return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}

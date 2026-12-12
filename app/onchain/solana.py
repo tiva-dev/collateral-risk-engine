@@ -308,3 +308,84 @@ def repay_instruction(d: dict[str, Any], loan: dict[str, Any], payer: str, amoun
                          acct(associated_token_address(payer, usd, tp), w=True), acct(usd), acct(tp), acct(loan["vault"], w=True),
                          acct(vprog), acct(find_program_address([b"config"], vprog)[0]),
                          acct(find_program_address([b"authority"], prog)[0]), acct(loan["borrower"], w=True)]}
+
+
+# ---------------------------------------------------------------------------- withdrawals while open
+
+def withdrawal_bytes(w: dict[str, Any]) -> bytes:
+    return (key(w["program"]) + key(w["loan"]) + key(w["mint"])
+            + struct.pack("<QHQq", int(w["amount"]), int(w["max_ltv_bps"]), int(w["nonce"]), int(w["deadline"])))
+
+
+def withdrawal_digest(w: dict[str, Any]) -> bytes:
+    return hashlib.sha256(withdrawal_bytes(w)).digest()
+
+
+def withdraw_instructions(d: dict[str, Any], w: dict[str, Any], signature: bytes, pubkey: bytes, owner: str, vault: str,
+                          source: str, dest: str, token_program: str, decimals: int,
+                          valuation: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    prog, vprog = d["loan_program"], d["vault_program"]
+    acct = lambda p, s=False, wr=False: {"pubkey": p, "signer": s, "writable": wr}
+    accounts = [acct(owner, True, True), acct(find_program_address([b"market"], prog)[0]), acct(w["loan"]), acct(vault),
+                acct(vprog), acct(find_program_address([b"config"], vprog)[0]), acct(find_program_address([b"authority"], prog)[0]),
+                acct(find_program_address([b"nonce", struct.pack("<Q", int(w["nonce"]))], prog)[0], wr=True), acct(SYSTEM),
+                acct(INSTRUCTIONS_SYSVAR), acct(source, wr=True), acct(w["mint"]), acct(dest, wr=True), acct(token_program)]
+    for ta, px in valuation:
+        accounts += [acct(ta), acct(px)]
+    data = bytes([10]) + withdrawal_bytes(w) + bytes([decimals])
+    return [{"program": ED25519_PROGRAM, "accounts": [], "data": base64.b64encode(ed25519_ix_data(signature, pubkey, withdrawal_digest(w))).decode()},
+            {"program": prog, "accounts": accounts, "data": base64.b64encode(data).decode()}]
+
+
+# ---------------------------------------------------------------------------- offers and lender actions
+
+OFFER_LEN = 32 + 32 + 8 + 2 + 4 + 4 + 2 + 1 + 1
+
+
+def offers(d: dict[str, Any]) -> list[dict[str, Any]]:
+    res = _rpc(d["rpc"], "getProgramAccounts", [d["loan_program"], {"encoding": "base64", "commitment": "confirmed",
+                                                                     "filters": [{"dataSize": OFFER_LEN}]}])
+    out = []
+    for r in res:
+        b = base64.b64decode(r["account"]["data"][0])
+        lender, mint = b58encode(b[0:32]), b58encode(b[32:64])
+        available, rate, term, cure, max_ltv = struct.unpack_from("<QHIIH", b, 64)
+        info = d["loan_tokens"].get(mint) or {}
+        dec = int(info.get("decimals", 6))
+        out.append({"offer": r["pubkey"], "lender": lender, "loan_token": mint, "currency": info.get("symbol", "?"),
+                    "available": available / 10**dec, "rate_bps": rate, "term_days": term // 86_400, "cure_hours": cure // 3600,
+                    "max_ltv_bps": max_ltv, "open": bool(b[84]), "automatic": True, "all_assets": True})
+    return out
+
+
+def lender_instructions(d: dict[str, Any], action: str, lender: str, p: dict[str, Any]) -> list[dict[str, Any]]:
+    prog = d["loan_program"]
+    usd = next(iter(d["loan_tokens"]))
+    tp = d["loan_tokens"][usd].get("token_program", TOKEN)
+    dec = int(d["loan_tokens"][usd]["decimals"])
+    auth = find_program_address([b"authority"], prog)[0]
+    escrow = associated_token_address(auth, usd, tp)
+    acct = lambda p_, s=False, w=False: {"pubkey": p_, "signer": s, "writable": w}
+    mine = associated_token_address(lender, usd, tp)
+    if action == "post_offer":
+        offer_id = int(p["offer_id"])
+        offer = find_program_address([b"offer", key(lender), struct.pack("<Q", offer_id)], prog)[0]
+        data = bytes([1]) + struct.pack("<QQHIIHB", offer_id, round(float(p["amount"]) * 10**dec), int(p["rate_bps"]),
+                                        int(p["term_days"]) * 86_400, int(p.get("cure_hours") or 24) * 3600,
+                                        int(p.get("max_ltv_bps") or 0), dec)
+        return [{"program": prog, "data": base64.b64encode(data).decode(),
+                 "accounts": [acct(lender, True, True), acct(offer, w=True), acct(mine, w=True), acct(escrow, w=True), acct(usd),
+                              acct(tp), acct(SYSTEM)]}]
+    if action == "withdraw_offer":
+        data = bytes([2]) + struct.pack("<QB", round(float(p["amount"]) * 10**dec), dec)
+        return [{"program": prog, "data": base64.b64encode(data).decode(),
+                 "accounts": [acct(lender, True), acct(str(p["offer"]), w=True), acct(escrow, w=True), acct(mine, w=True), acct(usd),
+                              acct(tp), acct(auth)]}]
+    raise ValueError(f"unknown Solana lender action {action}")
+
+
+def next_offer_id(d: dict[str, Any], lender: str, limit: int = 64) -> int:
+    for i in range(limit):
+        if account_data(d["rpc"], find_program_address([b"offer", key(lender), struct.pack("<Q", i)], d["loan_program"])[0]) is None:
+            return i
+    raise ValueError("too many offers for this lender")

@@ -485,3 +485,16 @@ async fn part_of_the_collateral_comes_back_while_the_loan_stays_open() {
     let tx = [ed25519_withdrawal(&s.env.risk, &ok), withdraw_ix(&s, &ok, own)];
     assert!(s.env.send(&tx, &[&borrower]).await.is_err());
 }
+
+
+/// The back end's withdrawal bytes (app/onchain/solana.py, withdrawal_bytes) are what this program signs over.
+#[test]
+fn python_withdrawal_bytes_match() {
+    use std::str::FromStr;
+    let k = |s: &str| Pubkey::from_str(s).unwrap();
+    let w = Withdrawal { program: k("2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X"), loan: k("3Ze2GJReGTj9imFaDjH3NUS9mPSNdUSeFcxHUREfiRdb"),
+                         mint: k("5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw"), amount: 2_000_000, max_ltv_bps: 6000, nonce: 77,
+                         deadline: 1_800_000_000 };
+    let hex: String = borsh::to_vec(&w).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, "1411dc269e0dca1f4e37d749e29ad4ae89af3904ca73e1e20a31b4830c3872ca2613d206a91dc8c6006bd2f1a37909c4dedf89bb226927169591be0bc33be112425829d80410e6763bc8e72590498f63a9a989bcc9904d0ac6defe652a9cabfa80841e000000000070174d0000000000000000d2496b00000000");
+}

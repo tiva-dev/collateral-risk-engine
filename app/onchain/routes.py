@@ -33,6 +33,11 @@ class RepayIn(BaseModel):
     amount: float = Field(..., gt=0)
 
 
+class SavedAddressIn(BaseModel):
+    address: str = Field(..., min_length=42, max_length=42)
+    allowed: bool = True
+
+
 class LenderTxIn(BaseModel):
     action: str = Field(..., max_length=40)
     params: dict[str, Any] = Field(default_factory=dict)
@@ -44,8 +49,9 @@ class SolanaRepayIn(BaseModel):
 
 
 class WithdrawalIn(BaseModel):
-    loan_id: int = Field(..., ge=0)
-    asset: str = Field(..., min_length=42, max_length=42)
+    loan_id: int = Field(0, ge=0)                                # EVM: the loan
+    owner: str | None = Field(None, max_length=44)              # Solana: the vault's owner
+    asset: str = Field(..., min_length=32, max_length=44)
     amount: str = Field(..., min_length=1, max_length=40)
 
 
@@ -148,9 +154,14 @@ def build_markets_router(platform: Any) -> APIRouter:
     def offers(network: str) -> dict[str, Any]:
         """Open lender offers, read from the market contract (cached 30 seconds)."""
         d = _chain(network)
-        if d.get("chain") == "solana":
-            raise HTTPException(404, "Solana offers: see /deployments (the offer list) for now")
         hit = cache.get(("offers", network))
+        if d.get("chain") == "solana":
+            from app.onchain import solana as SOL
+            if hit and time.time() - hit[0] < 30:
+                return hit[1]
+            sol = {"network": network, "loan_program": d["loan_program"], "offers": [o for o in _read(SOL.offers, d) if o["open"]]}
+            cache[("offers", network)] = (time.time(), sol)
+            return sol
         if hit and time.time() - hit[0] < 30:
             return hit[1]
         out = {"network": network, "market": d["market"], "offers": [o for o in _read(wallet.offers, d) if o["open"]]}
@@ -214,6 +225,17 @@ def build_markets_router(platform: Any) -> APIRouter:
     def lender_tx(network: str, body: LenderTxIn) -> dict[str, Any]:
         """Ready-made transactions for one lender action; the wallet signs and sends them in order."""
         d = _chain(network)
+        if d.get("chain") == "solana":
+            from app.onchain import solana as SOL
+            who = str(body.params.get("lender") or "")
+            try:
+                params = dict(body.params)
+                if body.action == "post_offer" and "offer_id" not in params:
+                    params["offer_id"] = _read(SOL.next_offer_id, d, who)
+                ixs = SOL.lender_instructions(d, body.action, who, params)
+            except (KeyError, ValueError, TypeError) as exc:
+                raise HTTPException(422, f"{body.action}: {exc}") from exc
+            return {"network": network, "action": body.action, "transaction": _read(SOL.unsigned_transaction, d["rpc"], who, ixs)}
         try:
             return {"network": network, "action": body.action, "transactions": lender.transactions(d, body.action, body.params)}
         except (KeyError, ValueError, TypeError) as exc:
@@ -258,7 +280,30 @@ def build_markets_router(platform: Any) -> APIRouter:
         return _queue("markets_withdrawal", network, req, "withdrawals")
 
     @r.get("/withdrawals/{network}/{job_id}")
-    def get_withdrawal(network: str, job_id: str) -> dict[str, Any]:
-        return _result("markets_withdrawal", network, job_id)
+    def get_withdrawal(network: str, job_id: str, to: str | None = None) -> dict[str, Any]:
+        """Approved withdrawals come with the transaction: Solana to the owner's token account; EVM to
+        ``to`` (the owner, by default the vault checks it is the owner or a saved address)."""
+        out = _result("markets_withdrawal", network, job_id)
+        res = out.get("result") or {}
+        if res.get("outcome") != "SIGNED":
+            return out
+        d = _chain(network)
+        if res.get("chain") == "solana":
+            from app.onchain import solana as SOL
+            out["transaction"] = _read(SOL.unsigned_transaction, d["rpc"], res["owner"], res["instructions"])
+        elif to:
+            if len(to) != 42 or not to.startswith("0x"):
+                raise HTTPException(422, "to must be an address")
+            out["withdraw_tx"] = wallet.withdraw_tx(d, res, to)
+        return out
+
+    @r.post("/vaults/{network}/{owner}/saved-address")
+    def saved_address(network: str, owner: str, body: SavedAddressIn) -> dict[str, Any]:
+        """The transaction that saves (or removes) a withdrawal address on the owner's vault."""
+        d = _chain(network)
+        if d.get("chain") == "solana":
+            raise HTTPException(404, "Solana: use the vault program's AddWithdrawalAddress")
+        v = _read(wallet.vault, d, owner)
+        return {"network": network, "transactions": [wallet.saved_address_tx(v["vault"], body.address, body.allowed)]}
 
     return r

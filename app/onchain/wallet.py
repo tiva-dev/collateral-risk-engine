@@ -139,3 +139,18 @@ def repay_txs(d: dict[str, Any], loan_id: int, amount: float) -> list[dict[str, 
                 f"Allow the market to take {amount:,.2f} {d['loan_tokens'][token].get('symbol', '')}"),
             _tx(d["market"], rpc.selector("repay(uint256,uint256)") + evm.encode((loan_id, "uint256"), (raw, "uint256")),
                 "Repay")]
+
+
+def withdraw_tx(d: dict[str, Any], signed: dict[str, Any], to: str) -> dict[str, Any]:
+    """The withdrawal Lombard approved, to ``to`` (the owner or a saved address; the vault checks)."""
+    w = signed["withdrawal"]
+    sig = bytes.fromhex(signed["signature"].removeprefix("0x"))
+    head = evm.encode((int(w["loanId"]), "uint256"), (w["asset"], "address"), (int(w["amount"]), "uint256"), (to, "address"),
+                      (int(w["maxLtvBps"]), "uint256"), (int(w["nonce"]), "uint256"), (int(w["deadline"]), "uint256"), (8 * 32, "uint256"))
+    data = rpc.selector("withdrawCollateral(uint256,address,uint256,address,uint16,uint64,uint64,bytes)") + head + _bytes(sig)
+    return _tx(signed["market"], data, "Take part of the collateral back")
+
+
+def saved_address_tx(vault: str, to: str, allowed: bool = True) -> dict[str, Any]:
+    return _tx(vault, rpc.selector("setWithdrawalAddress(address,bool)") + evm.encode((to, "address"), (allowed, "bool")),
+               "Save a withdrawal address" if allowed else "Remove a withdrawal address")
