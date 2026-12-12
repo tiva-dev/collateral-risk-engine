@@ -305,7 +305,7 @@ fn valuation<'a, 'b>(program_id: &Pubkey, loan: &Loan, it: &mut std::slice::Iter
 }
 
 fn ltv_bps(debt: u64, value: u128) -> u128 {
-    if value == 0 { u128::MAX } else { debt as u128 * BPS / value }
+    (debt as u128 * BPS).checked_div(value).unwrap_or(u128::MAX)     // nothing held: infinitely past every level
 }
 
 fn close<'a>(loan_ai: &AccountInfo<'a>, to: &AccountInfo<'a>) -> ProgramResult {
