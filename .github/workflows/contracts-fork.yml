@@ -13,6 +13,7 @@ on:
       - "contracts/test/ForkVaultDefi.t.sol"
       - "contracts/test/ForkCurated.t.sol"
       - "contracts/test/ForkSameAddress.t.sol"
+      - "contracts/test/ForkBridges.t.sol"
       - "contracts/src/v2/**"
       - "contracts/src/liquidity/**"
       - "research/fork/**"
@@ -69,6 +70,13 @@ jobs:
           set -euo pipefail
           forge test --match-path test/ForkSameAddress.t.sol -vv | tee same.txt
           grep -E "PASS|FAIL|FORKSAME" same.txt
+      - name: CCTP and USDT0 on Ethereum, as the back end calls them
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORK_BRIDGES=true forge test --match-path test/ForkBridges.t.sol --fork-url https://ethereum-rpc.publicnode.com -vv | tee bridges.txt
+          grep -E "PASS|FAIL|FORKBRIDGE" bridges.txt
       - name: Lombard-curated Morpho vault on Ethereum
         working-directory: contracts
         shell: bash

@@ -10,7 +10,17 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.onchain import defi, evm, lender, rpc, screening, solana, terms, wallet
+from app.onchain import (
+    bridges,
+    defi,
+    evm,
+    lender,
+    rpc,
+    screening,
+    solana,
+    terms,
+    wallet,
+)
 from app.onchain.deployments import DEPLOYMENTS, MARKETS_POLICY, MARKETS_TENANT
 from app.platform.context import Principal, reset_principal, set_principal
 
@@ -37,6 +47,15 @@ class RepayIn(BaseModel):
 class SavedAddressIn(BaseModel):
     address: str = Field(..., min_length=42, max_length=42)
     allowed: bool = True
+
+
+class BridgeIn(BaseModel):
+    src: str = Field(..., max_length=20)
+    dst: str = Field(..., max_length=20)
+    amount: str = Field(..., min_length=1, max_length=30)       # smallest units (6 decimals for USDC and USDT)
+    sender: str = Field(..., max_length=44)
+    recipient: str = Field(..., max_length=44)
+    fast: bool = False                                           # CCTP: fast transfer (Circle's fee) or standard
 
 
 class LenderSettingsIn(BaseModel):
@@ -147,6 +166,48 @@ def build_markets_router(platform: Any) -> APIRouter:
             if reason:
                 raise HTTPException(403, reason)
         return _queue("markets_terms", network, req, "terms")
+
+    def _mainnet_routes() -> None:
+        import os
+        if os.environ.get("CRI_MARKETS_MAINNET_ROUTES") != "true":
+            raise HTTPException(403, "moving dollars between main networks opens with Lombard Markets' launch "
+                                     "(after the security audit and the legal view)")
+
+    @r.post("/bridges/cctp")
+    def bridge_cctp(body: BridgeIn) -> dict[str, Any]:
+        """USDC between chains with Circle's CCTP: the wallet approves and burns; after Circle's
+        attestation, GET /bridges/cctp/{src}/{tx_hash} gives the receive transaction."""
+        _mainnet_routes()
+        try:
+            fee = _read(bridges.cctp_fee, body.src, body.dst, body.fast)
+            return {"route": "CCTP", "fee_bps": fee["bps"], "finality": "fast" if body.fast else "standard",
+                    "transactions": bridges.cctp_burn_txs(body.src, body.dst, int(body.amount), body.recipient, body.fast, fee["bps"])}
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(422, f"CCTP: {exc}") from exc
+
+    @r.get("/bridges/cctp/{src}/{tx_hash}")
+    def bridge_cctp_receive(src: str, tx_hash: str) -> dict[str, Any]:
+        _mainnet_routes()
+        if src not in bridges.CCTP_DOMAIN or len(tx_hash) != 66:
+            raise HTTPException(422, "a CCTP chain and a transaction hash")
+        att = _read(bridges.cctp_attestation, src, tx_hash)
+        if att is None:
+            return {"status": "pending", "note": "Circle has not attested yet: standard transfers wait for finality"}
+        return {"status": "ready", "transaction": bridges.cctp_receive_tx(att["message"], att["attestation"])}
+
+    @r.post("/bridges/usdt0")
+    def bridge_usdt0(body: BridgeIn) -> dict[str, Any]:
+        """USDT between chains with USDT0 (from Ethereum: Tether's USDT, locked by USDT0's adapter)."""
+        _mainnet_routes()
+        if body.src != "ethereum":
+            raise HTTPException(422, "USDT0 from Ethereum for now; from other chains the USDT0 contract is read from "
+                                     "Ethereum's adapter first")
+        try:
+            return {"route": "USDT0", "transactions": _read(bridges.usdt0_send_txs, bridges.RPC["ethereum"],
+                                                            bridges.USDT0_ETHEREUM_ADAPTER, bridges.USDT_ETHEREUM, body.dst,
+                                                            int(body.amount), body.sender, body.recipient)}
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(422, f"USDT0: {exc}") from exc
 
     @r.get("/lenders/{network}/{lender}/settings")
     def lender_settings(network: str, lender: str) -> dict[str, Any]:

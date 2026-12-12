@@ -561,3 +561,38 @@ def test_solana_withdrawal_creates_the_owners_token_account_first() -> None:
     other = SOL.associated_token_address(d["vault_program"], mint, SOL.TOKEN22)       # a saved address's account
     assert SOL.withdraw_instructions(d, w, b"\0" * 64, b"\0" * 32, owner, owner, owner, other, SOL.TOKEN22, 6, [])[0]["program"] \
         == SOL.ED25519_PROGRAM
+
+
+def test_bridges_cctp_fee_attestation_and_usdt0_send() -> None:
+    import pytest
+
+    from app.onchain import bridges as B
+
+    fees = [{"finalityThreshold": 1000, "minimumFee": 1.3}, {"finalityThreshold": 2000, "minimumFee": 0}]
+    assert B.cctp_fee("ethereum", "base", True, get=lambda u: fees) == {"bps": 1.3, "finality": 1000}
+    assert B.cctp_fee("ethereum", "base", False, get=lambda u: fees)["bps"] == 0
+    txs = B.cctp_burn_txs("ethereum", "base", 1_000 * 10**6, "0x" + "0b" * 20, fast=True, fee_bps=1.3)
+    assert [t["to"] for t in txs] == [B.USDC["ethereum"], B.CCTP_TOKEN_MESSENGER]
+    assert int(txs[1]["data"][2 + 8 + 64 * 5: 2 + 8 + 64 * 6], 16) == 130_000          # max fee: 1.3 bps of 1,000 USDC
+    with pytest.raises(ValueError):
+        B.cctp_burn_txs("base", "base", 1, "0x" + "0b" * 20)
+    pending = {"messages": [{"status": "pending_confirmations", "attestation": "PENDING"}]}
+    done = {"messages": [{"status": "complete", "message": "0x01", "attestation": "0x02"}]}
+    assert B.cctp_attestation("ethereum", "0xabc", get=lambda u: pending) is None
+    assert B.cctp_attestation("ethereum", "0xabc", get=lambda u: done) == {"message": "0x01", "attestation": "0x02"}
+
+    class R:
+        selector = staticmethod(rpc.selector)
+
+        @staticmethod
+        def call(_u: str, _to: str, data: bytes) -> bytes:
+            if data[:4] == rpc.selector("peers(uint32)"):
+                return bytes(31) + b"\x01" if int.from_bytes(data[4:36], "big") == 30110 else bytes(32)
+            return evm.encode((123_456, "uint256"), (0, "uint256"))                    # quoteSend
+
+    txs = B.usdt0_send_txs("u", B.USDT0_ETHEREUM_ADAPTER, B.USDT_ETHEREUM, "arbitrum", 10**9, "0x" + "a1" * 20,
+                           "0x" + "0b" * 20, reader=R)
+    assert [t["label"].split()[0] for t in txs] == ["Reset", "Allow", "Send"]          # Tether's allowance rule
+    assert txs[-1]["value"] == hex(123_456) and txs[-1]["to"] == B.USDT0_ETHEREUM_ADAPTER
+    with pytest.raises(ValueError):
+        B.usdt0_send_txs("u", B.USDT0_ETHEREUM_ADAPTER, B.USDT_ETHEREUM, "base", 10**9, "0x" + "a1" * 20, "0x" + "0b" * 20, reader=R)
