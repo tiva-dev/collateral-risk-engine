@@ -7,6 +7,7 @@ import {LombardMarketV2} from "../src/v2/LombardMarketV2.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
 import {IPriceOracle} from "../src/Interfaces.sol";
 import {LiquidityVault} from "../src/liquidity/LiquidityVault.sol";
+import {LiquidityVaultFactory} from "../src/liquidity/LiquidityVaultFactory.sol";
 import {MarketParams, CollateralParams, MidnightMarket, MidnightOffer} from "../src/liquidity/DeFi.sol";
 import {MockToken, MockOracle} from "./Mocks.sol";
 
@@ -258,5 +259,25 @@ contract LiquidityVaultTest is Test {
         vm.prank(outsider);
         vm.expectRevert(LiquidityVault.NotAllowed.selector);
         lv.lendMidnight(_offer(false, block.timestamp + 90 days, 0.86e18), "", 1e6, 1e6);
+    }
+}
+
+contract LiquidityVaultFactoryTest is Test {
+    function test_each_institution_gets_its_own_vault_at_a_known_address() public {
+        LiquidityVaultFactory f = new LiquidityVaultFactory(address(0xA110));
+        address inst = address(0x1E);
+        address predicted = f.predict(inst);
+        vm.prank(inst);
+        address v = f.create();
+        assertEq(v, predicted);
+        assertEq(f.vaultOf(inst), v);
+        assertEq(LiquidityVault(v).owner(), inst);
+        assertEq(LiquidityVault(v).allocator(), address(0xA110));
+        vm.prank(inst);
+        vm.expectRevert(LiquidityVaultFactory.Exists.selector);
+        f.create();
+        vm.prank(inst);
+        LiquidityVault(v).setAllocator(address(0));              // the institution can remove Lombard's allocator
+        assertEq(LiquidityVault(v).allocator(), address(0));
     }
 }
