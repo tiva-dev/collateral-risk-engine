@@ -63,7 +63,7 @@ CREATE INDEX IF NOT EXISTS product_loans_state ON product_loans(tenant_id, state
 CREATE TABLE IF NOT EXISTS product_jobs (
   tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
   job_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal')),
+  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal','markets_view')),
   loan_id TEXT,
   status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed','superseded')),
   request TEXT NOT NULL,
@@ -228,6 +228,11 @@ ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_status_check CHECK (status 
 M23_POSTGRES = """
 ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
 ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal'));
+"""
+
+M24_POSTGRES = """
+ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal','markets_view'));
 """
 
 M10_POSTGRES = """

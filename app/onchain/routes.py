@@ -55,6 +55,15 @@ class WithdrawalIn(BaseModel):
     amount: str = Field(..., min_length=1, max_length=40)
 
 
+def _epoch(t: Any) -> float:
+    from datetime import datetime
+    if isinstance(t, (int, float)):
+        return float(t)
+    if isinstance(t, datetime):
+        return t.timestamp()
+    return datetime.fromisoformat(str(t)).timestamp()
+
+
 def build_markets_router(platform: Any) -> APIRouter:
     r = APIRouter(prefix="/markets/v1", tags=["markets"])
 
@@ -198,12 +207,44 @@ def build_markets_router(platform: Any) -> APIRouter:
             raise HTTPException(422, "owner must be an address")
         return _read(wallet.vault, d, owner)
 
+    def _lombard_views() -> dict[str, Any]:
+        """The latest Lombard view of DeFi collateral (a markets_view job); queues a fresh one when
+        the latest is more than a day old or missing. Never blocks the feed."""
+        from app.platform.db import current_connection
+        from app.product import service as S
+        hit = cache.get(("views", ""))
+        if hit and time.time() - hit[0] < 600:
+            return dict(hit[1])
+        views: dict[str, Any] = {}
+        try:
+            _tenant()
+            token = set_principal(PRINCIPAL)
+            try:
+                with platform.db.transaction(MARKETS_TENANT):
+                    p = S.require_principal()
+                    row = current_connection().fetchone(
+                        "SELECT job_id, status, result, created_at FROM product_jobs WHERE tenant_id=%s AND kind='markets_view' "
+                        "ORDER BY created_at DESC LIMIT 1", (p.tenant_id,))
+                    if row and row.get("result"):
+                        views = (S._load(row["result"]) or {}).get("views") or {}
+                    stale = row is None or (time.time() - _epoch(row["created_at"]) > 86_400)
+                    if stale:
+                        items = defi.view_items()
+                        if items:
+                            _queue("markets_view", "defi", {"market": "US", "holdings": [], "items": items}, "defi-views")
+            finally:
+                reset_principal(token)
+        except Exception as exc:  # noqa: BLE001 - the feed still works without Lombard's view
+            views = {"_error": str(exc)[:200]}
+        cache[("views", "")] = (time.time(), views)
+        return {k: v for k, v in views.items() if not k.startswith("_")}
+
     @r.get("/defi/markets")
     def defi_markets(collateral: str = "", loan: str | None = None, limit: int = 100) -> dict[str, Any]:
         """Aave and Morpho markets that lend against these assets (comma-separated symbols; any
         issuer's version of a stock counts), cheapest first. Lombard's view: not assessed yet."""
         syms = [x for x in collateral.split(",") if x.strip()][:20]
-        return defi.markets(syms, loan, max(1, min(limit, 500)))
+        return defi.markets(syms, loan, max(1, min(limit, 500)), views=_lombard_views())
 
     @r.get("/defi/borrow-requests")
     def defi_borrow_requests() -> dict[str, Any]:

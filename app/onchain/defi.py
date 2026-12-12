@@ -5,8 +5,10 @@ market agnostic, read live from their public APIs and cached.
   lenders (``markets``).
 - Institutions see DeFi borrowers' open requests: Morpho Midnight's public order books, the
   borrowers' side (``borrow_requests``), labelled "DeFi borrower" only.
-Lombard has not priced these markets: every row says so until Lombard's risk engine covers the
-asset. Read-only; nothing here moves money."""
+Lombard's view: where Lombard's risk engine covers a market's collateral (crypto majors, US
+stocks), each row carries Lombard's own limit, margin-call and sale levels next to the protocol's
+liquidation LTV (a ``markets_view`` job, refreshed daily); elsewhere it says "not assessed yet".
+Read-only; nothing here moves money."""
 from __future__ import annotations
 
 import json
@@ -127,7 +129,53 @@ def aave() -> list[dict[str, Any]]:
     return rows
 
 
-def markets(collateral: list[str] | None = None, loan: str | None = None, limit: int = 200) -> dict[str, Any]:
+CRYPTO_COVERED = ("BTC", "ETH", "SOL", "XRP", "DOGE", "LTC", "BCH", "LINK", "AVAX", "DOT", "UNI", "AAVE")
+STABLES = ("USDC", "USDT", "DAI", "USDS", "USDE", "SUSDE", "PYUSD", "USD1", "FDUSD", "USDG", "GHO", "FRAX", "LUSD", "USDBC", "EURC")
+
+
+def coverage(symbol: str) -> tuple[str, str] | None:
+    """(Lombard market, symbol) for a DeFi collateral symbol Lombard can assess, else None."""
+    n = _norm(symbol)
+    if n in CRYPTO_COVERED:
+        return "CRYPTO", n
+    if n in STABLES or not n.isalpha() or len(n) > 5 or not n.isupper():
+        return None
+    return "US", n                                   # a tokenized stock (TSLA, NVDA, ...)
+
+
+def view_items(limit: int = 40) -> list[dict[str, str]]:
+    """The collateral Lombard should assess: the covered symbols of the most-borrowed markets."""
+    rows = []
+    for name, fn in (("morpho", morpho_blue), ("aave", aave)):
+        try:
+            rows += _cached(name, fn)
+        except (OSError, RuntimeError, ValueError, urllib.error.URLError):
+            continue
+    seen: dict[str, dict[str, str]] = {}
+    for r in sorted(rows, key=lambda r: -(r.get("borrowed_usd") or r.get("pool_size_usd") or 0)):
+        c = coverage(r["collateral"])
+        if c and f"{c[0]}:{c[1]}" not in seen:
+            seen[f"{c[0]}:{c[1]}"] = {"key": f"{c[0]}:{c[1]}", "market": c[0], "symbol": c[1]}
+        if len(seen) >= limit:
+            break
+    return list(seen.values())
+
+
+def apply_views(rows: list[dict[str, Any]], views: dict[str, Any]) -> None:
+    for r in rows:
+        c = coverage(r["collateral"])
+        v = views.get(f"{c[0]}:{c[1]}") if c else None
+        if v and v.get("status") == "assessed":
+            r["lombard_view"] = {"max_ltv": v["max_ltv"], "call_ltv": v["call_ltv"], "sale_ltv": v["sale_ltv"]}
+            lltv = r.get("liquidation_ltv")
+            r["lombard_note"] = (f"Lombard would lend up to {v['max_ltv']:.0%} (margin call at {v['call_ltv']:.0%})"
+                                 + (f"; this market liquidates at {lltv:.0%}" if lltv else ""))
+        else:
+            r["lombard_view"] = NOT_ASSESSED
+
+
+def markets(collateral: list[str] | None = None, loan: str | None = None, limit: int = 200,
+            views: dict[str, Any] | None = None) -> dict[str, Any]:
     """Every Aave and Morpho market that lends against ``collateral`` (symbols, any of them),
     cheapest first. Each protocol is fetched separately so one outage does not hide the other."""
     rows, errors = [], {}
@@ -142,8 +190,9 @@ def markets(collateral: list[str] | None = None, loan: str | None = None, limit:
     if loan:
         rows = [r for r in rows if _norm(r["loan"]) == _norm(loan)]
     rows = sorted(rows, key=lambda r: (r["borrow_apy"] is None, r["borrow_apy"] or 0))
-    return {"markets": rows[:limit], "count": len(rows), "errors": errors, "lombard_view": NOT_ASSESSED,
-            "cached_for_seconds": TTL}
+    out = [dict(r) for r in rows[:limit]]
+    apply_views(out, views or {})
+    return {"markets": out, "count": len(rows), "errors": errors, "lombard_views": len(views or {}), "cached_for_seconds": TTL}
 
 
 def _norm(sym: str) -> str:

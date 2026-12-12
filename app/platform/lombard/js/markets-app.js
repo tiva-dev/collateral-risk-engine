@@ -362,11 +362,12 @@ function defiPanel() {
     h("td", null, m.protocol, h("div", { class: "xs muted" }, m.chain || "")),
     h("td", null, `${m.collateral} → ${m.loan}`),
     h("td", { class: "r num" }, m.max_ltv != null ? pct(m.max_ltv, 0) : "—", h("div", { class: "xs muted" }, "max LTV")),
-    h("td", { class: "r num" }, m.borrow_apy != null ? pct(m.borrow_apy, 2) : "—", h("div", { class: "xs muted" }, "a year, variable"))));
+    h("td", { class: "r num" }, m.borrow_apy != null ? pct(m.borrow_apy, 2) : "—", h("div", { class: "xs muted" }, "a year, variable")),
+    h("td", { class: "xs muted" }, m.lombard_note || "Lombard's view: not assessed yet")));
   return h("div", { class: "panel" }, h("div", { class: "row", style: "justify-content:space-between;align-items:center" },
       h("div", { class: "overline" }, "Also on Aave and Morpho"), chip("info", "Live")),
     rows.length ? h("table", { class: "table mt12" }, h("tbody", null, rows)) : h("div", { class: "muted small mt12" }, d.error || "No Aave or Morpho market lends against these assets."),
-    h("div", { class: "xs muted mt12" }, "Their markets, their rules: a fixed liquidation LTV and a variable rate. Lombard's view: not assessed yet. Borrowing there from your vault comes next."));
+    h("div", { class: "xs muted mt12" }, "Their markets, their rules: a fixed liquidation LTV and a variable rate. Where Lombard covers the collateral, its own limit is shown beside theirs. Borrowing there from your vault works where Lombard is deployed on that chain."));
 }
 
 function draw() {

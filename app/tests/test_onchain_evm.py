@@ -414,3 +414,13 @@ def test_keeper_takes_only_exact_unexpired_maker_quotes():
 
     out = keeper.maker_quotes(d, "0x" + "ad" * 20, asset, usd, 10**18, 1_900_000_000, post=post)
     assert [r["route"] for r in out] == ["market maker (A)"] and out[0]["out"] == 990       # C is not https
+
+
+def test_lombard_view_on_defi_markets():
+    from app.onchain import defi
+    assert defi.coverage("cbBTC") == ("CRYPTO", "BTC") and defi.coverage("WETH") == ("CRYPTO", "ETH")
+    assert defi.coverage("TSLAx") == ("US", "TSLA") and defi.coverage("USDC") is None and defi.coverage("wstETH") is None
+    rows = [{"collateral": "cbBTC", "liquidation_ltv": 0.86}, {"collateral": "wstETH", "liquidation_ltv": 0.945}]
+    defi.apply_views(rows, {"CRYPTO:BTC": {"status": "assessed", "max_ltv": 0.62, "call_ltv": 0.74, "sale_ltv": 0.8}})
+    assert rows[0]["lombard_view"]["max_ltv"] == 0.62 and "liquidates at 86%" in rows[0]["lombard_note"]
+    assert rows[1]["lombard_view"] == "not assessed yet"

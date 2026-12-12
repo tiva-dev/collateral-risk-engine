@@ -354,6 +354,41 @@ def markets_withdrawal(req: dict[str, Any]) -> dict[str, Any]:
     return {**out, "seconds": time.perf_counter() - t0}
 
 
+def markets_view(req: dict[str, Any]) -> dict[str, Any]:
+    """Lombard Markets (12 Dec 2026): Lombard's own view of each collateral that Aave and Morpho
+    markets lend against, where Lombard covers it: the most it would lend, its margin-call and
+    sale levels, for a $100,000 position (sized from Lombard's price). Shown next to each
+    protocol's fixed liquidation LTV."""
+    from app.onchain import terms
+    pol = req["policy"]
+    as_of = date.fromisoformat(req["as_of"])
+    t0 = time.perf_counter()
+    views: dict[str, Any] = {}
+    for it in req["items"]:
+        def levels(qty: float, it: dict[str, Any] = it) -> dict[str, Any]:
+            lr = _lab_request(pol, it["market"], [{"symbol": it["symbol"], "quantity": qty}], 0.0, as_of, "admissible")
+            lr["time_to_cash"] = pol.get("time_to_cash") or {}
+            return lab.onchain_levels(lr)
+        try:
+            first = levels(1.0)
+            if first.get("status") != "LEVELS" or not float(first.get("collateral_value") or 0):
+                views[it["key"]] = {"status": first.get("message") or first.get("status") or "not covered"}
+                continue
+            qty = 100_000.0 / float(first["collateral_value"])
+            lv = levels(qty)
+            if lv.get("status") != "LEVELS":
+                views[it["key"]] = {"status": lv.get("message") or lv.get("status")}
+                continue
+            L = terms.levels_from(lv)
+            views[it["key"]] = {"status": "assessed", "symbol": it["symbol"], "market": it["market"],
+                                "price": float(first["collateral_value"]), "position_usd": 100_000,
+                                "max_ltv": L["max_ltv_bps"] / 10_000, "call_ltv": L["call_bps"] / 10_000,
+                                "sale_ltv": L["liquidation_bps"] / 10_000}
+        except Exception as exc:  # noqa: BLE001 - one symbol's failure must not hide the rest
+            views[it["key"]] = {"status": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    return {"outcome": "ASSESSED", "views": views, "as_of": req["as_of"], "seconds": time.perf_counter() - t0}
+
+
 def evaluate(req: dict[str, Any]) -> dict[str, Any]:
     """Loan evaluation (origination decision) under the pinned policy version."""
     t0 = time.perf_counter()

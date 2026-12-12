@@ -427,6 +427,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
       + _billing.revoke() + _sources.revoke(), "sqlite": _sources.M22}),
     (23, "Lombard Markets: signed terms and withdrawal approvals for on-chain loans (product jobs)",
      {"postgres": _product.M23_POSTGRES, "sqlite": ""}),
+    (24, "Lombard Markets: Lombard's own view of the collateral in Aave and Morpho markets (product jobs)",
+     {"postgres": _product.M24_POSTGRES, "sqlite": ""}),
 ]
 
 
