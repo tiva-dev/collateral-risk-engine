@@ -460,8 +460,9 @@ async fn part_of_the_collateral_comes_back_while_the_loan_stays_open() {
     let own = s.env.ata(&bpk, &stock, &spl_token_2022::id(), 0).await;
     let stranger = Keypair::new();
     let theirs = s.env.ata(&stranger.pubkey(), &stock, &spl_token_2022::id(), 0).await;
-    let w = |amount: u64, nonce: u64, max: u16| Withdrawal { program: s.env.market, loan: loan_address(&s.env.market, &s.vault).0, mint: s.stock,
-                                                             amount, max_ltv_bps: max, nonce, deadline: i64::MAX };
+    let (market, loan, mint) = (s.env.market, loan_address(&s.env.market, &s.vault).0, s.stock);
+    let w = move |amount: u64, nonce: u64, max: u16| Withdrawal { program: market, loan, mint, amount, max_ltv_bps: max, nonce,
+                                                                  deadline: i64::MAX };
     // 2 shares to the owner, Lombard's limit 60%: LTV 53.6% after
     let ok = w(2 * USD, 1, 6000);
     let tx = [ed25519_withdrawal(&s.env.risk, &ok), withdraw_ix(&s, &ok, own)];
