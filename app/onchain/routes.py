@@ -355,8 +355,34 @@ def build_markets_router(platform: Any) -> APIRouter:
                 reset_principal(token)
         except Exception as exc:  # noqa: BLE001 - the feed still works without Lombard's view
             views = {"_error": str(exc)[:200]}
-        cache[("views", "")] = (time.time(), views)
+        # an empty view (first job still running, or an error) is retried after a minute, not ten
+        cache[("views", "")] = (time.time() - (540 if not any(not k.startswith("_") for k in views) else 0), views)
         return {k: v for k, v in views.items() if not k.startswith("_")}
+
+    @r.get("/defi/views")
+    def defi_views() -> dict[str, Any]:
+        """Where Lombard's view of DeFi collateral stands: the latest job, when, and each collateral's outcome."""
+        from app.platform.db import current_connection
+        from app.product import service as S
+        _tenant()
+        token = set_principal(PRINCIPAL)
+        try:
+            with platform.db.transaction(MARKETS_TENANT):
+                p = S.require_principal()
+                rows = current_connection().fetchall(
+                    "SELECT job_id, status, error, result, created_at FROM product_jobs WHERE tenant_id=%s AND kind='markets_view' "
+                    "ORDER BY created_at DESC LIMIT 3", (p.tenant_id,))
+        finally:
+            reset_principal(token)
+        out = []
+        for row in rows:
+            res = S._load(row.get("result")) or {}
+            v = res.get("views") or {}
+            out.append({"job_id": row["job_id"], "status": row["status"], "created_at": str(row["created_at"]),
+                        "error": (row.get("error") or "")[:300] or None, "as_of": res.get("as_of"),
+                        "assessed": sorted(k for k, x in v.items() if x.get("status") == "assessed"),
+                        "not_assessed": {k: x.get("status") for k, x in v.items() if x.get("status") != "assessed"}})
+        return {"jobs": out}
 
     @r.get("/defi/markets")
     def defi_markets(collateral: str = "", loan: str | None = None, limit: int = 100) -> dict[str, Any]:
