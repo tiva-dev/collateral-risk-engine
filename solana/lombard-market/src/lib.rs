@@ -36,6 +36,7 @@ use solana_program::{
     rent::Rent,
     system_instruction, system_program,
     sysvar::{instructions as ix_sysvar, Sysvar},
+    bpf_loader_upgradeable,
 };
 use spl_token_2022::{extension::StateWithExtensions, state::Account as TokenAccount};
 
@@ -68,6 +69,19 @@ pub struct Collateral {
     pub amount: u64,
 }
 
+/// A withdrawal Lombard approved while the loan stays open: what Lombard's risk signer signs is
+/// sha256(borsh(Withdrawal)). The program re-checks the LTV after moving the tokens.
+#[derive(BorshSerialize, BorshDeserialize, Debug, Clone, PartialEq)]
+pub struct Withdrawal {
+    pub program: Pubkey,
+    pub loan: Pubkey,
+    pub mint: Pubkey,
+    pub amount: u64,
+    pub max_ltv_bps: u16,
+    pub nonce: u64,
+    pub deadline: i64,
+}
+
 /// What Lombard's risk signer signs: sha256(borsh(Terms)), carried inline in an Ed25519 instruction
 /// anywhere before Borrow in the same transaction (wallets may add their own instructions). The
 /// terms name this program (``program``), so they can't be used with any other.
@@ -87,7 +101,7 @@ pub struct Terms {
 
 #[derive(BorshSerialize, BorshDeserialize, Debug, Clone, PartialEq)]
 pub enum MarketIx {
-    /// [payer (signer, w), market config (w), system program]
+    /// [payer (signer, w: the program's upgrade authority), market config (w), system program, program data]
     Init { admin: Pubkey, risk_signer: Pubkey, keeper: Pubkey, vault_program: Pubkey },
     /// [lender (signer, w), offer (w), lender token account (w), escrow (w), mint, token program, system program]
     PostOffer { offer_id: u64, amount: u64, rate_bps: u16, term_seconds: u32, cure_seconds: u32, max_ltv_bps: u16, decimals: u8 },
@@ -114,6 +128,10 @@ pub enum MarketIx {
     ///  its token program, borrower (w: rent back on close), then (vault token account, price) per
     ///  collateral token]
     Liquidate { amount_in: u64, amount_out: u64, decimals_in: u8, decimals_out: u8 },
+    /// [owner (signer, w), market config, loan, vault, vault program, vault config, authority, nonce (w),
+    ///  system program, instructions sysvar, vault's token account (w), mint, destination (w), token
+    ///  program, then (vault token account, price) per collateral token]
+    WithdrawCollateral { w: Withdrawal, decimals: u8 },
 }
 
 #[derive(BorshSerialize, BorshDeserialize, Debug, Clone, PartialEq)]
@@ -210,6 +228,32 @@ pub fn terms_message(program_id: &Pubkey, t: &Terms) -> Vec<u8> {
 /// What Lombard's risk signer signs: the SHA-256 of the terms.
 pub fn terms_digest(program_id: &Pubkey, t: &Terms) -> [u8; 32] {
     solana_program::hash::hashv(&[&terms_message(program_id, t)]).to_bytes()
+}
+
+/// What Lombard's risk signer signs for a withdrawal: the SHA-256 of borsh(Withdrawal).
+pub fn withdrawal_digest(w: &Withdrawal) -> [u8; 32] {
+    solana_program::hash::hashv(&[&borsh::to_vec(w).expect("withdrawal serializes")]).to_bytes()
+}
+
+/// One-time setup must come from the program's upgrade authority (no one else can claim it first).
+/// A program loaded natively by the test harness has no program-data account; a deployed
+/// upgradeable program always has one.
+pub fn check_upgrade_authority(program_id: &Pubkey, program_data: &AccountInfo, payer: &Pubkey) -> ProgramResult {
+    let (pd, _) = Pubkey::find_program_address(&[program_id.as_ref()], &bpf_loader_upgradeable::id());
+    if program_data.key != &pd {
+        return Err(MarketError::WrongAccount.into());
+    }
+    if program_data.data_is_empty() && program_data.owner == &system_program::ID {
+        return Ok(());
+    }
+    let d = program_data.try_borrow_data()?;
+    // UpgradeableLoaderState::ProgramData { slot: u64, upgrade_authority_address: Option<Pubkey> }
+    if program_data.owner != &bpf_loader_upgradeable::id() || d.len() < 45 || d[0..4] != 3u32.to_le_bytes() || d[12] != 1
+        || &d[13..45] != payer.as_ref()
+    {
+        return Err(MarketError::NotAllowed.into());
+    }
+    Ok(())
 }
 
 fn load<T: BorshDeserialize>(a: &AccountInfo, owner: &Pubkey) -> Result<T, ProgramError> {
@@ -358,12 +402,12 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
     let now = Clock::get()?.unix_timestamp;
     match ix {
         MarketIx::Init { admin, risk_signer, keeper, vault_program } => {
-            let (payer, cfg, sys) = (next_account_info(it)?, next_account_info(it)?, next_account_info(it)?);
+            let (payer, cfg, sys, pdata) = (next_account_info(it)?, next_account_info(it)?, next_account_info(it)?, next_account_info(it)?);
             let (key, bump) = market_address(program_id);
             if !payer.is_signer || cfg.key != &key || sys.key != &system_program::ID {
                 return Err(MarketError::NotAllowed.into());
             }
-            // Before mainnet: tie this to the program's upgrade authority (anyone may call it first today).
+            check_upgrade_authority(program_id, pdata, payer.key)?;
             create_pda(payer, cfg, sys, program_id, CONFIG_LEN, &[MARKET_SEED, &[bump]])?;
             store(cfg, &MarketConfig { admin, risk_signer, keeper, vault_program, bump })
         }
@@ -637,6 +681,55 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
             }
             pledge(vault_program, auth, vault_config, vault_ai, false, abump)?;
             close(loan_ai, borrower)
+        }
+        MarketIx::WithdrawCollateral { w, decimals } => {
+            let owner = next_account_info(it)?;
+            let cfg_ai = next_account_info(it)?;
+            let loan_ai = next_account_info(it)?;
+            let vault_ai = next_account_info(it)?;
+            let vault_program = next_account_info(it)?;
+            let vault_config = next_account_info(it)?;
+            let auth = next_account_info(it)?;
+            let nonce_ai = next_account_info(it)?;
+            let sys = next_account_info(it)?;
+            let sysvar = next_account_info(it)?;
+            let source = next_account_info(it)?;
+            let mint = next_account_info(it)?;
+            let dest = next_account_info(it)?;
+            let tp = next_account_info(it)?;
+            if cfg_ai.key != &market_address(program_id).0 || w.program != *program_id || loan_ai.key != &w.loan || mint.key != &w.mint {
+                return Err(MarketError::WrongAccount.into());
+            }
+            let cfg: MarketConfig = load(cfg_ai, program_id)?;
+            check_signed(sysvar, &cfg.risk_signer, &withdrawal_digest(&w))?;
+            if now > w.deadline {
+                return Err(MarketError::Expired.into());
+            }
+            let l: Loan = load(loan_ai, program_id)?;
+            let v: Vault = load(vault_ai, &cfg.vault_program)?;
+            let (akey, abump) = authority_address(program_id);
+            if !owner.is_signer || owner.key != &l.borrower || v.owner != l.borrower || vault_ai.key != &l.vault || !l.open
+                || vault_program.key != &cfg.vault_program || auth.key != &akey
+            {
+                return Err(MarketError::NotAllowed.into());
+            }
+            let to = token(dest, tp.key)?.owner;
+            if to != v.owner && !v.addresses.contains(&to) {
+                return Err(MarketError::NotAllowed.into());             // only to the owner or a saved address
+            }
+            let (nkey, nbump) = nonce_address(program_id, w.nonce);
+            if nonce_ai.key != &nkey {
+                return Err(MarketError::WrongAccount.into());
+            }
+            create_pda(owner, nonce_ai, sys, program_id, 0, &[NONCE_SEED, &w.nonce.to_le_bytes(), &[nbump]])?;   // used once
+            release(vault_program, auth, vault_config, vault_ai, source, mint, dest, tp, w.amount, decimals, abump)?;
+            // what is left must still be within Lombard's limit and under the call level
+            let (value, _) = valuation(program_id, &l, it, now)?;
+            let ltv = ltv_bps(debt_now(&l, now), value);
+            if ltv > w.max_ltv_bps as u128 || ltv >= l.levels.call_bps as u128 {
+                return Err(MarketError::TooMuch.into());
+            }
+            Ok(())
         }
     }
 }

@@ -40,7 +40,7 @@ solana_program::entrypoint!(process_instruction);
 
 #[derive(BorshSerialize, BorshDeserialize, Debug, Clone, PartialEq)]
 pub enum Instruction {
-    /// [payer (signer, writable), config (writable), system program]
+    /// [payer (signer, writable: the program's upgrade authority), config (writable), system program, program data]
     InitConfig { admin: Pubkey, market: Pubkey },
     /// [payer (signer, writable), owner, vault (writable), system program]
     CreateVault,
@@ -84,6 +84,24 @@ impl From<VaultError> for ProgramError {
     }
 }
 
+/// One-time setup must come from the program's upgrade authority. A program loaded natively by
+/// the test harness has no program-data account; a deployed upgradeable program always has one.
+pub fn check_upgrade_authority(program_id: &Pubkey, program_data: &AccountInfo, payer: &Pubkey) -> ProgramResult {
+    let loader = solana_program::bpf_loader_upgradeable::id();
+    let (pd, _) = Pubkey::find_program_address(&[program_id.as_ref()], &loader);
+    if program_data.key != &pd {
+        return Err(VaultError::WrongAccount.into());
+    }
+    if program_data.data_is_empty() && program_data.owner == &system_program::ID {
+        return Ok(());
+    }
+    let d = program_data.try_borrow_data()?;
+    if program_data.owner != &loader || d.len() < 45 || d[0..4] != 3u32.to_le_bytes() || d[12] != 1 || &d[13..45] != payer.as_ref() {
+        return Err(VaultError::NotAllowed.into());
+    }
+    Ok(())
+}
+
 pub fn config_address(program_id: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[CONFIG_SEED], program_id)
 }
@@ -124,11 +142,12 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
             let payer = next_account_info(it)?;
             let config = next_account_info(it)?;
             let sys = next_account_info(it)?;
+            let pdata = next_account_info(it)?;
             let (key, bump) = config_address(program_id);
             if !payer.is_signer || config.key != &key || sys.key != &system_program::ID {
                 return Err(VaultError::NotAllowed.into());
             }
-            // Before mainnet: tie this to the program's upgrade authority (anyone may call it first today).
+            check_upgrade_authority(program_id, pdata, payer.key)?;
             create_pda(payer, config, sys, program_id, CONFIG_LEN, &[CONFIG_SEED, &[bump]])?;
             store(config, &Config { admin, market, bump })
         }

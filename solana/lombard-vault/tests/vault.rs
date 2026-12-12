@@ -32,8 +32,9 @@ impl Env {
         let (banks, payer, hash) = pt.start().await;
         let mut env = Env { banks, payer, hash, program, market: Keypair::new() };
         let (config, _) = config_address(&program);
+        let pdata = Pubkey::find_program_address(&[program.as_ref()], &solana_sdk::bpf_loader_upgradeable::id()).0;
         let ix = vix(program, vec![AccountMeta::new(env.payer.pubkey(), true), AccountMeta::new(config, false),
-                                   AccountMeta::new_readonly(system_program::ID, false)],
+                                   AccountMeta::new_readonly(system_program::ID, false), AccountMeta::new_readonly(pdata, false)],
                      VaultIx::InitConfig { admin: env.payer.pubkey(), market: env.market.pubkey() });
         env.send(&[ix], &[]).await.unwrap();
         env

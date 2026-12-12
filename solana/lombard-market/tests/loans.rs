@@ -2,7 +2,7 @@
 
 use lombard_market::{
     authority_address, loan_address, market_address, nonce_address, offer_address, price_address, process_instruction, terms_digest,
-    terms_message, Collateral, Levels, Loan, MarketIx, Terms, ED25519_PROGRAM,
+    terms_message, withdrawal_digest, Collateral, Levels, Loan, MarketIx, Terms, Withdrawal, ED25519_PROGRAM,
 };
 use lombard_vault::{config_address, vault_address, Instruction as VaultIx, Vault};
 use solana_program_test::{processor, tokio, BanksClient, ProgramTest};
@@ -63,11 +63,12 @@ impl Env {
         let (banks, payer, _) = pt.start().await;
         let mut env = Env { banks, payer, market, vaults, risk: Keypair::new(), sent: 0 };
         let p = env.payer.pubkey();
+        let pdata = |prog: &Pubkey| Pubkey::find_program_address(&[prog.as_ref()], &solana_sdk::bpf_loader_upgradeable::id()).0;
         let a = ix(vaults, vec![AccountMeta::new(p, true), AccountMeta::new(config_address(&vaults).0, false),
-                                AccountMeta::new_readonly(system_program::ID, false)],
+                                AccountMeta::new_readonly(system_program::ID, false), AccountMeta::new_readonly(pdata(&vaults), false)],
                    &VaultIx::InitConfig { admin: p, market: authority_address(&market).0 });
         let b = ix(market, vec![AccountMeta::new(p, true), AccountMeta::new(market_address(&market).0, false),
-                                AccountMeta::new_readonly(system_program::ID, false)],
+                                AccountMeta::new_readonly(system_program::ID, false), AccountMeta::new_readonly(pdata(&market), false)],
                    &MarketIx::Init { admin: p, risk_signer: env.risk.pubkey(), keeper: p, vault_program: vaults });
         env.send(&[a, b], &[]).await.unwrap();
         env
@@ -419,4 +420,67 @@ async fn a_sale_to_a_market_maker_past_the_liquidation_level() {
     let l = loan_state(&mut s).await;
     assert!(l.open && (560 * USD..560 * USD + 1_000).contains(&l.debt), "debt {}", l.debt);
     assert!(s.env.vault_state(&s.vault).await.pledged);
+}
+
+
+/// Lombard's Ed25519 instruction over a withdrawal's digest.
+fn ed25519_withdrawal(signer: &Keypair, w: &Withdrawal) -> Instruction {
+    let msg = withdrawal_digest(w);
+    let sig = signer.sign_message(&msg);
+    let mut d = vec![1u8, 0];
+    for v in [16u16, 0xFFFF, 80, 0xFFFF, 112, 32, 0xFFFF] {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    d.extend_from_slice(sig.as_ref());
+    d.extend_from_slice(signer.pubkey().as_ref());
+    d.extend_from_slice(&msg);
+    Instruction { program_id: ED25519_PROGRAM, accounts: vec![], data: d }
+}
+
+fn withdraw_ix(s: &Setup, w: &Withdrawal, dest: Pubkey) -> Instruction {
+    let m = s.env.market;
+    let mut a = vec![AccountMeta::new(s.borrower.pubkey(), true), AccountMeta::new_readonly(market_address(&m).0, false),
+                     AccountMeta::new_readonly(loan_address(&m, &s.vault).0, false), AccountMeta::new_readonly(s.vault, false),
+                     AccountMeta::new_readonly(s.env.vaults, false), AccountMeta::new_readonly(config_address(&s.env.vaults).0, false),
+                     AccountMeta::new_readonly(authority_address(&m).0, false), AccountMeta::new(nonce_address(&m, w.nonce).0, false),
+                     AccountMeta::new_readonly(system_program::ID, false), AccountMeta::new_readonly(sysvar::instructions::ID, false),
+                     AccountMeta::new(s.vault_ta, false), AccountMeta::new_readonly(s.stock, false), AccountMeta::new(dest, false),
+                     AccountMeta::new_readonly(spl_token_2022::id(), false)];
+    a.extend(valuation_accounts(s));
+    ix(m, a, &MarketIx::WithdrawCollateral { w: w.clone(), decimals: 6 })
+}
+
+#[tokio::test]
+async fn part_of_the_collateral_comes_back_while_the_loan_stays_open() {
+    let mut s = setup().await;
+    open(&mut s, 1_500 * USD, 41).await;                           // 10 shares at $350: LTV 42.9%
+    let borrower = s.borrower.insecure_clone();
+    let stock = s.stock;
+    let bpk = borrower.pubkey();
+    let own = s.env.ata(&bpk, &stock, &spl_token_2022::id(), 0).await;
+    let stranger = Keypair::new();
+    let theirs = s.env.ata(&stranger.pubkey(), &stock, &spl_token_2022::id(), 0).await;
+    let w = |amount: u64, nonce: u64, max: u16| Withdrawal { program: s.env.market, loan: loan_address(&s.env.market, &s.vault).0, mint: s.stock,
+                                                             amount, max_ltv_bps: max, nonce, deadline: i64::MAX };
+    // 2 shares to the owner, Lombard's limit 60%: LTV 53.6% after
+    let ok = w(2 * USD, 1, 6000);
+    let tx = [ed25519_withdrawal(&s.env.risk, &ok), withdraw_ix(&s, &ok, own)];
+    s.env.send(&tx, &[&borrower]).await.unwrap();
+    assert_eq!(s.env.balance(&own).await, 2 * USD);
+    assert_eq!(s.env.balance(&s.vault_ta).await, 8 * USD);
+    // too much: 4 more would leave LTV 107% (Lombard's limit 60%)
+    let much = w(4 * USD, 2, 6000);
+    let tx = [ed25519_withdrawal(&s.env.risk, &much), withdraw_ix(&s, &much, own)];
+    assert_eq!(custom(s.env.send(&tx, &[&borrower]).await), 4);
+    // not to an address the owner has not saved
+    let away = w(USD, 3, 6000);
+    let tx = [ed25519_withdrawal(&s.env.risk, &away), withdraw_ix(&s, &away, theirs)];
+    assert_eq!(custom(s.env.send(&tx, &[&borrower]).await), 1);
+    // not without Lombard's signature
+    let forged = w(USD, 4, 9000);
+    let tx = [ed25519_withdrawal(&stranger, &forged), withdraw_ix(&s, &forged, own)];
+    assert_eq!(custom(s.env.send(&tx, &[&borrower]).await), 2);
+    // the same approval once only
+    let tx = [ed25519_withdrawal(&s.env.risk, &ok), withdraw_ix(&s, &ok, own)];
+    assert!(s.env.send(&tx, &[&borrower]).await.is_err());
 }
