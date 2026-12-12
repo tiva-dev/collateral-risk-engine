@@ -1,1 +1,1 @@
-{"action": "deploy", "network": "solana-devnet", "note": "Upgrade both programs: prices, margin calls, sales to a co-signing market maker; terms digest signed inline."}
+{"action": "markets", "network": "solana-devnet", "note": "Keeper role, TSLA and NVDA listed with first prices from Lombard, offer 1 with a cure window, keeper funded."}
