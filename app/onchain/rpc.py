@@ -37,7 +37,7 @@ def loan_state(rpc: str, market: str, loan_id: int) -> dict[str, Any]:
     """loan(id): v1 and v2 share the head layout (offerId, borrower|vault, ..., open at 7, debt at 14)."""
     raw = call(rpc, market, selector("loan(uint256)") + evm.encode((loan_id, "uint256")))
     t = raw[_word(raw, 0):]
-    return {"owner_or_vault": evm.checksum("0x" + t[32 + 12:64].hex()), "open": bool(_word(t, 7)),
+    return {"offer_id": _word(t, 0), "owner_or_vault": evm.checksum("0x" + t[32 + 12:64].hex()), "open": bool(_word(t, 7)),
             "call_deadline": _word(t, 4), "maturity": _word(t, 2),
             "debt": _word(t, 14), "levels": (_word(t, 8), _word(t, 9), _word(t, 10))}
 

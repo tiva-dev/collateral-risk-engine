@@ -48,6 +48,8 @@ DEPLOYMENTS["robinhood-testnet-v2"] = {
     "factory": "0x0B07160ad5c353D804671255cF528ACe3b702c45",
     # Institutions' liquidity vaults that Lombard allocates for (keeper = allocator): keep each
     # Lombard offer funded between ``low`` and ``high`` from the vault's idle money.
+    # Institutions create their own liquidity vault from the page (one each, address known in advance).
+    "liquidity_factory": "0x737bb695FF8c3b0774b3Fc9EC57fA7C675f4bb5b",
     "liquidity_vaults": [{"vault": "0xfEF24176051B5007a4b082d21BCb96a387386fb1", "offer_id": 1,
                           "low": 100_000 * 10**6, "high": 600_000 * 10**6}],
 }

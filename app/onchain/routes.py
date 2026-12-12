@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.onchain import defi, terms, wallet
+from app.onchain import defi, lender, terms, wallet
 from app.onchain.deployments import DEPLOYMENTS, MARKETS_POLICY, MARKETS_TENANT
 from app.platform.context import Principal, reset_principal, set_principal
 
@@ -31,6 +31,11 @@ class TermsIn(BaseModel):
 class RepayIn(BaseModel):
     loan_id: int = Field(..., ge=0)
     amount: float = Field(..., gt=0)
+
+
+class LenderTxIn(BaseModel):
+    action: str = Field(..., max_length=40)
+    params: dict[str, Any] = Field(default_factory=dict)
 
 
 class SolanaRepayIn(BaseModel):
@@ -192,6 +197,27 @@ def build_markets_router(platform: Any) -> APIRouter:
     def defi_borrow_requests() -> dict[str, Any]:
         """DeFi borrowers' open requests (Morpho Midnight order books)."""
         return defi.borrow_requests()
+
+    # ------------------------------------------------------------------ the institution's wallet
+
+    @r.get("/lenders/{network}/{address}")
+    def lender_view(network: str, address: str) -> dict[str, Any]:
+        """An institution's offers, the requests waiting on them, its loans and its liquidity vault."""
+        d = _chain(network)
+        if d.get("chain") == "solana" or "factory" not in d:
+            raise HTTPException(404, "lender view: vault markets on EVM networks")
+        if len(address) != 42 or not address.startswith("0x"):
+            raise HTTPException(422, "address must be an EVM address")
+        return _read(lender.view, d, address)
+
+    @r.post("/tx/{network}")
+    def lender_tx(network: str, body: LenderTxIn) -> dict[str, Any]:
+        """Ready-made transactions for one lender action; the wallet signs and sends them in order."""
+        d = _chain(network)
+        try:
+            return {"network": network, "action": body.action, "transactions": lender.transactions(d, body.action, body.params)}
+        except (KeyError, ValueError, TypeError) as exc:
+            raise HTTPException(422, f"{body.action}: {exc}") from exc
 
     @r.post("/solana/repay/{network}")
     def solana_repay(network: str, body: SolanaRepayIn) -> dict[str, Any]:

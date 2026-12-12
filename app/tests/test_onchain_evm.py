@@ -372,3 +372,28 @@ def test_solana_keeper_calls_and_sells_through_the_test_maker(monkeypatch):
 def base64_first(b64: str) -> int:
     import base64
     return base64.b64decode(b64)[0]
+
+
+def test_lender_reads_requests_and_builds_transactions(monkeypatch):
+    from app.onchain import lender, rpc
+    d = {**lender.__dict__.get("DEPLOY", {}), **__import__("app.onchain.deployments", fromlist=["x"]).DEPLOYMENTS["robinhood-testnet-v2"]}
+    vault = "0xF04f23B8600d9C39928596f052A024a06dC01301"
+    pltr = "0x1FBE1a0e43594b3455993B5dE5Fd0A7A266298d0"
+
+    def fake_call(url, to, data):
+        if data[:4] == rpc.selector("request(uint256)"):
+            if int.from_bytes(data[4:36], "big") > 0:
+                raise RuntimeError("execution reverted")
+            tup = evm.encode((2, "uint64"), (vault, "address"), (vault, "address"), (1_800_000_000, "uint64"), (1, "uint256"),
+                             (6500, "uint16"), (7500, "uint16"), (5500, "uint16"), (250_000_000, "uint256"), (10 * 32, "uint256"),
+                             (1, "uint256"), (pltr, "address"))
+            return evm.encode((32, "uint256")) + tup
+        raise AssertionError(data[:4].hex())
+
+    monkeypatch.setattr(rpc, "call", fake_call)
+    r = lender.requests(d)
+    assert r == [{"request_id": 0, "offer_id": 2, "vault": vault, "receiver": vault, "created_at": 1_800_000_000, "pending": True,
+                  "levels": {"call_bps": 6500, "liquidation_bps": 7500, "target_bps": 5500}, "amount_raw": 250_000_000, "assets": [pltr]}]
+    txs = lender.transactions(d, "approve_request", {"request_id": 0, "amount": 250})
+    assert [t["label"] for t in txs] == ["Allow 250.00 tUSD", "Approve and pay"] and txs[1]["to"] == d["market"]
+    assert lender.transactions(d, "close_offer", {"offer_id": 3})[0]["data"].endswith("03")

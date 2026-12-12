@@ -173,6 +173,8 @@ def _word(v: Any, typ: str) -> bytes:
         return n.to_bytes(32, "big")
     if typ == "string":
         return keccak256(str(v).encode())
+    if typ == "bool":
+        return (1 if v else 0).to_bytes(32, "big")
     raise ValueError(typ)
 
 
