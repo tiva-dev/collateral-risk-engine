@@ -1,1 +1,1 @@
-{"action": "markets", "network": "solana-devnet", "note": "Keeper role, TSLA and NVDA listed with first prices from Lombard, offer 1 with a cure window, keeper funded."}
+{"action": "loan", "mode": "loan", "network": "solana-devnet", "note": "Solana test loan through the API-built transactions (borrow and repay), as a wallet does it."}
