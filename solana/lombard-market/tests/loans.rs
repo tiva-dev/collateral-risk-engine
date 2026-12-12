@@ -358,7 +358,7 @@ async fn a_wallet_may_add_its_own_instructions_first() {
     let mut s = setup().await;
     let borrower = s.borrower.insecure_clone();
     let t = terms(&s, 1_500 * USD, 10 * USD, 11);
-    let fee = solana_sdk::compute_budget::ComputeBudgetInstruction::set_compute_unit_limit(400_000);
+    let fee = solana_sdk::compute_budget::ComputeBudgetInstruction::set_compute_unit_price(1_000);   // as a wallet adds
     let tx = [fee, ed25519(&s.env.risk, &s.env.market, &t), borrow_ix(&s, &t)];
     s.env.send(&tx, &[&borrower]).await.unwrap();
     assert!(loan_state(&mut s).await.open);
