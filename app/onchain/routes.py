@@ -363,6 +363,19 @@ def build_markets_router(platform: Any) -> APIRouter:
                 "note": "Your vault checks the protocol is on Lombard's list, the collateral is not pledged to a Lombard loan, "
                         "and that borrowed money goes to a saved address."}
 
+    @r.post("/vaults/{network}/{owner}/morpho-position")
+    def vault_morpho_position(network: str, owner: str, body: LenderTxIn) -> dict[str, Any]:
+        """What the owner's vault has in one Morpho market (params: {morpho, params})."""
+        d = _chain(network)
+        if d.get("chain") == "solana" or "factory" not in d:
+            raise HTTPException(404, "Morpho positions: vault markets on EVM networks")
+        v = _read(wallet.vault, d, owner)
+        try:
+            return {"network": network, "vault": v["vault"],
+                    **_read(wallet.morpho_position, d["rpc"], str(body.params["morpho"]), body.params["params"], v["vault"])}
+        except (KeyError, TypeError) as exc:
+            raise HTTPException(422, f"morpho position: {exc}") from exc
+
     @r.post("/vaults/{network}/{owner}/saved-address")
     def saved_address(network: str, owner: str, body: SavedAddressIn) -> dict[str, Any]:
         """The transaction that saves (or removes) a withdrawal address on the owner's vault."""

@@ -355,6 +355,52 @@ function offersPanel() {
     h("div", { class: "xs muted mt16" }, "Lombard prices what your vault holds and signs the terms; the market contract checks them. On the test network, only invited wallets can borrow."));
 }
 
+// The vault's own position on a Morpho or Aave market on this chain: the vault checks the protocol
+// is on Lombard's list, that the collateral is not pledged to a Lombard loan, and that borrowed money
+// goes to a saved address. A Morpho loan can also move to Lombard in one transaction.
+function vaultDefi(m) {
+  const hs = S.vault?.holdings || [];
+  const held = hs.find((x) => x.token.toLowerCase() === String(m.collateral_address).toLowerCase());
+  const coll = h("input", { type: "number", min: 0, step: "any", placeholder: `${m.collateral} to put in` });
+  const amt = h("input", { type: "number", min: 0, step: "any", placeholder: `${m.loan} to borrow` });
+  const out = h("div", { class: "xs mt8" });
+  const raw = (q, dec) => (BigInt(Math.round(q * 1e6)) * 10n ** BigInt(Math.max(0, dec - 6)) / 10n ** BigInt(Math.max(0, 6 - dec))).toString();
+  const call = async (action, params) => { const r = await api("POST", `/vaults/${NETWORK}/${S.account}/defi`, { action, params }); for (const tx of r.transactions) await send(tx); };
+  const base = m.morpho ? { morpho: m.morpho, params: m.params } : { pool: m.pool };
+  const go = h("button", { class: "btn" }, h("span", null, "Put in and borrow"));
+  go.onclick = () => guard(go, async () => {
+    const c = Number(coll.value), b = Number(amt.value);
+    if (!held) throw new Error(`Your vault holds no ${m.collateral}`);
+    if (c > 0) await call(m.morpho ? "morpho_supply" : "aave_supply", m.morpho ? { ...base, assets: raw(c, held.decimals) } : { ...base, asset: m.collateral_address, amount: raw(c, held.decimals) });
+    if (b > 0) await call(m.morpho ? "morpho_borrow" : "aave_borrow", m.morpho ? { ...base, assets: raw(b, 6), receiver: S.account } : { ...base, asset: m.loan_address, amount: raw(b, 6), receiver: S.account });
+    out.textContent = "Done."; await load();
+  });
+  const parts = [h("div", { class: "row mt8", style: "gap:6px" }, h("div", { class: "input", style: "flex:1" }, coll), h("div", { class: "input", style: "flex:1" }, amt), go)];
+  if (m.morpho && S.offers.length) {
+    const offer = h("select", null, S.offers.map((o) => h("option", { value: o.offer_id }, `Offer ${o.offer_id}: ${(o.rate_bps / 100).toFixed(2)}% · ${o.term_days} days`)));
+    const move = h("button", { class: "btn" }, h("span", null, "Move this loan to Lombard"));
+    move.onclick = () => guard(move, async () => {
+      const pos = await api("POST", `/vaults/${NETWORK}/${S.account}/morpho-position`, { action: "position", params: base });
+      if (!pos.borrow_shares) throw new Error("Your vault has no loan in this Morpho market");
+      out.textContent = "Lombard is pricing your vault, counting the collateral that comes back from Morpho…";
+      const q = await api("POST", `/terms/${NETWORK}`, { borrower: S.account, offer_id: Number(offer.value), amount: String(pos.debt_with_margin),
+        assets: [...new Set([...hs.map((x) => x.token), m.collateral_address])], refinance_from: base });
+      let r;
+      for (let i = 0; i < 120; i++) {
+        await new Promise((res) => setTimeout(res, 3000));
+        r = await api("GET", `${q.poll}?receiver=${encodeURIComponent(S.vault.vault)}`.replace("/markets/v1", ""));
+        if (r.status === "succeeded" || r.status === "failed") break;
+      }
+      const res = r?.result || {};
+      if (res.outcome !== "SIGNED") throw new Error(res.reason || r?.error || "Lombard did not approve");
+      await call("refinance_to_lombard", { ...base, terms_job: q.job_id, debt: String(pos.debt_with_margin), collateral: String(pos.collateral) });
+      out.textContent = "Moved: Morpho is repaid and the loan is now with Lombard."; await load();
+    });
+    parts.push(h("div", { class: "row mt8", style: "gap:6px" }, h("div", { class: "input", style: "flex:1" }, offer), move));
+  }
+  return h("div", { class: "mt8" }, ...parts, out);
+}
+
 function defiPanel() {
   const d = S.defi;
   if (!d) return null;
@@ -363,7 +409,8 @@ function defiPanel() {
     h("td", null, `${m.collateral} → ${m.loan}`),
     h("td", { class: "r num" }, m.max_ltv != null ? pct(m.max_ltv, 0) : "—", h("div", { class: "xs muted" }, "max LTV")),
     h("td", { class: "r num" }, m.borrow_apy != null ? pct(m.borrow_apy, 2) : "—", h("div", { class: "xs muted" }, "a year, variable")),
-    h("td", { class: "xs muted" }, m.lombard_note || "Lombard's view: not assessed yet")));
+    h("td", { class: "xs muted" }, m.lombard_note || "Lombard's view: not assessed yet",
+      S.vault?.exists && m.chain_id === parseInt(CHAIN.chainId, 16) && (m.morpho || m.pool) ? vaultDefi(m) : null)));
   return h("div", { class: "panel" }, h("div", { class: "row", style: "justify-content:space-between;align-items:center" },
       h("div", { class: "overline" }, "Also on Aave and Morpho"), chip("info", "Live")),
     rows.length ? h("table", { class: "table mt12" }, h("tbody", null, rows)) : h("div", { class: "muted small mt12" }, d.error || "No Aave or Morpho market lends against these assets."),

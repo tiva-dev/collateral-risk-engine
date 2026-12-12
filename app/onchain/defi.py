@@ -65,7 +65,7 @@ def _f(x: Any) -> float | None:
 # ---------------------------------------------------------------------------- lenders' side
 
 MORPHO_Q = """query($skip:Int){ markets(first: 1000, skip: $skip, where: {listed: true}) {
-  items { marketId lltv morphoBlue { chain { id network } }
+  items { marketId lltv oracleAddress irmAddress morphoBlue { address chain { id network } }
           loanAsset { symbol address decimals } collateralAsset { symbol address decimals }
           state { supplyAssetsUsd borrowAssetsUsd liquidityAssetsUsd borrowApy utilization } } } }"""
 
@@ -98,7 +98,11 @@ def morpho_blue() -> list[dict[str, Any]]:
             "liquidation_ltv": (_f(m.get("lltv")) or 0) / 1e18 or None,     # Morpho borrowers may go up to the LLTV
             "max_ltv": (_f(m.get("lltv")) or 0) / 1e18 or None,
             "borrow_apy": _f(st.get("borrowApy")), "available_usd": _f(st.get("liquidityAssetsUsd")),
-            "borrowed_usd": _f(st.get("borrowAssetsUsd")), "lombard_view": NOT_ASSESSED})
+            "borrowed_usd": _f(st.get("borrowAssetsUsd")), "lombard_view": NOT_ASSESSED,
+            # what a vault needs to act on this market (Morpho's own contract and the market's key)
+            "morpho": (m.get("morphoBlue") or {}).get("address"),
+            "params": {"loan_token": loan["address"], "collateral_token": col["address"], "oracle": m.get("oracleAddress"),
+                       "irm": m.get("irmAddress"), "lltv": str(m.get("lltv") or 0)}})
     return rows
 
 

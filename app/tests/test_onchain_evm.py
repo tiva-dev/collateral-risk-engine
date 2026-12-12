@@ -1,6 +1,6 @@
 """app.onchain.evm against published vectors: Keccak-256, Ethereum addresses and the EIP-712
 specification's own example (Mail from Cow to Bob, signed with keccak256("cow"))."""
-from app.onchain import evm
+from app.onchain import evm, rpc
 
 
 def test_keccak256_vectors():
@@ -454,3 +454,25 @@ def test_allocator_moves_idle_money_into_morpho_within_the_rules_and_back(monkey
     out = keeper.allocate_defi(d, 1, read=read)
     assert out[0]["from_morpho"] == 300_000 * 10**6 and sent[-1] == rpc.selector(
         "withdrawMorpho(address,(address,address,address,address,uint256),uint256,uint256)")
+
+
+def test_vault_morpho_position_rounds_the_debt_up_and_adds_a_margin() -> None:
+    from app.onchain import wallet
+
+    class R:
+        selector = staticmethod(rpc.selector)
+
+        @staticmethod
+        def call(_url: str, _to: str, data: bytes) -> bytes:
+            if data[:4] == rpc.selector("position(bytes32,address)"):
+                return evm.encode((0, "uint256"), (20_000 * 10**6 * 10**6, "uint256"), (10**8, "uint256"))
+            # totalSupplyAssets, totalSupplyShares, totalBorrowAssets, totalBorrowShares, lastUpdate, fee
+            return evm.encode((0, "uint256"), (0, "uint256"), (40_002 * 10**6, "uint256"), (40_000 * 10**12, "uint256"),
+                              (0, "uint256"), (0, "uint256"))
+
+    mp = {"loan_token": "0x" + "a9" * 20, "collateral_token": "0x" + "b1" * 20, "oracle": "0x" + "c1" * 20,
+          "irm": "0x" + "d1" * 20, "lltv": "860000000000000000"}
+    p = wallet.morpho_position("u", "0x" + "be" * 20, mp, "0x" + "fa" * 20, reader=R)
+    assert p["collateral"] == 10**8
+    assert p["debt"] == 20_001 * 10**6                       # half the borrow shares of a 40,002 market
+    assert p["debt_with_margin"] == 20_001 * 10**6 + 20_001_000

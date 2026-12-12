@@ -225,3 +225,18 @@ def refinance_to_lombard_tx(vault: str, morpho: str, mp: dict[str, Any], debt: i
             + evm.encode((o_sig, "uint256"), (o_assets, "uint256"), (o_amounts, "uint256"))
             + tail_sig + tail_assets + _array(amounts, "uint256"))
     return _tx(vault, data, "Move the Morpho loan to Lombard")
+
+
+
+def morpho_position(rpc_url: str, morpho: str, mp: dict[str, Any], vault: str, reader: Any = None) -> dict[str, Any]:
+    """The vault's position in a Morpho market: collateral, and the debt to repay rounded up with a
+    0.1% margin for interest that accrues before the transaction lands (any excess stays in the vault)."""
+    r = reader or rpc
+    mid = evm.keccak256(_mp(mp))
+    pos = r.call(rpc_url, morpho, r.selector("position(bytes32,address)") + evm.encode((mid, "bytes32"), (vault, "address")))
+    mk = r.call(rpc_url, morpho, r.selector("market(bytes32)") + evm.encode((mid, "bytes32")))
+    shares, collateral = int.from_bytes(pos[32:64], "big"), int.from_bytes(pos[64:96], "big")
+    total_assets, total_shares = int.from_bytes(mk[64:96], "big"), int.from_bytes(mk[96:128], "big")
+    debt = -(-shares * (total_assets + 1) // (total_shares + 10**6)) if shares else 0     # Morpho's virtual shares, rounded up
+    return {"market_id": "0x" + mid.hex(), "collateral": collateral, "borrow_shares": shares, "debt": debt,
+            "debt_with_margin": debt + -(-debt // 1000) if debt else 0}
