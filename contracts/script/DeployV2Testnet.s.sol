@@ -21,7 +21,10 @@ contract DeployV2Testnet is Script {
         string[] memory deposits = vm.split(vm.envString("VAULT_DEPOSITS"), ",");
 
         vm.startBroadcast(pk);
-        VaultFactory factory = new VaultFactory(deployer);
+        // Through the standard CREATE2 deployer (Foundry uses it for `new ...{salt: ...}` in a
+        // broadcast): with the same deployer as admin, the factory, and every borrower's vault, has
+        // the same address on each chain (ForkSameAddress.t.sol)
+        VaultFactory factory = new VaultFactory{salt: keccak256("lombard-vault-factory-v1")}(deployer);
         LombardMarketV2 mkt = new LombardMarketV2(deployer, vm.envAddress("RISK_SIGNER"), vm.envAddress("KEEPER"), factory);
         factory.setMarket(address(mkt));
         console2.log("MARKETSDEPLOY v2 factory", address(factory));

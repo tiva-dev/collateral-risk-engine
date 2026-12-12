@@ -12,6 +12,7 @@ on:
       - "contracts/test/ForkLiquidity.t.sol"
       - "contracts/test/ForkVaultDefi.t.sol"
       - "contracts/test/ForkCurated.t.sol"
+      - "contracts/test/ForkSameAddress.t.sol"
       - "contracts/src/v2/**"
       - "contracts/src/liquidity/**"
       - "research/fork/**"
@@ -56,6 +57,18 @@ jobs:
           set -euo pipefail
           FORK_SWAP=true forge test --match-contract ForkSwapTest --fork-url https://ethereum-rpc.publicnode.com -vv | tee swap.txt
           grep -E "PASS|FAIL|FORKSWAP" swap.txt
+      - name: Same vault address on every chain (Base, Ethereum, Robinhood Chain testnet)
+        working-directory: contracts
+        shell: bash
+        env:
+          FORK_SAME_ADDRESS: "true"
+          RPC_BASE: https://base-rpc.publicnode.com
+          RPC_ETHEREUM: https://ethereum-rpc.publicnode.com
+          RPC_ROBINHOOD_TESTNET: https://rpc.testnet.chain.robinhood.com
+        run: |
+          set -euo pipefail
+          forge test --match-path test/ForkSameAddress.t.sol -vv | tee same.txt
+          grep -E "PASS|FAIL|FORKSAME" same.txt
       - name: Lombard-curated Morpho vault on Ethereum
         working-directory: contracts
         shell: bash
