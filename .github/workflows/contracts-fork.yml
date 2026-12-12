@@ -69,6 +69,9 @@ jobs:
           RPC_ROBINHOOD_TESTNET: https://rpc.testnet.chain.robinhood.com
         run: |
           set -euo pipefail
+          export BLOCK_BASE=$(( $(cast block-number --rpc-url "$RPC_BASE") - 20 ))
+          export BLOCK_ETHEREUM=$(( $(cast block-number --rpc-url "$RPC_ETHEREUM") - 20 ))
+          export BLOCK_ROBINHOOD_TESTNET=$(( $(cast block-number --rpc-url "$RPC_ROBINHOOD_TESTNET") - 20 ))
           forge test --match-path test/ForkSameAddress.t.sol -vv | tee same.txt
           grep -E "PASS|FAIL|FORKSAME" same.txt
       - name: CCTP and USDT0 on Ethereum, as the back end calls them

@@ -17,8 +17,8 @@ contract ForkSameAddressTest is Test {
         if (!vm.envOr("FORK_SAME_ADDRESS", false)) vm.skip(true);
     }
 
-    function _deploy(string memory url) internal returns (address factory, address vault, address impl) {
-        vm.createSelectFork(url);
+    function _deploy(string memory url, string memory blockVar) internal returns (address factory, address vault, address impl) {
+        vm.createSelectFork(url, vm.envUint(blockVar));            // a little behind the tip: every RPC node has it
         assertGt(CREATE2_DEPLOYER.code.length, 0, "no CREATE2 deployer on this chain");
         bytes memory init = abi.encodePacked(type(VaultFactory).creationCode, abi.encode(ADMIN));
         (bool ok, bytes memory out) = CREATE2_DEPLOYER.call(abi.encodePacked(SALT, init));
@@ -38,9 +38,9 @@ contract ForkSameAddressTest is Test {
     }
 
     function test_fork_a_borrower_has_the_same_vault_address_on_every_chain() public {
-        (address f1, address v1, address i1) = _deploy(vm.envString("RPC_BASE"));
-        (address f2, address v2, address i2) = _deploy(vm.envString("RPC_ETHEREUM"));
-        (address f3, address v3, address i3) = _deploy(vm.envString("RPC_ROBINHOOD_TESTNET"));
+        (address f1, address v1, address i1) = _deploy(vm.envString("RPC_BASE"), "BLOCK_BASE");
+        (address f2, address v2, address i2) = _deploy(vm.envString("RPC_ETHEREUM"), "BLOCK_ETHEREUM");
+        (address f3, address v3, address i3) = _deploy(vm.envString("RPC_ROBINHOOD_TESTNET"), "BLOCK_ROBINHOOD_TESTNET");
         assertEq(f1, f2); assertEq(f2, f3);
         assertEq(i1, i2); assertEq(i2, i3);
         assertEq(v1, v2); assertEq(v2, v3);
