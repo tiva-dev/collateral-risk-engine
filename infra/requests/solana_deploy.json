@@ -1,1 +1,1 @@
-{"action": "loan", "mode": "drill", "network": "solana-devnet", "note": "Keeper drill on devnet: borrow 500, prices lowered to 55% on purpose, the keeper code margin-calls and sells to the test market maker, prices restored, repay."}
+{"action": "tokens", "network": "solana-devnet", "note": "Restore the demo vault after the keeper drill (2 TSLA back; anything present is left alone)."}
