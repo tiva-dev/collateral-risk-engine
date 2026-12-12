@@ -41,17 +41,39 @@ def oracle_price(rpc_url: str, oracle: str) -> tuple[int, int]:
 
 
 def wanted_price(dollars: float, decimals: int = 18, loan_decimals: int = 6) -> int:
-    return round(dollars * 10**loan_decimals * 10**36 / 10**decimals)
+    from fractions import Fraction
+    return round(Fraction(str(dollars)) * 10**loan_decimals * 10**36 / 10**decimals)      # exact, not float
 
 
-def push_prices(network: str, prices: dict[str, float], key: int, now: float | None = None) -> list[dict[str, Any]]:
-    """``prices``: symbol -> dollars, from the watcher's live quotes."""
+def price_of(info: dict[str, Any], prices: dict[str, float], fetch: Any = None) -> float | None:
+    """US stocks by symbol; other markets as ``MARKET:SYMBOL`` (the watcher's crypto quotes). A coin the
+    watcher is not streaming (wrapped bitcoin before anyone's portfolio holds BTC) is read from
+    Coinbase's ticker, mid of bid and ask; None if that fails (the price is not pushed)."""
+    market, sym = info.get("market", "US"), info.get("symbol", "")
+    if market == "US":
+        return prices.get(sym)
+    if prices.get(f"{market}:{sym}"):
+        return prices[f"{market}:{sym}"]
+    if market != "CRYPTO":
+        return None
+    try:
+        if fetch is None:
+            from app.historical_data.crypto_venues import coinbase_quote as fetch
+        q = fetch(sym)
+        return (float(q["bid"]) + float(q["ask"])) / 2 or None
+    except Exception:  # noqa: BLE001 - a missing quote only delays a price push
+        return None
+
+
+def push_prices(network: str, prices: dict[str, float], key: int, now: float | None = None,
+                fetch: Any = None) -> list[dict[str, Any]]:
+    """``prices``: symbol -> dollars, from the watcher's live quotes (``CRYPTO:BTC`` for coins)."""
     d = DEPLOYMENTS[network]
     now = now or time.time()
     out = []
     for token, oracle in (d.get("oracles") or {}).items():
         info = d["assets"].get(token) or {}
-        px = prices.get(info.get("symbol", ""))
+        px = price_of(info, prices, fetch)
         if not px:
             continue
         want = wanted_price(px, info.get("decimals", 18))

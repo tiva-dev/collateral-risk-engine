@@ -51,7 +51,8 @@ def push_prices(d: dict[str, Any], prices: dict[str, float], seed: bytes, now: f
     cfg = SOL.find_program_address([b"market"], prog)[0]
     out = []
     for mint, info in d["assets"].items():
-        px = prices.get(info["symbol"])
+        from app.onchain.keeper import price_of
+        px = price_of(info, prices)
         if not px:
             continue
         acct = SOL.price_account(prog, mint)

@@ -533,3 +533,15 @@ def test_lender_settings_need_the_lender_or_its_vault_owner_and_screening_fails_
     assert "does not lend" in SC.check("0x" + "ee" * 20, required=True, reader=Clean)
     assert "could not be made" in SC.check("0x" + "11" * 20, required=True, reader=Down)
     assert "Solana" in SC.check("HVGMqbXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXjVD", required=True, reader=Clean)
+
+
+def test_keeper_prices_crypto_collateral_from_live_quotes_or_coinbase() -> None:
+    from app.onchain import keeper
+
+    btc = {"symbol": "BTC", "market": "CRYPTO", "decimals": 8}
+    assert keeper.price_of({"symbol": "TSLA", "market": "US"}, {"TSLA": 400.0}) == 400.0
+    assert keeper.price_of(btc, {"CRYPTO:BTC": 90_000.0}, fetch=lambda s: 1 / 0) == 90_000.0
+    assert keeper.price_of(btc, {"BTC": 50.0}, fetch=lambda s: {"bid": 89_990, "ask": 90_010}) == 90_000.0  # not the US trust
+    assert keeper.price_of(btc, {}, fetch=lambda s: 1 / 0) is None
+    # 1 BTC (8 decimals) at $90,000 in tUSD (6 decimals), scaled 1e36 per base unit
+    assert keeper.wanted_price(90_000.0, 8) == 90_000 * 10**6 * 10**36 // 10**8

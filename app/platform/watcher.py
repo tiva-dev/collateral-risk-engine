@@ -399,7 +399,7 @@ class Watcher:
             return
         while True:
             await asyncio.sleep(60)
-            prices = {s_: float(q["last"]) for (m, s_), q in self.quotes.items() if m == "US" and q.get("last")}
+            prices = {(s_ if m == "US" else f"{m}:{s_}"): float(q["last"]) for (m, s_), q in self.quotes.items() if q.get("last")}
             try:
                 from app.onchain import solana_keeper
                 sol = await asyncio.to_thread(solana_keeper.tick, prices)
