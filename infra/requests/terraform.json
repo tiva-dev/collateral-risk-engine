@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: Solana devnet keeper key (secret, readable by the watcher's account) and CRI_MARKETS_SOLANA_KEEPER_KEY in the live watcher."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: the Solana devnet keeper key secret only (the watcher is connected after a key version exists)."}

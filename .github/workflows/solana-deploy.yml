@@ -42,7 +42,7 @@ jobs:
           set -euo pipefail
           P=tiva-cri-stg-cda9
           umask 077
-          for name in deployer vault-program market-program risk-signer; do
+          for name in deployer vault-program market-program risk-signer keeper; do
             secret="markets-devnet-solana-$name-key"
             if [ "$(gcloud secrets versions list "$secret" --project "$P" --format='value(name)' | wc -l)" -gt 0 ]; then
               echo "SOLKEY $name exists (not replaced)"; continue
