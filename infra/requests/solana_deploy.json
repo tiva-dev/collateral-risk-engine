@@ -1,1 +1,1 @@
-{"action": "tokens", "network": "solana-devnet", "note": "Restore the demo vault after the keeper drill (2 TSLA back; anything present is left alone)."}
+{"action": "deploy", "network": "solana-devnet", "note": "Upgrade: withdrawals while a loan is open; setup only from the upgrade authority."}
