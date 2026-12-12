@@ -596,3 +596,43 @@ def test_bridges_cctp_fee_attestation_and_usdt0_send() -> None:
     assert txs[-1]["value"] == hex(123_456) and txs[-1]["to"] == B.USDT0_ETHEREUM_ADAPTER
     with pytest.raises(ValueError):
         B.usdt0_send_txs("u", B.USDT0_ETHEREUM_ADAPTER, B.USDT_ETHEREUM, "base", 10**9, "0x" + "a1" * 20, "0x" + "0b" * 20, reader=R)
+
+
+def test_kms_signers_produce_signatures_the_contracts_accept() -> None:
+    import base64
+
+    from app.onchain import kms_signer as K
+    from app.onchain import solana as SOL
+
+    key = 0x5EC12E7
+    x, y = evm._mul(key, evm._G)
+
+    def der(n: int) -> bytes:
+        b = n.to_bytes(33, "big").lstrip(b"\0")
+        b = b"\0" + b if b[0] & 0x80 else b
+        return b"\x02" + bytes([len(b)]) + b
+
+    pem = "-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(
+        bytes.fromhex("3056301006072a8648ce3d020106052b8104000a034200") + b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big")
+    ).decode() + "\n-----END PUBLIC KEY-----\n"
+
+    def kms_post(_url: str, body: dict) -> dict:                 # KMS returns DER, sometimes high-s
+        sig = evm.sign_digest(key, base64.b64decode(body["digest"]["sha256"]))
+        body_ = der(sig.r) + der(evm._N - sig.s)
+        return {"signature": base64.b64encode(b"\x30" + bytes([len(body_)]) + body_).decode()}
+
+    s = K.KmsEvmSigner("projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1", post=kms_post,
+                       get=lambda u: {"pem": pem})
+    assert s.address == evm.address_of(key)
+    digest = evm.personal_digest("terms")
+    sig = s.sign_digest(digest)
+    assert sig.s <= evm._N // 2                                  # brought to low-s
+    assert evm.recover(digest, bytes.fromhex(sig.hex()[2:])) == evm.address_of(key)
+
+    seed = bytes(range(32))
+    pub = SOL.key(SOL.address_of(seed))
+    ed_pem = "-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(bytes.fromhex("302a300506032b6570032100") + pub).decode() + "\n-----END PUBLIC KEY-----"
+    e = K.KmsEd25519Signer("n", post=lambda u, b: {"signature": base64.b64encode(SOL.sign(seed, base64.b64decode(b["data"]))[0]).decode()},
+                           get=lambda u: {"pem": ed_pem})
+    got, p = e.sign(b"withdrawal")
+    assert p == pub and got == SOL.sign(seed, b"withdrawal")[0]

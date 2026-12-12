@@ -135,8 +135,8 @@ def _build_solana(network: str, d: dict[str, Any], body: dict[str, Any]) -> dict
 
 def _sign_solana(oc: dict[str, Any], L: dict[str, Any]) -> dict[str, Any]:
     from app.onchain import solana as SOL
-    seed = SOL.signer_seed()
-    if seed is None:
+    sign = solana_signer()
+    if sign is None:
         return {"outcome": "NO_SIGNER", "reason": "the Solana risk signer key is not available to this process"}
     d = deployment(oc["network"])
     t = {"program": d["loan_program"], "borrower": oc["borrower"], "vault": oc["vault"], "offer": oc["offer"], "amount": int(oc["amount"]),
@@ -144,7 +144,7 @@ def _sign_solana(oc: dict[str, Any], L: dict[str, Any]) -> dict[str, Any]:
          "levels": {"call_bps": L["call_bps"], "liquidation_bps": L["liquidation_bps"], "target_bps": L["target_bps"]},
          "collateral": [{"mint": m, "amount": int(q)} for m, q in zip(oc["assets"], oc["amounts"], strict=True)],
          "nonce": secrets.randbits(63), "deadline": int(time.time()) + TERMS_TTL}
-    sig, pub = SOL.sign(seed, SOL.terms_digest(d["loan_program"], t))
+    sig, pub = sign(SOL.terms_digest(d["loan_program"], t))
     return {"outcome": "SIGNED", "chain": "solana", "network": oc["network"], "loan_program": d["loan_program"],
             "vault": oc["vault"], "terms": {**t, "nonce": str(t["nonce"])}, "signature": SOL.b58encode(sig),
             "note": "send both instructions; a wallet may add its own (Lombard signs the terms' SHA-256, inline)",
@@ -178,6 +178,29 @@ def signer_key() -> int | None:
     return evm.parse_private_key(raw) if raw and raw != "UNSET" else None
 
 
+def evm_signer() -> tuple[Any, str] | None:
+    """(sign(digest) -> Signature, address): the Cloud KMS key when configured, else the Secret Manager key."""
+    from app.onchain import kms_signer
+    k = kms_signer.evm_signer()
+    if k is not None:
+        return k.sign_digest, k.address
+    key = signer_key()
+    if key is None:
+        return None
+    return (lambda digest: evm.sign_digest(key, digest)), evm.address_of(key)
+
+
+def solana_signer() -> Any:
+    """sign(message) -> (signature, public key), from Cloud KMS when configured, else the Secret Manager seed."""
+    from app.onchain import kms_signer
+    from app.onchain import solana as SOL
+    k = kms_signer.solana_signer()
+    if k is not None:
+        return k.sign
+    seed = SOL.signer_seed()
+    return None if seed is None else (lambda m: SOL.sign(seed, m))
+
+
 def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     """``levels_fn(req) -> lab.onchain_levels`` result. Returns signed terms or the reason none
     are given (unsupported data, too much asked, no signer)."""
@@ -200,8 +223,8 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
                                                           f"{most:,.2f} ({L['max_ltv_bps'] / 100:.2f}% of {value:,.2f})"}
     if oc.get("chain") == "solana":
         return {**out, **_sign_solana(oc, L)}
-    key = signer_key()
-    if key is None:
+    signer = evm_signer()
+    if signer is None:
         return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}
     nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
     lvl = (L["call_bps"], L["liquidation_bps"], L["target_bps"])
@@ -212,7 +235,7 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
                                    offer_id=int(oc["offer_id"]), portfolio=port, amount=int(oc["amount"]),
                                    max_ltv_bps=L["max_ltv_bps"], levels=lvl, nonce=nonce, deadline=deadline,
                                    version=version)
-    sig = evm.sign_digest(key, digest)
+    sig = signer[0](digest)
     terms = {"borrower": oc["borrower"], "offerId": int(oc["offer_id"]), "portfolio": "0x" + port.hex(),
              "amount": oc["amount"], "maxLtvBps": L["max_ltv_bps"],
              "levels": {"callBps": lvl[0], "liquidationBps": lvl[1], "targetBps": lvl[2]},
@@ -220,7 +243,7 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     return {**out, "outcome": "SIGNED", "network": oc["network"], "chain_id": oc["chain_id"], "market": oc["market"],
             "assets": oc["assets"], "amounts": oc["amounts"], "vault": oc.get("vault"), "version": version,
             "terms": terms, "signature": sig.hex(),
-            "signer": evm.address_of(key), "digest": "0x" + digest.hex()}
+            "signer": signer[1], "digest": "0x" + digest.hex()}
 
 
 # ---------------------------------------------------------------------------- withdrawals
@@ -307,14 +330,14 @@ def _build_solana_withdrawal(network: str, d: dict[str, Any], body: dict[str, An
 
 def _sign_solana_withdrawal(oc: dict[str, Any], L: dict[str, Any]) -> dict[str, Any]:
     from app.onchain import solana as SOL
-    seed = SOL.signer_seed()
-    if seed is None:
+    sign = solana_signer()
+    if sign is None:
         return {"outcome": "NO_SIGNER", "reason": "the Solana risk signer key is not available to this process"}
     d = deployment(oc["network"])
     w = {"program": d["loan_program"], "loan": oc["loan"], "mint": oc["asset"], "amount": int(oc["amount"]),
          "max_ltv_bps": min(L["max_ltv_bps"], int(oc["call_bps"]) - 1), "nonce": secrets.randbits(63),
          "deadline": int(time.time()) + TERMS_TTL}
-    sig, pub = SOL.sign(seed, SOL.withdrawal_digest(w))
+    sig, pub = sign(SOL.withdrawal_digest(w))
     dest = SOL.associated_token_address(oc["owner"], oc["asset"], oc["token_program"])
     return {"outcome": "SIGNED", "chain": "solana", "network": oc["network"], "withdrawal": {**w, "nonce": str(w["nonce"])},
             "signature": SOL.b58encode(sig), "signer": SOL.b58encode(pub), "owner": oc["owner"], "destination": dest,
@@ -345,15 +368,15 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
                            "repay part of the loan first")}
     if oc.get("chain") == "solana":
         return {**out, **_sign_solana_withdrawal(oc, L)}
-    key = signer_key()
-    if key is None:
+    signer = evm_signer()
+    if signer is None:
         return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}
     nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
     digest = evm.withdrawal_digest(int(oc["chain_id"]), oc["market"], loan_id=int(oc["loan_id"]), asset=oc["asset"],
                                    amount=int(oc["amount"]), max_ltv_bps=L["max_ltv_bps"], nonce=nonce,
                                    deadline=deadline, version=int(oc.get("version", 1)))
-    sig = evm.sign_digest(key, digest)
+    sig = signer[0](digest)
     return {**out, "outcome": "SIGNED", "network": oc["network"], "market": oc["market"],
             "withdrawal": {"loanId": int(oc["loan_id"]), "asset": oc["asset"], "amount": oc["amount"],
                            "maxLtvBps": L["max_ltv_bps"], "nonce": str(nonce), "deadline": deadline},
-            "signature": sig.hex(), "signer": evm.address_of(key)}
+            "signature": sig.hex(), "signer": signer[1]}
