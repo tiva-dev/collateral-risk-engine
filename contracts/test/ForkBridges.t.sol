@@ -15,10 +15,13 @@ interface IMessageTransmitterV2 {
 
 struct SendParam { uint32 dstEid; bytes32 to; uint256 amountLD; uint256 minAmountLD; bytes extraOptions; bytes composeMsg; bytes oftCmd; }
 struct MessagingFee { uint256 nativeFee; uint256 lzTokenFee; }
+struct MessagingReceipt { bytes32 guid; uint64 nonce; MessagingFee fee; }
+struct OFTReceipt { uint256 amountSentLD; uint256 amountReceivedLD; }
 
 interface IOFT {
     function quoteSend(SendParam calldata p, bool payInLzToken) external view returns (MessagingFee memory);
-    function send(SendParam calldata p, MessagingFee calldata fee, address refundAddress) external payable returns (bytes memory, bytes memory);
+    function send(SendParam calldata p, MessagingFee calldata fee, address refundAddress)
+        external payable returns (MessagingReceipt memory, OFTReceipt memory);
     function peers(uint32 eid) external view returns (bytes32);
 }
 
@@ -79,13 +82,16 @@ contract ForkBridgesTest is Test {
         MessagingFee memory fee = IOFT(USDT0).quoteSend(p, false);
         assertGt(fee.nativeFee, 0);
         vm.deal(USER, fee.nativeFee);
-        uint256 locked = IERC20(USDT).balanceOf(USDT0);
         vm.startPrank(USER);
         IUSDT(USDT).approve(USDT0, 1_000e6);
-        IOFT(USDT0).send{value: fee.nativeFee}(p, fee, USER);
+        (MessagingReceipt memory m, OFTReceipt memory o) = IOFT(USDT0).send{value: fee.nativeFee}(p, fee, USER);
         vm.stopPrank();
-        assertEq(IERC20(USDT).balanceOf(USDT0) - locked, 1_000e6);     // locked on Ethereum, minted on Arbitrum
-        emit log_named_uint("FORKBRIDGE USDT0 locked for Arbitrum (6dp)", IERC20(USDT).balanceOf(USDT0) - locked);
+        assertEq(IERC20(USDT).balanceOf(USER), 0);                     // taken from the wallet and locked
+        assertEq(o.amountSentLD, 1_000e6);
+        assertEq(o.amountReceivedLD, 1_000e6);                         // one for one on Arbitrum
+        assertEq(m.fee.nativeFee, fee.nativeFee);                      // the fee quoted is the fee paid
+        assertTrue(m.guid != bytes32(0));
+        emit log_named_uint("FORKBRIDGE USDT0 sent to Arbitrum (6dp)", o.amountReceivedLD);
         emit log_named_uint("FORKBRIDGE LayerZero fee (wei)", fee.nativeFee);
     }
 }
