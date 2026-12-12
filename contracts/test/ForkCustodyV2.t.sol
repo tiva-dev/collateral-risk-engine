@@ -105,7 +105,9 @@ contract ForkCustodyV2Test is Test {
         vm.prank(holder);
         LombardVault(payable(vault)).withdraw(address(token), rest, holder);
         assertLe(token.balanceOf(vault), 2, "vault emptied by its owner");
-        assertApproxEqAbs(token.balanceOf(holder), before, 6);
+        // the holder sent ``amount`` to the vault in setUp (before ``before`` was read): all of what
+        // the vault held is back with them, give or take the token's own rounding
+        assertApproxEqAbs(token.balanceOf(holder), before + held, 6);
     }
 
     function test_fork_vault_liquidation_sends_the_token_to_the_sale_adapter() public {
