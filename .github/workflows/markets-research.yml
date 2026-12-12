@@ -1,0 +1,21 @@
+name: Lombard Markets research
+
+# Read-only market research for Lombard Markets (public APIs, no keys): pool depth for real
+# tokenized stocks (sale routes). Prints POOLROUTE lines.
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["research/markets/pool_routes.py", ".github/workflows/markets-research.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pool depth for real tokenized stocks
+        run: python3 -I research/markets/pool_routes.py
