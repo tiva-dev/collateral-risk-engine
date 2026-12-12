@@ -143,8 +143,8 @@ def maker_quotes(d: dict[str, Any], adapter: str, asset: str, loan_token: str, a
             sig = bytes.fromhex(str(r["signature"]).removeprefix("0x"))
             out.append({"route": f"market maker ({mk.get('name', q['maker'])})", "adapter": adapter, "out": quote["amount_out"],
                         "data": quote_data(quote, sig)})
-        except Exception:  # noqa: BLE001 - a maker that fails or answers badly is skipped
-            continue
+        except Exception as exc:  # noqa: BLE001 - a maker that fails or answers badly is skipped
+            print(_json.dumps({"keeper": "maker_skipped", "maker": mk.get("name"), "error": str(exc)[:200]}), flush=True)
     return out
 
 
