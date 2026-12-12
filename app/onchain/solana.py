@@ -371,7 +371,7 @@ def withdraw_instructions(d: dict[str, Any], w: dict[str, Any], signature: bytes
     data = bytes([10]) + withdrawal_bytes(w) + bytes([decimals])
     # the owner's token account for that asset may not exist yet (everything sits in the vault):
     # create it if missing (idempotent; the owner pays the small rent and keeps the account)
-    ata_ix = {"program": ATA_PROGRAM, "data": base64.b64encode(bytes([1])).decode(),
+    ata_ix: dict[str, Any] | None = {"program": ATA_PROGRAM, "data": base64.b64encode(bytes([1])).decode(),
               "accounts": [acct(owner, True, True), acct(dest, wr=True), acct(owner), acct(w["mint"]), acct(SYSTEM), acct(token_program)]}
     if dest != associated_token_address(owner, w["mint"], token_program):
         ata_ix = None                                            # a saved address's own account: it must exist already
