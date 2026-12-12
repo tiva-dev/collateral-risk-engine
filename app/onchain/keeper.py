@@ -117,6 +117,37 @@ def _ensure_maker_allowance(d: dict[str, Any], key: int, loan_token: str, adapte
                  rpc.selector("approve(address,uint256)") + evm.encode((adapter, "address"), (2**256 - 1, "uint256")))
 
 
+def maker_quotes(d: dict[str, Any], adapter: str, asset: str, loan_token: str, amount: int, now: float,
+                 post: Any = None) -> list[dict[str, Any]]:
+    """Firm quotes from the market makers this network lists (docs/product/LOMBARD_MARKETS_RFQ.md).
+    A quote is used only if it is exactly for this sale, unexpired and signed; the transaction is
+    simulated before it is sent, and the quote adapter checks the maker and the signature again."""
+    import json as _json
+    import urllib.request as _u
+    post = post or (lambda url, body: _json.loads(_u.urlopen(_u.Request(url, data=_json.dumps(body).encode(),  # nosec B310 - configured https makers
+                                                                       headers={"content-type": "application/json"}), timeout=5).read()))
+    out = []
+    for mk in (d.get("sale") or {}).get("quote", {}).get("makers") or []:
+        if not str(mk.get("url", "")).startswith("https://"):
+            continue
+        req = {"chain_id": d["chain_id"], "adapter": adapter, "collateral": asset, "loan_token": loan_token,
+               "amount_in": str(amount), "valid_for_seconds": QUOTE_TTL}
+        try:
+            r = post(mk["url"], req)
+            q = r["quote"]
+            if (q["collateral"].lower() != asset.lower() or q["loan_token"].lower() != loan_token.lower() or int(q["amount_in"]) != amount
+                    or int(q["expiry"]) < now + 10 or q["maker"].lower() != str(mk["address"]).lower()):
+                continue
+            quote = {"maker": q["maker"], "collateral": asset, "loan_token": loan_token, "amount_in": amount,
+                     "amount_out": int(q["amount_out"]), "expiry": int(q["expiry"]), "nonce": int(q["nonce"])}
+            sig = bytes.fromhex(str(r["signature"]).removeprefix("0x"))
+            out.append({"route": f"market maker ({mk.get('name', q['maker'])})", "adapter": adapter, "out": quote["amount_out"],
+                        "data": quote_data(quote, sig)})
+        except Exception:  # noqa: BLE001 - a maker that fails or answers badly is skipped
+            continue
+    return out
+
+
 def routes(d: dict[str, Any], key: int, asset: str, loan_token: str, amount: int, value: int,
            now: float) -> list[dict[str, Any]]:
     """Every route's price for selling ``amount`` of ``asset`` now, best first."""
@@ -132,6 +163,8 @@ def routes(d: dict[str, Any], key: int, asset: str, loan_token: str, amount: int
         except (RuntimeError, OSError) as exc:
             out.append({"route": "on-chain pool", "error": str(exc)[:160], "out": 0})
     quote = sale.get("quote")
+    if quote and quote.get("makers"):
+        out += maker_quotes(d, quote["adapter"], asset, loan_token, amount, now)
     if quote and quote.get("test_maker") and d.get("test_network"):
         out.append(_test_maker_quote(d, quote["adapter"], key, asset, loan_token, amount, value, now))
     return sorted(out, key=lambda r: -r["out"])

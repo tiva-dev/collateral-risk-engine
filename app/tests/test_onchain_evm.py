@@ -397,3 +397,20 @@ def test_lender_reads_requests_and_builds_transactions(monkeypatch):
     txs = lender.transactions(d, "approve_request", {"request_id": 0, "amount": 250})
     assert [t["label"] for t in txs] == ["Allow 250.00 tUSD", "Approve and pay"] and txs[1]["to"] == d["market"]
     assert lender.transactions(d, "close_offer", {"offer_id": 3})[0]["data"].endswith("03")
+
+
+def test_keeper_takes_only_exact_unexpired_maker_quotes():
+    from app.onchain import keeper
+    d = {"chain_id": 46630, "sale": {"quote": {"makers": [{"name": "A", "url": "https://a.example/rfq", "address": "0x" + "aa" * 20},
+                                                          {"name": "B", "url": "https://b.example/rfq", "address": "0x" + "bb" * 20},
+                                                          {"name": "C", "url": "http://c.example/rfq", "address": "0x" + "cc" * 20}]}}}
+    asset, usd = "0x" + "11" * 20, "0x" + "22" * 20
+
+    def post(url, body):
+        maker = "0x" + ("aa" if "a.example" in url else "bb") * 20
+        amount_in = body["amount_in"] if "a.example" in url else "1"        # B quotes the wrong size
+        return {"quote": {"maker": maker, "collateral": asset, "loan_token": usd, "amount_in": amount_in, "amount_out": "990",
+                          "expiry": 2_000_000_000, "nonce": 5}, "signature": "0x" + "33" * 65}
+
+    out = keeper.maker_quotes(d, "0x" + "ad" * 20, asset, usd, 10**18, 1_900_000_000, post=post)
+    assert [r["route"] for r in out] == ["market maker (A)"] and out[0]["out"] == 990       # C is not https
