@@ -509,9 +509,9 @@ resource "google_secret_manager_secret_iam_member" "provider_writer" {
 # never in Terraform state). Test networks only: these keys must never hold real funds.
 locals {
   markets_keys = var.markets_testnet_keys_enabled ? {
-    "markets-testnet-deployer-key"             = [google_service_account.deployer.email]
-    "markets-testnet-risk-signer-key"          = [google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
-    "markets-testnet-keeper-key"               = [google_service_account.jobs.email]
+    "markets-testnet-deployer-key"    = [google_service_account.deployer.email]
+    "markets-testnet-risk-signer-key" = [google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
+    "markets-testnet-keeper-key"      = [google_service_account.jobs.email]
     # Solana devnet (11 Dec 2026): deployer, the two program keys (upgrades keep their
     # addresses) and Lombard's Ed25519 risk signer for Solana terms.
     "markets-devnet-solana-deployer-key"       = [google_service_account.deployer.email]
