@@ -347,7 +347,9 @@ def build_markets_router(platform: Any) -> APIRouter:
                     res = (S._load(row["result"]) or {}) if row and row.get("result") else {}
                     views = res.get("views") or {}
                     stale = row is None or (time.time() - _epoch(row["created_at"]) > 86_400) \
-                        or (row["status"] == "succeeded" and "as_of_by_market" not in res)      # before per-market dates
+                        or (row["status"] == "succeeded" and "as_of_by_market" not in res) \
+                        or (not any(x.get("status") == "assessed" for x in views.values())
+                            and time.time() - _epoch(row["created_at"]) > 3600)    # nothing assessed: retry hourly
                     if stale:
                         items = defi.view_items()
                         if items:
