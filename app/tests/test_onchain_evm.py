@@ -476,3 +476,60 @@ def test_vault_morpho_position_rounds_the_debt_up_and_adds_a_margin() -> None:
     assert p["collateral"] == 10**8
     assert p["debt"] == 20_001 * 10**6                       # half the borrow shares of a 40,002 market
     assert p["debt_with_margin"] == 20_001 * 10**6 + 20_001_000
+
+
+def test_recover_returns_the_signer_of_a_personal_message() -> None:
+    key = 0x4C0883A69102937D6231471B5DBB6204FE5129617082792AE468D01A3F362318
+    msg = "Lombard Markets lender settings"
+    d = evm.personal_digest(msg)
+    sig = evm.sign_digest(key, d)
+    raw = sig.r.to_bytes(32, "big") + sig.s.to_bytes(32, "big") + bytes([sig.v])
+    assert evm.recover(d, raw) == evm.address_of(key)
+    # eth-account's documented example: this key's address
+    assert evm.address_of(key) == "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+    bad = raw[:64] + bytes([55 - sig.v])                      # the other parity: 27 <-> 28
+    assert evm.recover(d, bad) != evm.address_of(key)
+
+
+def test_lender_settings_need_the_lender_or_its_vault_owner_and_screening_fails_closed() -> None:
+    import pytest
+
+    from app.onchain import screening as SC
+
+    key, other = 0x1111, 0x2222
+    lender = evm.address_of(key)
+    now = 1_800_000_000
+
+    def signed(k: int, who: str, on: bool, t: int = now) -> str:
+        s = evm.sign_digest(k, evm.personal_digest(SC.settings_message("robinhood-testnet-v2", who, on, t)))
+        return (s.r.to_bytes(32, "big") + s.s.to_bytes(32, "big") + bytes([s.v])).hex()
+
+    assert SC.verify("robinhood-testnet-v2", lender, True, now, signed(key, lender, True), now=now) == lender
+    with pytest.raises(SC.ScreeningError):                    # someone else's signature
+        SC.verify("robinhood-testnet-v2", lender, True, now, signed(other, lender, True), now=now)
+    with pytest.raises(SC.ScreeningError):                    # signed "off", sent as "on"
+        SC.verify("robinhood-testnet-v2", lender, True, now, signed(key, lender, False), now=now)
+    with pytest.raises(SC.ScreeningError):                    # too old
+        SC.verify("robinhood-testnet-v2", lender, True, now - 3600, signed(key, lender, True, now - 3600), now=now)
+    vault = "0x" + "ab" * 20                                  # a liquidity vault owned by `other`
+    assert SC.verify("robinhood-testnet-v2", vault, True, now, signed(other, vault, True), now=now,
+                     owner_of=lambda a: evm.address_of(other)) == evm.address_of(other)
+
+    class Clean:
+        selector = staticmethod(rpc.selector)
+
+        @staticmethod
+        def call(_u: str, to: str, data: bytes) -> bytes:
+            assert to == SC.ORACLE and data[:4] == rpc.selector("isSanctioned(address)")
+            return evm.encode((int(data[-20:].hex() == "ee" * 20), "uint256"))
+
+    class Down(Clean):
+        @staticmethod
+        def call(_u: str, _to: str, _d: bytes) -> bytes:
+            raise OSError("unreachable")
+
+    assert SC.check("0x" + "11" * 20, required=False, reader=Down) is None
+    assert SC.check("0x" + "11" * 20, required=True, reader=Clean) is None
+    assert "does not lend" in SC.check("0x" + "ee" * 20, required=True, reader=Clean)
+    assert "could not be made" in SC.check("0x" + "11" * 20, required=True, reader=Down)
+    assert "Solana" in SC.check("HVGMqbXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXjVD", required=True, reader=Clean)

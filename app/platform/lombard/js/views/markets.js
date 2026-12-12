@@ -63,6 +63,10 @@ async function refresh(redraw) {
   const dep = await api("GET", "/deployments").catch(() => null);
   W.assets = dep?.deployments?.[NETWORK]?.assets || {};
   if (W.account) W.view = await api("GET", `/lenders/${NETWORK}/${W.account}`).catch((e) => { toast(e.message, "sale"); return W.view; });
+  if (W.view) {
+    const who = [W.view.lender, W.view.liquidity_vault?.exists ? W.view.liquidity_vault.vault : null].filter(Boolean);
+    W.screen = Object.fromEntries(await Promise.all(who.map(async (a) => [a.toLowerCase(), await api("GET", `/lenders/${NETWORK}/${a}/settings`).catch(() => null)])));
+  }
   redraw();
 }
 
@@ -108,6 +112,34 @@ function approveModal(r, redraw) {
     actions: [{ label: "Cancel" }, { label: "Approve and pay", kind: "primary", run: async () => { await act("approve_request", { request_id: r.request_id, amount: r.amount }); await refresh(redraw); } }] });
 }
 
+// ---------------------------------------------------------------- sanctions screening (per lender)
+
+// Your wallet signs a short message (no transaction, no gas). For your liquidity vault, the vault's
+// owner signs. When screening is on, Lombard checks each borrower against the Chainalysis sanctions
+// oracle before signing terms on your offers, and signs nothing if the check can't be made.
+async function setScreening(lender, on, redraw) {
+  const t = Math.floor(Date.now() / 1000);
+  const msg = `Lombard Markets lender settings\nNetwork: ${NETWORK}\nLender: ${lender.toLowerCase()}\nSanctions screening: ${on ? "on" : "off"}\nIssued at: ${t}`;
+  const hex = "0x" + Array.from(new TextEncoder().encode(msg), (b) => b.toString(16).padStart(2, "0")).join("");
+  const signature = await eth().request({ method: "personal_sign", params: [hex, W.account] });
+  await api("POST", `/lenders/${NETWORK}/${lender}/settings`, { sanctions_screening: on, issued_at: t, signature });
+  toast(`Sanctions screening ${on ? "on" : "off"}`, "ok");
+  await refresh(redraw);
+}
+
+function screeningPanel(redraw) {
+  const rows = Object.entries(W.screen || {}).map(([a, st]) => {
+    const on = !!st?.sanctions_screening;
+    const isVault = a !== W.view.lender.toLowerCase();
+    return h("tr", null, h("td", null, isVault ? "Liquidity vault" : "Wallet", h("div", { class: "xs" }, short(a))),
+      h("td", null, chip(on ? "ok" : "info", on ? "Screening on" : "Off")),
+      h("td", { class: "r" }, btn(on ? "Turn off" : "Turn on", { onclick: (e) => run(e.currentTarget, () => setScreening(a, !on, redraw)) })));
+  });
+  return h("div", { class: "panel mt24" }, panelHead("Sanctions screening"),
+    rows.length ? h("table", { class: "table" }, h("tbody", null, rows)) : null,
+    h("div", { class: "xs muted mt12" }, "Your choice, per lending address. When it is on, Lombard checks each borrower against the Chainalysis sanctions oracle before signing terms on your offers, and signs nothing if the check can't be made (Solana borrowers can't be screened on-chain yet). It is one control, not a full screening programme. Changing it takes a signature from your wallet, not a transaction."));
+}
+
 // ---------------------------------------------------------------- offers and loans
 
 function offers(redraw) {
@@ -142,7 +174,8 @@ function offers(redraw) {
     h("div", { class: "panel mt24" }, panelHead("Your loans", chip("info", `${loanRows.length} open`)),
       loanRows.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ...["Loan", "Owed", "LTV", "Margin call", ""].map((t, i) => h("th", { class: i && i < 4 ? "r" : "" }, t)))), h("tbody", null, loanRows))
         : h("div", { class: "muted small mt12" }, "No open loans on your offers."),
-      h("div", { class: "xs muted mt12" }, "Lombard watches every loan: it moves the levels as the market moves, sends margin calls and sells collateral past the sale level; the proceeds come straight to you.")));
+      h("div", { class: "xs muted mt12" }, "Lombard watches every loan: it moves the levels as the market moves, sends margin calls and sells collateral past the sale level; the proceeds come straight to you.")),
+    screeningPanel(redraw));
 }
 
 function offerModal(redraw) {

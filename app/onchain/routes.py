@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.onchain import defi, lender, terms, wallet
+from app.onchain import defi, evm, lender, rpc, screening, solana, terms, wallet
 from app.onchain.deployments import DEPLOYMENTS, MARKETS_POLICY, MARKETS_TENANT
 from app.platform.context import Principal, reset_principal, set_principal
 
@@ -37,6 +37,12 @@ class RepayIn(BaseModel):
 class SavedAddressIn(BaseModel):
     address: str = Field(..., min_length=42, max_length=42)
     allowed: bool = True
+
+
+class LenderSettingsIn(BaseModel):
+    sanctions_screening: bool
+    issued_at: int
+    signature: str = Field(..., max_length=140)
 
 
 class LenderTxIn(BaseModel):
@@ -115,15 +121,66 @@ def build_markets_router(platform: Any) -> APIRouter:
         finally:
             reset_principal(token)
 
+    def _settings(network: str, lender: str) -> dict[str, Any]:
+        _tenant()
+        with platform.db.transaction(MARKETS_TENANT) as conn:
+            return screening.load(conn, network, lender)
+
+    def _offer_lender(d: dict[str, Any], oc: dict[str, Any]) -> str | None:
+        if d.get("chain") == "solana":
+            return next((o["lender"] for o in solana.offers(d) if o["offer"] == oc.get("offer")), None)
+        o = rpc.call(d["rpc"], d["market"], rpc.selector("offer(uint64)") + evm.encode((int(oc["offer_id"]), "uint64")))
+        return "0x" + o[12:32].hex() if len(o) >= 32 else None
+
     @r.post("/terms/{network}", status_code=202)
     def request_terms(network: str, body: TermsIn) -> dict[str, Any]:
         try:
             req = terms.build_request(network, body.model_dump())
+            d = _chain(network)
+            lender = _offer_lender(d, req["onchain"])
         except (KeyError, ValueError) as exc:
             raise HTTPException(422, str(exc).strip("'")) from exc
         except (OSError, RuntimeError) as exc:
             raise HTTPException(503, f"could not read the vault from the network: {type(exc).__name__}: {str(exc)[:200]}") from exc
+        if lender:
+            reason = screening.check(req["onchain"]["borrower"], _settings(network, lender)["sanctions_screening"])
+            if reason:
+                raise HTTPException(403, reason)
         return _queue("markets_terms", network, req, "terms")
+
+    @r.get("/lenders/{network}/{lender}/settings")
+    def lender_settings(network: str, lender: str) -> dict[str, Any]:
+        _chain(network)
+        return {"network": network, "lender": lender, **_settings(network, lender),
+                "message_to_sign": screening.settings_message(network, lender, True, 0).rsplit("\n", 1)[0] + "\nIssued at: <unix seconds>",
+                "source": "Chainalysis sanctions oracle on Ethereum"}
+
+    @r.post("/lenders/{network}/{lender}/settings")
+    def set_lender_settings(network: str, lender: str, body: LenderSettingsIn) -> dict[str, Any]:
+        """Screening on or off for one lender, with the lender's signature (or its vault owner's)."""
+        d = _chain(network)
+        if d.get("chain") == "solana":
+            raise HTTPException(422, "lender settings: EVM networks for now (Solana borrowers can't be screened on-chain)")
+
+        def owner_of(a: str) -> str | None:
+            try:
+                o = rpc.call(d["rpc"], a, rpc.selector("owner()"))
+                return "0x" + o[12:32].hex() if len(o) >= 32 else None
+            except (OSError, RuntimeError):
+                return None
+        try:
+            signer = screening.verify(network, lender, body.sanctions_screening, body.issued_at, body.signature, owner_of)
+        except screening.ScreeningError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        _tenant()
+        msg = screening.settings_message(network, lender, body.sanctions_screening, body.issued_at)
+        with platform.db.transaction(MARKETS_TENANT) as conn:
+            screening.save(conn, MARKETS_TENANT, network, lender, body.sanctions_screening, signer, msg, body.signature)
+            from app.platform.audit import append_audit
+            append_audit("markets_lender_settings_changed", {"network": network, "lender": lender.lower(),
+                                                             "sanctions_screening": body.sanctions_screening},
+                         tenant_id=MARKETS_TENANT, actor=signer)
+        return {"network": network, "lender": lender, **_settings(network, lender)}
 
     @r.get("/terms/{network}/{job_id}")
     def get_terms(network: str, job_id: str, receiver: str | None = None) -> dict[str, Any]:

@@ -149,6 +149,34 @@ def sign_digest(private_key: int, digest: bytes) -> Signature:
     return Signature(r, s, 27 + rec)
 
 
+def personal_digest(message: str) -> bytes:
+    """EIP-191 digest of a text message, as wallets' personal_sign computes it."""
+    m = message.encode()
+    return keccak256(b"\x19Ethereum Signed Message:\n" + str(len(m)).encode() + m)
+
+
+def recover(digest: bytes, signature: bytes) -> str:
+    """The address that signed ``digest`` (65-byte r||s||v, v 27/28 or 0/1); raises ValueError if invalid."""
+    if len(signature) != 65 or len(digest) != 32:
+        raise ValueError("a signature is 65 bytes")
+    r, s, v = int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:64], "big"), signature[64]
+    v = v - 27 if v >= 27 else v
+    if not (1 <= r < _N and 1 <= s <= _N // 2 and v in (0, 1)):
+        raise ValueError("signature out of range")
+    y2 = (pow(r, 3, _P) + 7) % _P
+    y = pow(y2, (_P + 1) // 4, _P)
+    if y * y % _P != y2:
+        raise ValueError("no point for r")
+    if y & 1 != v:
+        y = _P - y
+    z = int.from_bytes(digest, "big")
+    ri = pow(r, -1, _N)
+    q = _add(_mul(s * ri % _N, (r, y)), _mul((-z * ri) % _N, _G))
+    if q is None:
+        raise ValueError("invalid signature")
+    return checksum("0x" + keccak256(q[0].to_bytes(32, "big") + q[1].to_bytes(32, "big"))[-20:].hex())
+
+
 def parse_private_key(text: str) -> int:
     k = int(text.strip().removeprefix("0x"), 16)
     if not 1 <= k < _N:

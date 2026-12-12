@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.learning import store as _intel
+from app.onchain import screening as _screening
 from app.platform import console_auth as _console
 from app.platform.db import Database
 from app.product import billing as _billing
@@ -429,6 +430,9 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
      {"postgres": _product.M23_POSTGRES, "sqlite": ""}),
     (24, "Lombard Markets: Lombard's own view of the collateral in Aave and Morpho markets (product jobs)",
      {"postgres": _product.M24_POSTGRES, "sqlite": ""}),
+    (25, "Lombard Markets: each lender's sanctions-screening setting, changed only with the lender's signature",
+     {"postgres": _screening.M25_SQL + _screening.M25_RLS + _grants() + _intel.revoke() + _credits.revoke()
+      + _billing.revoke() + _sources.revoke(), "sqlite": _screening.M25_SQL}),
 ]
 
 
