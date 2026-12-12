@@ -53,6 +53,14 @@ DEPLOYMENTS["robinhood-testnet-v2"] = {
     "liquidity_vaults": [{"vault": "0xfEF24176051B5007a4b082d21BCb96a387386fb1", "offer_id": 1,
                           "low": 100_000 * 10**6, "high": 600_000 * 10**6}],
 }
+# Wrapped bitcoin (12 Dec 2026): a test token with wBTC's 8 decimals, listed on the vault market only,
+# priced at BTC by the keeper (live crypto quotes, or Coinbase's ticker); 1% sale slippage.
+DEPLOYMENTS["robinhood-testnet-v2"]["assets"] = {
+    **DEPLOYMENTS["robinhood-testnet"]["assets"],
+    "0x66B9b0918282C1C8cb0464fb7858Ef96b2B59210": {"symbol": "BTC", "market": "CRYPTO", "decimals": 8, "name": "tWBTC"}}
+DEPLOYMENTS["robinhood-testnet-v2"]["oracles"] = {
+    **DEPLOYMENTS["robinhood-testnet"]["oracles"],
+    "0x66B9b0918282C1C8cb0464fb7858Ef96b2B59210": "0x337CA196D36Df87D0bc9617d7D852B9F5fBa9940"}
 
 # Solana devnet (11 Dec 2026): lombard-vault + lombard-market (solana/), test tokens with no value.
 DEPLOYMENTS["solana-devnet"] = {

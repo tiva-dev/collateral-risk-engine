@@ -49,7 +49,16 @@
       "offer_0": "all markets, automatic, 500,000 tUSD, 12% a year, 90 days, 1-day cure window",
       "deployer_vault": "0xF04f23B8600d9C39928596f052A024a06dC01301",
       "vault_holds": "2 PLTR + 2 NFLX (plain transfers)",
-      "oracles": "same pushed prices as v1"
+      "oracles": "same pushed prices as v1",
+      "wrapped_btc": {
+        "token": "0x66B9b0918282C1C8cb0464fb7858Ef96b2B59210",
+        "symbol": "tWBTC",
+        "decimals": 8,
+        "oracle": "0x337CA196D36Df87D0bc9617d7D852B9F5fBa9940",
+        "priced_as": "BTC",
+        "listed": "2026-12-12, v2 market only, 1% sale slippage",
+        "sent": "0.05 tWBTC to the deployer's demo vault 0xF04f23B8600d9C39928596f052A024a06dC01301"
+      }
     }
   },
   "sale_adapters": {
