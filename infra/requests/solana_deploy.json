@@ -1,1 +1,1 @@
-{"action": "loan", "network": "solana-devnet", "note": "First Solana test loan (retry after the transaction-size fix): terms from Lombard API on the deployer vault, borrow 100 tUSD, repay."}
+{"action": "keys", "network": "solana-devnet", "note": "Generate the Solana devnet keeper key (existing keys are not replaced)."}
