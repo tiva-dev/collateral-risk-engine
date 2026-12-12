@@ -111,7 +111,9 @@ contract ForkVaultDefiTest is Test {
         v.aaveRepay(AAVE, p.loanToken, 501e6);
         v.aaveWithdraw(AAVE, WETH, type(uint256).max);
         vm.stopPrank();
-        assertGe(IERC20(WETH).balanceOf(address(v)), 1e18 - 1);
+        // Aave keeps scaled balances in ray units and rounds on both the supply and the withdrawal,
+        // so the full amount can come back a few wei short (here 2 wei on one block, 1 on another)
+        assertApproxEqAbs(IERC20(WETH).balanceOf(address(v)), 1e18, 10);
         emit log_named_uint("FORKVAULT Aave: WETH back in the vault (wei)", IERC20(WETH).balanceOf(address(v)));
     }
 }
