@@ -424,3 +424,33 @@ def test_lombard_view_on_defi_markets():
     defi.apply_views(rows, {"CRYPTO:BTC": {"status": "assessed", "max_ltv": 0.62, "call_ltv": 0.74, "sale_ltv": 0.8}})
     assert rows[0]["lombard_view"]["max_ltv"] == 0.62 and "liquidates at 86%" in rows[0]["lombard_note"]
     assert rows[1]["lombard_view"] == "not assessed yet"
+
+
+def test_allocator_moves_idle_money_into_morpho_within_the_rules_and_back(monkeypatch):
+    from app.onchain import keeper, rpc
+    mp = {"loan_token": "0x" + "a9" * 20, "collateral_token": "0x" + "b1" * 20, "oracle": "0x" + "0c" * 20, "irm": "0x" + "1e" * 20,
+          "lltv": 86 * 10**16}
+    d = {"rpc": "https://x", "chain_id": 1, "market": "0x" + "ee" * 20, "loan_tokens": {"0x" + "a9" * 20: {"decimals": 6}},
+         "liquidity_vaults": [{"vault": "0x" + "fa" * 20, "offer_id": 1, "low": 100_000 * 10**6, "high": 600_000 * 10**6,
+                               "defi": {"morpho": "0x" + "bb" * 20, "params": mp, "reserve": 200_000 * 10**6}}]}
+    st = {"idle": 900_000 * 10**6, "cap": 300_000 * 10**6, "placed": 0, "available": 500_000 * 10**6}
+    sent = []
+
+    def read(to, sig, *a):
+        if sig.startswith("defiCap"):
+            return st["cap"].to_bytes(32, "big")
+        if sig.startswith("inDefi"):
+            return st["placed"].to_bytes(32, "big")
+        words = [0] * 10
+        words[9] = st["available"]
+        return b"".join(w.to_bytes(32, "big") for w in words)
+
+    monkeypatch.setattr(rpc, "balance_of", lambda url, token, who: st["idle"])
+    monkeypatch.setattr(rpc, "send", lambda url, chain, key, to, data: sent.append(data[:4]) or "0xtx")
+    out = keeper.allocate_defi(d, 1, read=read)
+    assert out[0]["to_morpho"] == 300_000 * 10**6                       # the institution's cap, not all 700k above reserve
+    assert sent[-1] == rpc.selector("supplyMorpho(address,(address,address,address,address,uint256),uint256)")
+    st.update(idle=50_000 * 10**6, placed=300_000 * 10**6, available=60_000 * 10**6)   # the Lombard offer runs low
+    out = keeper.allocate_defi(d, 1, read=read)
+    assert out[0]["from_morpho"] == 300_000 * 10**6 and sent[-1] == rpc.selector(
+        "withdrawMorpho(address,(address,address,address,address,uint256),uint256,uint256)")

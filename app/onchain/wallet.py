@@ -154,3 +154,74 @@ def withdraw_tx(d: dict[str, Any], signed: dict[str, Any], to: str) -> dict[str,
 def saved_address_tx(vault: str, to: str, allowed: bool = True) -> dict[str, Any]:
     return _tx(vault, rpc.selector("setWithdrawalAddress(address,bool)") + evm.encode((to, "address"), (allowed, "bool")),
                "Save a withdrawal address" if allowed else "Remove a withdrawal address")
+
+
+
+# ---------------------------------------------------------------------------- a borrower's vault on Aave and Morpho
+
+def _mp(mp: dict[str, Any]) -> bytes:
+    return evm.encode((mp["loan_token"], "address"), (mp["collateral_token"], "address"), (mp["oracle"], "address"),
+                      (mp["irm"], "address"), (int(mp["lltv"]), "uint256"))
+
+
+MP = "(address,address,address,address,uint256)"
+
+
+def vault_defi_tx(vault: str, action: str, p: dict[str, Any]) -> dict[str, Any]:
+    """One owner action on the vault's own DeFi position (the vault checks the protocol is listed,
+    the collateral is not pledged to Lombard, and that borrowed money goes to a saved address)."""
+    if action.startswith("morpho_"):
+        morpho, mp = str(p["morpho"]), p["params"]
+        head = evm.encode((morpho, "address")) + _mp(mp)
+        if action == "morpho_supply":
+            data = rpc.selector(f"morphoSupplyCollateral(address,{MP},uint256)") + head + evm.encode((int(p["assets"]), "uint256"))
+            return _tx(vault, data, "Put collateral into the Morpho market")
+        if action == "morpho_borrow":
+            data = rpc.selector(f"morphoBorrow(address,{MP},uint256,address)") + head + evm.encode((int(p["assets"]), "uint256"),
+                                                                                                    (str(p["receiver"]), "address"))
+            return _tx(vault, data, "Borrow on Morpho")
+        if action == "morpho_repay":
+            data = rpc.selector(f"morphoRepay(address,{MP},uint256,uint256)") + head + evm.encode((int(p.get("assets") or 0), "uint256"),
+                                                                                                   (int(p.get("shares") or 0), "uint256"))
+            return _tx(vault, data, "Repay on Morpho")
+        if action == "morpho_withdraw":
+            data = rpc.selector(f"morphoWithdrawCollateral(address,{MP},uint256)") + head + evm.encode((int(p["assets"]), "uint256"))
+            return _tx(vault, data, "Take collateral back from Morpho")
+    if action.startswith("aave_"):
+        pool, asset, amt = str(p["pool"]), str(p["asset"]), int(p["amount"])
+        if action == "aave_supply":
+            return _tx(vault, rpc.selector("aaveSupply(address,address,uint256)") + evm.encode((pool, "address"), (asset, "address"),
+                                                                                               (amt, "uint256")), "Put collateral into Aave")
+        if action == "aave_borrow":
+            return _tx(vault, rpc.selector("aaveBorrow(address,address,uint256,address)") + evm.encode(
+                (pool, "address"), (asset, "address"), (amt, "uint256"), (str(p["receiver"]), "address")), "Borrow on Aave")
+        if action == "aave_repay":
+            return _tx(vault, rpc.selector("aaveRepay(address,address,uint256)") + evm.encode((pool, "address"), (asset, "address"),
+                                                                                              (amt, "uint256")), "Repay on Aave")
+        if action == "aave_withdraw":
+            return _tx(vault, rpc.selector("aaveWithdraw(address,address,uint256)") + evm.encode((pool, "address"), (asset, "address"),
+                                                                                                 (amt, "uint256")), "Take collateral back from Aave")
+    raise ValueError(f"unknown vault action {action}")
+
+
+def refinance_to_lombard_tx(vault: str, morpho: str, mp: dict[str, Any], debt: int, collateral: int, signed: dict[str, Any]) -> dict[str, Any]:
+    """Morpho to Lombard in one transaction, with Lombard's signed terms for the vault."""
+    t, lv = signed["terms"], signed["terms"]["levels"]
+    terms_words = evm.encode((t["borrower"], "address"), (int(t["offerId"]), "uint256"), (bytes.fromhex(t["portfolio"][2:]), "bytes32"),
+                             (int(t["amount"]), "uint256"), (int(t["maxLtvBps"]), "uint256"), (lv["callBps"], "uint256"),
+                             (lv["liquidationBps"], "uint256"), (lv["targetBps"], "uint256"), (int(t["nonce"]), "uint256"),
+                             (int(t["deadline"]), "uint256"))
+    sig = bytes.fromhex(signed["signature"].removeprefix("0x"))
+    assets = list(signed["assets"])
+    amounts = [int(x) for x in signed["amounts"]]
+    head_len = 32 + 5 * 32 + 32 + 32 + len(terms_words) + 3 * 32
+    tail_sig, tail_assets = _bytes(sig), _array(assets, "address")
+    o_sig = head_len
+    o_assets = o_sig + len(tail_sig)
+    o_amounts = o_assets + len(tail_assets)
+    data = (rpc.selector(f"refinanceMorphoToLombard(address,{MP},uint256,uint256,"
+                         "(address,uint64,bytes32,uint256,uint16,(uint16,uint16,uint16),uint64,uint64),bytes,address[],uint256[])")
+            + evm.encode((morpho, "address")) + _mp(mp) + evm.encode((debt, "uint256"), (collateral, "uint256")) + terms_words
+            + evm.encode((o_sig, "uint256"), (o_assets, "uint256"), (o_amounts, "uint256"))
+            + tail_sig + tail_assets + _array(amounts, "uint256"))
+    return _tx(vault, data, "Move the Morpho loan to Lombard")

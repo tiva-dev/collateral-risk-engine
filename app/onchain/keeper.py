@@ -275,6 +275,44 @@ def allocate(d: dict[str, Any], key: int) -> list[dict[str, Any]]:
     return out
 
 
+def _market_params_word(mp: dict[str, Any]) -> bytes:
+    return evm.encode((mp["loan_token"], "address"), (mp["collateral_token"], "address"), (mp["oracle"], "address"),
+                      (mp["irm"], "address"), (int(mp["lltv"]), "uint256"))
+
+
+def allocate_defi(d: dict[str, Any], key: int, read: Any = None) -> list[dict[str, Any]]:
+    """Within each institution's rules: idle money above what its Lombard offer keeps in reserve
+    goes to the Morpho Blue market the institution allowed (up to its DeFi cap); when the Lombard
+    offer runs low and the vault has too little idle, money comes back from Morpho first. The
+    vault itself refuses anything outside the institution's venues, collateral, LTV and cap."""
+    read = read or (lambda to, sig, *a: rpc.call(d["rpc"], to, rpc.selector(sig) + evm.encode(*a)))
+    loan_token = next(iter(d["loan_tokens"]))
+    out = []
+    for lv in d.get("liquidity_vaults") or []:
+        dm = lv.get("defi")
+        if not dm:
+            continue
+        vault, morpho, mp = lv["vault"], dm["morpho"], dm["params"]
+        idle = rpc.balance_of(d["rpc"], loan_token, vault)
+        cap = int.from_bytes(read(vault, "defiCap(address)", (loan_token, "address"))[:32], "big")
+        placed = int.from_bytes(read(vault, "inDefi(address)", (loan_token, "address"))[:32], "big")
+        o = read(d["market"], "offer(uint64)", (lv["offer_id"], "uint64"))
+        available = int.from_bytes(o[288:320], "big")
+        reserve = int(dm.get("reserve", lv["high"]))
+        if available < lv["low"] and idle < lv["high"] - available and placed:
+            need = min(placed, lv["high"] - available - idle)
+            data = (rpc.selector("withdrawMorpho(address,(address,address,address,address,uint256),uint256,uint256)")
+                    + evm.encode((morpho, "address")) + _market_params_word(mp) + evm.encode((need, "uint256"), (0, "uint256")))
+            out.append({"vault": vault, "from_morpho": need, "tx": rpc.send(d["rpc"], d["chain_id"], key, vault, data)})
+            continue
+        room = min(idle - reserve, cap - placed) if idle > reserve and cap > placed else 0
+        if room >= int(dm.get("min_move", 1_000 * 10**6)):
+            data = (rpc.selector("supplyMorpho(address,(address,address,address,address,uint256),uint256)")
+                    + evm.encode((morpho, "address")) + _market_params_word(mp) + evm.encode((room, "uint256")))
+            out.append({"vault": vault, "to_morpho": room, "tx": rpc.send(d["rpc"], d["chain_id"], key, vault, data)})
+    return out
+
+
 def tick(prices: dict[str, float]) -> dict[str, Any]:
     key = keeper_key()
     if key is None:
@@ -290,6 +328,7 @@ def tick(prices: dict[str, float]) -> dict[str, Any]:
                 done_oracles |= set((d.get("oracles") or {}).values())
             loans += check_loans(network, key)
             allocated += allocate(d, key)
+            allocated += allocate_defi(d, key)
         except Exception as exc:  # noqa: BLE001 - one network's failure must not stop the rest
             errors.append(f"{network}: {type(exc).__name__}: {str(exc)[:200]}")
     return {"pushed": pushed, "loans": loans, "allocated": allocated, "errors": errors}
