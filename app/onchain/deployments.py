@@ -59,7 +59,9 @@ DEPLOYMENTS["solana-devnet"] = {
     "rpc": "https://api.devnet.solana.com",
     "vault_program": "HVGMqbMo71t9EnTTEs2pwH7TapKDZD6n4yEtxmUVjTVD",
     "loan_program": "2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X",
-    "offers": ["DiDwW3ZZanqdPLM6ToinvRMRJ1UjcBKmnWtKp22XKA7i"],
+    # Offer 1 (12 Dec: one-day cure window). Offer 0 predates the cure window and can't be read by the
+    # upgraded program; its test dollars stay in escrow (no value).
+    "offers": ["FQBLUCU5SHntvBez18VGECQsfG3gqpy7JewiJsacSfVG"],
     "loan_tokens": {"DGNpaXZiCFKPida5DNVcFXqyXej3drx1T41GonpRaBBg": {
         "symbol": "tUSD", "decimals": 6, "currency": "USD", "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"}},
     "assets": {   # Token-2022, as xStocks

@@ -152,6 +152,71 @@ async function connectSolana() {
   draw();
 }
 
+async function solSend(tx, label) {
+  const p = phantom();
+  if (!p) throw new Error("No Solana wallet found");
+  const r = await p.request({ method: "signAndSendTransaction", params: { message: tx.message_base58 } });
+  toast(`${label}: sent`, "ok", short(r?.signature || ""));
+  return r?.signature;
+}
+
+async function solBorrow(amount, btn, out) {
+  await guard(btn, async () => {
+    const v = S.solVault;
+    const mints = (v?.holdings || []).filter((x) => x.listed && x.amount > 0).map((x) => x.mint);
+    if (!mints.length) throw new Error("Your Solana vault holds no listed token yet");
+    out.replaceChildren(h("div", { class: "muted small" }, "Lombard is pricing your Solana vault…"));
+    const q = await api("POST", `/terms/${SOLANA_NETWORK}`, { borrower: S.sol, assets: mints, amount: String(Math.round(amount * 1e6)) });
+    let r;
+    for (let i = 0; i < 120; i++) {
+      await new Promise((res) => setTimeout(res, 3000));
+      r = await api("GET", q.poll.replace("/markets/v1", ""));
+      if (r.status === "succeeded" || r.status === "failed") break;
+    }
+    const res = r?.result || {};
+    if (r?.status !== "succeeded") throw new Error(r?.error || "Lombard did not finish pricing; try again");
+    const lv = res.levels || {};
+    out.replaceChildren(h("div", { class: "small" }, `Vault value ${usd(res.collateral_value)} · up to ${usd(res.approved_amount)}`),
+      lv.call_bps ? h("div", { class: "xs muted mt4" }, `Margin call past ${bps(lv.call_bps)} · sale past ${bps(lv.liquidation_bps)} · a sale brings it back to ${bps(lv.target_bps)}`) : null,
+      res.reason ? h("div", { class: "xs mt4" }, res.reason) : null);
+    if (res.outcome !== "SIGNED" || !r.transaction) return;
+    await solSend(r.transaction, "Borrow");
+    await new Promise((res) => setTimeout(res, 4000));
+    S.solVault = await api("GET", `/vaults/${SOLANA_NETWORK}/${S.sol}`).catch(() => S.solVault);
+    draw();
+  });
+}
+
+async function solRepay(amount, btn) {
+  await guard(btn, async () => {
+    const r = await api("POST", `/solana/repay/${SOLANA_NETWORK}`, { owner: S.sol, amount });
+    await solSend(r.transaction, "Repay");
+    await new Promise((res) => setTimeout(res, 4000));
+    S.solVault = await api("GET", `/vaults/${SOLANA_NETWORK}/${S.sol}`).catch(() => S.solVault);
+    draw();
+  });
+}
+
+function solanaLoan(v) {
+  if (v.loan) {
+    const l = v.loan, lv = l.levels;
+    const amt = h("input", { type: "number", min: 0, step: "any", value: Math.ceil(l.debt * 100) / 100 });
+    const pay = h("button", { class: "btn primary" }, h("span", null, "Repay"));
+    pay.onclick = () => solRepay(Number(amt.value), pay);
+    return h("div", { class: "mt12" },
+      h("div", { class: "row", style: "justify-content:space-between" }, h("span", { class: "small" }, "Solana loan · owed"), h("span", { class: "num" }, usd(l.debt))),
+      h("div", { class: "xs muted mt4" }, `Margin call past ${bps(lv.call_bps)} · sale past ${bps(lv.liquidation_bps)} · a sale brings it back to ${bps(lv.target_bps)}`),
+      l.margin_call_deadline ? h("div", { class: "banner sale mt8 small" }, `Margin call: add to your Solana vault or repay by ${new Date(l.margin_call_deadline * 1000).toLocaleString()}.`) : null,
+      h("div", { class: "row mt8", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amt), pay));
+  }
+  const amount = h("input", { type: "number", min: 0, step: "any", placeholder: "Amount (tUSD)" });
+  const out = h("div", { class: "mt8" });
+  const go = h("button", { class: "btn primary" }, h("span", null, "Borrow on Solana"));
+  go.onclick = () => { const a = Number(amount.value); if (!(a > 0)) { toast("Enter an amount", "notice"); return; } solBorrow(a, go, out); };
+  return h("div", { class: "mt12" }, h("div", { class: "row", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amount), go), out,
+    h("div", { class: "xs muted mt4" }, "Set your Solana wallet to devnet. Lombard prices the Solana vault and signs the terms; your wallet signs and sends."));
+}
+
 function solanaBlock() {
   const btn = h("button", { class: "btn" }, h("span", null, S.sol ? `Solana ${short(S.sol)}` : "Connect a Solana wallet"));
   btn.onclick = () => guard(btn, connectSolana);
@@ -165,7 +230,8 @@ function solanaBlock() {
       v.holdings.length ? h("table", { class: "table mt8" }, h("tbody", null, v.holdings.map((x) => h("tr", null,
         h("td", null, x.symbol || short(x.mint)), h("td", { class: "r num" }, x.amount.toLocaleString("en-US", { maximumFractionDigits: 6 })),
         h("td", { class: "r xs muted" }, x.listed ? "listed" : "not listed")))))
-        : h("div", { class: "muted small mt8" }, "Nothing on the Solana side yet."))
+        : h("div", { class: "muted small mt8" }, "Nothing on the Solana side yet."),
+      solanaLoan(v))
       : h("div", { class: "muted small mt8" }, "Connect a Solana wallet to see this vault's Solana address."));
 }
 

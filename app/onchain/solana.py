@@ -16,6 +16,8 @@ import hashlib
 import json
 import os
 import struct
+import time
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -95,8 +97,15 @@ def _rpc(url: str, method: str, params: list[Any]) -> Any:
     if not url.startswith("https://"):
         raise ValueError("RPC endpoints must be https")
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-    with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=HEADERS), timeout=20) as r:  # nosec B310 - https only (checked above)
-        out = json.loads(r.read())
+    for attempt in range(4):                  # public RPCs rate-limit (429): back off briefly
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=HEADERS), timeout=20) as r:  # nosec B310 - https only (checked above)
+                out = json.loads(r.read())
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 or attempt == 3:
+                raise
+            time.sleep(1.5 * (attempt + 1))
     if "error" in out:
         raise RuntimeError(f"{method} failed: {str(out['error'])[:200]}")
     return out["result"]

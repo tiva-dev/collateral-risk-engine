@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: the Solana devnet keeper key secret only (the watcher is connected after a key version exists)."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: the live watcher gets the Solana keeper key (CRI_MARKETS_SOLANA_KEEPER_KEY; the secret has a version)."}

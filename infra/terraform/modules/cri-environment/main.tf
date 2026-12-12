@@ -528,7 +528,10 @@ locals {
     CRI_MARKETS_SOLANA_RISK_SIGNER_KEY = ["markets", "markets-devnet-solana-risk-signer-key"]
   } : {}
   # The live watcher runs the Markets keeper: price pushes and margin calls (test networks).
-  markets_keeper_env = var.markets_testnet_keys_enabled ? { CRI_MARKETS_KEEPER_KEY = ["markets", "markets-testnet-keeper-key"] } : {}
+  markets_keeper_env = var.markets_testnet_keys_enabled ? {
+    CRI_MARKETS_KEEPER_KEY        = ["markets", "markets-testnet-keeper-key"]
+    CRI_MARKETS_SOLANA_KEEPER_KEY = ["markets", "markets-devnet-solana-keeper-key"]
+  } : {}
 }
 
 resource "google_secret_manager_secret" "markets_key" {

@@ -1,17 +1,22 @@
-"""First Solana test loan (devnet, no value): ask Lombard's API for terms on the deployer's vault,
-send the two instructions it returns (Ed25519 check + Borrow) from the deployer's wallet, read the
-loan and the vault back, then repay in full and check the vault is released."""
+"""Solana devnet test loan exactly as a wallet does it (no value): Lombard's API prices the
+deployer's vault, signs the terms and builds the whole transaction; the wallet (here the deployer
+key) only signs and sends. Then repay through the API's repay transaction.
+
+drill: borrow, lower the on-chain prices on purpose (the keeper key), let the real keeper code
+(app/onchain/solana_keeper.py) send the margin call and the sale to the test market maker, put
+Lombard's prices back, repay the rest. The price fall is artificial; everything else is real."""
 from __future__ import annotations
 
 import base64
 import json
-import struct
 import sys
 import time
 import urllib.error
 import urllib.request
 
-from devnet_common import (TOKEN, AccountMeta, Instruction, Pubkey, ata, exists, load_keys, rpc, send, token_balance)
+from devnet_common import TOKEN, Instruction, AccountMeta, Keypair, Pubkey, ata, rpc, token_balance
+from solders.message import Message
+from solders.transaction import Transaction
 
 API = "https://uselombard.io/markets/v1"
 NET = "solana-devnet"
@@ -29,52 +34,97 @@ def http(method: str, path: str, body: dict | None = None) -> dict:
         raise SystemExit(f"API {exc.code}: {exc.read().decode()[:600]}") from exc
 
 
-def main() -> None:
-    k = load_keys(sys.argv[1])
-    payer = k["deployer"]
-    me = payer.pubkey()
-    market_prog, vault_prog = k["market-program"].pubkey(), k["vault-program"].pubkey()
-    mine = ata(me, USD, TOKEN)
-    before = token_balance(mine)
+def sign_and_send(payer: Keypair, tx: dict) -> str:
+    msg = Message.from_bytes(base64.b64decode(tx["message_base64"]))
+    signed = Transaction([payer], msg, msg.recent_blockhash)
+    sig = rpc("sendTransaction", [base64.b64encode(bytes(signed)).decode(), {"encoding": "base64", "preflightCommitment": "confirmed"}])
+    for _ in range(60):
+        st = rpc("getSignatureStatuses", [[sig]])["value"][0]
+        if st and st.get("confirmationStatus") in ("confirmed", "finalized"):
+            if st.get("err"):
+                raise SystemExit(f"{sig} failed: {st['err']}")
+            return sig
+        time.sleep(1.5)
+    raise SystemExit(f"{sig} not confirmed")
 
-    q = http("POST", f"/terms/{NET}", {"borrower": str(me), "assets": STOCKS, "amount": str(100 * 10**6)})
-    print("SOLLOAN terms job", q.get("job_id"))
+
+def borrow(payer: Keypair, amount: int) -> None:
+    q = http("POST", f"/terms/{NET}", {"borrower": str(payer.pubkey()), "assets": STOCKS, "amount": str(amount)})
     for _ in range(80):
-        time.sleep(5)
+        time.sleep(4)
         r = http("GET", q["poll"].replace("/markets/v1", ""))
         if r["status"] in ("succeeded", "failed"):
             break
     res = r.get("result") or {}
-    print("SOLLOAN outcome", res.get("outcome"), "| value", res.get("collateral_value"), "| up to", res.get("approved_amount"),
-          "| levels", res.get("levels"), "| reason", res.get("reason") or r.get("error"))
-    for line in res.get("explanation") or []:
-        print("SOLLOAN  ", line)
+    print("SOLLOAN terms", res.get("outcome"), "| value", round(res.get("collateral_value") or 0, 2), "| up to",
+          round(res.get("approved_amount") or 0, 2), "| levels", res.get("levels"))
     if res.get("outcome") != "SIGNED":
-        sys.exit(1)
-    print("SOLLOAN signer", res["signer"], "(Lombard's Solana risk signer)")
+        raise SystemExit(res.get("reason") or r.get("error"))
+    tx = r["transaction"]
+    print("SOLLOAN API-built transaction", tx["size_bytes"], "of", tx["max_bytes"], "bytes; signers", tx["signers"])
+    print("SOLLOAN borrow tx", sign_and_send(payer, tx))
 
-    ixs = [Instruction(Pubkey.from_string(i["program"]), base64.b64decode(i["data"]),
-                       [AccountMeta(Pubkey.from_string(a["pubkey"]), a["signer"], a["writable"]) for a in i["accounts"]])
-           for i in res["instructions"]]
-    sig = send(payer, ixs)
-    print("SOLLOAN borrow tx", sig)
-    vault = Pubkey.find_program_address([b"vault", bytes(me)], vault_prog)[0]
-    loan = Pubkey.find_program_address([b"loan", bytes(vault)], market_prog)[0]
-    v = base64.b64decode(rpc("getAccountInfo", [str(vault), {"encoding": "base64", "commitment": "confirmed"}])["value"]["data"][0])
-    print("SOLLOAN received", (token_balance(mine) - before) / 1e6, "tUSD | vault pledged", bool(v[33]), "| loan account", loan)
 
-    offer = Pubkey.from_string(res["terms"]["offer"])
-    lender_ta = mine                                       # the deployer is also the test lender
-    auth = Pubkey.find_program_address([b"authority"], market_prog)[0]
-    vcfg = Pubkey.find_program_address([b"config"], vault_prog)[0]
-    repay = Instruction(market_prog, bytes([4]) + struct.pack("<QB", 200 * 10**6, 6), [
-        AccountMeta(me, True, True), AccountMeta(loan, False, True), AccountMeta(offer, False, False),
-        AccountMeta(lender_ta, False, True), AccountMeta(mine, False, True), AccountMeta(USD, False, False),
-        AccountMeta(Pubkey.from_string(str(TOKEN)), False, False), AccountMeta(vault, False, True), AccountMeta(vault_prog, False, False),
-        AccountMeta(vcfg, False, False), AccountMeta(auth, False, False), AccountMeta(me, False, True)])
-    print("SOLLOAN repay tx", send(payer, [repay]))
-    v = base64.b64decode(rpc("getAccountInfo", [str(vault), {"encoding": "base64", "commitment": "confirmed"}])["value"]["data"][0])
-    print("SOLLOAN after repayment: vault pledged", bool(v[33]), "| loan account closed", not exists(loan))
+def loan_view(owner: str) -> dict:
+    return http("GET", f"/vaults/{NET}/{owner}")
+
+
+def repay_all(payer: Keypair) -> None:
+    v = loan_view(str(payer.pubkey()))
+    if not v.get("loan"):
+        print("SOLLOAN no loan to repay")
+        return
+    r = http("POST", f"/solana/repay/{NET}", {"owner": str(payer.pubkey()), "amount": round(v["loan"]["debt"] + 1, 6)})
+    print("SOLLOAN repay tx", sign_and_send(payer, r["transaction"]))
+
+
+def main() -> None:
+    keys, mode = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "loan")
+    load = lambda n: Keypair.from_json(open(f"{keys}/{n}.json").read())  # noqa: E731
+    payer = load("deployer")
+    me = str(payer.pubkey())
+    before = token_balance(ata(payer.pubkey(), USD, TOKEN))
+    if mode == "loan":
+        borrow(payer, 100 * 10**6)
+        print("SOLLOAN after borrow:", json.dumps(loan_view(me).get("loan")))
+        repay_all(payer)
+        print("SOLLOAN after repay: loan", loan_view(me).get("loan"), "| tUSD change", (token_balance(ata(payer.pubkey(), USD, TOKEN)) - before) / 1e6)
+        return
+
+    # ---- drill
+    sys.path.insert(0, "../..")
+    from app.onchain import solana as SOL
+    from app.onchain import solana_keeper as K
+    d = K.DEPLOYMENTS[NET]
+    keeper_seed = bytes(json.load(open(f"{keys}/keeper.json"))[:32])
+    kp = SOL.address_of(keeper_seed)
+    prog = d["loan_program"]
+    cfg = SOL.find_program_address([b"market"], prog)[0]
+    borrow(payer, 500 * 10**6)
+    original = {}
+    for mint in STOCKS:
+        acct = SOL.price_account(prog, mint)
+        original[mint] = SOL.parse_price(SOL.account_data(d["rpc"], acct))[0]
+    def push(mint: str, price: int) -> str:
+        ix = {"program": prog, "data": base64.b64encode(bytes([6]) + price.to_bytes(16, "little")).decode(),
+              "accounts": [{"pubkey": kp, "signer": True, "writable": False}, {"pubkey": cfg, "signer": False, "writable": False},
+                           {"pubkey": SOL.price_account(prog, mint), "signer": False, "writable": True}]}
+        return SOL.send(d["rpc"], {kp: keeper_seed}, kp, [ix])
+    for mint in STOCKS:
+        push(mint, original[mint] * 55 // 100)
+    print("SOLDRILL prices lowered to 55% on purpose (keeper key)")
+    time.sleep(3)
+    for row in K.check_loans(d, keeper_seed, time.time()):
+        print("SOLDRILL keeper:", json.dumps(row))
+    time.sleep(3)
+    print("SOLDRILL loan after the keeper:", json.dumps(loan_view(me).get("loan")))
+    for mint in STOCKS:
+        push(mint, original[mint])
+    print("SOLDRILL prices restored to Lombard's valuation")
+    time.sleep(3)
+    repay_all(payer)
+    v = loan_view(me)
+    print("SOLDRILL end: loan", v.get("loan"), "| vault", [(h["symbol"], h["amount"]) for h in v["holdings"]])
 
 
 if __name__ == "__main__":
