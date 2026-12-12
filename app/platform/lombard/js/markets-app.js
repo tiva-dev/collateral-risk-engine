@@ -207,7 +207,8 @@ function solanaLoan(v) {
       h("div", { class: "row", style: "justify-content:space-between" }, h("span", { class: "small" }, "Solana loan · owed"), h("span", { class: "num" }, usd(l.debt))),
       h("div", { class: "xs muted mt4" }, `Margin call past ${bps(lv.call_bps)} · sale past ${bps(lv.liquidation_bps)} · a sale brings it back to ${bps(lv.target_bps)}`),
       l.margin_call_deadline ? h("div", { class: "banner sale mt8 small" }, `Margin call: add to your Solana vault or repay by ${new Date(l.margin_call_deadline * 1000).toLocaleString()}.`) : null,
-      h("div", { class: "row mt8", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amt), pay));
+      h("div", { class: "row mt8", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amt), pay),
+      solTakeBack(v));
   }
   const amount = h("input", { type: "number", min: 0, step: "any", placeholder: "Amount (tUSD)" });
   const out = h("div", { class: "mt8" });
@@ -215,6 +216,38 @@ function solanaLoan(v) {
   go.onclick = () => { const a = Number(amount.value); if (!(a > 0)) { toast("Enter an amount", "notice"); return; } solBorrow(a, go, out); };
   return h("div", { class: "mt12" }, h("div", { class: "row", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amount), go), out,
     h("div", { class: "xs muted mt4" }, "Set your Solana wallet to devnet. Lombard prices the Solana vault and signs the terms; your wallet signs and sends."));
+}
+
+function solTakeBack(v) {
+  const hs = (v.holdings || []).filter((x) => x.listed && x.amount > 0);
+  if (!hs.length) return null;
+  const asset = h("select", null, hs.map((x) => h("option", { value: x.mint }, `${x.symbol} (${x.amount})`)));
+  const qty = h("input", { type: "number", min: 0, step: "any", placeholder: "Shares" });
+  const out = h("div", { class: "xs mt8" });
+  const go = h("button", { class: "btn" }, h("span", null, "Take back"));
+  go.onclick = () => guard(go, async () => {
+    const x = hs.find((y) => y.mint === asset.value);
+    const q = Number(qty.value);
+    if (!(q > 0)) throw new Error("Enter how many");
+    const job = await api("POST", `/withdrawals/${SOLANA_NETWORK}`, { owner: S.sol, asset: x.mint, amount: String(Math.round(q * 10 ** x.decimals)) });
+    out.textContent = "Lombard is checking what would remain…";
+    let r;
+    for (let i = 0; i < 120; i++) {
+      await new Promise((res) => setTimeout(res, 3000));
+      r = await api("GET", job.poll.replace("/markets/v1", ""));
+      if (r.status === "succeeded" || r.status === "failed") break;
+    }
+    const res = r?.result || {};
+    out.textContent = res.outcome === "SIGNED" ? `Approved: LTV after ${pct(res.ltv_after || 0, 1)}.` : (res.reason || r?.error || "Not approved");
+    if (res.outcome === "SIGNED" && r.transaction) {
+      await solSend(r.transaction, "Take back");
+      await new Promise((res2) => setTimeout(res2, 4000));
+      S.solVault = await api("GET", `/vaults/${SOLANA_NETWORK}/${S.sol}`).catch(() => S.solVault);
+      draw();
+    }
+  });
+  return h("div", { class: "field mt12" }, h("label", null, "Take part back (to your Solana wallet)"),
+    h("div", { class: "row", style: "gap:8px" }, h("div", { class: "input", style: "flex:2" }, asset), h("div", { class: "input", style: "flex:1" }, qty), go), out);
 }
 
 function solanaBlock() {
@@ -257,7 +290,48 @@ function loanPanel() {
       h("div", { title: "Sale", style: `position:absolute;left:${w(lv.liquidation_bps)};top:-4px;bottom:-4px;width:2px;background:var(--sale)` })),
     h("div", { class: "xs muted mt8" }, `Margin call past ${bps(lv.call_bps)} · sale past ${bps(lv.liquidation_bps)} · a sale brings it back to ${bps(lv.target_bps)}. Lombard moves these levels as the market moves.`),
     l.margin_call_deadline ? h("div", { class: "banner sale mt12 small" }, `Add collateral to your vault or repay part of the loan by ${new Date(l.margin_call_deadline * 1000).toLocaleString()}.`) : null,
-    h("div", { class: "field mt16" }, h("label", null, "Repay (tUSD)"), h("div", { class: "row", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amt), pay)));
+    h("div", { class: "field mt16" }, h("label", null, "Repay (tUSD)"), h("div", { class: "row", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amt), pay)),
+    takeBack(l));
+}
+
+// Part of the collateral back while the loan stays open: Lombard checks what remains, signs, and
+// the market re-checks after the tokens move. Only to your wallet or an address you saved.
+function takeBack(l) {
+  const hs = S.vault?.holdings || [];
+  if (!hs.length) return null;
+  const asset = h("select", null, hs.map((x) => h("option", { value: x.token }, `${x.symbol} (${x.amount.toLocaleString("en-US", { maximumFractionDigits: 6 })})`)));
+  const qty = h("input", { type: "number", min: 0, step: "any", placeholder: "Shares" });
+  const to = h("input", { type: "text", placeholder: "To (default: your wallet)", spellcheck: false });
+  const out = h("div", { class: "xs mt8" });
+  const go = h("button", { class: "btn" }, h("span", null, "Ask Lombard"));
+  go.onclick = () => guard(go, async () => {
+    const x = hs.find((y) => y.token === asset.value);
+    const q = Number(qty.value);
+    if (!(q > 0)) throw new Error("Enter how many");
+    const raw = BigInt(Math.round(q * 1e6)) * 10n ** BigInt(Math.max(0, x.decimals - 6));
+    const job = await api("POST", `/withdrawals/${NETWORK}`, { loan_id: l.loan_id, asset: x.token, amount: raw.toString() });
+    out.textContent = "Lombard is checking what would remain…";
+    const dest = to.value.trim() || S.account;
+    let r;
+    for (let i = 0; i < 120; i++) {
+      await new Promise((res) => setTimeout(res, 3000));
+      r = await api("GET", `${job.poll.replace("/markets/v1", "")}?to=${encodeURIComponent(dest)}`);
+      if (r.status === "succeeded" || r.status === "failed") break;
+    }
+    const res = r?.result || {};
+    out.textContent = res.outcome === "SIGNED" ? `Approved: LTV after ${pct(res.ltv_after || 0, 1)} (Lombard's limit ${bps(res.max_ltv_bps)}).` : (res.reason || r?.error || "Not approved");
+    if (res.outcome === "SIGNED" && r.withdraw_tx) { await send(r.withdraw_tx); await load(); }
+  });
+  const save = h("button", { class: "btn" }, h("span", null, "Save address"));
+  save.onclick = () => guard(save, async () => {
+    const a = to.value.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(a)) throw new Error("Enter an address to save");
+    const r = await api("POST", `/vaults/${NETWORK}/${S.account}/saved-address`, { address: a, allowed: true });
+    for (const tx of r.transactions) await send(tx);
+  });
+  return h("div", { class: "field mt16" }, h("label", null, "Take part of the collateral back"),
+    h("div", { class: "row", style: "gap:8px" }, h("div", { class: "input", style: "flex:2" }, asset), h("div", { class: "input", style: "flex:1" }, qty)),
+    h("div", { class: "row mt8", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, to), save, go), out);
 }
 
 function offersPanel() {

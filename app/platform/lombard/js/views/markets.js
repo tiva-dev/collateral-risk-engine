@@ -174,6 +174,60 @@ function offerModal(redraw) {
     } }] });
 }
 
+// ---------------------------------------------------------------- Solana (devnet)
+
+const SOL_NET = "solana-devnet";
+const phantom = () => window.phantom?.solana || window.solana || null;
+const SW = { key: null, offers: [] };
+
+async function solConnect(redraw) {
+  const p = phantom();
+  if (!p) { toast("No Solana wallet found", "sale", "Install a Solana wallet such as Phantom, then reload."); return; }
+  const r = await p.connect();
+  SW.key = (r?.publicKey || p.publicKey).toString();
+  await solRefresh(redraw);
+}
+
+async function solRefresh(redraw) {
+  SW.offers = (await api("GET", `/offers/${SOL_NET}`).catch(() => ({ offers: [] }))).offers.filter((o) => !SW.key || o.lender === SW.key);
+  redraw();
+}
+
+async function solAct(action, params, redraw) {
+  const r = await api("POST", `/tx/${SOL_NET}`, { action, params: { lender: SW.key, ...params } });
+  const res = await phantom().request({ method: "signAndSendTransaction", params: { message: r.transaction.message_base58 } });
+  toast("Sent", "ok", short(res?.signature || ""));
+  await new Promise((x) => setTimeout(x, 4000));
+  await solRefresh(redraw);
+}
+
+function solana(redraw) {
+  if (!SW.key) {
+    return h("div", { class: "panel mt24" }, panelHead("Lend on Solana", chip("info", "Solana devnet")),
+      h("p", { class: "muted small mt12" }, "Offers on Solana are funded into the market's escrow and lend at once; repayments and sale proceeds come straight to your wallet."),
+      h("div", { class: "mt16" }, btn("Connect a Solana wallet", { kind: "primary", onclick: (e) => run(e.currentTarget, () => solConnect(redraw)) })));
+  }
+  const amount = h("input", { type: "number", min: 0, value: 10000 });
+  const rate = h("input", { type: "number", min: 0, step: 0.1, value: 11 });
+  const term = h("input", { type: "number", min: 1, value: 90 });
+  const cure = h("input", { type: "number", min: 1, value: 24 });
+  const f = (l, el) => h("div", { class: "field mt12" }, h("label", null, l), h("div", { class: "input" }, el));
+  const cards = SW.offers.map((o) => {
+    const amt = h("input", { type: "number", min: 0, step: "any", placeholder: "Amount" });
+    return h("div", { class: "panel" }, panelHead(short(o.offer), chip(o.open ? "ok" : "info", o.open ? "Automatic" : "Closed")),
+      h("div", { class: "small mt12" }, `${o.available.toLocaleString("en-US")} ${o.currency} available · ${pct(o.rate_bps / 10_000, 1)} · ${o.term_days} d · cure ${o.cure_hours} h`),
+      h("div", { class: "row mt12", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amt),
+        btn("Take back", { onclick: (e) => run(e.currentTarget, () => solAct("withdraw_offer", { offer: o.offer, amount: Number(amt.value) }, redraw)) })));
+  });
+  return h("div", { class: "grid mt24", style: "grid-template-columns:1fr 1fr;gap:24px;align-items:start" },
+    h("div", null, cards.length ? h("div", { style: "display:grid;gap:16px" }, cards) : h("div", { class: "panel muted small" }, "No Solana offers from this wallet yet.")),
+    h("div", { class: "panel" }, panelHead("New Solana offer", chip("info", short(SW.key))),
+      f("Amount (tUSD)", amount), f("Rate (% a year)", rate), f("Term (days)", term), f("Margin-call cure window (hours)", cure),
+      h("div", { class: "mt16" }, btn("Post and fund", { kind: "primary", onclick: (e) => run(e.currentTarget, () => solAct("post_offer",
+        { amount: Number(amount.value), rate_bps: Math.round(Number(rate.value) * 100), term_days: Number(term.value), cure_hours: Number(cure.value) }, redraw)) })),
+      h("div", { class: "xs muted mt8" }, "Set your Solana wallet to devnet. Lombard prices each Solana vault and signs the terms; the program checks them.")));
+}
+
 // ---------------------------------------------------------------- liquidity vault
 
 function liquidity(redraw) {
@@ -245,11 +299,12 @@ export function marketsLockup() {
 export async function mount(root, params, ctx) {
   const wm = document.querySelector(".lockup .wordmark");
   if (wm && !wm.querySelector(".mk")) { const mk = h("sup", { class: "mk" }, "MARKETS"); wm.append(mk); ctx.onLeave(() => mk.remove()); }
-  let tab = ["offers", "defi", "vault"].includes(params[0]) ? params[0] : "requests";
+  let tab = ["offers", "defi", "vault", "solana"].includes(params[0]) ? params[0] : "requests";
   const body = h("div");
-  const draw = () => body.replaceChildren(tab === "requests" ? requests(draw) : tab === "defi" ? defiBorrowers() : tab === "vault" ? liquidity(draw) : offers(draw));
+  const draw = () => body.replaceChildren(tab === "requests" ? requests(draw) : tab === "defi" ? defiBorrowers() : tab === "vault" ? liquidity(draw)
+    : tab === "solana" ? solana(draw) : offers(draw));
   const seg = segmented([{ value: "requests", label: "Borrow requests" }, { value: "offers", label: "Your offers" }, { value: "vault", label: "Liquidity vault" },
-    { value: "defi", label: "DeFi borrowers" }], tab, (v) => { tab = v; draw(); });
+    { value: "defi", label: "DeFi borrowers" }, { value: "solana", label: "Solana" }], tab, (v) => { tab = v; draw(); });
   const walletBtn = btn("Connect wallet", { icon: "key", onclick: (e) => run(e.currentTarget, () => connect(draw)) });
   root.append(stagger(h("div", null,
     pageHead("Markets", [chip("info", "Robinhood Chain testnet · test tokens")], [walletBtn, btn("New offer", { kind: "primary", icon: "plus", onclick: () => offerModal(draw) })]),

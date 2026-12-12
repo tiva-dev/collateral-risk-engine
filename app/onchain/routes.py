@@ -190,6 +190,7 @@ def build_markets_router(platform: Any) -> APIRouter:
                         "margin_call_deadline": lo["call_deadline"] or None, "maturity": lo["maturity"], "collateral": lo["collateral"]}
             return {"owner": owner, "vault": v, "network": network, "chain": "solana", "loan": loan,
                     "holdings": [{"mint": m, "symbol": (d["assets"].get(m) or {}).get("symbol"), "amount": h["amount"] / 10 ** h["decimals"],
+                                  "decimals": h["decimals"],
                                   "amount_raw": str(h["amount"]), "listed": m in d["assets"]} for m, h in held.items()]}
         if "factory" not in d:
             raise HTTPException(404, f"{network} has no vaults (use the vault version)")

@@ -87,7 +87,7 @@ def vault(d: dict[str, Any], owner: str) -> dict[str, Any]:
         value = bal * _price(d, token) / 10**36 / 10**loan_dec
         total += value
         holdings.append({"token": token, "symbol": info["symbol"], "amount": bal / 10 ** int(info.get("decimals", 18)),
-                         "amount_raw": str(bal), "value": round(value, 2)})
+                         "amount_raw": str(bal), "decimals": int(info.get("decimals", 18)), "value": round(value, 2)})
     out: dict[str, Any] = {"owner": evm.checksum(owner), "vault": v, "exists": exists, "network": d.get("name"),
                            "chain_id": d["chain_id"], "holdings": holdings, "value": round(total, 2),
                            "solana_address": None, "loan": None, "request_id": None}
