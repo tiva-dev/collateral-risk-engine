@@ -10,8 +10,8 @@ import {VaultFactory} from "../src/v2/VaultFactory.sol";
 contract ForkSameAddressTest is Test {
     address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     bytes32 constant SALT = keccak256("lombard-vault-factory-v1");
-    address constant ADMIN = 0x00000000000000000000000000000000000A11CE;
-    address constant OWNER = 0x00000000000000000000000000000000000b0B0b;
+    address constant ADMIN = address(0xA11CE);
+    address constant OWNER = address(0xB0B0B);
 
     function setUp() public {
         if (!vm.envOr("FORK_SAME_ADDRESS", false)) vm.skip(true);
