@@ -1,8 +1,8 @@
 #![allow(deprecated, clippy::too_many_arguments)]
 
 use lombard_market::{
-    authority_address, loan_address, market_address, nonce_address, offer_address, process_instruction, terms_message, Collateral,
-    Levels, MarketIx, Terms, ED25519_PROGRAM,
+    authority_address, loan_address, market_address, nonce_address, offer_address, price_address, process_instruction, terms_digest,
+    terms_message, Collateral, Levels, Loan, MarketIx, Terms, ED25519_PROGRAM,
 };
 use lombard_vault::{config_address, vault_address, Instruction as VaultIx, Vault};
 use solana_program_test::{processor, tokio, BanksClient, ProgramTest};
@@ -29,18 +29,21 @@ fn ix<T: borsh::BorshSerialize>(program: Pubkey, accounts: Vec<AccountMeta>, dat
     Instruction { program_id: program, accounts, data: borsh::to_vec(data).unwrap() }
 }
 
-/// The Ed25519 program instruction for one signature: signature and key inline, the message read
-/// from the next instruction's data (the Borrow instruction: variant byte, then the terms).
-fn ed25519(signer: &Keypair, msg: &[u8]) -> Instruction {
-    let sig = signer.sign_message(msg);
+/// The Ed25519 program instruction for one signature over the terms' digest, everything inline.
+fn ed25519(signer: &Keypair, program: &Pubkey, t: &Terms) -> Instruction {
+    let msg = terms_digest(program, t);
+    let sig = signer.sign_message(&msg);
     let mut d = vec![1u8, 0];
-    for v in [16u16, 0xFFFF, 80, 0xFFFF, 1, msg.len() as u16, 1] {
+    for v in [16u16, 0xFFFF, 80, 0xFFFF, 112, 32, 0xFFFF] {
         d.extend_from_slice(&v.to_le_bytes());
     }
     d.extend_from_slice(sig.as_ref());
     d.extend_from_slice(signer.pubkey().as_ref());
+    d.extend_from_slice(&msg);
     Instruction { program_id: ED25519_PROGRAM, accounts: vec![], data: d }
 }
+
+const PRICE: u128 = 350 * 1_000_000_000_000_000_000;            // $350 a share: tUSD base units per share base unit, x1e18
 
 fn custom(r: Result<(), TransactionError>) -> u32 {
     match r {
@@ -136,7 +139,8 @@ async fn setup() -> Setup {
     let post = ix(env.market, vec![AccountMeta::new(lender.pubkey(), true), AccountMeta::new(offer, false), AccountMeta::new(lender_ta, false),
                                    AccountMeta::new(escrow, false), AccountMeta::new_readonly(usd, false), AccountMeta::new_readonly(legacy, false),
                                    AccountMeta::new_readonly(system_program::ID, false)],
-                  &MarketIx::PostOffer { offer_id: 0, amount: 500_000 * USD, rate_bps: 1200, term_seconds: 90 * 86_400, max_ltv_bps: 0, decimals: 6 });
+                  &MarketIx::PostOffer { offer_id: 0, amount: 500_000 * USD, rate_bps: 1200, term_seconds: 90 * 86_400,
+                                         cure_seconds: 86_400, max_ltv_bps: 0, decimals: 6 });
     // the lender pays rent for the offer account
     let fund = system_instruction::transfer(&env.payer.pubkey(), &lender.pubkey(), 10_000_000);
     env.send(&[fund, post], &[&lender]).await.unwrap();
@@ -147,7 +151,62 @@ async fn setup() -> Setup {
                     &VaultIx::CreateVault);
     let fund = system_instruction::transfer(&env.payer.pubkey(), &borrower.pubkey(), 50_000_000);
     env.send(&[create, fund], &[]).await.unwrap();
-    Setup { env, lender, borrower, usd, stock, lender_ta, borrower_ta, escrow, offer, vault, vault_ta }
+    // Lombard lists the stock (3% most a sale may fall under its price) and pushes $350
+    let p = env.payer.pubkey();
+    let m = env.market;
+    let list = ix(m, vec![AccountMeta::new(p, true), AccountMeta::new_readonly(market_address(&m).0, false),
+                          AccountMeta::new(price_address(&m, &stock).0, false), AccountMeta::new_readonly(stock, false),
+                          AccountMeta::new_readonly(system_program::ID, false)], &MarketIx::ListAsset { max_slippage_bps: 300 });
+    env.send(&[list], &[]).await.unwrap();
+    let mut s = Setup { env, lender, borrower, usd, stock, lender_ta, borrower_ta, escrow, offer, vault, vault_ta };
+    set_price(&mut s, PRICE).await;
+    s
+}
+
+async fn set_price(s: &mut Setup, price: u128) {
+    let m = s.env.market;
+    let ix = ix(m, vec![AccountMeta::new_readonly(s.env.payer.pubkey(), true), AccountMeta::new_readonly(market_address(&m).0, false),
+                        AccountMeta::new(price_address(&m, &s.stock).0, false)], &MarketIx::SetPrice { price_e18: price });
+    s.env.send(&[ix], &[]).await.unwrap();
+}
+
+/// Borrow ``amount`` against the vault's 10 shares.
+async fn open(s: &mut Setup, amount: u64, nonce: u64) {
+    let borrower = s.borrower.insecure_clone();
+    let t = terms(s, amount, 10 * USD, nonce);
+    let tx = [ed25519(&s.env.risk, &s.env.market, &t), borrow_ix(s, &t)];
+    s.env.send(&tx, &[&borrower]).await.unwrap();
+}
+
+async fn loan_state(s: &mut Setup) -> Loan {
+    let a = s.env.banks.get_account(loan_address(&s.env.market, &s.vault).0).await.unwrap().unwrap();
+    borsh::BorshDeserialize::deserialize(&mut &a.data[..]).unwrap()
+}
+
+fn valuation_accounts(s: &Setup) -> Vec<AccountMeta> {
+    vec![AccountMeta::new_readonly(s.vault_ta, false), AccountMeta::new_readonly(price_address(&s.env.market, &s.stock).0, false)]
+}
+
+fn margin_call_ix(s: &Setup, keeper: &Pubkey) -> Instruction {
+    let m = s.env.market;
+    let mut a = vec![AccountMeta::new_readonly(*keeper, true), AccountMeta::new_readonly(market_address(&m).0, false),
+                     AccountMeta::new(loan_address(&m, &s.vault).0, false), AccountMeta::new_readonly(s.offer, false)];
+    a.extend(valuation_accounts(s));
+    ix(m, a, &MarketIx::MarginCall)
+}
+
+fn liquidate_ix(s: &Setup, keeper: &Pubkey, maker: &Pubkey, maker_usd: Pubkey, maker_stock: Pubkey, amount_in: u64, amount_out: u64) -> Instruction {
+    let m = s.env.market;
+    let mut a = vec![AccountMeta::new_readonly(*keeper, true), AccountMeta::new_readonly(*maker, true),
+                     AccountMeta::new_readonly(market_address(&m).0, false), AccountMeta::new(loan_address(&m, &s.vault).0, false),
+                     AccountMeta::new_readonly(s.offer, false), AccountMeta::new(s.lender_ta, false), AccountMeta::new(maker_usd, false),
+                     AccountMeta::new_readonly(s.usd, false), AccountMeta::new_readonly(spl_token::id(), false),
+                     AccountMeta::new(s.vault, false), AccountMeta::new_readonly(s.env.vaults, false),
+                     AccountMeta::new_readonly(config_address(&s.env.vaults).0, false), AccountMeta::new_readonly(authority_address(&m).0, false),
+                     AccountMeta::new(s.vault_ta, false), AccountMeta::new_readonly(s.stock, false), AccountMeta::new(maker_stock, false),
+                     AccountMeta::new_readonly(spl_token_2022::id(), false), AccountMeta::new(s.borrower.pubkey(), false)];
+    a.extend(valuation_accounts(s));
+    ix(m, a, &MarketIx::Liquidate { amount_in, amount_out, decimals_in: 6, decimals_out: 6 })
 }
 
 fn terms(s: &Setup, amount: u64, held: u64, nonce: u64) -> Terms {
@@ -192,8 +251,7 @@ async fn borrow_with_lombards_signed_terms_then_repay() {
     let mut s = setup().await;
     let borrower = s.borrower.insecure_clone();
     let t = terms(&s, 1_500 * USD, 10 * USD, 1);
-    let msg = terms_message(&s.env.market, &t);
-    let ed = ed25519(&s.env.risk, &msg);
+    let ed = ed25519(&s.env.risk, &s.env.market, &t);
     let b = borrow_ix(&s, &t);
     s.env.send(&[ed, b], &[&borrower]).await.unwrap();
     assert_eq!(s.env.balance(&s.borrower_ta).await, 2_500 * USD);
@@ -207,7 +265,7 @@ async fn borrow_with_lombards_signed_terms_then_repay() {
     assert_eq!(custom(s.env.send(&[w], &[&borrower]).await), 2);
 
     // the same signed terms can't be used twice
-    let again = [ed25519(&s.env.risk, &msg), borrow_ix(&s, &t)];
+    let again = [ed25519(&s.env.risk, &s.env.market, &t), borrow_ix(&s, &t)];
     assert!(s.env.send(&again, &[&borrower]).await.is_err());
 
     // repaid in full (straight to the lender): unpledged, the loan closed
@@ -228,15 +286,15 @@ async fn terms_not_signed_by_lombard_or_changed_after_signing_are_refused() {
     let borrower = s.borrower.insecure_clone();
     let t = terms(&s, 1_500 * USD, 10 * USD, 2);
     let stranger = Keypair::new();
-    let forged = [ed25519(&stranger, &terms_message(&s.env.market, &t)), borrow_ix(&s, &t)];
+    let forged = [ed25519(&stranger, &s.env.market, &t), borrow_ix(&s, &t)];
     assert_eq!(custom(s.env.send(&forged, &[&borrower]).await), 2);
     let mut more = t.clone();
     more.amount = 400_000 * USD;
-    let changed = [ed25519(&s.env.risk, &terms_message(&s.env.market, &t)), borrow_ix(&s, &more)];
-    assert!(s.env.send(&changed, &[&borrower]).await.is_err());      // Solana's own check refuses it
+    let changed = [ed25519(&s.env.risk, &s.env.market, &t), borrow_ix(&s, &more)];
+    assert_eq!(custom(s.env.send(&changed, &[&borrower]).await), 2);
     let mut elsewhere = t.clone();
     elsewhere.program = Pubkey::new_unique();                         // terms for another program
-    let other = [ed25519(&s.env.risk, &borsh::to_vec(&elsewhere).unwrap()), borrow_ix(&s, &elsewhere)];
+    let other = [ed25519(&s.env.risk, &elsewhere.program.clone(), &elsewhere), borrow_ix(&s, &elsewhere)];
     assert_eq!(custom(s.env.send(&other, &[&borrower]).await), 2);
     let unsigned = [borrow_ix(&s, &t)];
     assert_eq!(custom(s.env.send(&unsigned, &[&borrower]).await), 2);
@@ -247,7 +305,7 @@ async fn the_vault_must_hold_what_lombard_priced() {
     let mut s = setup().await;
     let borrower = s.borrower.insecure_clone();
     let t = terms(&s, 1_500 * USD, 20 * USD, 3);                     // priced 20 shares; the vault holds 10
-    let tx = [ed25519(&s.env.risk, &terms_message(&s.env.market, &t)), borrow_ix(&s, &t)];
+    let tx = [ed25519(&s.env.risk, &s.env.market, &t), borrow_ix(&s, &t)];
     assert_eq!(custom(s.env.send(&tx, &[&borrower]).await), 5);
 }
 
@@ -286,4 +344,72 @@ fn python_terms_message_matches() {
     let py = "1411dc269e0dca1f4e37d749e29ad4ae89af3904ca73e1e20a31b4830c3872caf8ae6833ca3aea9807b63aa247971b846a1aea963f2bcf779aac4327987493a4cd79179df084a4c5798e9102f1e9a8002c81095b003ec30ac84aa6bb9eace8bebcdbafed8316c3bee2766a84980684a47991eb35e88a82c5f01d213bad083bd900e1f50500000000701764194c1d7c1502000000425829d80410e6763bc8e72590498f63a9a989bcc9904d0ac6defe652a9cabfa80841e000000000094d216aed75740857666adc51cc6bfe08acbc45630fbf0f1da56ac43d8a2a51780841e0000000000070000000000000000d2496b00000000";
     let hex: String = msg.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, py);
+}
+
+#[tokio::test]
+async fn a_wallet_may_add_its_own_instructions_first() {
+    let mut s = setup().await;
+    let borrower = s.borrower.insecure_clone();
+    let t = terms(&s, 1_500 * USD, 10 * USD, 11);
+    let fee = solana_sdk::compute_budget::ComputeBudgetInstruction::set_compute_unit_limit(400_000);
+    let tx = [fee, ed25519(&s.env.risk, &s.env.market, &t), borrow_ix(&s, &t)];
+    s.env.send(&tx, &[&borrower]).await.unwrap();
+    assert!(loan_state(&mut s).await.open);
+}
+
+#[tokio::test]
+async fn margin_call_then_cured() {
+    let mut s = setup().await;
+    open(&mut s, 1_500 * USD, 21).await;                           // $3,500 of shares: LTV 42.9%
+    let keeper = s.env.payer.pubkey();
+    let healthy = margin_call_ix(&s, &keeper);
+    assert_eq!(custom(s.env.send(&[healthy], &[]).await), 9);       // nothing to call
+    set_price(&mut s, PRICE * 230 / 350).await;                    // $2,300: LTV 65.2%, past the 65% call level
+    let call = margin_call_ix(&s, &keeper);
+    s.env.send(&[call], &[]).await.unwrap();
+    assert!(loan_state(&mut s).await.call_deadline > 0);
+    set_price(&mut s, PRICE).await;
+    let cure = margin_call_ix(&s, &keeper);
+    s.env.send(&[cure], &[]).await.unwrap();
+    assert_eq!(loan_state(&mut s).await.call_deadline, 0);
+    let stranger = Keypair::new();
+    let not_keeper = margin_call_ix(&s, &stranger.pubkey());
+    assert_eq!(custom(s.env.send(&[not_keeper], &[&stranger]).await), 1);
+}
+
+#[tokio::test]
+async fn a_sale_to_a_market_maker_past_the_liquidation_level() {
+    let mut s = setup().await;
+    open(&mut s, 1_500 * USD, 31).await;
+    let keeper = s.env.payer.pubkey();
+    let maker = Keypair::new();
+    let (usd, stock) = (s.usd, s.stock);
+    let maker_usd = s.env.ata(&maker.pubkey(), &usd, &spl_token::id(), 10_000 * USD).await;
+    let maker_stock = s.env.ata(&maker.pubkey(), &stock, &spl_token_2022::id(), 0).await;
+
+    // healthy: no sale
+    let early = liquidate_ix(&s, &keeper, &maker.pubkey(), maker_usd, maker_stock, 5 * USD, 1_700 * USD);
+    assert_eq!(custom(s.env.send(&[early], &[&maker]).await), 9);
+
+    set_price(&mut s, PRICE * 190 / 350).await;                    // $1,900: LTV 78.9%, past 75%
+    // under the floor ($950 of shares, 3% allowed: at least $921.50)
+    let cheap = liquidate_ix(&s, &keeper, &maker.pubkey(), maker_usd, maker_stock, 5 * USD, 900 * USD);
+    assert_eq!(custom(s.env.send(&[cheap], &[&maker]).await), 10);
+    // more than brings it back to the 55% target (about $1,011)
+    let all = liquidate_ix(&s, &keeper, &maker.pubkey(), maker_usd, maker_stock, 10 * USD, 1_500 * USD);
+    assert_eq!(custom(s.env.send(&[all], &[&maker]).await), 4);
+    // a stranger can't run sales
+    let stranger = Keypair::new();
+    let rogue = liquidate_ix(&s, &stranger.pubkey(), &maker.pubkey(), maker_usd, maker_stock, 5 * USD, 940 * USD);
+    assert_eq!(custom(s.env.send(&[rogue], &[&stranger, &maker]).await), 1);
+
+    let before = s.env.balance(&s.lender_ta).await;
+    let sale = liquidate_ix(&s, &keeper, &maker.pubkey(), maker_usd, maker_stock, 5 * USD, 940 * USD);
+    s.env.send(&[sale], &[&maker]).await.unwrap();
+    assert_eq!(s.env.balance(&s.lender_ta).await - before, 940 * USD);   // straight to the lender
+    assert_eq!(s.env.balance(&maker_stock).await, 5 * USD);
+    assert_eq!(s.env.balance(&s.vault_ta).await, 5 * USD);
+    let l = loan_state(&mut s).await;
+    assert!(l.open && (560 * USD..560 * USD + 1_000).contains(&l.debt), "debt {}", l.debt);
+    assert!(s.env.vault_state(&s.vault).await.pledged);
 }
