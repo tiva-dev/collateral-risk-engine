@@ -8,7 +8,10 @@ import sys
 import urllib.error
 import urllib.request
 
-USDC_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+import os
+
+CHAIN = int(os.environ.get("MB_CHAIN", "8453"))
+USDC_BASE = {8453: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", 1: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"}[CHAIN]
 BASE = """query($skip:Int){ markets(first: 1000, skip: $skip, where: {listed: true}) {
   items { marketId lltv %s morphoBlue { chain { id } } loanAsset { address } collateralAsset { address symbol }
           state { liquidityAssetsUsd } } } }"""
@@ -42,10 +45,10 @@ for fields, pick in VARIANTS:
     if err:
         print(f"# {fields}: {str(err)[:300]}", file=sys.stderr)
         continue
-    ok = [m for m in items if m.get("collateralAsset") and ((m.get("morphoBlue") or {}).get("chain") or {}).get("id") == 8453
+    ok = [m for m in items if m.get("collateralAsset") and ((m.get("morphoBlue") or {}).get("chain") or {}).get("id") == CHAIN
           and (m.get("loanAsset") or {}).get("address", "").lower() == USDC_BASE]
     if not ok:
-        print("# no USDC market on Base in the API's list", file=sys.stderr)
+        print(f"# no USDC market on chain {CHAIN} in the API's list", file=sys.stderr)
         sys.exit(1)
     m = max(ok, key=lambda x: float((x.get("state") or {}).get("liquidityAssetsUsd") or 0))
     oracle, irm = pick(m)

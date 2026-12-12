@@ -11,6 +11,7 @@ on:
       - "contracts/test/ForkPools.t.sol"
       - "contracts/test/ForkLiquidity.t.sol"
       - "contracts/test/ForkVaultDefi.t.sol"
+      - "contracts/test/ForkCurated.t.sol"
       - "contracts/src/v2/**"
       - "contracts/src/liquidity/**"
       - "research/fork/**"
@@ -55,6 +56,16 @@ jobs:
           set -euo pipefail
           FORK_SWAP=true forge test --match-contract ForkSwapTest --fork-url https://ethereum-rpc.publicnode.com -vv | tee swap.txt
           grep -E "PASS|FAIL|FORKSWAP" swap.txt
+      - name: Lombard-curated Morpho vault on Ethereum
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          exports=$(MB_CHAIN=1 python3 -I ../research/fork/morpho_market.py)
+          eval "$exports"
+          echo "market $MB_ID ($MB_SYMBOL/USDC, LLTV $MB_LLTV)"
+          FORK_CURATED=true forge test --match-path test/ForkCurated.t.sol --fork-url https://ethereum-rpc.publicnode.com -vv | tee curated.txt
+          grep -E "PASS|FAIL|FORKCURATED" curated.txt
       - name: Liquidity vault against Morpho Blue on Base
         working-directory: contracts
         shell: bash
