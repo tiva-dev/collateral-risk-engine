@@ -48,6 +48,19 @@ def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dic
         for a in assets:
             info = lookup(d["assets"], str(a))
             amounts.append(reader.balance_of(d["rpc"], info["address"], vault) if info else 0)
+        # refinancing a Morpho loan: the collateral the vault has in that Morpho market comes back to
+        # the vault in the same transaction, so it counts (read from Morpho, never from the request)
+        rf = body.get("refinance_from") or None
+        if rf:
+            mp = rf["params"]
+            mid = evm.keccak256(evm.encode((mp["loan_token"], "address"), (mp["collateral_token"], "address"),
+                                           (mp["oracle"], "address"), (mp["irm"], "address"), (int(mp["lltv"]), "uint256")))
+            pos = reader.call(d["rpc"], rf["morpho"], reader.selector("position(bytes32,address)")
+                              + evm.encode((mid, "bytes32"), (vault, "address")))
+            in_morpho = int.from_bytes(pos[64:96], "big")
+            for i, a in enumerate(assets):
+                if str(a).lower() == str(mp["collateral_token"]).lower():
+                    amounts[i] += in_morpho
     else:
         amounts = [int(str(x)) for x in body.get("amounts") or []]
     if not assets or len(assets) != len(amounts) or len(assets) > 16:

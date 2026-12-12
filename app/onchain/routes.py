@@ -22,6 +22,7 @@ class TermsIn(BaseModel):
     offer_id: int = Field(0, ge=0)
     offer: str | None = Field(None, max_length=44)              # Solana: the offer account
     receiver: str | None = Field(None, max_length=44)           # Solana: the token account the loan is paid to
+    refinance_from: dict[str, Any] | None = None                 # EVM: {morpho, params}: count the vault's Morpho collateral
     assets: list[str] = Field(..., min_length=1, max_length=16)
     amounts: list[str] = Field(default_factory=list, max_length=16)   # vault markets read the vault instead
     amount: str = Field(..., min_length=1, max_length=40)
@@ -338,6 +339,29 @@ def build_markets_router(platform: Any) -> APIRouter:
                 raise HTTPException(422, "to must be an address")
             out["withdraw_tx"] = wallet.withdraw_tx(d, res, to)
         return out
+
+    @r.post("/vaults/{network}/{owner}/defi")
+    def vault_defi(network: str, owner: str, body: LenderTxIn) -> dict[str, Any]:
+        """The vault owner's own position on Morpho or Aave (where Lombard is deployed with those
+        protocols listed), or moving a Morpho loan to Lombard with signed terms (``terms_job``)."""
+        d = _chain(network)
+        if d.get("chain") == "solana" or "factory" not in d:
+            raise HTTPException(404, "vault DeFi: vault markets on EVM networks")
+        v = _read(wallet.vault, d, owner)
+        p = body.params
+        try:
+            if body.action == "refinance_to_lombard":
+                res = (_result("markets_terms", network, str(p["terms_job"])).get("result") or {})
+                if res.get("outcome") != "SIGNED":
+                    raise HTTPException(409, "the terms are not signed yet")
+                tx = wallet.refinance_to_lombard_tx(v["vault"], str(p["morpho"]), p["params"], int(p["debt"]), int(p["collateral"]), res)
+            else:
+                tx = wallet.vault_defi_tx(v["vault"], body.action, p)
+        except (KeyError, ValueError, TypeError) as exc:
+            raise HTTPException(422, f"{body.action}: {exc}") from exc
+        return {"network": network, "vault": v["vault"], "transactions": [tx],
+                "note": "Your vault checks the protocol is on Lombard's list, the collateral is not pledged to a Lombard loan, "
+                        "and that borrowed money goes to a saved address."}
 
     @r.post("/vaults/{network}/{owner}/saved-address")
     def saved_address(network: str, owner: str, body: SavedAddressIn) -> dict[str, Any]:
