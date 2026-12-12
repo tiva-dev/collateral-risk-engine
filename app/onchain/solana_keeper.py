@@ -42,7 +42,10 @@ def wanted_price(d: dict[str, Any], mint: str, dollars: float) -> int:
     """Loan-token base units per base unit of the token, x1e18."""
     loan_dec = int(next(iter(d["loan_tokens"].values()))["decimals"])
     dec = int(d["assets"][mint].get("decimals", 6))
-    return round(dollars * 10**loan_dec * 10**18 / 10**dec)
+    # a token unit is ``multiplier`` shares (Token-2022 scaled UI amount): the program values raw
+    # amounts, so the price per raw unit carries the multiplier
+    m = SOL.multiplier(d["rpc"], mint)
+    return round(dollars * m * 10**loan_dec * 10**18 / 10**dec)
 
 
 def push_prices(d: dict[str, Any], prices: dict[str, float], seed: bytes, now: float) -> list[dict[str, Any]]:

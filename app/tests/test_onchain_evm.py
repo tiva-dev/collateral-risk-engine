@@ -636,3 +636,18 @@ def test_kms_signers_produce_signatures_the_contracts_accept() -> None:
                            get=lambda u: {"pem": ed_pem})
     got, p = e.sign(b"withdrawal")
     assert p == pub and got == SOL.sign(seed, b"withdrawal")[0]
+
+
+def test_solana_scaled_ui_amount_multiplier_is_read_from_the_mint() -> None:
+    import struct
+
+    from app.onchain import solana as SOL
+
+    base = bytes(82) + bytes(165 - 82) + b"\x01"                   # mint, padding, account type = mint
+    other = struct.pack("<HH", 12, 32) + bytes(32)                  # a permanent delegate before it
+    scaled = struct.pack("<HH", 25, 56) + bytes(32) + struct.pack("<dqd", 1.0017, 1_900_000_000, 2.0)
+    data = base + other + scaled
+    assert SOL.multiplier_from_mint(data, 1_800_000_000) == 1.0017      # before the new multiplier's time
+    assert SOL.multiplier_from_mint(data, 1_900_000_001) == 2.0         # a 2-for-1 split took effect
+    assert SOL.multiplier_from_mint(base + other, 0) == 1.0
+    assert SOL.multiplier_from_mint(bytes(82), 0) == 1.0                # classic SPL mint

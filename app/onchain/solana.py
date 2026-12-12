@@ -127,6 +127,41 @@ def holdings(url: str, owner: str) -> dict[str, dict[str, Any]]:
     return out
 
 
+# ---------------------------------------------------------------------------- scaled UI amounts
+
+SCALED_UI_AMOUNT = 25          # Token-2022 extension type (xStocks and Ondo mints use it: dividends, splits)
+_multipliers: dict[str, tuple[float, float]] = {}
+
+
+def multiplier_from_mint(data: bytes, now: float) -> float:
+    """Shares per token unit: Token-2022's scaled UI amount (1 when the mint has none). The raw
+    amount times this is what the holder owns in shares; the issuer may schedule a new value."""
+    if len(data) <= 166 or data[165] != 1:                       # a plain SPL mint, or no extensions
+        return 1.0
+    i = 166
+    while i + 4 <= len(data):
+        typ, n = struct.unpack_from("<HH", data, i)
+        if typ == SCALED_UI_AMOUNT and n >= 56:
+            m, at, new = struct.unpack_from("<dqd", data, i + 4 + 32)
+            return float(new if at and now >= at else m)
+        if typ == 0 and n == 0:
+            break
+        i += 4 + n
+    return 1.0
+
+
+def multiplier(url: str, mint: str, now: float | None = None) -> float:
+    """Cached an hour (an issuer announces a change ahead of its effective time)."""
+    now = now or time.time()
+    hit = _multipliers.get(mint)
+    if hit and now - hit[1] < 3600:
+        return hit[0]
+    raw = account_data(url, mint)
+    m = multiplier_from_mint(raw, now) if raw else 1.0
+    _multipliers[mint] = (m, now)
+    return m
+
+
 # ---------------------------------------------------------------------------- terms
 
 def terms_bytes(t: dict[str, Any]) -> bytes:

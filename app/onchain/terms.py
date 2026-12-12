@@ -114,7 +114,8 @@ def _build_solana(network: str, d: dict[str, Any], body: dict[str, Any]) -> dict
         h = held.get(m)
         if not h or h["amount"] <= 0:
             raise TermsError(f"the vault holds none of {info['symbol']}")
-        holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": h["amount"] / 10 ** h["decimals"]})
+        mult = SOL.multiplier(d["rpc"], m)       # shares per token unit
+        holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": h["amount"] * mult / 10 ** h["decimals"]})
         mints.append(m)
         amounts.append(str(h["amount"]))
         accounts.append(h["account"])
@@ -314,7 +315,8 @@ def _build_solana_withdrawal(network: str, d: dict[str, Any], body: dict[str, An
         left = h["amount"] - (amount if m == mint else 0)
         info = d["assets"].get(m)
         if info and left > 0:
-            after.append({"symbol": info["symbol"], "market": info["market"], "quantity": left / 10 ** h["decimals"]})
+            mult = SOL.multiplier(d["rpc"], m)
+            after.append({"symbol": info["symbol"], "market": info["market"], "quantity": left * mult / 10 ** h["decimals"]})
         pairs.append((h["account"], SOL.price_account(d["loan_program"], m)))
     if not after:
         raise TermsError("withdrawing everything: repay the loan instead")
