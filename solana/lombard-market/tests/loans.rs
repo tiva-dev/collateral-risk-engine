@@ -23,6 +23,7 @@ struct Env {
     market: Pubkey,
     vaults: Pubkey,
     risk: Keypair,
+    sent: u32,
 }
 
 fn ix<T: borsh::BorshSerialize>(program: Pubkey, accounts: Vec<AccountMeta>, data: &T) -> Instruction {
@@ -60,7 +61,7 @@ impl Env {
         pt.add_program("lombard_vault", vaults, processor!(lombard_vault::process_instruction));
         pt.prefer_bpf(false);
         let (banks, payer, _) = pt.start().await;
-        let mut env = Env { banks, payer, market, vaults, risk: Keypair::new() };
+        let mut env = Env { banks, payer, market, vaults, risk: Keypair::new(), sent: 0 };
         let p = env.payer.pubkey();
         let a = ix(vaults, vec![AccountMeta::new(p, true), AccountMeta::new(config_address(&vaults).0, false),
                                 AccountMeta::new_readonly(system_program::ID, false)],
@@ -73,6 +74,12 @@ impl Env {
     }
 
     async fn send(&mut self, ixs: &[Instruction], extra: &[&Keypair]) -> Result<(), TransactionError> {
+        // the same instructions with the same blockhash would be the same transaction (and its first
+        // result would be returned again): a unique compute-limit instruction keeps each one new
+        self.sent += 1;
+        let mut ixs = ixs.to_vec();
+        ixs.insert(0, solana_sdk::compute_budget::ComputeBudgetInstruction::set_compute_unit_limit(1_000_000 - self.sent));
+        let ixs = &ixs[..];
         let hash = self.banks.get_latest_blockhash().await.unwrap();
         let mut signers: Vec<&Keypair> = vec![&self.payer];
         signers.extend_from_slice(extra);
@@ -396,7 +403,7 @@ async fn a_sale_to_a_market_maker_past_the_liquidation_level() {
     let cheap = liquidate_ix(&s, &keeper, &maker.pubkey(), maker_usd, maker_stock, 5 * USD, 900 * USD);
     assert_eq!(custom(s.env.send(&[cheap], &[&maker]).await), 10);
     // more than brings it back to the 55% target (about $1,011)
-    let all = liquidate_ix(&s, &keeper, &maker.pubkey(), maker_usd, maker_stock, 10 * USD, 1_500 * USD);
+    let all = liquidate_ix(&s, &keeper, &maker.pubkey(), maker_usd, maker_stock, 10 * USD, 1_850 * USD);
     assert_eq!(custom(s.env.send(&[all], &[&maker]).await), 4);
     // a stranger can't run sales
     let stranger = Keypair::new();
