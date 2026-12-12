@@ -33,6 +33,11 @@ class RepayIn(BaseModel):
     amount: float = Field(..., gt=0)
 
 
+class SolanaRepayIn(BaseModel):
+    owner: str = Field(..., min_length=32, max_length=44)
+    amount: float = Field(..., gt=0)
+
+
 class WithdrawalIn(BaseModel):
     loan_id: int = Field(..., ge=0)
     asset: str = Field(..., min_length=42, max_length=42)
@@ -106,7 +111,11 @@ def build_markets_router(platform: Any) -> APIRouter:
         out = _result("markets_terms", network, job_id)
         res = out.get("result") or {}
         if res.get("outcome") == "SIGNED" and res.get("chain") == "solana":
-            return out                                   # the result carries the Solana instructions
+            # the whole transaction, with a fresh blockhash: the wallet only signs and sends it
+            from app.onchain import solana as SOL
+            d = _chain(network)
+            out["transaction"] = _read(SOL.unsigned_transaction, d["rpc"], res["terms"]["borrower"], res["instructions"])
+            return out
         if res.get("outcome") == "SIGNED" and int(res.get("version") or 1) >= 2:
             to = receiver or res["terms"]["borrower"]
             if len(to) != 42 or not to.startswith("0x"):
@@ -155,7 +164,15 @@ def build_markets_router(platform: Any) -> APIRouter:
                 held = _read(SOL.holdings, d["rpc"], v)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-            return {"owner": owner, "vault": v, "network": network, "chain": "solana",
+            loan_addr = SOL.find_program_address([b"loan", SOL.key(v)], d["loan_program"])[0]
+            raw = _read(SOL.account_data, d["rpc"], loan_addr)
+            loan = None
+            if raw:
+                lo = SOL.parse_loan(raw)
+                dec = int(next(iter(d["loan_tokens"].values()))["decimals"])
+                loan = {"loan": loan_addr, "debt": SOL.debt_now(lo, time.time()) / 10**dec, "levels": lo["levels"],
+                        "margin_call_deadline": lo["call_deadline"] or None, "maturity": lo["maturity"], "collateral": lo["collateral"]}
+            return {"owner": owner, "vault": v, "network": network, "chain": "solana", "loan": loan,
                     "holdings": [{"mint": m, "symbol": (d["assets"].get(m) or {}).get("symbol"), "amount": h["amount"] / 10 ** h["decimals"],
                                   "amount_raw": str(h["amount"]), "listed": m in d["assets"]} for m, h in held.items()]}
         if "factory" not in d:
@@ -175,6 +192,25 @@ def build_markets_router(platform: Any) -> APIRouter:
     def defi_borrow_requests() -> dict[str, Any]:
         """DeFi borrowers' open requests (Morpho Midnight order books)."""
         return defi.borrow_requests()
+
+    @r.post("/solana/repay/{network}")
+    def solana_repay(network: str, body: SolanaRepayIn) -> dict[str, Any]:
+        """The transaction that repays a Solana loan from the owner's wallet (unsigned, fresh blockhash)."""
+        from app.onchain import solana as SOL
+        d = _chain(network)
+        if d.get("chain") != "solana":
+            raise HTTPException(404, "not a Solana network")
+        try:
+            v = SOL.vault_address(d["vault_program"], body.owner)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        raw = _read(SOL.account_data, d["rpc"], SOL.find_program_address([b"loan", SOL.key(v)], d["loan_program"])[0])
+        if not raw:
+            raise HTTPException(404, "this vault has no open loan")
+        loan = SOL.parse_loan(raw)
+        dec = int(next(iter(d["loan_tokens"].values()))["decimals"])
+        ix = _read(SOL.repay_instruction, d, loan, body.owner, round(body.amount * 10**dec))
+        return {"network": network, "transaction": _read(SOL.unsigned_transaction, d["rpc"], body.owner, [ix])}
 
     @r.post("/repay/{network}")
     def repay(network: str, body: RepayIn) -> dict[str, Any]:

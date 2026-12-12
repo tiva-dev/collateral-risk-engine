@@ -518,6 +518,7 @@ locals {
     "markets-devnet-solana-vault-program-key"  = [google_service_account.deployer.email]
     "markets-devnet-solana-market-program-key" = [google_service_account.deployer.email]
     "markets-devnet-solana-risk-signer-key"    = [google_service_account.deployer.email, google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
+    "markets-devnet-solana-keeper-key"         = [google_service_account.deployer.email, google_service_account.jobs.email]
   } : {}
   markets_key_readers = merge([for k, v in local.markets_keys : { for e in v : "${k}|${e}" => [k, e] }]...)
 
@@ -527,7 +528,10 @@ locals {
     CRI_MARKETS_SOLANA_RISK_SIGNER_KEY = ["markets", "markets-devnet-solana-risk-signer-key"]
   } : {}
   # The live watcher runs the Markets keeper: price pushes and margin calls (test networks).
-  markets_keeper_env = var.markets_testnet_keys_enabled ? { CRI_MARKETS_KEEPER_KEY = ["markets", "markets-testnet-keeper-key"] } : {}
+  markets_keeper_env = var.markets_testnet_keys_enabled ? {
+    CRI_MARKETS_KEEPER_KEY        = ["markets", "markets-testnet-keeper-key"]
+    CRI_MARKETS_SOLANA_KEEPER_KEY = ["markets", "markets-devnet-solana-keeper-key"]
+  } : {}
 }
 
 resource "google_secret_manager_secret" "markets_key" {

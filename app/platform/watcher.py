@@ -401,6 +401,14 @@ class Watcher:
             await asyncio.sleep(60)
             prices = {s_: float(q["last"]) for (m, s_), q in self.quotes.items() if m == "US" and q.get("last")}
             try:
+                from app.onchain import solana_keeper
+                sol = await asyncio.to_thread(solana_keeper.tick, prices)
+                if sol.get("pushed") or sol.get("errors") or any(r.get("margin_call_tx") or r.get("cured_tx") or r.get("sale")
+                                                                  or r.get("refused") for r in sol.get("loans") or []):
+                    print(json.dumps({"watcher": "markets_solana", **sol}, default=str)[:4000], flush=True)
+            except Exception as exc:  # noqa: BLE001
+                print(json.dumps({"watcher": "markets_solana_failed", "error": str(exc)[:300]}), flush=True)
+            try:
                 out = await asyncio.to_thread(keeper.tick, prices)
                 acted = out.get("pushed") or out.get("errors") or out.get("allocated") or [r for r in out.get("loans") or []
                                                                    if r.get("margin_call_tx") or r.get("past_liquidation_level")]

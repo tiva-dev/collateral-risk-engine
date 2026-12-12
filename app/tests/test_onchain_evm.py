@@ -339,3 +339,36 @@ def test_solana_addresses_terms_and_signature(monkeypatch):
     ixs = S.borrow_instructions(DEPLOYMENTS["solana-devnet"], t, sig, pub, "11111111111111111111111111111111",
                                 ["11111111111111111111111111111111"])
     assert ixs[0]["program"] == S.ED25519_PROGRAM and len(ixs[1]["accounts"]) == 16
+
+
+def test_solana_keeper_calls_and_sells_through_the_test_maker(monkeypatch):
+    from app.onchain import solana as SOL
+    from app.onchain import solana_keeper as K
+    d = K.DEPLOYMENTS["solana-devnet"]
+    stock = next(iter(d["assets"]))
+    loan = {"vault": "Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD", "borrower": "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf",
+            "offer": d["offers"][0], "debt": 1_500 * 10**6, "accrued_at": 1_800_000_000, "maturity": 1_900_000_000, "rate_bps": 0,
+            "levels": {"call_bps": 6500, "liquidation_bps": 7500, "target_bps": 5500}, "call_deadline": 0, "collateral": [stock],
+            "open": True}
+    price = {"v": 230 * 10**18}
+    sent = []
+    monkeypatch.setattr(K, "open_loans", lambda d: [("LoanAddr1111111111111111111111111111111111", dict(loan))])
+    monkeypatch.setattr(SOL, "holdings", lambda url, owner: {stock: {"amount": 10 * 10**6, "decimals": 6, "token_program": SOL.TOKEN22,
+                                                                      "account": "11111111111111111111111111111111"}})
+    monkeypatch.setattr(SOL, "account_data", lambda url, a: (bytes(32) + price["v"].to_bytes(16, "little")
+                                                             + (1_800_000_000).to_bytes(8, "little") + (500).to_bytes(2, "little") + b"\x01"))
+    monkeypatch.setattr(SOL, "send", lambda url, seeds, payer, ixs: sent.append(ixs) or f"tx{len(sent)}")
+    seed = bytes(range(32))
+    rows = K.check_loans(d, seed, 1_800_000_100)                  # $2,300: LTV 65.2%
+    assert rows[0]["margin_call_tx"] == "tx1" and "sale" not in rows[0]
+    price["v"] = 190 * 10**18                                     # $1,900: LTV 78.9%
+    rows = K.check_loans(d, seed, 1_800_000_200)
+    sale = rows[0]["sale"]
+    assert abs(sale["amount_out"] - 1_011_111_111 * 995 // 1000) < 2_000_000   # back to target, 0.5% under Lombard's price
+    assert sale["amount_out"] >= sale["amount_in"] * 190 // 10**12 * 97 // 100   # above the 5% floor too
+    assert sent[-1][-1]["data"] and base64_first(sent[-1][-1]["data"]) == 9
+
+
+def base64_first(b64: str) -> int:
+    import base64
+    return base64.b64decode(b64)[0]

@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: the Solana risk signer key into the job runner and worker (plan: 0 add, 4 change)."}
+{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Plan: Solana devnet keeper key (secret, readable by the watcher's account) and CRI_MARKETS_SOLANA_KEEPER_KEY in the live watcher."}

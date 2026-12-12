@@ -5,7 +5,9 @@ terms for the lombard-market program (solana/lombard-market).
 - The vault's holdings, read from the chain (SPL Token and Token-2022 accounts the vault owns).
 - Terms: borsh-serialised exactly as the program reads them (they name the loan program), signed with Lombard's Ed25519 risk signer (CRI_MARKETS_SOLANA_RISK_SIGNER_KEY,
   Secret Manager; test networks only).
-- The two instructions a wallet sends together: the Ed25519 check, then Borrow.
+- The two instructions a wallet sends together: the Ed25519 check, then Borrow. Lombard signs the
+  SHA-256 of the terms, carried inline, so a wallet may add its own instructions anywhere.
+- Whole transactions (legacy messages) built here with a fresh blockhash: a wallet only signs.
 """
 from __future__ import annotations
 
@@ -152,11 +154,15 @@ def sign(seed: bytes, message: bytes) -> tuple[bytes, bytes]:
     return k.sign(message), k.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 
-def ed25519_ix_data(signature: bytes, pubkey: bytes, message_len: int, borrow_ix_index: int = 1) -> bytes:
-    """The Ed25519 program's instruction: signature and key inline, the message read from the Borrow
-    instruction's data (after its variant byte), so the terms are not carried twice."""
-    head = bytes([1, 0]) + struct.pack("<7H", 16, 0xFFFF, 80, 0xFFFF, 1, message_len, borrow_ix_index)
-    return head + signature + pubkey
+def terms_digest(loan_program: str, t: dict[str, Any]) -> bytes:
+    """What Lombard's risk signer signs: the SHA-256 of the terms."""
+    return hashlib.sha256(terms_message(loan_program, t)).digest()
+
+
+def ed25519_ix_data(signature: bytes, pubkey: bytes, message: bytes) -> bytes:
+    """The Ed25519 program's instruction: one signature, everything inline."""
+    head = bytes([1, 0]) + struct.pack("<7H", 16, 0xFFFF, 80, 0xFFFF, 112, len(message), 0xFFFF)
+    return head + signature + pubkey + message
 
 
 def borrow_instructions(d: dict[str, Any], t: dict[str, Any], signature: bytes, pubkey: bytes, receiver_token_account: str,
@@ -167,7 +173,7 @@ def borrow_instructions(d: dict[str, Any], t: dict[str, Any], signature: bytes, 
     usd_tp = d["loan_tokens"][usd].get("token_program", TOKEN)
     auth = find_program_address([b"authority"], prog)[0]
     acct = lambda p, s=False, w=False: {"pubkey": p, "signer": s, "writable": w}
-    msg = terms_message(prog, t)
+    digest = terms_digest(prog, t)
     accounts = [acct(t["borrower"], True, True), acct(find_program_address([b"market"], prog)[0]), acct(t["offer"], w=True),
                 acct(t["vault"], w=True), acct(find_program_address([b"loan", key(t["vault"])], prog)[0], w=True),
                 acct(find_program_address([b"nonce", struct.pack("<Q", int(t["nonce"]))], prog)[0], w=True),
@@ -175,5 +181,121 @@ def borrow_instructions(d: dict[str, Any], t: dict[str, Any], signature: bytes, 
                 acct(usd_tp), acct(vprog), acct(find_program_address([b"config"], vprog)[0]), acct(auth),
                 acct(INSTRUCTIONS_SYSVAR), acct(SYSTEM)] + [acct(a) for a in collateral_accounts]
     dec = int(d["loan_tokens"][usd].get("decimals", 6))
-    return [{"program": ED25519_PROGRAM, "accounts": [], "data": base64.b64encode(ed25519_ix_data(signature, pubkey, len(msg))).decode()},
+    return [{"program": ED25519_PROGRAM, "accounts": [], "data": base64.b64encode(ed25519_ix_data(signature, pubkey, digest)).decode()},
             {"program": prog, "accounts": accounts, "data": base64.b64encode(bytes([3]) + terms_bytes(t) + bytes([dec])).decode()}]
+
+
+# ---------------------------------------------------------------------------- transactions
+
+def _cu16(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def compile_message(payer: str, instructions: list[dict[str, Any]], blockhash: str) -> tuple[bytes, list[str]]:
+    """A legacy Solana message: (bytes, signer addresses in order). Instructions as
+    {program, accounts [{pubkey, signer, writable}], data (base64)}."""
+    flags: dict[str, list[bool]] = {payer: [True, True]}
+    for ix in instructions:
+        for a in ix["accounts"]:
+            f = flags.setdefault(a["pubkey"], [False, False])
+            f[0] |= bool(a["signer"])
+            f[1] |= bool(a["writable"])
+        flags.setdefault(ix["program"], [False, False])
+    order = [payer] + [k for k in flags if k != payer]
+    groups = [[k for k in order if flags[k] == [s, w]] for s, w in ((True, True), (True, False), (False, True), (False, False))]
+    groups[0] = [payer] + [k for k in groups[0] if k != payer]
+    keys = [k for g in groups for k in g]
+    index = {k: i for i, k in enumerate(keys)}
+    out = bytes([len(groups[0]) + len(groups[1]), len(groups[1]), len(groups[3])])
+    out += _cu16(len(keys)) + b"".join(key(k) for k in keys) + key(blockhash) + _cu16(len(instructions))
+    for ix in instructions:
+        data = base64.b64decode(ix["data"])
+        out += bytes([index[ix["program"]]]) + _cu16(len(ix["accounts"])) + bytes(index[a["pubkey"]] for a in ix["accounts"])
+        out += _cu16(len(data)) + data
+    return out, groups[0] + groups[1]
+
+
+def latest_blockhash(url: str) -> str:
+    return str(_rpc(url, "getLatestBlockhash", [{"commitment": "confirmed"}])["value"]["blockhash"])
+
+
+def unsigned_transaction(url: str, payer: str, instructions: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a wallet signs and sends: the message (base58 for wallets that take it, base64) with a
+    fresh blockhash (valid about a minute)."""
+    msg, signers = compile_message(payer, instructions, latest_blockhash(url))
+    return {"message_base58": b58encode(msg), "message_base64": base64.b64encode(msg).decode(), "signers": signers,
+            "size_bytes": len(msg) + 1 + 64 * len(signers), "max_bytes": 1232}
+
+
+def send(url: str, seeds: dict[str, bytes], payer: str, instructions: list[dict[str, Any]]) -> str:
+    """Sign with ``seeds`` (address -> Ed25519 seed) and send; returns the signature."""
+    msg, signers = compile_message(payer, instructions, latest_blockhash(url))
+    sigs = b"".join(sign(seeds[a], msg)[0] for a in signers)
+    tx = _cu16(len(signers)) + sigs + msg
+    return str(_rpc(url, "sendTransaction", [base64.b64encode(tx).decode(), {"encoding": "base64", "preflightCommitment": "confirmed"}]))
+
+
+def address_of(seed: bytes) -> str:
+    return b58encode(sign(seed, b"")[1])
+
+
+def account_data(url: str, address: str) -> bytes | None:
+    v = _rpc(url, "getAccountInfo", [address, {"encoding": "base64", "commitment": "confirmed"}])["value"]
+    return base64.b64decode(v["data"][0]) if v else None
+
+
+# ---------------------------------------------------------------------------- loans
+
+LOAN_LEN = 32 * 3 + 8 + 8 + 8 + 2 + 6 + 8 + 4 + 32 * 4 + 1 + 1
+
+
+def parse_loan(b: bytes) -> dict[str, Any]:
+    vault, borrower, offer = (b58encode(b[i:i + 32]) for i in (0, 32, 64))
+    debt, accrued, maturity, rate = struct.unpack_from("<QqqH", b, 96)
+    call, liq, target = struct.unpack_from("<HHH", b, 122)
+    (deadline,) = struct.unpack_from("<q", b, 128)
+    (n,) = struct.unpack_from("<I", b, 136)
+    mints = [b58encode(b[140 + 32 * i:172 + 32 * i]) for i in range(n)]
+    o = 140 + 32 * n
+    return {"vault": vault, "borrower": borrower, "offer": offer, "debt": debt, "accrued_at": accrued, "maturity": maturity,
+            "rate_bps": rate, "levels": {"call_bps": call, "liquidation_bps": liq, "target_bps": target},
+            "call_deadline": deadline, "collateral": mints, "open": bool(b[o])}
+
+
+def debt_now(loan: dict[str, Any], now: float) -> int:
+    dt = max(0, int(now) - loan["accrued_at"])
+    return int(loan["debt"] + loan["debt"] * loan["rate_bps"] * dt // (10_000 * 365 * 24 * 3600))
+
+
+def price_account(loan_program: str, mint: str) -> str:
+    return find_program_address([b"price", key(mint)], loan_program)[0]
+
+
+def parse_price(b: bytes) -> tuple[int, int, int]:
+    """(price_e18, updated_at, max_slippage_bps)."""
+    lo, hi = struct.unpack_from("<QQ", b, 32)
+    (updated,) = struct.unpack_from("<q", b, 48)
+    (slip,) = struct.unpack_from("<H", b, 56)
+    return lo | (hi << 64), updated, slip
+
+
+def repay_instruction(d: dict[str, Any], loan: dict[str, Any], payer: str, amount: int) -> dict[str, Any]:
+    prog, vprog = d["loan_program"], d["vault_program"]
+    usd = next(iter(d["loan_tokens"]))
+    tp = d["loan_tokens"][usd].get("token_program", TOKEN)
+    lender = b58encode((account_data(d["rpc"], loan["offer"]) or b"\0" * 32)[:32])
+    acct = lambda p, s=False, w=False: {"pubkey": p, "signer": s, "writable": w}
+    return {"program": prog, "data": base64.b64encode(bytes([4]) + struct.pack("<QB", amount, int(d["loan_tokens"][usd]["decimals"]))).decode(),
+            "accounts": [acct(payer, True, True), acct(find_program_address([b"loan", key(loan["vault"])], prog)[0], w=True),
+                         acct(loan["offer"]), acct(associated_token_address(lender, usd, tp), w=True),
+                         acct(associated_token_address(payer, usd, tp), w=True), acct(usd), acct(tp), acct(loan["vault"], w=True),
+                         acct(vprog), acct(find_program_address([b"config"], vprog)[0]),
+                         acct(find_program_address([b"authority"], prog)[0]), acct(loan["borrower"], w=True)]}
