@@ -230,6 +230,25 @@ Everything below runs on Robinhood Chain testnet with test tokens. Nothing moves
 | Solana borrowing from the page | Live: the API builds the whole transaction (1,125 of 1,232 bytes), the wallet signs; Lombard signs the terms' SHA-256 inline, so wallets may add their own instructions. Proven with the same transactions from a script | `markets-app.js`, `/markets/v1/solana/*` |
 | Aave V4 Equities Hub source | Not built | the v3 API does not include it |
 
+### Added 12 Dec 2026
+
+| Part | State | Where |
+|---|---|---|
+| Withdrawals while a loan is open: Solana (Lombard-signed withdrawal, LTV re-checked by the program) and EVM, from the API and the page, to saved addresses only | Built; Rust and Solidity tests; encodings cross-checked against Python | `WithdrawCollateral`, `/markets/v1/withdrawals` |
+| Solana setup instructions accept only the program's upgrade authority | Built; devnet programs upgraded | `check_upgrade_authority` |
+| Institution side through the API: liquidity vault per institution (same address known before creation), deposit, rules, offers funded from the vault or the wallet, approving or refusing requests | Done on the test network: vault `0xB594…47eb` created, 10k funded, rules set, 5k lent from it; request 0 approved and paid; loan 1 opened and repaid | `LiquidityVaultFactory` `0x737b…bb5b`, `app/onchain/lender.py` |
+| Institution page: borrow requests, offers, liquidity vault, DeFi borrowers, Solana | Built; deploying | `views/markets.js` |
+| Market-maker quotes (RFQ): the keeper asks makers for firm, signed prices and picks the best route | Built; specification for makers written | `keeper.maker_quotes`, `LOMBARD_MARKETS_RFQ.md` |
+| One-click conversion inside a liquidity vault (no worst-price setting asked of the user: the floor comes from Lombard's price) | Built; proven on a fork of Ethereum: 10,000 USDC to 10,003.31 USDT through Uniswap | `Swapper`, `LiquidityVault.convert` |
+| Borrower's vault borrowing on Morpho and Aave (only protocols on Lombard's list; not collateral pledged to Lombard; money only to saved addresses) | Built; proven on forks: 20,000 USDC borrowed on Morpho (Base); Aave supply, borrow 500, repay, withdraw (Aave keeps 1–2 wei on the round trip) | `LombardVault`, `ForkVaultDefi.t.sol` |
+| Refinancing in one transaction with a Morpho flash loan, both ways | Proven on a fork of Base: Morpho to Lombard (Lombard debt 20,001), then Lombard to Morpho (Lombard debt 20,006.48 repaid) | `refinanceMorphoToLombard`, `refinanceLombardToMorpho` |
+| Refinancing from the API and page: terms count the vault's collateral in Morpho (read on-chain), debt read from Morpho with a 0.1% margin | Built; deploying | `/markets/v1/vaults/{network}/{owner}/defi`, `/morpho-position` |
+| Allocator puts a liquidity vault's idle money into the Morpho market the institution allowed (above the reserve, within its cap) and brings it back when the Lombard offer runs low | Built; tests | `keeper.allocate_defi` |
+| Lombard-curated Morpho vault (Lombard creates it, is curator, caps markets whose collateral it assesses) | Proven on a fork of Ethereum with Morpho's own vault factory: a 100,000 USDC deposit went into the capped cbBTC/USDC market, 100,051.08 redeemed a week later | `ForkCurated.t.sol` |
+| Lombard's view next to Aave and Morpho markets (its own limit beside theirs where it covers the collateral) | Built; daily job; deploying | `markets_view` job, migration 24 |
+| Pool depth where tokenized stocks trade | Measured: Base NVDA (Aerodrome) $4.48M; Solana xStocks (Raydium CLMM) $1.9–2.4M; Robinhood NVDA/USDG $1.56M; bStocks/USDT $1.1–1.6M; Ondo and EVM xStocks thin | `research/markets/pool_routes.py` |
+| Solana conversion route (Jupiter) | Not built: Jupiter's current API needs version-0 transactions with lookup tables | — |
+
 ## 8. Limits that still apply
 
 * Test networks only until the security audit and legal view.
