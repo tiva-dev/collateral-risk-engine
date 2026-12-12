@@ -148,3 +148,11 @@ jobs:
           export PRIVATE_KEY
           forge script script/DeployLiquidityFactoryTestnet.s.sol --rpc-url "${{ steps.cfg.outputs.rpc }}" --broadcast --slow 2>&1 \
             | grep -E "MARKETSDEPLOY|Error|error|revert" || true
+      - name: Institution flow through the API (key from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'lender-demo'
+        run: |
+          set -euo pipefail
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"
+          export PRIVATE_KEY
+          python3 -I research/markets/lender_demo.py 2>&1 | grep -vi "private" || exit 1
