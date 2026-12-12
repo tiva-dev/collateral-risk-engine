@@ -8,6 +8,7 @@ on:
     branches: ["**"]
     paths:
       - "contracts/test/ForkCustody.t.sol"
+      - "contracts/test/ForkCustodyV2.t.sol"
       - "contracts/test/ForkPools.t.sol"
       - "contracts/test/ForkLiquidity.t.sol"
       - "contracts/test/ForkVaultDefi.t.sol"
@@ -113,9 +114,10 @@ jobs:
               echo "FORKCUSTODY $chain $sym | $issuer | skipped: $(jq -r .error <<<"$row")"; continue
             fi
             FORK=true FORK_TOKEN=$(jq -r .token <<<"$row") FORK_HOLDER=$(jq -r .holder <<<"$row") \
-              forge test --match-path test/ForkCustody.t.sol --fork-url "$(jq -r .rpc <<<"$row")" -vv \
+              forge test --match-path 'test/ForkCustody*.t.sol' --fork-url "$(jq -r .rpc <<<"$row")" -vv \
               > out.txt 2>&1
-            for t in test_fork_deposit_and_return_on_repayment test_fork_liquidation_sends_the_token_to_the_sale_adapter; do
+            for t in test_fork_deposit_and_return_on_repayment test_fork_liquidation_sends_the_token_to_the_sale_adapter \
+                     test_fork_vault_withdraw_while_open_then_repay_and_take_back test_fork_vault_liquidation_sends_the_token_to_the_sale_adapter; do
               line=$(grep -E "\[(PASS|FAIL)[^]]*\] $t" out.txt | head -1)
               case "$line" in
                 *"[PASS]"*) r=pass ;;
