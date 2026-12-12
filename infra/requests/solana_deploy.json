@@ -1,1 +1,1 @@
-{"action": "deploy", "network": "solana-devnet", "note": "Upgrade: withdrawals while a loan is open; setup only from the upgrade authority."}
+{"action": "loan", "mode": "withdraw", "network": "solana-devnet", "note": "Withdrawal while the loan is open, through the deployed API: borrow, take a quarter of the TSLA back, repay, put it back."}

@@ -2,6 +2,12 @@
 deployer's vault, signs the terms and builds the whole transaction; the wallet (here the deployer
 key) only signs and sends. Then repay through the API's repay transaction.
 
+withdraw: borrow, then take part of the collateral back while the loan is open (Lombard re-prices
+what would remain and signs; the program re-checks the LTV), repay, and put the tokens back.
+
+lender: post a new offer through the API's lender transaction, see it among the open offers, take
+the money back out of it.
+
 drill: borrow, lower the on-chain prices on purpose (the keeper key), let the real keeper code
 (app/onchain/solana_keeper.py) send the margin call and the sale to the test market maker, put
 Lombard's prices back, repay the rest. The price fall is artificial; everything else is real."""
@@ -14,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 
-from devnet_common import TOKEN, Instruction, AccountMeta, Keypair, Pubkey, ata, rpc, token_balance
+from devnet_common import TOKEN, TOKEN22, Instruction, AccountMeta, Keypair, Pubkey, ata, rpc, token_balance
 from solders.message import Message
 from solders.transaction import Transaction
 
@@ -89,6 +95,51 @@ def main() -> None:
         print("SOLLOAN after borrow:", json.dumps(loan_view(me).get("loan")))
         repay_all(payer)
         print("SOLLOAN after repay: loan", loan_view(me).get("loan"), "| tUSD change", (token_balance(ata(payer.pubkey(), USD, TOKEN)) - before) / 1e6)
+        return
+
+    if mode == "withdraw":
+        borrow(payer, 100 * 10**6)
+        v = loan_view(me)
+        tsla = next(h for h in v["holdings"] if h["mint"] == STOCKS[0])
+        part = int(tsla["amount_raw"]) // 4
+        q = http("POST", f"/withdrawals/{NET}", {"owner": me, "asset": STOCKS[0], "amount": str(part)})
+        for _ in range(80):
+            time.sleep(4)
+            r = http("GET", q["poll"].replace("/markets/v1", ""))
+            if r["status"] in ("succeeded", "failed"):
+                break
+        res = r.get("result") or {}
+        print("SOLWITHDRAW Lombard:", res.get("outcome"), "| value after", round(res.get("value_after") or 0, 2),
+              "| LTV after", round(res.get("ltv_after") or 0, 4), "| limit", res.get("max_ltv_bps"), "|", res.get("reason") or "")
+        if res.get("outcome") != "SIGNED":
+            raise SystemExit("not approved")
+        print("SOLWITHDRAW tx (loan open)", sign_and_send(payer, r["transaction"]), "|", part / 10 ** tsla["decimals"], "TSLA to the owner")
+        v = loan_view(me)
+        print("SOLWITHDRAW vault now", [(h["symbol"], h["amount"]) for h in v["holdings"]], "| loan debt", v["loan"]["debt"])
+        repay_all(payer)
+        vault = Pubkey.from_string(v["vault"])
+        mint = Pubkey.from_string(STOCKS[0])
+        src, dst = ata(payer.pubkey(), mint, TOKEN22), ata(vault, mint, TOKEN22)
+        back = Instruction(TOKEN22, bytes([12]) + part.to_bytes(8, "little") + bytes([tsla["decimals"]]),
+                           [AccountMeta(src, False, True), AccountMeta(mint, False, False), AccountMeta(dst, False, True),
+                            AccountMeta(payer.pubkey(), True, False)])
+        from devnet_common import send as send_ixs
+        print("SOLWITHDRAW tokens put back in the vault", send_ixs(payer, [back]))
+        print("SOLWITHDRAW end: loan", loan_view(me).get("loan"), "| vault", [(h["symbol"], h["amount"]) for h in loan_view(me)["holdings"]])
+        return
+    if mode == "lender":
+        r = http("POST", f"/tx/{NET}", {"action": "post_offer", "params": {"lender": me, "amount": 1000, "rate_bps": 900,
+                                                                           "term_days": 30, "cure_hours": 24}})
+        print("SOLLENDER post_offer tx", sign_and_send(payer, r["transaction"]))
+        time.sleep(35)                                           # the offers list is cached 30 seconds
+        mine = [o for o in http("GET", f"/offers/{NET}")["offers"] if o["lender"] == me]
+        print("SOLLENDER my open offers", [(o["offer"], o.get("available"), o.get("rate_bps"), o.get("term_days")) for o in mine])
+        new = max(mine, key=lambda o: o.get("rate_bps") == 900 and o.get("available") or 0)
+        r = http("POST", f"/tx/{NET}", {"action": "withdraw_offer", "params": {"lender": me, "offer": new["offer"], "amount": 1000}})
+        print("SOLLENDER withdraw_offer tx", sign_and_send(payer, r["transaction"]))
+        time.sleep(35)
+        left = [o for o in http("GET", f"/offers/{NET}")["offers"] if o["offer"] == new["offer"]]
+        print("SOLLENDER offer after taking the money back", [(o["offer"], o.get("available")) for o in left] or "not listed (empty)")
         return
 
     # ---- drill
