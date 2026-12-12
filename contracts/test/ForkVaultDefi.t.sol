@@ -86,6 +86,17 @@ contract ForkVaultDefiTest is Test {
         assertEq(IERC20(p.collateralToken).balanceOf(address(v)), one);
         assertEq(mkt.loanOf(address(v)), 1);
         emit log_named_uint("FORKVAULT refinanced into Lombard: loan debt (6dp)", mkt.loan(0).debt);
+
+        // and back: the Lombard loan repaid and closed in the same transaction that moves the coin to Morpho
+        vm.warp(block.timestamp + 1 days);
+        uint256 owed = mkt.loan(0).debt;
+        vm.prank(borrower);
+        v.refinanceLombardToMorpho(MORPHO, p, 0, owed, one, owed + 1e6);   // borrow a little more on Morpho: any change stays in the vault
+        assertFalse(mkt.loan(0).open);
+        (, shares, coll) = IMorphoBlue(MORPHO).position(id, address(v));
+        assertEq(coll, one);
+        assertGt(shares, 0);
+        emit log_named_uint("FORKVAULT refinanced back to Morpho: Lombard debt repaid (6dp)", owed);
     }
 
     function test_fork_borrow_on_aave_from_the_vault() public {
