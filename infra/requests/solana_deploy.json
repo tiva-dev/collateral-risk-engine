@@ -1,1 +1,1 @@
-{"action": "loan", "mode": "withdraw", "network": "solana-devnet", "note": "Withdrawal while the loan is open, through the deployed API: borrow, take a quarter of the TSLA back, repay, put it back."}
+{"action": "loan", "mode": "lender", "network": "solana-devnet", "note": "Lender flow through the deployed API: post an offer, see it listed, take the money back."}
