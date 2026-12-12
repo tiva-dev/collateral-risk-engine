@@ -8,6 +8,8 @@ import {VaultFactory} from "../src/v2/VaultFactory.sol";
 import {IPriceOracle, ISwapAdapter} from "../src/Interfaces.sol";
 import {PoolAdapter, IRouter02, IRouterV1} from "../src/adapters/PoolAdapter.sol";
 import {QuoteAdapter} from "../src/adapters/QuoteAdapter.sol";
+import {Swapper} from "../src/adapters/Swapper.sol";
+import {LiquidityVault} from "../src/liquidity/LiquidityVault.sol";
 import {MockToken, MockOracle} from "./Mocks.sol";
 
 /// A concentrated-liquidity router stand-in: pays the oracle price less a haircut, reads the path
@@ -253,5 +255,39 @@ contract AdaptersTest is Test {
         vm.prank(keeper);
         vm.expectRevert(QuoteAdapter.Used.selector);
         mkt.liquidate(id, address(tsla), 1e18, quotes, q);
+    }
+}
+
+contract SwapperTest is Test {
+    function test_conversion_inside_a_liquidity_vault() public {
+        MockToken usdc = new MockToken("USDC", 6);
+        MockToken usdt = new MockToken("USDT", 6);
+        MockOracle one = new MockOracle();
+        one.set(1e36);                                           // 1 USDC = 1 USDT (base units, x1e36)
+        MockRouter router = new MockRouter(one);
+        router.setHaircut(5);                                    // 0.05% pool fee
+        Swapper sw = new Swapper(address(router));
+        address inst = address(0x1E);
+        address allocator = address(0xA110);
+        LiquidityVault lv = new LiquidityVault(inst, allocator);
+        usdc.mint(address(lv), 100_000e6);
+        bytes memory path = abi.encodePacked(address(usdc), uint24(100), address(usdt));
+        vm.prank(allocator);
+        vm.expectRevert(LiquidityVault.NotVenue.selector);       // the institution has not allowed it yet
+        lv.convert(address(sw), address(usdc), address(usdt), 10_000e6, 9_990e6, path);
+        vm.prank(inst);
+        lv.setVenue(address(sw), true);
+        vm.prank(allocator);
+        uint256 out = lv.convert(address(sw), address(usdc), address(usdt), 10_000e6, 9_990e6, path);
+        assertEq(out, 9_995e6);
+        assertEq(usdt.balanceOf(address(lv)), 9_995e6);         // the proceeds stay in the vault
+        assertEq(usdc.balanceOf(address(lv)), 90_000e6);
+        assertEq(usdc.balanceOf(address(sw)), 0);
+        vm.prank(allocator);
+        vm.expectRevert();                                        // below Lombard's minimum from the quote
+        lv.convert(address(sw), address(usdc), address(usdt), 10_000e6, 9_999e6, path);
+        vm.prank(address(0xBAD));
+        vm.expectRevert(LiquidityVault.NotAllowed.selector);
+        lv.convert(address(sw), address(usdc), address(usdt), 1e6, 0, path);
     }
 }

@@ -43,9 +43,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          FORK_POOLS=true forge test --match-path test/ForkPools.t.sol --fork-url https://base-rpc.publicnode.com -vv \
+          FORK_POOLS=true forge test --match-contract ForkPoolsTest --fork-url https://base-rpc.publicnode.com -vv \
             | tee pools.txt
           grep -E "PASS|FAIL|FORKPOOLS" pools.txt
+      - name: One-click conversion against Uniswap on Ethereum
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORK_SWAP=true forge test --match-contract ForkSwapTest --fork-url https://ethereum-rpc.publicnode.com -vv | tee swap.txt
+          grep -E "PASS|FAIL|FORKSWAP" swap.txt
       - name: Liquidity vault against Morpho Blue on Base
         working-directory: contracts
         shell: bash

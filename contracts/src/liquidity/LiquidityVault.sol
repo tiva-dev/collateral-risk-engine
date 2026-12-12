@@ -6,6 +6,11 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {MarketParams, IMorphoBlue, MidnightMarket, MidnightOffer, IMidnight, ILombardLender} from "./DeFi.sol";
 
+interface ISwapper {
+    function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut, bytes calldata path)
+        external returns (uint256 amountOut);
+}
+
 /// @title LiquidityVault
 /// @notice An institution's pre-funded lending money for Lombard Markets ("automatic" funding).
 ///         Non-custodial: only the institution's own address can take money out. Lombard's
@@ -40,6 +45,7 @@ contract LiquidityVault is ReentrancyGuard {
     event Withdrawn(address token, uint256 amount, address to);
     event Placed(address venue, address token, uint256 assets, bytes32 what);
     event Returned(address venue, address token, uint256 assets, bytes32 what);
+    event Converted(address swapper, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut);
 
     error NotAllowed();
     error NotVenue();
@@ -190,6 +196,23 @@ contract LiquidityVault is ReentrancyGuard {
         uint256 got = IERC20(m.loanToken).balanceOf(address(this)) - before;
         _returned(m.loanToken, got);
         emit Returned(m.midnight, m.loanToken, got, bytes32(0));
+    }
+
+    // ------------------------------------------------------------------ conversion
+
+    /// One-click conversion inside the vault (e.g. USDC to USDT for a USDT loan), through a swapper
+    /// the institution allowed. Lombard sets ``minOut`` from a fresh quote; the proceeds stay here.
+    function convert(address swapper, address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut, bytes calldata path)
+        external onlyOperator nonReentrant returns (uint256 amountOut)
+    {
+        if (!venue[swapper]) revert NotVenue();
+        uint256 before = IERC20(tokenOut).balanceOf(address(this));
+        IERC20(tokenIn).forceApprove(swapper, amountIn);
+        ISwapper(swapper).swap(tokenIn, tokenOut, amountIn, minOut, path);
+        IERC20(tokenIn).forceApprove(swapper, 0);
+        amountOut = IERC20(tokenOut).balanceOf(address(this)) - before;
+        if (amountOut < minOut) revert OverCap();
+        emit Converted(swapper, tokenIn, tokenOut, amountIn, amountOut);
     }
 
     // ------------------------------------------------------------------ internals
