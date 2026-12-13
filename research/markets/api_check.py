@@ -40,7 +40,7 @@ def main() -> None:
     notes = [m.get("lombard_note") for m in d.get("markets") or []]
     check("Aave/Morpho markets listed", s == 200 and bool(d.get("markets")), {"status": s, "count": len(d.get("markets") or [])})
     check("Lombard's view beside them", any(n for n in notes), notes[:3])
-    check("Morpho rows carry the market key", any((m.get("params") or {}).get("oracle") for m in d.get("markets") or []
+    check("Morpho rows carry the market key", any((m.get("params") or {}).get("oracle") for m in call("GET", "/defi/markets?limit=200&collateral=BTC,ETH")[1].get("markets") or []
                                                    if m.get("protocol") == "Morpho"), "params.oracle")
     s, v = call("GET", f"/vaults/robinhood-testnet-v2/{DEMO_OWNER}")
     btc = [h for h in v.get("holdings") or [] if h.get("symbol") == "BTC"]

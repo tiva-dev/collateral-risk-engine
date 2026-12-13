@@ -49,7 +49,6 @@ jobs:
         run: python3 -I research/markets/aave_v4_rows.py
 
   aave_v3:
-    if: contains(join(github.event.commits.*.added, ','), 'aave_v3_schema') || contains(join(github.event.commits.*.modified, ','), 'aave_v3_schema')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
