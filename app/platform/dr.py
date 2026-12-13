@@ -102,33 +102,53 @@ def integrity(conn: Any) -> dict[str, Any]:
     return out
 
 
+def row_hashes(conn: Any, dialect: str, table: str, cutoff: str | None) -> tuple[set[str], int, str | None]:
+    """One fingerprint per row (on Postgres computed in the database: md5 of the row as JSON), so a
+    table of millions of rows costs a set of short strings, not the rows themselves."""
+    cols = columns(conn, dialect, table)
+    tcol = next((c for c in TIME_COLUMNS if c in cols), None)
+    where = f" WHERE CAST(x.{tcol} AS TEXT) <= %s" if cutoff and tcol else ""
+    args = (cutoff,) if where else ()
+    if dialect == "postgres":
+        rows = conn.fetchall(f"SELECT md5(CAST(row_to_json(x) AS TEXT)) AS h FROM {table} x{where}", args)  # nosec B608 - catalogue names
+        hs = [str(r["h"]) for r in rows]
+    else:
+        canon, tcol = rows_of(conn, dialect, table, cutoff)
+        hs = [hashlib.sha256(c.encode()).hexdigest() for c in canon]
+    return set(hs), len(hs), tcol
+
+
 def verify(live: Any, clone: Any) -> dict[str, Any]:
     """Every live row written at or before the backup point must be present, identical, in
     the restored clone (rows written later legitimately differ); the clone's financial
-    records must be consistent and its audit and intelligence chains intact."""
+    records must be consistent and its audit and intelligence chains intact. Compared table by
+    table on row fingerprints, so memory stays small as the database grows."""
     from app.platform.audit import verify_chain
     report: dict[str, Any] = {"tables": {}}
-    clone_rows: dict[str, set[str]] = {}
     with clone.transaction("*") as c:
         cut = c.fetchone("SELECT MAX(created_at) AS m FROM audit_log")
         cutoff = str(cut["m"]) if cut and cut["m"] is not None else None
-        for t in tables(c, clone.dialect):
-            rows, _ = rows_of(c, clone.dialect, t, None)
-            clone_rows[t] = set(rows)
-            report["tables"][t] = {"clone_rows": len(rows)}
+        clone_tables = tables(c, clone.dialect)
         report["clone_integrity"] = integrity(c)
         tenants = [r["tenant_id"] for r in c.fetchall("SELECT DISTINCT tenant_id FROM audit_log")]
         report["clone_audit_chains_valid"] = {t: verify_chain(t)["valid"] for t in tenants}
-    with live.transaction("*") as c:
-        for t in tables(c, live.dialect):
-            rows, tcol = rows_of(c, live.dialect, t, cutoff)
-            e = report["tables"].setdefault(t, {})
-            e.update({"live_rows_at_backup_point": len(rows), "time_column": tcol,
-                      "missing_or_different_in_clone": (sum(1 for r in rows if r not in clone_rows[t])
-                                                        if t in clone_rows else None)})
+    with live.transaction("*") as lc:
+        live_tables = tables(lc, live.dialect)
+    # one table at a time, each side in its own transaction (two open at once would share a connection)
+    for t in sorted(set(clone_tables) | set(live_tables)):
+        e = report["tables"].setdefault(t, {})
+        if t not in clone_tables or t not in live_tables:
+            continue
+        with clone.transaction("*") as c:
+            cset, cn, _ = row_hashes(c, clone.dialect, t, None)
+        with live.transaction("*") as lc:
+            lset, ln, tcol = row_hashes(lc, live.dialect, t, cutoff)
+        e.update({"clone_rows": cn, "live_rows_at_backup_point": ln, "time_column": tcol,
+                  "missing_or_different_in_clone": len(lset - cset)})
+        del cset, lset
     missing = [t for t, v in report["tables"].items() if "clone_rows" not in v or "live_rows_at_backup_point" not in v]
     differ = [t for t, v in report["tables"].items() if v.get("missing_or_different_in_clone")]
-    untimed = [t for t, v in report["tables"].items() if v.get("time_column") is None]
+    untimed = [t for t, v in report["tables"].items() if v.get("time_column") is None and "clone_rows" in v]
     report.update({"backup_point": cutoff, "tables_compared": len(report["tables"]), "tables_missing": missing,
                    "tables_differing_at_backup_point": differ,
                    "tables_without_write_time": untimed,

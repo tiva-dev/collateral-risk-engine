@@ -169,6 +169,7 @@ jobs:
             --project $P --limit 100 --order=asc --format=json \
             | jq -r '.[] | (.textPayload // (.jsonPayload | tostring) // "")' | tee job.log | tail -60
           grep '"tables"' job.log | head -1 | sed 's/^/DR_RESULT /' || true
+          [ "$rc" = 0 ] || gcloud run jobs executions describe "$EXEC" --project $P --region $REGION --format='yaml(status.conditions,status.failedCount)' || true
           exit $rc
       - name: Delete drill clone
         if: always() && contains(fromJSON(needs.request.outputs.drills), 'dr') && env.CLONE != ''
