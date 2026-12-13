@@ -93,6 +93,27 @@ def main() -> None:
             out.update({"fitted_level": round(lvl, 5),
                         "late_exceedance_at_fitted": round(sum(x <= lvl for x in l_) / len(l_), 4) if l_ else None})
         print("TCFIT " + json.dumps(out), flush=True)
+    # 13 Dec 2026: the pre-2024 split leaves NGX with no earlier dates and does not carry to later
+    # US dates. Per calendar year (feedback sampling, 5 sessions): the level that makes that year's
+    # exceedance 1%, and each year's exceedance at the most cautious of them (the worst-year rule).
+    by_year: dict = defaultdict(list)
+    for market, _sym, row in rows(Path(sys.argv[1])):
+        v = ((row.get("feedback_pit") or {}).get("5") or {}).get("low")
+        if v is not None:
+            by_year[(market, row["date"][:4])].append(float(v))
+    for market in sorted({m for m, _ in by_year}):
+        years = sorted(y for m, y in by_year if m == market)
+        lv = {y: quantile(by_year[(market, y)], 0.01) for y in years if len(by_year[(market, y)]) >= 100}
+        if not lv:
+            continue
+        worst = min(lv.values())
+        allx = [x for y in years for x in by_year[(market, y)]]
+        print("TCYEAR " + json.dumps({"market": market, "level_by_year": {y: round(v, 5) for y, v in lv.items()},
+                                      "dates_by_year": {y: len(by_year[(market, y)]) for y in years},
+                                      "worst_year_level": round(worst, 5), "all_dates_level": round(quantile(allx, 0.01), 5),
+                                      "exceedance_by_year_at_worst": {y: round(sum(x <= worst for x in by_year[(market, y)]) / len(by_year[(market, y)]), 4) for y in years},
+                                      "stated_exceedance_by_year": {y: round(sum(x <= 0.01 for x in by_year[(market, y)]) / len(by_year[(market, y)]), 4) for y in years}}),
+              flush=True)
 
 
 if __name__ == "__main__":
