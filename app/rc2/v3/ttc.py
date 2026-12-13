@@ -148,10 +148,20 @@ def prepare(m: Any, action_delay: int | None = None, sampling: str | None = None
 # 47720797511). For each past date the simulated fall over 1, 5 and 10 sessions was set against
 # what followed. Crypto's simulated 1-in-100 was exceeded 2.0-2.8% of the time; with volatility
 # feedback and the simulated 0.3% level, the level fitted on 2018-2023 gave 0.9% exceedance on
-# 2024-2026 (out of sample). US and NGX: under review (1.4-2.3% at 5 sessions), unchanged.
+# 2024-2026 (out of sample).
+# US and NGX (founder approved 13 Dec 2026, the effect on limits being slight): the same pre-2024
+# split was tried first and failed for US (1.5% later exceedance) and was impossible for NGX (no
+# dates before 2024), so each takes the most cautious calendar year's level (the level at which
+# that year's real exceedance was 1%; every year is then at or below about 1.1%): US 0.55%
+# (2025), NGX 0.52% (2025). Effect on the production engine (validation run 49088099986): US
+# starting LTV -1.0 pp median (-3.0 pp at most), NGX -1.4 pp (-4.1 pp at most).
 TAIL_CALIBRATION: dict[str, dict[str, Any]] = {
     "CRYPTO": {"sampling": "feedback", "level": 0.003,
                "basis": "fitted on 2018-2023, 0.9% real exceedance on 2024-2026 at 5 sessions"},
+    "US": {"sampling": "feedback", "level": 0.0055,
+           "basis": "most cautious calendar year 2021-2026 (2025); real exceedance at most 1.1% in any year at 5 sessions"},
+    "NGX": {"sampling": "feedback", "level": 0.0052,
+            "basis": "most cautious calendar year 2025-2026 (2025); 0.9% in 2026, 1.9% in 2025 (108 dates) at 5 sessions"},
 }
 
 

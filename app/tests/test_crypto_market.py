@@ -263,3 +263,14 @@ def test_stablecoins_come_from_the_venue_that_quotes_them(monkeypatch) -> None:
                                                             "USDG": "bitstamp", "OUSD": "kraken"}
     assert all(len(v.bars) == 1 and v.bars[0].close == 1.0 for v in out.values())
     assert set(CV.STABLECOINS) == {"USDT", "USDC", "USDG", "OUSD"}
+
+
+def test_us_and_ngx_use_their_calibrated_bad_case() -> None:
+    """13 Dec 2026 (founder approved): US and NGX take the most cautious calendar year's level, with
+    volatility feedback, like crypto."""
+    from app.rc2.v3 import ttc as T
+    assert T.TAIL_CALIBRATION["US"] == {**T.TAIL_CALIBRATION["US"], "sampling": "feedback", "level": 0.0055}
+    assert T.TAIL_CALIBRATION["NGX"] == {**T.TAIL_CALIBRATION["NGX"], "sampling": "feedback", "level": 0.0052}
+    p = T.Prepared.__new__(T.Prepared)
+    object.__setattr__(p, "tail_level", T.TAIL_CALIBRATION["US"]["level"])
+    assert T._level(p, 0.01) == 0.0055 and T._level(p, 0.05) == 0.05
