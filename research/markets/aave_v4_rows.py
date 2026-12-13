@@ -3,7 +3,7 @@ import json
 import sys
 
 sys.path.insert(0, ".")
-from app.onchain import defi  # noqa: E402
+from app.onchain import defi
 
 raw = defi._post(defi.AAVE_V4_GRAPHQL, defi.AAVE_V4_Q, {"chains": defi.AAVE_V4_CHAINS})
 rs = raw.get("reserves") or []

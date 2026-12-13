@@ -668,3 +668,22 @@ def test_icons_only_allowed_names_and_bitmaps_and_defi_ranking() -> None:
     assert [(r["loan"], r["available_usd"]) for r in order] == [("USDC", 5e6), ("USDT", 2e6), ("USDC", 1e3), ("EURC", 9e6)]
     assert lenders.profile("0xB5949A04ADfeF5dc7BFA2288FAfd6f107d9247eb")["name"] == "Lombard test liquidity vault"
     assert lenders.profile("0x" + "12" * 20)["name"] is None
+
+
+def test_aave_v4_equities_hub_rows() -> None:
+    from app.onchain import defi
+
+    def r(sym, addr, coll, borr, cf="0.70", apy="3.47", avail="2766026.93", stock=True, spoke="s1"):
+        return {"canBorrow": borr, "canUseAsCollateral": coll, "status": {"frozen": False, "paused": False, "active": True},
+                "chain": {"chainId": 8453, "name": "Base"}, "spoke": {"id": spoke, "name": "Coinbase Stocks", "displayName": "Coinbase Stocks", "address": "0x17"},
+                "settings": {"collateralFactor": {"value": cf, "normalized": str(float(cf) * 100)}, "borrowable": borr, "collateral": coll},
+                "summary": {"borrowApy": {"value": str(float(apy) / 100), "normalized": apy}, "borrowable": {"exchange": {"value": avail}},
+                            "borrowed": {"exchange": {"value": "1"}}},
+                "asset": {"underlying": {"address": addr, "tokenizedStock": {"__typename": "TokenizedStock"} if stock else None, "info": {"symbol": sym, "decimals": 8}}}}
+    raw = {"reserves": [r("NVDAc", "0xb2", True, False), r("USDC", "0x83", False, True, stock=False),
+                        r("TSLAc", "0xb3", True, False, spoke="other")]}
+    rows = defi.aave_v4(post=lambda *a: raw)
+    assert [(x["collateral"], x["loan"]) for x in rows] == [("NVDAc", "USDC")]          # pairs only within one spoke
+    x = rows[0]
+    assert x["max_ltv"] == 0.70 and abs(x["borrow_apy"] - 0.0347) < 1e-9 and x["available_usd"] == 2766026.93
+    assert defi.coverage("NVDAc") == ("US", "NVDA")

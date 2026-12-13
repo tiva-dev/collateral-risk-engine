@@ -30,8 +30,8 @@ def ftype(t: dict) -> str:
 
 def main() -> None:
     for name in TYPES:
-        q = '{ __type(name: "%s") { kind fields { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } '\
-            'inputFields { name type { kind name ofType { kind name ofType { kind name } } } } possibleTypes { name } } }' % name
+        q = '{ __type(name: "' + name + '") { kind fields { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } '\
+            'inputFields { name type { kind name ofType { kind name ofType { kind name } } } } possibleTypes { name } } }'
         t = (gql(q).get("data") or {}).get("__type")
         if not t:
             print("AAVEV4 type", name, "missing")

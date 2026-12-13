@@ -275,10 +275,10 @@ def markets(collateral: list[str] | None = None, loan: str | None = None, limit:
 
 
 def _norm(sym: str) -> str:
-    """TSLA, TSLAx (xStocks), TSLAon (Ondo) and Robinhood's TSLA token count as the same stock;
+    """TSLA, TSLAx (xStocks), TSLAon (Ondo), TSLAc (Coinbase) and Robinhood's TSLA token count as the same stock;
     WETH as ETH. Only the issuers' lowercase suffixes are stripped (GMX stays GMX)."""
     s = (sym or "").strip()
-    for suffix in ("on", "x"):
+    for suffix in ("on", "x", "c"):                      # Ondo, xStocks, Coinbase (NVDAc)
         base = s[:-len(suffix)]
         if (s.endswith(suffix) and 1 <= len(base) <= 5 and base.isalpha() and base.isupper()
                 and base not in ("ETH", "BTC", "SOL", "USD")):     # ETHx is staked ETH, not a stock
