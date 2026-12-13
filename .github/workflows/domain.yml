@@ -6,11 +6,21 @@ name: Public domain (uselombard.io)
 #   token:  the Google site-verification TXT record for the domain
 #   verify: verify ownership (after the TXT record is live), then create the mappings
 #   status: the mappings, their certificates and the DNS records they expect
+#   move:   (production, founder 13 Dec 2026) make the production deployer an owner of the
+#           verified domain, remove the staging mappings and create them in production. Runs only
+#           from main (production's identity trusts main only), by dispatch. The DNS records do
+#           not change; the site is unavailable until production's certificates are issued.
 on:
   push:
     branches: ["**"]
     paths: ["infra/requests/domain.json"]
   workflow_dispatch:
+    inputs:
+      action:
+        description: status | move (move runs only from main)
+        required: true
+        type: choice
+        options: [status, move]
 
 permissions:
   contents: read
@@ -21,6 +31,7 @@ concurrency:
 
 jobs:
   domain:
+    if: github.event_name == 'push' || inputs.action == 'status'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -89,4 +100,83 @@ jobs:
             for path in / /lombard/ /lombard/markets.html; do
               echo "SERVES https://$h$path -> $(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 20 "https://$h$path" 2>&1)"
             done
+          done
+
+  # Production move, step 1 (staging identity, the domain's verified owner): add the production
+  # deployer as an owner, then release the staging mappings.
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'move' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      P: tiva-cri-stg-cda9
+      REGION: europe-west1
+      PROD_SA: cri-deployer@tiva-cri-prd-cda9.iam.gserviceaccount.com
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+          echo "domain=$(jq -r .domain infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
+          echo "hosts=$(jq -r '.hosts | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: beta
+      - name: Add the production deployer as an owner of the domain
+        env:
+          TOK: ${{ steps.auth.outputs.access_token }}
+          D: ${{ steps.cfg.outputs.domain }}
+        run: |
+          id="dns%3A%2F%2F$D"
+          curl -sS -H "Authorization: Bearer $TOK" "https://www.googleapis.com/siteVerification/v1/webResource/$id" > res.json
+          jq -e '.owners' res.json >/dev/null || { jq '{error}' res.json; exit 1; }
+          jq --arg sa "$PROD_SA" '.owners |= (. + [$sa] | unique)' res.json > new.json
+          curl -sS -X PUT -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" -d @new.json \
+            "https://www.googleapis.com/siteVerification/v1/webResource/$id" | jq -e --arg sa "$PROD_SA" '.owners | index($sa)' >/dev/null
+          echo "OWNER_ADDED $PROD_SA"
+      - name: Release the staging mappings
+        env:
+          HOSTS: ${{ steps.cfg.outputs.hosts }}
+        run: |
+          for h in $HOSTS; do
+            gcloud beta run domain-mappings delete --domain "$h" --project $P --region $REGION --quiet 2>&1 || echo "no staging mapping for $h"
+          done
+
+  # Step 2 (production identity): create the mappings in production and report their status.
+  claim:
+    needs: release
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      P: tiva-cri-prd-cda9
+      REGION: europe-west1
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+          echo "hosts=$(jq -r '.hosts | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-prd-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: beta
+      - name: Create the production mappings
+        env:
+          HOSTS: ${{ steps.cfg.outputs.hosts }}
+        run: |
+          for h in $HOSTS; do
+            gcloud beta run domain-mappings describe --domain "$h" --project $P --region $REGION >/dev/null 2>&1 \
+              || gcloud beta run domain-mappings create --service cri-api --domain "$h" --project $P --region $REGION --quiet
+            gcloud beta run domain-mappings describe --domain "$h" --project $P --region $REGION \
+              --format='json(status.conditions,status.resourceRecords)' | head -40
           done

@@ -37,6 +37,19 @@ def main() -> None:
             a = acc[(market, row.get("size"), m)]
             a["n"] += 1; a["ltv"] += ltv; a["called"] += bool(res.get("called")); a["lossy"] += res.get("loss", 0) > 0
             a["loss_amt"] += res.get("loss", 0) * ltv; a["lent"] += ltv
+    rs: dict = defaultdict(lambda: {"n": 0, "thr": [], "freq": 0.0, "nf": 0, "no_fall_needed": 0})
+    for market, row in rows(Path(sys.argv[1])):
+        for name, v in (row.get("reverse_stress") or {}).items():
+            a = rs[(market, row.get("size"), name)]
+            a["n"] += 1; a["thr"].append(v["loss_if_fall_over"]); a["no_fall_needed"] += v["loss_if_fall_over"] <= 0
+            if v.get("past_frequency") is not None:
+                a["freq"] += v["past_frequency"]; a["nf"] += 1
+    for (market, size, name), a in sorted(rs.items(), key=lambda kv: (str(kv[0][0]), kv[0][1] or 0, kv[0][2])):
+        th = sorted(a["thr"])
+        print("RSSUMMARY", json.dumps({"market": market, "size": size, "scenario": name, "loans": a["n"],
+                                       "median_loss_threshold_fall": th[len(th) // 2], "smallest": th[0],
+                                       "loss_without_any_fall": round(a["no_fall_needed"] / a["n"], 4),
+                                       "mean_past_frequency": round(a["freq"] / a["nf"], 5) if a["nf"] else None}))
     for (market, size, m), a in sorted(acc.items(), key=lambda kv: (str(kv[0][0]), kv[0][1] or 0, kv[0][2])):
         print("BTSUMMARY", json.dumps({"market": market, "size": size, "method": m, "loans": a["n"],
                                        "average_ltv": round(a["ltv"] / a["n"], 4), "called": round(a["called"] / a["n"], 4),
