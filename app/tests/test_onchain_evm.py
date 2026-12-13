@@ -688,3 +688,42 @@ def test_aave_v4_equities_hub_rows() -> None:
     x = rows[0]
     assert x["max_ltv"] == 0.70 and abs(x["borrow_apy"] - 0.0347) < 1e-9 and x["available_usd"] == 2766026.93
     assert defi.coverage("NVDAc") == ("US", "NVDA")
+
+
+def test_offers_list_accepted_assets_and_moves_into_the_vault(monkeypatch) -> None:
+    """Chosen-share offers list what they accept (read from offerAccepts); a move into the vault is a
+    plain transfer to the owner's vault (EVM) or a token-account creation and a checked transfer (Solana)."""
+    import base64
+    import struct
+
+    from app.onchain import solana as SOL
+    from app.onchain import wallet
+    tsla, btc = "0x" + "11" * 20, "0x" + "22" * 20
+    d = {"rpc": "x", "market": "0x" + "33" * 20, "loan_tokens": {"0x" + "44" * 20: {"symbol": "tUSD", "decimals": 6}},
+         "assets": {tsla: {"symbol": "TSLA", "decimals": 18}, btc: {"symbol": "BTC", "decimals": 8}}}
+    sel_offer, sel_acc = rpc.selector("offer(uint64)"), rpc.selector("offerAccepts(uint64,address)")
+
+    def fake_call(url, to, data):
+        if data[:4] == sel_offer:
+            i = int.from_bytes(data[4:36], "big")
+            if i > 1:
+                raise RuntimeError("no offer")
+            w = [int("55" * 20, 16), int("44" * 20, 16), int(i == 0), 1, 1, 0, 900, 30 * 86_400, 24 * 3600, 1000 * 10**6]
+            return b"".join(x.to_bytes(32, "big") for x in w)
+        if data[:4] == sel_acc:
+            return (1 if data[-20:].hex() == "22" * 20 else 0).to_bytes(32, "big")
+        raise AssertionError(data[:4])
+    monkeypatch.setattr(rpc, "call", fake_call)
+    offs = wallet.offers(d)
+    assert offs[0]["accepts"] == ["TSLA", "BTC"] and offs[1]["accepts"] == ["BTC"]
+    tx = wallet.move_tx(tsla, "0x" + "66" * 20, 5 * 10**18, "TSLA")
+    assert tx["to"] == tsla and tx["data"][:10] == "0x" + rpc.selector("transfer(address,uint256)").hex()
+    assert tx["data"].endswith((5 * 10**18).to_bytes(32, "big").hex()) and "66" * 20 in tx["data"]
+    owner = "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf"
+    mint = "5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw"
+    vault = SOL.vault_address("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", owner)
+    ix = SOL.move_instructions(owner, vault, mint, 2_000_000, 6, SOL.TOKEN22, "Src1111111111111111111111111111111111111111")
+    assert ix[0]["program"] == SOL.ATA_PROGRAM and ix[0]["accounts"][2]["pubkey"] == vault
+    dest = SOL.associated_token_address(vault, mint, SOL.TOKEN22)
+    assert ix[1]["program"] == SOL.TOKEN22 and ix[1]["accounts"][2]["pubkey"] == dest and ix[1]["accounts"][3]["signer"]
+    assert base64.b64decode(ix[1]["data"]) == bytes([12]) + struct.pack("<QB", 2_000_000, 6)
