@@ -431,3 +431,15 @@ def next_offer_id(d: dict[str, Any], lender: str, limit: int = 64) -> int:
         if account_data(d["rpc"], find_program_address([b"offer", key(lender), struct.pack("<Q", i)], d["loan_program"])[0]) is None:
             return i
     raise ValueError("too many offers for this lender")
+
+
+def move_instructions(owner: str, vault: str, mint: str, amount_raw: int, decimals: int, token_program: str,
+                      source: str) -> list[dict[str, Any]]:
+    """Move tokens from the owner's wallet into their vault: create the vault's token account if
+    missing (idempotent; the owner pays the small rent), then a checked transfer."""
+    acct = lambda p, s=False, w=False: {"pubkey": p, "signer": s, "writable": w}
+    dest = associated_token_address(vault, mint, token_program)
+    return [{"program": ATA_PROGRAM, "data": base64.b64encode(bytes([1])).decode(),
+             "accounts": [acct(owner, True, True), acct(dest, w=True), acct(vault), acct(mint), acct(SYSTEM), acct(token_program)]},
+            {"program": token_program, "data": base64.b64encode(bytes([12]) + struct.pack("<QB", int(amount_raw), int(decimals))).decode(),
+             "accounts": [acct(source, w=True), acct(mint), acct(dest, w=True), acct(owner, True)]}]
