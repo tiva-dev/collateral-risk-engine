@@ -49,62 +49,7 @@ def offers(d: dict[str, Any], max_offers: int = 200) -> list[dict[str, Any]]:
                     "all_assets": bool(_w(o, 2)), "automatic": bool(_w(o, 3)), "open": bool(_w(o, 4)),
                     "max_ltv_bps": _w(o, 5), "rate_bps": _w(o, 6), "term_days": _w(o, 7) // 86_400,
                     "cure_hours": _w(o, 8) // 3600, "available": _w(o, 9) / 10**dec})
-    # what each offer takes as collateral: every listed asset, or the lender's chosen ones
-    listed = d.get("assets") or {}
-    for of in out:
-        if of["all_assets"]:
-            of["accepts"] = [info["symbol"] for info in listed.values()]
-            continue
-        acc = []
-        for token, info in listed.items():
-            try:
-                raw = rpc.call(d["rpc"], d["market"], rpc.selector("offerAccepts(uint64,address)")
-                               + evm.encode((of["offer_id"], "uint64"), (token, "address")))
-            except (RuntimeError, OSError):
-                continue
-            if _w(raw, 0):
-                acc.append(info["symbol"])
-        of["accepts"] = acc
     return out
-
-
-def unit_price(d: dict[str, Any], token: str, decimals: int) -> float | None:
-    """Lombard's price for one whole unit of a listed asset, in the loan currency (its on-chain oracle)."""
-    p = _price(d, token)
-    if not p:
-        return None
-    loan_dec = int(next(iter(d["loan_tokens"].values())).get("decimals", 6))
-    return 10**decimals * p / 10**36 / 10**loan_dec
-
-
-def assets(d: dict[str, Any]) -> list[dict[str, Any]]:
-    """The assets Lombard lists on this network, with Lombard's price."""
-    out = []
-    for token, info in (d.get("assets") or {}).items():
-        dec = int(info.get("decimals", 18))
-        try:
-            price = unit_price(d, token, dec)
-        except (RuntimeError, OSError):
-            price = None
-        out.append({"symbol": info["symbol"], "token": token, "decimals": dec, "price": price})
-    return out
-
-
-def wallet_balances(d: dict[str, Any], holder: str) -> list[dict[str, Any]]:
-    """What a connected wallet holds of the assets Lombard lists here (to move into the vault)."""
-    out = []
-    for token, info in (d.get("assets") or {}).items():
-        bal = rpc.balance_of(d["rpc"], token, holder)
-        if bal:
-            dec = int(info.get("decimals", 18))
-            out.append({"symbol": info["symbol"], "token": token, "decimals": dec, "amount": bal / 10**dec, "amount_raw": str(bal)})
-    return out
-
-
-def move_tx(token: str, vault: str, amount_raw: int, symbol: str) -> dict[str, Any]:
-    """A plain token transfer from the connected wallet to the vault (the wallet signs it)."""
-    return _tx(token, rpc.selector("transfer(address,uint256)") + evm.encode((vault, "address"), (int(amount_raw), "uint256")),
-               f"Move {symbol} to your vault")
 
 
 def _code(d: dict[str, Any], address: str) -> bool:
