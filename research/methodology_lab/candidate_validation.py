@@ -1757,6 +1757,32 @@ def run_compare(t: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Reverse stress (13 Dec 2026, release item A4, framework component 6): for a time-to-cash loan,
+# the smallest price fall over the sale that leaves the lender short, under joint shocks to delay
+# and volume, and how often a fall that large happened before the decision date (the stock's own
+# history; data before the lock date only). Nothing is tuned on the result.
+REVERSE_STRESS = (("base", 0, 1.0), ("delay_2", 2, 1.0), ("volume_half", 0, 0.5), ("volume_quarter", 0, 0.25),
+                  ("delay_2_volume_quarter", 2, 0.25))
+
+
+def _reverse_stress(tt: dict[str, Any], i: Any, closes: list[float]) -> dict[str, Any]:
+    from research.methodology_lab.ttc import SALE_WINDOW
+    out = {}
+    for name, delay, vm in REVERSE_STRESS:
+        per = i.participation * i.median_volume * max(0.0, 1.0 - i.zero_share) * vm
+        n_sell = math.inf if per <= 0 else i.shares / per
+        sellable = 1.0 if n_sell <= SALE_WINDOW else (SALE_WINDOW / n_sell if math.isfinite(n_sell) else 0.0)
+        n_eff = min(n_sell, SALE_WINDOW)
+        h = max(1, math.ceil(i.cure + delay + (n_eff + 1) / 2))
+        interest = i.annual_rate * (i.cure + delay + math.ceil(n_eff) + i.settle) / 252
+        denom = sellable * max(0.0, 1 - tt["selling_cost"])
+        fall_star = 1 - tt["call_ltv"] * (1 + interest) / denom if denom > 0 else -1.0
+        falls = [1 - closes[k + h] / closes[k] for k in range(len(closes) - h) if closes[k] > 0]
+        out[name] = {"loss_if_fall_over": round(fall_star, 4), "sessions": h,
+                     "past_frequency": round(sum(f >= fall_star for f in falls) / len(falls), 5) if falls else None}
+    return out
+
+
 def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
     import time
 
@@ -1790,6 +1816,7 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
             for name, l0, lc in PUBLIC_BENCHMARKS:
                 row[f"bench_{name}"] = {**_realised(fut, i.shares, p0, l0, lc, i.annual_rate, tt["selling_cost"], per,
                                                     i.participation, BACKTEST_TENOR), "ltv": l0}
+            row["reverse_stress"] = _reverse_stress(tt, i, [float(b["close"]) for b in bars])
             rows.append(row)
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
