@@ -1678,6 +1678,10 @@ COMPARE_DATES = (date(2026, 7, 7), date(2026, 11, 25))
 BACKTEST_SIZES = {"NGX": (5e6, 5e8), "US": (2.5e5, 2.5e7), "CRYPTO": (2.5e4, 2.5e5, 2.5e6)}
 BACKTEST_TENOR = 21
 FIXED_BASELINES = ((0.50, 0.65), (0.70, 0.80))   # (starting LTV, call LTV)
+# Published rules on the same real-price loans (13 Dec 2026, release item A5): the four public
+# methods of docs/research/BENCHMARK_SUITE.md, each as (starting LTV, margin-call LTV).
+PUBLIC_BENCHMARKS = (("regT_finra4210", 0.50, 0.75), ("tims_pm15", 0.80, 0.85),
+                     ("basel_cre22_main_index", 1 - 0.15 * _SQ2, 0.85), ("basel_cre22_other_listed", 1 - 0.25 * _SQ2, 0.75))
 CURE = 5
 
 
@@ -1783,6 +1787,9 @@ def run_backtest(t: dict[str, Any]) -> dict[str, Any]:
             for l0, lc in FIXED_BASELINES:
                 row[f"fixed_{l0:.2f}"] = _realised(fut, i.shares, p0, l0, lc, i.annual_rate, tt["selling_cost"], per,
                                                    i.participation, BACKTEST_TENOR)
+            for name, l0, lc in PUBLIC_BENCHMARKS:
+                row[f"bench_{name}"] = {**_realised(fut, i.shares, p0, l0, lc, i.annual_rate, tt["selling_cost"], per,
+                                                    i.participation, BACKTEST_TENOR), "ltv": l0}
             rows.append(row)
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 

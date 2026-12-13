@@ -143,6 +143,24 @@ jobs:
 
           '
         retention-days: 90
+  backtest-summary:
+    # The real-price backtest across every shard, summarised per method (time-to-cash, fixed
+    # baselines and the published rules of BENCHMARK_SUITE.md). Prints BTSUMMARY lines.
+    needs: run
+    if: always() && contains(join(needs.*.result, ','), 'success')
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - id: t
+      run: echo "bt=$(jq -r '(.tasks // []) | index("backtest") != null' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
+    - uses: actions/download-artifact@v4
+      if: steps.t.outputs.bt == 'true'
+      with:
+        pattern: candidate-validation-*
+        path: results
+        merge-multiple: false
+    - if: steps.t.outputs.bt == 'true'
+      run: python3 -m research.methodology_lab.analysis.bt_an results
   crypto-coverage-probe:
     # 6 Dec: Alpaca's crypto volume covers its own venue only. Does Alpha Vantage (existing
     # account) report a wider daily volume? Median daily volume (base units), 1 Sep to 25 Nov
