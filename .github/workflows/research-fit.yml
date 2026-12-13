@@ -1,0 +1,28 @@
+name: Research fit (from a previous run's outputs)
+
+# Runs an analysis over the outputs of earlier candidate-validation runs without recomputing them.
+# infra/requests/fit.json: {"runs": [run ids], "pattern": artifact glob, "module": analysis module}
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["infra/requests/fit.json"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  fit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          pat=$(jq -r '.pattern' infra/requests/fit.json); mod=$(jq -r '.module' infra/requests/fit.json)
+          case "$mod" in research.methodology_lab.analysis.*) ;; *) echo "module must be an analysis module"; exit 1;; esac
+          for r in $(jq -r '.runs[]' infra/requests/fit.json); do
+            gh run download "$r" -R "${{ github.repository }}" -p "$pat" -D "results/$r"
+          done
+          python3 -m "$mod" results
