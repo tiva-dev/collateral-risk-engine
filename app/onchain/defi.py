@@ -133,6 +133,65 @@ def aave() -> list[dict[str, Any]]:
     return rows
 
 
+# Aave V4 (hub and spoke; the Equities Hub on Base since 25 Sep 2026): Aave's public V4 API.
+AAVE_V4_GRAPHQL = "https://api.v4.aave.com/graphql"
+AAVE_V4_CHAINS = [1, 8453]
+AAVE_V4_Q = """query($chains: [ChainId!]!) { reserves(request: {query: {chainIds: $chains}}) {
+  id canBorrow canUseAsCollateral status { frozen paused active }
+  chain { chainId name }
+  spoke { id name displayName address }
+  settings { collateralFactor { value normalized } borrowable collateral }
+  summary { borrowApy { value normalized } borrowable { exchange { value } } borrowed { exchange { value } } supplied { exchange { value } } }
+  asset { underlying { address tokenizedStock { __typename } info { symbol decimals } } } } }"""
+
+
+def _frac(p: Any) -> float | None:
+    """Aave's PercentNumber as a fraction: ``normalized`` when it is one (0.79), else ``value`` in percent."""
+    if not p:
+        return None
+    for k in ("normalized", "value"):
+        v = _f(p.get(k))
+        if v is not None:
+            return v if v <= 1.5 else v / 100
+    return None
+
+
+def aave_v4(post: Any = None) -> list[dict[str, Any]]:
+    """Aave V4: within one spoke, each collateral reserve backs each borrowable reserve (the
+    Equities Hub's spoke on Base: Coinbase's tokenized stocks against USDC)."""
+    data = (post or _post)(AAVE_V4_GRAPHQL, AAVE_V4_Q, {"chains": AAVE_V4_CHAINS})
+    by_spoke: dict[str, list[dict[str, Any]]] = {}
+    for r in data.get("reserves") or []:
+        st = r.get("status") or {}
+        if st.get("paused") or st.get("frozen") or st.get("active") is False:
+            continue
+        by_spoke.setdefault(str((r.get("spoke") or {}).get("id")), []).append(r)
+    rows = []
+    for reserves in by_spoke.values():
+        coll = [r for r in reserves if r.get("canUseAsCollateral") or (r.get("settings") or {}).get("collateral")]
+        borr = [r for r in reserves if r.get("canBorrow") or (r.get("settings") or {}).get("borrowable")]
+        for c in coll:
+            for b in borr:
+                if b is c:
+                    continue
+                cu, bu = c["asset"]["underlying"], b["asset"]["underlying"]
+                sp, ch, bs = c.get("spoke") or {}, c.get("chain") or {}, b.get("summary") or {}
+                rows.append({
+                    "protocol": "Aave", "version": "V4", "kind": "variable rate",
+                    "market": sp.get("displayName") or sp.get("name"), "spoke": sp.get("address"),
+                    "chain_id": ch.get("chainId"), "chain": ch.get("name"),
+                    "collateral": cu["info"]["symbol"], "collateral_address": cu["address"],
+                    "tokenized_stock": bool(cu.get("tokenizedStock")),
+                    "loan": bu["info"]["symbol"], "loan_address": bu["address"],
+                    "max_ltv": _frac((c.get("settings") or {}).get("collateralFactor")),
+                    "liquidation_ltv": _frac((c.get("settings") or {}).get("collateralFactor")),
+                    "borrow_apy": _frac(bs.get("borrowApy")),
+                    "available_usd": _f(((bs.get("borrowable") or {}).get("exchange") or {}).get("value")),
+                    "borrowed_usd": _f(((bs.get("borrowed") or {}).get("exchange") or {}).get("value")),
+                    "lombard_view": NOT_ASSESSED})
+    return rows
+
+
 CRYPTO_COVERED = ("BTC", "ETH", "SOL", "XRP", "DOGE", "LTC", "BCH", "LINK", "AVAX", "DOT", "UNI", "AAVE")
 STABLES = ("USDC", "USDT", "DAI", "USDS", "USDE", "SUSDE", "PYUSD", "USD1", "FDUSD", "USDG", "GHO", "FRAX", "LUSD", "USDBC", "EURC")
 
@@ -150,7 +209,7 @@ def coverage(symbol: str) -> tuple[str, str] | None:
 def view_items(limit: int = 40) -> list[dict[str, str]]:
     """The collateral Lombard should assess: the covered symbols of the most-borrowed markets."""
     rows = []
-    for name, fn in (("morpho", morpho_blue), ("aave", aave)):
+    for name, fn in (("morpho", morpho_blue), ("aave", aave), ("aave_v4", aave_v4)):
         try:
             rows += _cached(name, fn)
         except (OSError, RuntimeError, ValueError, urllib.error.URLError):
@@ -186,7 +245,7 @@ def _relevance(r: dict[str, Any]) -> tuple[Any, ...]:
     """A borrower's order: dollar loans first, then markets with real money left to borrow, the
     deepest first (sorting by rate alone puts idle markets with a near-zero rate on top)."""
     dollar = str(r.get("loan") or "").upper() in DOLLARS
-    avail = r.get("available_usd") or 0.0
+    avail = r.get("available_usd") if r.get("available_usd") is not None else (r.get("pool_size_usd") or 0.0)
     return (not dollar, avail < MIN_AVAILABLE_USD, -avail)
 
 
@@ -196,7 +255,7 @@ def markets(collateral: list[str] | None = None, loan: str | None = None, limit:
     dollar loans with money available first (``sort="cheapest"``: lowest rate first). Each protocol
     is fetched separately so one outage does not hide the other."""
     rows, errors = [], {}
-    for name, fn in (("morpho", morpho_blue), ("aave", aave)):
+    for name, fn in (("morpho", morpho_blue), ("aave", aave), ("aave_v4", aave_v4)):
         try:
             rows += _cached(name, fn)
         except (OSError, RuntimeError, ValueError, urllib.error.URLError) as exc:
