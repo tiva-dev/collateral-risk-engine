@@ -7,7 +7,7 @@ on:
   push:
     branches: [consolidated/institutional]
     paths: ["research/markets/pool_routes.py", "research/markets/solana_mints.py", "research/markets/api_check.py",
-            "research/markets/aave_v4_schema.py", "research/markets/aave_v4_rows.py",
+            "research/markets/aave_v4_schema.py", "research/markets/aave_v3_schema.py", "research/markets/aave_v4_rows.py",
             ".github/workflows/markets-research.yml"]
   workflow_dispatch:
 
@@ -47,3 +47,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Aave V4 API schema
         run: python3 -I research/markets/aave_v4_rows.py
+
+  aave_v3:
+    if: contains(join(github.event.commits.*.added, ','), 'aave_v3_schema') || contains(join(github.event.commits.*.modified, ','), 'aave_v3_schema')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aave V3 reserve fields
+        run: python3 -I research/markets/aave_v3_schema.py
