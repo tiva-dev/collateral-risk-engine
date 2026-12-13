@@ -1,1 +1,1 @@
-{"environment": "staging", "drills": ["rollback", "load", "security", "dr"], "tf_sa": "terraform", "note": "13 Dec 2026: full drill set on the current schema (migrations to 25), restore drill for F52 before production"}
+{"environment": "staging", "drills": ["rollback", "load", "security", "dr"], "note": "13 Dec 2026: full drill set on the current schema; admin drills as terraform-staging (the broad terraform account was disabled in the 1 Dec hardening)"}
