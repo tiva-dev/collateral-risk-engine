@@ -273,6 +273,7 @@ def test_defi_markets_from_aave_and_morpho_are_matched_by_asset_and_not_assessed
     def aave_down():
         raise OSError("timed out")
     monkeypatch.setattr(defi, "aave", aave_down)
+    monkeypatch.setattr(defi, "aave_v4", lambda: [])          # no network in tests
     out = defi.markets(["TSLA"])
     assert [r["collateral"] for r in out["markets"]] == ["TSLAx"] and "aave" in out["errors"]
     assert out["markets"][0]["lombard_view"] == "not assessed yet"

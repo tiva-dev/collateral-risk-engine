@@ -166,7 +166,8 @@ jobs:
           EXEC=$(gcloud run jobs executions list --job cri-migrate --project $P --region $REGION --limit 1 --format='value(metadata.name)')
           sleep 30
           gcloud logging read "resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$EXEC\"" \
-            --project $P --limit 100 --format='value(textPayload)' | tee job.log | tail -40
+            --project $P --limit 100 --order=asc --format=json \
+            | jq -r '.[] | (.textPayload // (.jsonPayload | tostring) // "")' | tee job.log | tail -60
           grep '"tables"' job.log | head -1 | sed 's/^/DR_RESULT /' || true
           exit $rc
       - name: Delete drill clone
