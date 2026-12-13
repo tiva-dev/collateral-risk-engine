@@ -245,7 +245,7 @@ def _relevance(r: dict[str, Any]) -> tuple[Any, ...]:
     """A borrower's order: dollar loans first, then markets with real money left to borrow, the
     deepest first (sorting by rate alone puts idle markets with a near-zero rate on top)."""
     dollar = str(r.get("loan") or "").upper() in DOLLARS
-    avail = r.get("available_usd") if r.get("available_usd") is not None else (r.get("pool_size_usd") or 0.0)
+    avail = float(r.get("available_usd") if r.get("available_usd") is not None else (r.get("pool_size_usd") or 0.0))
     return (not dollar, avail < MIN_AVAILABLE_USD, -avail)
 
 
