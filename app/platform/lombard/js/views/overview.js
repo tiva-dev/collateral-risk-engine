@@ -1,9 +1,12 @@
-import { h, money, pct, int, counter, areaChart, expectedCallsByDay, segmented, stagger, chip, icon, emptyState, dateFmt, ago, SYM } from "../ui.js";
+import { h, money, pct, int, counter, areaChart, expectedCallsByDay, segmented, stagger, chip, icon, emptyState, dateFmt, ago, SYM, marketName } from "../ui.js";
 import { withData, go } from "../main.js";
 import { pageHead, panelHead, stat, loanRow, isLive, ltvCell, btn } from "./common.js";
 import { api } from "../api.js";
 
-const MARKETS = ["NGX", "US", "CRYPTO", "US+CRYPTO", "US@NGN", "CRYPTO@NGN", "US+CRYPTO@NGN"];
+// Four groups, not one button per market combination: a loan shows under every market its
+// collateral is in (US + crypto under US and On-chain; naira loans under their collateral's market).
+const GROUPS = [{ value: "all", label: "All markets" }, { value: "NGX", label: "NGX" }, { value: "US", label: "US" }, { value: "CRYPTO", label: "On-chain" }];
+const partsOf = (m) => { const b = String(m || "").split("@")[0]; return b === "ALL" ? ["NGX", "US", "CRYPTO"] : b.split("+"); };
 const FEEDS = ["NGX", "US", "CRYPTO"];          // data feeds (a multi-market loan uses its markets' feeds)
 let filter = "all";
 
@@ -17,7 +20,8 @@ function render(loansR, recsR, credits, feeds, ctx) {
   const wrap = h("div");
   const body = h("div");
   const markets = [...new Set(all.map((l) => l.market))];
-  const seg = segmented([{ value: "all", label: "All markets" }, ...MARKETS.map((m) => ({ value: m, label: { CRYPTO: "Crypto", "US+CRYPTO": "US + Crypto", "US@NGN": "US, naira loans", "CRYPTO@NGN": "Crypto, naira loans", "US+CRYPTO@NGN": "US + Crypto, naira loans" }[m] || m }))], filter, (v) => { filter = v; paint(); });
+  if (!GROUPS.some((g) => g.value === filter)) filter = "all";
+  const seg = segmented(GROUPS, filter, (v) => { filter = v; paint(); });
   const now = new Date();
   wrap.append(pageHead("Book overview", [
     h("span", { class: "row", style: "gap:8px" }, h("span", { class: "live-dot" }), api.mode() === "preview" ? "Preview" : "Live"),
@@ -26,7 +30,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
   ], [seg, btn("New assessment", { kind: "primary", onclick: () => go("#/originate") })]), body);
 
   function paint() {
-    const rows = all.filter((l) => filter === "all" || l.market === filter);
+    const rows = all.filter((l) => filter === "all" || partsOf(l.market).includes(filter));
     const live = rows.filter((l) => isLive(l.raw));
     if (!all.length) {
       body.replaceChildren(h("div", { class: "panel" }, emptyState("layers", "No loans yet", "Assess a borrower's portfolio to see how much you can lend against it. Booked loans are monitored here around the clock.",
@@ -57,7 +61,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
     const outstanding = h("div", { class: "panel" },
       panelHead("Outstanding lending", grew != null && isFinite(grew) ? chip(grew >= 0 ? "ok" : "notice", `${grew >= 0 ? "+" : ""}${pct(grew)} in 90 days`) : null),
       h("div", { class: "figure-xl num" }, h("span", { class: "ccy" }, SYM[main]), counter(debt, (v) => int(v))),
-      h("div", { class: "muted mt12", style: "font-size:14px" }, `${live.length} active loan${live.length === 1 ? "" : "s"}${markets.length > 1 && filter === "all" ? ` across ${markets.map((m) => (m === "CRYPTO" ? "crypto" : m === "US+CRYPTO" ? "US + crypto" : m)).join(", ")} collateral` : ""}`,
+      h("div", { class: "muted mt12", style: "font-size:14px" }, `${live.length} active loan${live.length === 1 ? "" : "s"}${markets.length > 1 && filter === "all" ? ` across ${[...new Set(markets.flatMap(partsOf))].map((m) => (m === "CRYPTO" ? "on-chain" : m)).join(", ")} collateral` : ""}`,
         other.length ? h("span", { class: "faint" }, `  ·  plus ${money(otherDebt, other[0].ccy, { compact: true })} in ${other[0].ccy} loans (not converted)`) : null),
       h("div", { class: "mt20" }, areaChart(series, { labels, height: 120, fmt: (v) => money(v, main, { compact: true }), knots: [series.length - 1] })),
       h("div", { class: "divider" }),
@@ -72,7 +76,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
     const needs = h("div", { class: "panel" }, panelHead("Needs attention", h("button", { class: "link", onclick: () => go("#/calls") }, "All margin calls")),
       attention.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, h("th", null, "Stage"), h("th", null, "Borrower · Loan"), h("th", null, "LTV now / call"), h("th", null, "Next"), h("th", null, ""))),
         h("tbody", null, attention.map((l) => h("tr", { class: "click", onclick: () => go(l.href) },
-          h("td", null, chip(l.tone.t, l.tone.label)), h("td", null, h("div", null, l.borrower), h("div", { class: "sub" }, `${l.id} · ${l.market}`)),
+          h("td", null, chip(l.tone.t, l.tone.label)), h("td", null, h("div", null, l.borrower), h("div", { class: "sub" }, `${l.id} · ${marketName(l.market)}`)),
           h("td", null, l.ltv != null ? ltvCell(l.ltv, l.call, l.tone.t) : h("span", { class: "faint mono" }, "offer")),
           h("td", { class: "small" }, nextStep(l)), h("td", { class: "r" }, h("span", { class: "rowgo" }, icon("arrow", 14)))))))
         : emptyState("check", "Nothing needs you right now", "Every loan is above its notice level. You'll be told the moment one needs a decision."));
@@ -125,7 +129,7 @@ function render(loansR, recsR, credits, feeds, ctx) {
         const syms = Object.values(f.symbols || {}), fresh = syms.filter((s) => s.fresh).length;
         const last = syms.map((s) => s.last_ingested_at).filter(Boolean).sort().pop();
         return h("div", { class: "ev", style: "grid-template-columns:10px 1fr auto" }, h("i", { style: { background: fresh === syms.length ? "var(--ok)" : "var(--notice)" } }),
-          h("div", null, h("div", { class: "t" }, m === "CRYPTO" ? "Crypto" : m), h("div", { class: "d" }, `${fresh}/${syms.length} instruments current · as of ${dateFmt(f.as_of)}`)),
+          h("div", null, h("div", { class: "t" }, m === "CRYPTO" ? "On-chain (crypto)" : m), h("div", { class: "d" }, `${fresh}/${syms.length} instruments current · as of ${dateFmt(f.as_of)}`)),
           h("div", { class: "w" }, last ? `updated ${ago(last)}` : f.source || ""));
       })) : h("div", { class: "small muted" }, "Market data status appears here once your markets are configured."));
 
