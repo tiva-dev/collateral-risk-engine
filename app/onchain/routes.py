@@ -330,8 +330,10 @@ def build_markets_router(platform: Any) -> APIRouter:
             for m, h_ in held.items():
                 sym = (d["assets"].get(m) or {}).get("symbol")
                 q = h_["amount"] / 10 ** h_["decimals"]
+                each = _sol_price(d, m)          # Lombard's on-chain price for this mint, per base unit
+                value = (h_["amount"] * each if each is not None else (q * px[sym] if sym in px else None))
                 hs.append({"mint": m, "symbol": sym, "amount": q, "decimals": h_["decimals"], "amount_raw": str(h_["amount"]),
-                           "listed": m in d["assets"], "value": round(q * px[sym], 2) if sym in px else None})
+                           "listed": m in d["assets"], "value": round(value, 2) if value is not None else None})
             return {"owner": owner, "vault": v, "network": network, "chain": "solana", "loan": loan,
                     "holdings": hs, "value": round(sum(x["value"] or 0 for x in hs), 2)}
         if "factory" not in d:
@@ -359,14 +361,35 @@ def build_markets_router(platform: Any) -> APIRouter:
         cache[("prices", "")] = (time.time(), out)
         return out
 
+    def _sol_price(d: dict[str, Any], mint: str) -> float | None:
+        """Dollars per base unit of a Solana asset from Lombard's price account (cached a minute)."""
+        from app.onchain import solana as SOL
+        if mint not in (d.get("assets") or {}):
+            return None
+        hit = cache.get(("solpx", mint))
+        if hit and time.time() - hit[0] < 60:
+            return hit[1]
+        try:
+            raw = SOL.account_data(d["rpc"], SOL.price_account(d["loan_program"], mint))
+            loan_dec = int(next(iter(d["loan_tokens"].values()))["decimals"])
+            out = (SOL.parse_price(raw)[0] / 10**18 / 10**loan_dec) if raw else None
+        except (OSError, RuntimeError, ValueError):
+            out = None
+        cache[("solpx", mint)] = (time.time(), out)
+        return out
+
     @r.get("/assets/{network}")
     def listed_assets(network: str) -> dict[str, Any]:
         """The assets Lombard lists on a network, with Lombard's price per whole unit."""
         d = _chain(network)
         px = _prices()
         if d.get("chain") == "solana":
-            items = [{"symbol": (i or {}).get("symbol"), "mint": m, "decimals": (i or {}).get("decimals"),
-                      "price": px.get((i or {}).get("symbol") or "")} for m, i in d["assets"].items()]
+            items = []
+            for m, i in d["assets"].items():
+                dec = (i or {}).get("decimals")
+                each = _sol_price(d, m)
+                items.append({"symbol": (i or {}).get("symbol"), "mint": m, "decimals": dec,
+                              "price": each * 10 ** int(dec) if each is not None and dec is not None else px.get((i or {}).get("symbol") or "")})
         else:
             items = [{"symbol": i["symbol"], "token": t, "decimals": int(i.get("decimals", 18)), "price": px.get(i["symbol"])}
                      for t, i in d["assets"].items()]
