@@ -73,7 +73,7 @@ AAVE_Q = """query($chains:[ChainId!]!) { markets(request: {chainIds: $chains}) {
   name address chain { chainId name }
   reserves { underlyingToken { symbol address decimals }
              supplyInfo { maxLTV { value } liquidationThreshold { value } canBeCollateral }
-             borrowInfo { apy { value } borrowingState }
+             borrowInfo { apy { value } borrowingState availableLiquidity { usd } total { usd } }
              size { usd } } } }"""
 
 
@@ -128,7 +128,9 @@ def aave() -> list[dict[str, Any]]:
                     "max_ltv": _f((si.get("maxLTV") or {}).get("value")),
                     "liquidation_ltv": _f((si.get("liquidationThreshold") or {}).get("value")),
                     "borrow_apy": _f(((b.get("borrowInfo") or {}).get("apy") or {}).get("value")),
-                    "available_usd": None, "borrowed_usd": None, "pool_size_usd": _f((b.get("size") or {}).get("usd")),
+                    "available_usd": _f(((b.get("borrowInfo") or {}).get("availableLiquidity") or {}).get("usd")),
+                    "borrowed_usd": _f(((b.get("borrowInfo") or {}).get("total") or {}).get("usd")),
+                    "pool_size_usd": _f((b.get("size") or {}).get("usd")),
                     "lombard_view": NOT_ASSESSED})
     return rows
 
