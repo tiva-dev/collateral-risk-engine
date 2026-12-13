@@ -3,9 +3,14 @@
 A restore drill passes only when the restored clone reproduces every table the platform
 holds (original platform, successor product, intelligence and console tables, discovered
 from the database catalogue, not a fixed list) and its financial records are internally
-consistent. Rows written to the live database after the backup point legitimately differ;
-for tables with a creation timestamp the comparison is made on rows created at or before
-the backup point (the clone's latest audit record).
+consistent.
+
+Preferred drill (13 Dec 2026): ``snapshot`` fingerprints every table of the live database in one
+consistent read and records the instant; the clone is restored to that instant and ``verify`` with
+the snapshot compares the clone's fingerprints with it, table by table. Nothing written after the
+instant can disturb the comparison, so a busy database does not produce false differences (the
+earlier comparison with the live database as it is now treated every later update as a
+difference). Without a snapshot, ``verify`` falls back to that earlier comparison.
 """
 
 from __future__ import annotations
@@ -116,6 +121,65 @@ def row_hashes(conn: Any, dialect: str, table: str, cutoff: str | None) -> tuple
         canon, tcol = rows_of(conn, dialect, table, cutoff)
         hs = [hashlib.sha256(c.encode()).hexdigest() for c in canon]
     return set(hs), len(hs), tcol
+
+
+_M = 2**64
+
+
+def fingerprint(conn: Any, dialect: str, table: str) -> dict[str, Any]:
+    """Row count and an order-independent fingerprint of every row of ``table``: two sums, modulo
+    2**64, of halves of each row's hash (md5 of the row as JSON, computed in the database on
+    Postgres). Any changed, missing or extra row changes it, and memory does not grow with the table."""
+    if dialect == "postgres":
+        r = conn.fetchone(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(CAST(CAST(CAST('x' || SUBSTR(h, 1, 16) AS BIT(64)) AS BIGINT) AS NUMERIC)), 0) AS a, "
+            "COALESCE(SUM(CAST(CAST(CAST('x' || SUBSTR(h, 17, 16) AS BIT(64)) AS BIGINT) AS NUMERIC)), 0) AS b "
+            f"FROM (SELECT md5(CAST(row_to_json(x) AS TEXT)) AS h FROM {table} x) s")  # nosec B608 - catalogue name
+        assert r is not None
+        return {"rows": int(r["n"]), "fp": f"{int(r['a']) % _M:016x}{int(r['b']) % _M:016x}"}
+    canon, _ = rows_of(conn, dialect, table, None)
+    a = b = 0
+    for c in canon:
+        h = hashlib.md5(c.encode(), usedforsecurity=False).hexdigest()
+        a, b = (a + int(h[:16], 16)) % _M, (b + int(h[16:], 16)) % _M
+    return {"rows": len(canon), "fp": f"{a:016x}{b:016x}"}
+
+
+def snapshot(db: Any) -> dict[str, Any]:
+    """Fingerprints of every table of ``db`` at one instant, and that instant (UTC, microseconds)."""
+    with db.snapshot("*") as c:
+        if db.dialect == "postgres":
+            r = c.fetchone("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', "
+                           "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS t")
+            at = str(r["t"]) if r else ""
+        else:
+            from datetime import UTC, datetime
+            at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return {"at": at, "tables": {t: fingerprint(c, db.dialect, t) for t in tables(c, db.dialect)}}
+
+
+def verify_snapshot(snap: dict[str, Any], clone: Any) -> dict[str, Any]:
+    """The clone restored to ``snap['at']`` must reproduce every table's fingerprint exactly, its
+    financial records must be consistent and its audit and intelligence chains intact."""
+    from app.platform.audit import verify_chain
+    report: dict[str, Any] = {"method": "snapshot", "backup_point": snap["at"], "tables": {}}
+    with clone.snapshot("*") as c:
+        report["clone_integrity"] = integrity(c)
+        tenants = [r["tenant_id"] for r in c.fetchall("SELECT DISTINCT tenant_id FROM audit_log")]
+        report["clone_audit_chains_valid"] = {t: verify_chain(t)["valid"] for t in tenants}
+        clone_fp = {t: fingerprint(c, clone.dialect, t) for t in tables(c, clone.dialect)}
+    for t in sorted(set(clone_fp) | set(snap["tables"])):
+        live, got = snap["tables"].get(t), clone_fp.get(t)
+        report["tables"][t] = {"live_rows_at_backup_point": live and live["rows"], "clone_rows": got and got["rows"],
+                               "identical": bool(live and got and live == got)}
+    missing = [t for t in snap["tables"] if t not in clone_fp]
+    extra = [t for t in clone_fp if t not in snap["tables"]]
+    differ = [t for t, v in report["tables"].items() if not v["identical"] and t not in missing and t not in extra]
+    report.update({"tables_compared": len(report["tables"]), "tables_missing": missing, "tables_extra": extra,
+                   "tables_differing_at_backup_point": differ,
+                   "passed": (not missing and not extra and not differ and report["clone_integrity"]["passed"]
+                              and all(report["clone_audit_chains_valid"].values()))})
+    return report
 
 
 def verify(live: Any, clone: Any) -> dict[str, Any]:

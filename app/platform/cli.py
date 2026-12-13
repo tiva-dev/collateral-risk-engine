@@ -186,6 +186,22 @@ def main(argv: list[str]) -> int:
                                       "app/platform/governance/excluded_runs.json"))
                         added.append(rid)
             print(json.dumps({"excluded": added}))
+        elif cmd == "dr-snapshot":
+            # Fingerprint every table at one instant and record it; the drill then restores a clone
+            # to that instant and runs dr-verify <clone address> <snapshot id>.
+            import uuid as _uuid
+            from datetime import UTC, datetime
+
+            from app.platform import dr
+
+            snap = dr.snapshot(db)
+            sid = "drs_" + _uuid.uuid4().hex[:16]
+            with db.transaction("*") as conn:
+                conn.execute(
+                    "INSERT INTO operational_drills (drill_id, kind, environment, recorded_at, source, passed, result) "
+                    "VALUES (%s,'dr_snapshot',%s,%s,'cri-migrate dr-snapshot',NULL,%s)",
+                    (sid, s.environment, datetime.now(UTC).isoformat(), json.dumps(snap)))
+            print("DR_SNAPSHOT " + json.dumps({"snapshot_id": sid, "at": snap["at"], "tables": len(snap["tables"])}))
         elif cmd == "dr-verify":
             # Compare the live database with a restored clone reached at argv[2] (F52: every
             # table, successor and intelligence records included, plus integrity checks).
@@ -197,7 +213,18 @@ def main(argv: list[str]) -> int:
 
             clone_url = _re.sub(r"@[^:/]+:", f"@{argv[2]}:", s.database_url, count=1)
             clone = Database(clone_url)
-            report = dr.verify(db, clone)
+            if len(argv) > 3:
+                # argv[3]: the snapshot recorded by dr-snapshot; the clone was restored to its instant.
+                with db.transaction("*") as conn:
+                    row = conn.fetchone("SELECT result FROM operational_drills WHERE drill_id=%s AND kind='dr_snapshot'",
+                                        (argv[3],))
+                if row is None:
+                    print(json.dumps({"error": f"no snapshot {argv[3]}"}))
+                    return 1
+                report = dr.verify_snapshot(json.loads(row["result"]), clone)
+                report["snapshot_id"] = argv[3]
+            else:
+                report = dr.verify(db, clone)
             clone.close()
             with db.transaction("*") as conn:
                 conn.execute(

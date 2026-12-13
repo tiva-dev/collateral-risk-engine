@@ -141,6 +141,32 @@ class Database:
             finally:
                 _current.reset(token)
 
+    @contextlib.contextmanager
+    def snapshot(self, tenant_id: str | None = None) -> Iterator[Connection]:
+        """A read-only transaction in which every statement sees the same committed state (Postgres
+        REPEATABLE READ; SQLite's write lock gives the same). For restore drills: the database as it
+        was at one instant, however long the reads take."""
+        if self.dialect == "sqlite":
+            with self.transaction(tenant_id) as conn:
+                yield conn
+            return
+        assert self._pool is not None
+        with self._pool.connection() as raw:
+            raw.rollback()
+            raw.autocommit = True
+            try:
+                raw.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                conn = Connection(raw, "postgres")
+                token = _current.set(conn)
+                try:
+                    conn.set_tenant(tenant_id)
+                    yield conn
+                finally:
+                    _current.reset(token)
+                    raw.execute("ROLLBACK")
+            finally:
+                raw.autocommit = False
+
     def close(self) -> None:
         if self._pool is not None:
             self._pool.close()
