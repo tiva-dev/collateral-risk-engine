@@ -34,6 +34,17 @@ def _walk(x):
 def rows(root: Path):
     files = [f for f in root.rglob("*") if f.is_file()]
     print("TCFIT_FILES", len(files), sorted({f.suffix for f in files}), flush=True)
+    seen: dict = {}
+    for f in files[:40]:
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        top = d if isinstance(d, dict) else (d[0] if isinstance(d, list) and d else {})
+        key = (f.name[:40], type(d).__name__, tuple(sorted(top.keys()))[:12] if isinstance(top, dict) else ())
+        seen[key] = str(top.get("group") or top.get("kind") or "")[:40] if isinstance(top, dict) else ""
+    for k, v in list(seen.items())[:12]:
+        print("TCFIT_SHAPE", k, v, flush=True)
     for f in files:
         try:
             text = f.read_text()

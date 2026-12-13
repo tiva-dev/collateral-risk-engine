@@ -70,6 +70,12 @@ class LenderTxIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class MoveIn(BaseModel):
+    owner: str = Field(..., min_length=32, max_length=44)       # the connected wallet (EVM 0x… or Solana)
+    asset: str = Field(..., min_length=32, max_length=44)       # token address or mint
+    amount_raw: str = Field(..., min_length=1, max_length=40)   # smallest units
+
+
 class SolanaRepayIn(BaseModel):
     owner: str = Field(..., min_length=32, max_length=44)
     amount: float = Field(..., gt=0)
@@ -319,15 +325,96 @@ def build_markets_router(platform: Any) -> APIRouter:
                 dec = int(next(iter(d["loan_tokens"].values()))["decimals"])
                 loan = {"loan": loan_addr, "debt": SOL.debt_now(lo, time.time()) / 10**dec, "levels": lo["levels"],
                         "margin_call_deadline": lo["call_deadline"] or None, "maturity": lo["maturity"], "collateral": lo["collateral"]}
+            px = _prices()
+            hs = []
+            for m, h_ in held.items():
+                sym = (d["assets"].get(m) or {}).get("symbol")
+                q = h_["amount"] / 10 ** h_["decimals"]
+                hs.append({"mint": m, "symbol": sym, "amount": q, "decimals": h_["decimals"], "amount_raw": str(h_["amount"]),
+                           "listed": m in d["assets"], "value": round(q * px[sym], 2) if sym in px else None})
             return {"owner": owner, "vault": v, "network": network, "chain": "solana", "loan": loan,
-                    "holdings": [{"mint": m, "symbol": (d["assets"].get(m) or {}).get("symbol"), "amount": h["amount"] / 10 ** h["decimals"],
-                                  "decimals": h["decimals"],
-                                  "amount_raw": str(h["amount"]), "listed": m in d["assets"]} for m, h in held.items()]}
+                    "holdings": hs, "value": round(sum(x["value"] or 0 for x in hs), 2)}
         if "factory" not in d:
             raise HTTPException(404, f"{network} has no vaults (use the vault version)")
         if len(owner) != 42 or not owner.startswith("0x"):
             raise HTTPException(422, "owner must be an address")
         return _read(wallet.vault, d, owner)
+
+    def _prices() -> dict[str, float]:
+        """Lombard's price per whole unit by symbol, from the EVM test network's oracles (cached a minute);
+        the Solana test assets carry the same symbols."""
+        hit = cache.get(("prices", ""))
+        if hit and time.time() - hit[0] < 60:
+            return dict(hit[1])
+        out: dict[str, float] = {}
+        for d in DEPLOYMENTS.values():
+            if d.get("chain") == "solana" or "factory" not in d:
+                continue
+            try:
+                for a in wallet.assets(d):
+                    if a["price"]:
+                        out.setdefault(a["symbol"], a["price"])
+            except (RuntimeError, OSError):
+                continue
+        cache[("prices", "")] = (time.time(), out)
+        return out
+
+    @r.get("/assets/{network}")
+    def listed_assets(network: str) -> dict[str, Any]:
+        """The assets Lombard lists on a network, with Lombard's price per whole unit."""
+        d = _chain(network)
+        px = _prices()
+        if d.get("chain") == "solana":
+            items = [{"symbol": (i or {}).get("symbol"), "mint": m, "decimals": (i or {}).get("decimals"),
+                      "price": px.get((i or {}).get("symbol") or "")} for m, i in d["assets"].items()]
+        else:
+            items = [{"symbol": i["symbol"], "token": t, "decimals": int(i.get("decimals", 18)), "price": px.get(i["symbol"])}
+                     for t, i in d["assets"].items()]
+        return {"network": network, "chain": d.get("chain", "evm"), "chain_id": d.get("chain_id"), "assets": items}
+
+    @r.get("/wallet/{network}/{address}")
+    def wallet_holdings(network: str, address: str) -> dict[str, Any]:
+        """What a connected wallet holds of the listed assets, ready to move into the vault."""
+        d = _chain(network)
+        if d.get("chain") == "solana":
+            from app.onchain import solana as SOL
+            try:
+                held = _read(SOL.holdings, d["rpc"], address)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return {"network": network, "holdings": [
+                {"symbol": d["assets"][m].get("symbol"), "mint": m, "decimals": h["decimals"], "amount": h["amount"] / 10 ** h["decimals"],
+                 "amount_raw": str(h["amount"])} for m, h in held.items() if m in d["assets"] and h["amount"] > 0]}
+        if len(address) != 42 or not address.startswith("0x"):
+            raise HTTPException(422, "address must be an EVM address")
+        return {"network": network, "holdings": _read(wallet.wallet_balances, d, address)}
+
+    @r.post("/move/{network}")
+    def move_to_vault(network: str, body: MoveIn) -> dict[str, Any]:
+        """The transaction that moves a listed asset from the connected wallet into its owner's vault
+        (unsigned: the wallet signs it). Only listed assets, only to the owner's own vault."""
+        d = _chain(network)
+        if d.get("chain") == "solana":
+            from app.onchain import solana as SOL
+            if body.asset not in d["assets"]:
+                raise HTTPException(422, "Lombard does not list this asset here")
+            try:
+                v = SOL.vault_address(d["vault_program"], body.owner)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            src = _read(SOL.holdings, d["rpc"], body.owner).get(body.asset)
+            if not src or src["amount"] < int(body.amount_raw):
+                raise HTTPException(422, "the wallet does not hold that much")
+            ix = SOL.move_instructions(body.owner, v, body.asset, int(body.amount_raw), src["decimals"], src["token_program"], src["account"])
+            return {"network": network, "vault": v, "transaction": _read(SOL.unsigned_transaction, d["rpc"], body.owner, ix)}
+        if "factory" not in d:
+            raise HTTPException(404, f"{network} has no vaults")
+        info = next((i for t, i in d["assets"].items() if t.lower() == body.asset.lower()), None)
+        if info is None or not body.owner.startswith("0x") or len(body.owner) != 42:
+            raise HTTPException(422, "Lombard does not list this asset here, or the owner is not an EVM address")
+        v = _read(rpc.vault_of, d["rpc"], d["factory"], body.owner)
+        token = next(t for t in d["assets"] if t.lower() == body.asset.lower())
+        return {"network": network, "vault": v, "transaction": wallet.move_tx(token, v, int(body.amount_raw), info["symbol"])}
 
     def _lombard_views() -> dict[str, Any]:
         """The latest Lombard view of DeFi collateral (a markets_view job); queues a fresh one when
