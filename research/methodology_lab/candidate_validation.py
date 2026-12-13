@@ -1398,6 +1398,18 @@ def method_tasks(market: str, bars_by_symbol: dict[str, list[Any]]) -> list[dict
                 out.append({"kind": "ttccal", "symbol": x, "market": market, "full": full, "dates": cj,
                             "priors": {d.isoformat(): priors_at(market, all_x, d) for d in cj},
                             "group": f"ttccal|{x}|{j // 80}", "labels": {"market": market, "symbol": x}})
+    if "ttcltv" in kinds:
+        # 13 Dec 2026: the starting LTV and margin-call level the production time-to-cash engine
+        # gives with today's bad-case calibration and with the proposed one (US and NGX), on the same
+        # real dates (every 25 sessions; data before the lock date only).
+        for x in [y for y in market_universe(market) if bars_by_symbol.get(y)]:
+            full = [b for b in _full_rc2_bars(market, bars_by_symbol, x) if b["bar_date"] < LOCK_DATE]
+            dts = [b["bar_date"] for b in full]
+            cand = [dts[k] for k in range(300, len(dts), 25)]
+            all_x = {x: to_bar_dicts(market, x, bars_by_symbol[x], None, 1.0)}
+            out.append({"kind": "ttcltv", "symbol": x, "market": market, "full": full, "dates": cand,
+                        "priors": {d.isoformat(): priors_at(market, all_x, d) for d in cand},
+                        "group": f"ttcltv|{x}", "labels": {"market": market, "symbol": x}})
     if "replay" in kinds:
         # The CRI's own monitoring replayed on real history (research/methodology_lab/replay.py):
         # a loan every 10 sessions per asset, 40 loans per task.
@@ -1867,6 +1879,39 @@ def run_ttccal(t: dict[str, Any]) -> dict[str, Any]:
     return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
 
 
+PROPOSED_TAIL = {"US": {"sampling": "feedback", "level": 0.0055}, "NGX": {"sampling": "feedback", "level": 0.0052}}
+
+
+def run_ttcltv(t: dict[str, Any]) -> dict[str, Any]:
+    import time
+
+    from app.rc2.v3 import ttc as T
+    t0 = time.perf_counter()
+    full = t["full"]
+    idx = {b["bar_date"]: k for k, b in enumerate(full)}
+    rows = []
+    for d in t["dates"]:
+        bars = full[:idx[d] + 1]
+        try:
+            m = _light_model(t, d, REPLAY_SIZE[t["market"]], bars, t["priors"][d.isoformat()])
+        except Exception as exc:  # noqa: BLE001 - ineligible dates recorded
+            rows.append({"date": d.isoformat(), "error": str(exc)[:120]})
+            continue
+        row: dict[str, Any] = {"date": d.isoformat(), "market_code": T._market_code(m)}
+        saved = dict(T.TAIL_CALIBRATION)
+        try:
+            for name, cal in (("now", saved), ("proposed", {**saved, **PROPOSED_TAIL})):
+                T.TAIL_CALIBRATION.clear()
+                T.TAIL_CALIBRATION.update(cal)
+                a = T.decide(T.prepare(m))
+                row[name] = {"starting_ltv": a.get("starting_ltv"), "call_ltv": a.get("call_ltv"), "bad_case_fall": a.get("bad_case_fall")}
+        finally:
+            T.TAIL_CALIBRATION.clear()
+            T.TAIL_CALIBRATION.update(saved)
+        rows.append(row)
+    return {"group": t["group"], "labels": t["labels"], "rows": rows, "seconds": time.perf_counter() - t0}
+
+
 def run_replay(t: dict[str, Any]) -> dict[str, Any]:
     import time
 
@@ -2231,6 +2276,8 @@ def run_method(t: dict[str, Any]) -> dict[str, Any]:
         return run_fx(t)
     if t["kind"] == "ttccal":
         return run_ttccal(t)
+    if t["kind"] == "ttcltv":
+        return run_ttcltv(t)
     if t["kind"] == "backtest":
         return run_backtest(t)
     if t["kind"] == "limits":

@@ -152,15 +152,19 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - id: t
-      run: echo "bt=$(jq -r '(.tasks // []) | index("backtest") != null' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
+      run: |
+        echo "bt=$(jq -r '(.tasks // []) | index("backtest") != null' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
+        echo "lt=$(jq -r '(.tasks // []) | index("ttcltv") != null' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
     - uses: actions/download-artifact@v4
-      if: steps.t.outputs.bt == 'true'
+      if: steps.t.outputs.bt == 'true' || steps.t.outputs.lt == 'true'
       with:
         pattern: candidate-validation-*
         path: results
         merge-multiple: false
     - if: steps.t.outputs.bt == 'true'
       run: python3 -m research.methodology_lab.analysis.bt_an results
+    - if: steps.t.outputs.lt == 'true'
+      run: python3 -m research.methodology_lab.analysis.ltv_effect results
   crypto-coverage-probe:
     # 6 Dec: Alpaca's crypto volume covers its own venue only. Does Alpha Vantage (existing
     # account) report a wider daily volume? Median daily volume (base units), 1 Sep to 25 Nov
