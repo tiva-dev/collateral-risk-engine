@@ -651,3 +651,20 @@ def test_solana_scaled_ui_amount_multiplier_is_read_from_the_mint() -> None:
     assert SOL.multiplier_from_mint(data, 1_900_000_001) == 2.0         # a 2-for-1 split took effect
     assert SOL.multiplier_from_mint(base + other, 0) == 1.0
     assert SOL.multiplier_from_mint(bytes(82), 0) == 1.0                # classic SPL mint
+
+
+def test_icons_only_allowed_names_and_bitmaps_and_defi_ranking() -> None:
+    from app.onchain import defi, icons, lenders
+
+    assert icons.url_for("protocol", "morpho").startswith("https://icons.llamao.fi/icons/protocols/morpho")
+    assert icons.url_for("protocol", "../../etc") is None
+    assert icons.url_for("token", "1", "0x" + "ab" * 20).startswith("https://token-icons.llamao.fi/icons/tokens/1/0x")
+    assert icons.url_for("token", "1", "javascript:alert(1)") is None
+    assert icons.icon("protocol", "aave", fetch=lambda u: (None, "")) == (None, "")          # an SVG or oversize is refused upstream
+    assert icons.icon("protocol", "morpho", fetch=lambda u: (b"\x89PNG", "image/png")) == (b"\x89PNG", "image/png")
+    rows = [{"loan": "EURC", "available_usd": 9e6, "borrow_apy": 0.0003}, {"loan": "USDC", "available_usd": 1e3, "borrow_apy": 0.01},
+            {"loan": "USDC", "available_usd": 5e6, "borrow_apy": 0.05}, {"loan": "USDT", "available_usd": 2e6, "borrow_apy": 0.04}]
+    order = sorted(rows, key=defi._relevance)
+    assert [(r["loan"], r["available_usd"]) for r in order] == [("USDC", 5e6), ("USDT", 2e6), ("USDC", 1e3), ("EURC", 9e6)]
+    assert lenders.profile("0xB5949A04ADfeF5dc7BFA2288FAfd6f107d9247eb")["name"] == "Lombard test liquidity vault"
+    assert lenders.profile("0x" + "12" * 20)["name"] is None

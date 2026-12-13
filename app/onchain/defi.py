@@ -178,10 +178,23 @@ def apply_views(rows: list[dict[str, Any]], views: dict[str, Any]) -> None:
             r["lombard_view"] = NOT_ASSESSED
 
 
+DOLLARS = {"USDC", "USDT", "USDT0", "USD₮0", "PYUSD", "USDS", "DAI", "USDG", "RLUSD", "FDUSD", "USD1", "GHO", "FRAX", "USDE"}
+MIN_AVAILABLE_USD = 50_000
+
+
+def _relevance(r: dict[str, Any]) -> tuple[Any, ...]:
+    """A borrower's order: dollar loans first, then markets with real money left to borrow, the
+    deepest first (sorting by rate alone puts idle markets with a near-zero rate on top)."""
+    dollar = str(r.get("loan") or "").upper() in DOLLARS
+    avail = r.get("available_usd") or 0.0
+    return (not dollar, avail < MIN_AVAILABLE_USD, -avail)
+
+
 def markets(collateral: list[str] | None = None, loan: str | None = None, limit: int = 200,
-            views: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Every Aave and Morpho market that lends against ``collateral`` (symbols, any of them),
-    cheapest first. Each protocol is fetched separately so one outage does not hide the other."""
+            views: dict[str, Any] | None = None, sort: str = "relevant") -> dict[str, Any]:
+    """Every Aave and Morpho market that lends against ``collateral`` (symbols, any of them):
+    dollar loans with money available first (``sort="cheapest"``: lowest rate first). Each protocol
+    is fetched separately so one outage does not hide the other."""
     rows, errors = [], {}
     for name, fn in (("morpho", morpho_blue), ("aave", aave)):
         try:
@@ -193,7 +206,10 @@ def markets(collateral: list[str] | None = None, loan: str | None = None, limit:
         rows = [r for r in rows if _norm(r["collateral"]) in want]
     if loan:
         rows = [r for r in rows if _norm(r["loan"]) == _norm(loan)]
-    rows = sorted(rows, key=lambda r: (r["borrow_apy"] is None, r["borrow_apy"] or 0))
+    if sort == "cheapest":
+        rows = sorted(rows, key=lambda r: (r["borrow_apy"] is None, r["borrow_apy"] or 0))
+    else:
+        rows = sorted(rows, key=_relevance)
     out = [dict(r) for r in rows[:limit]]
     apply_views(out, views or {})
     return {"markets": out, "count": len(rows), "errors": errors, "lombard_views": len(views or {}), "cached_for_seconds": TTL}

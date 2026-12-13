@@ -15,6 +15,7 @@ from app.onchain import (
     defi,
     evm,
     lender,
+    lenders,
     rpc,
     screening,
     solana,
@@ -287,12 +288,14 @@ def build_markets_router(platform: Any) -> APIRouter:
             from app.onchain import solana as SOL
             if hit and time.time() - hit[0] < 30:
                 return hit[1]
-            sol = {"network": network, "loan_program": d["loan_program"], "offers": [o for o in _read(SOL.offers, d) if o["open"]]}
+            sol = {"network": network, "loan_program": d["loan_program"],
+                   "offers": [{**o, "lender_profile": lenders.profile(o["lender"])} for o in _read(SOL.offers, d) if o["open"]]}
             cache[("offers", network)] = (time.time(), sol)
             return sol
         if hit and time.time() - hit[0] < 30:
             return hit[1]
-        out = {"network": network, "market": d["market"], "offers": [o for o in _read(wallet.offers, d) if o["open"]]}
+        out = {"network": network, "market": d["market"],
+               "offers": [{**o, "lender_profile": lenders.profile(o["lender"])} for o in _read(wallet.offers, d) if o["open"]]}
         cache[("offers", network)] = (time.time(), out)
         return out
 
@@ -404,11 +407,27 @@ def build_markets_router(platform: Any) -> APIRouter:
         return {"jobs": out}
 
     @r.get("/defi/markets")
-    def defi_markets(collateral: str = "", loan: str | None = None, limit: int = 100) -> dict[str, Any]:
+    def defi_markets(collateral: str = "", loan: str | None = None, limit: int = 100, sort: str = "relevant") -> dict[str, Any]:
         """Aave and Morpho markets that lend against these assets (comma-separated symbols; any
-        issuer's version of a stock counts), cheapest first. Lombard's view: not assessed yet."""
+        issuer's version of a stock counts): dollar loans with money available first, or
+        ``sort=cheapest``. Lombard's own view beside each where it covers the collateral."""
         syms = [x for x in collateral.split(",") if x.strip()][:20]
-        return defi.markets(syms, loan, max(1, min(limit, 500)), views=_lombard_views())
+        return defi.markets(syms, loan, max(1, min(limit, 500)), views=_lombard_views(),
+                            sort="cheapest" if sort == "cheapest" else "relevant")
+
+    @r.get("/icons/{kind}/{a}")
+    @r.get("/icons/{kind}/{a}/{b}")
+    def icon_image(kind: str, a: str, b: str = "") -> Any:
+        """An official mark (protocol, network or token), served from Lombard's own address."""
+        from fastapi.responses import Response
+
+        from app.onchain import icons
+        body, ctype = icons.icon(kind, a, b)
+        if not body:
+            raise HTTPException(404, "no icon")
+        return Response(body, media_type=ctype, headers={"Cache-Control": "public, max-age=86400",
+                                                         "X-Content-Type-Options": "nosniff",
+                                                         "Content-Security-Policy": "default-src 'none'"})
 
     @r.get("/defi/borrow-requests")
     def defi_borrow_requests() -> dict[str, Any]:
