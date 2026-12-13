@@ -154,21 +154,39 @@ jobs:
           set -uo pipefail
           CLONE="${INSTANCE}-drill-$(date -u +%m%d%H%M)"
           echo "CLONE=$CLONE" >> $GITHUB_ENV
-          PIT=$(date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)
+          joblog() {
+            local ex; ex=$(gcloud run jobs executions list --job cri-migrate --project $P --region $REGION --limit 1 --format='value(metadata.name)')
+            sleep 30
+            gcloud logging read "resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$ex\"" \
+              --project $P --limit 100 --order=asc --format=json | jq -r '.[] | (.textPayload // (.jsonPayload | tostring) // "")'
+          }
+          # 1. Fingerprint every live table at one instant (recorded in operational_drills); the clone is
+          #    restored to exactly that instant, so later writes cannot show up as differences.
+          SNAP=""; PIT=""
+          if gcloud run jobs execute cri-migrate --project $P --region $REGION --wait --args="-m,app.platform.cli,dr-snapshot"; then
+            line=$(joblog | grep -o 'DR_SNAPSHOT {.*}' | head -1); echo "$line"
+            SNAP=$(echo "${line#DR_SNAPSHOT }" | jq -r .snapshot_id); PIT=$(echo "${line#DR_SNAPSHOT }" | jq -r .at)
+            PIT="${PIT:0:23}Z"   # milliseconds
+          fi
+          if [ -z "$SNAP" ] || [ "$SNAP" = null ]; then
+            echo "::warning::no snapshot; comparing with the live database as it is now"; SNAP=""
+            PIT=$(date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)
+          else
+            # the point must be safely within the recoverable window
+            wait=$(( $(date -d "$PIT" +%s) + 300 - $(date +%s) )); [ $wait -gt 0 ] && sleep $wait
+          fi
           t0=$(date +%s)
           gcloud sql instances clone $INSTANCE $CLONE --project $P --point-in-time "$PIT" || exit 1
           t1=$(date +%s)
           IP=$(gcloud sql instances describe $CLONE --project $P --format='value(ipAddresses[0].ipAddress)')
           echo "clone $CLONE ready in $((t1-t0))s at $IP (point in time $PIT)"
           echo "DR_TIMING {\"clone_seconds\":$((t1-t0)),\"point_in_time\":\"$PIT\",\"clone\":\"$CLONE\"}"
-          gcloud run jobs execute cri-migrate --project $P --region $REGION --wait --args="-m,app.platform.cli,dr-verify,$IP"
+          gcloud run jobs execute cri-migrate --project $P --region $REGION --wait --args="-m,app.platform.cli,dr-verify,$IP${SNAP:+,$SNAP}"
           rc=$?
           EXEC=$(gcloud run jobs executions list --job cri-migrate --project $P --region $REGION --limit 1 --format='value(metadata.name)')
-          sleep 30
-          gcloud logging read "resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$EXEC\"" \
-            --project $P --limit 100 --order=asc --format=json \
-            | jq -r '.[] | (.textPayload // (.jsonPayload | tostring) // "")' | tee job.log | tail -60
+          joblog | tee job.log | tail -60
           grep '"tables"' job.log | head -1 | sed 's/^/DR_RESULT /' || true
+          [ "$rc" = 0 ] || gcloud run jobs executions describe "$EXEC" --project $P --region $REGION --format='yaml(status.conditions,status.failedCount)' || true
           exit $rc
       - name: Delete drill clone
         if: always() && contains(fromJSON(needs.request.outputs.drills), 'dr') && env.CLONE != ''

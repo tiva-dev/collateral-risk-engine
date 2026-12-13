@@ -1,1 +1,1 @@
-{"environment": "staging", "drills": ["dr"], "note": "13 Dec 2026: restore drill on the verifier that compares row fingerprints in the database (staging deploy 972c032)"}
+{"environment": "staging", "drills": ["dr"], "note": "13 Dec 2026: restore drill against a snapshot (deploy 9770caf): the clone is restored to the snapshot's instant and compared with it"}
