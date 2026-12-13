@@ -19,14 +19,37 @@ from pathlib import Path
 SPLIT = "2024-01-01"
 
 
+def _walk(x):
+    if isinstance(x, dict):
+        if str(x.get("group", "")).startswith("ttccal|"):
+            yield x
+        else:
+            for v in x.values():
+                yield from _walk(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _walk(v)
+
+
 def rows(root: Path):
-    for f in root.rglob("*.json"):
+    files = [f for f in root.rglob("*") if f.is_file()]
+    print("TCFIT_FILES", len(files), sorted({f.suffix for f in files}), flush=True)
+    for f in files:
         try:
-            d = json.loads(f.read_text())
-        except (OSError, ValueError):
+            text = f.read_text()
+        except (OSError, UnicodeDecodeError):
             continue
-        for r in (d if isinstance(d, list) else [d]):
-            if isinstance(r, dict) and str(r.get("group", "")).startswith("ttccal|"):
+        docs = []
+        try:
+            docs = [json.loads(text)]
+        except ValueError:
+            for line in text.splitlines():
+                try:
+                    docs.append(json.loads(line))
+                except ValueError:
+                    pass
+        for d in docs:
+            for r in _walk(d):
                 for row in r.get("rows") or []:
                     if "real" in row:
                         yield r.get("labels", {}).get("market"), r.get("labels", {}).get("symbol"), row
