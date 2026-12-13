@@ -38,7 +38,7 @@ Status as of **13 Dec 2026** (previous revision 28 Nov 2026). Items move between
 | C6 | Penetration test and independent security review | external | Also the smart-contract audit for Lombard Markets (founder condition, 10 Dec) |
 | C7 | Data licensing for institutional use | external | Licence review for SIP/IEX, NGX and crypto venues |
 | C8 | Exchange-calendar correctness | done | Sessions from the authoritative exchange calendars (register F13) |
-| C9 | Restore drill on the current schema | in progress (13 Dec) | Point-in-time clone restored in 504–527 s; off-site export to the second region (112 MB); the verifier ran out of room on the grown database and now compares row fingerprints table by table (re-run after the next deploy). Rollback drill: 16–18 s to take effect. |
+| C9 | Restore drill on the current schema | done (13 Dec) | Staging drill run 49075437571: every live table fingerprinted at one instant (snapshot `drs_08edd731d0a243cc`, 06:13:29 UTC), a point-in-time clone restored to that instant in 527 s, and all 52 tables (885,377 rows) identical; financial integrity checks and every tenant's audit chain pass. Off-site export to the second region works (112 MB). Rollback drill: 16–18 s to take effect. The verifier compares fingerprints with the snapshot, so later writes to a busy database no longer show as differences (the earlier comparison did that). |
 
 ## D. Advisory pilot (no lending decisions; outputs reviewed by a person)
 
