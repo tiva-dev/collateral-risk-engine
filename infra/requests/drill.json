@@ -1,1 +1,1 @@
-{"environment": "staging", "drills": ["dr"], "note": "13 Dec 2026: restore drill again with the verify job's structured logs printed"}
+{"environment": "staging", "drills": ["dr"], "note": "13 Dec 2026: restore drill on the verifier that compares row fingerprints in the database (staging deploy 972c032)"}
