@@ -1,1 +1,1 @@
-{"environment": "staging", "drills": ["rollback", "load", "security", "dr"], "tf_sa": "terraform", "note": "full drill set with evidence recorded in the platform"}
+{"environment": "staging", "drills": ["rollback", "load", "security", "dr"], "tf_sa": "terraform", "note": "13 Dec 2026: full drill set on the current schema (migrations to 25), restore drill for F52 before production"}
