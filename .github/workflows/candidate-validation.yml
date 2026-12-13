@@ -20,40 +20,36 @@ jobs:
     strategy:
       fail-fast: false
       # Leave runners for CI, deploys and Terraform while a long validation runs.
-      max-parallel: 14
+      max-parallel: 16
       matrix:
         part:
-        - hist-US
-        - hist-NGX
-        - sim-US
-        - sim-NGX
-        - frontier-US
-        - frontier-NGX
-        - frontier2-US
-        - frontier2-NGX
-        - fstress-US
-        - fstress-NGX
-        - workout-US
-        - workout-NGX
-        - bench-US
-        - bench-NGX
         - rc2adm-US
         - rc2adm-NGX
-        - procdiag-US
-        - procdiag-NGX
         - src1q-US
         - src1q-NGX
         - src1c-US
         - src1c-NGX
         - fin-US
         - fin-NGX
-        - attr829-NGX
-        # Retired from the matrix to stay within 256 jobs (code kept, re-addable): sens-*, repay-*, rc2v3-*,
-        # rc2orig-*, rc2matrix-* (rc2adm builds on the rc2matrix task list), lvattr-*, diag-*, wstress-*,
-        # rc2v31-* (the v0.3.1 GTCO case is re-run from its own commit by attr829-NGX)
+        # attr829-NGX (runs the original v0.3.1 commit; its result stands) yields its slot to the
+        # attribution of the stacked conservatism layers; re-addable.
+        - layers-NGX
+        # mmv-US (corrected run 46798890403 stands) yields its slot to the methodology
+        # diagnostics (layers, loan term, volatility calibration); re-addable.
+        - layers-US
+        # mmv-NGX yields its slot to crypto (time-to-cash backtest and volatility calibration on
+        # Alpaca crypto history, 6 Dec); re-addable.
+        - layers-CRYPTO
+        - cert-US
+        - cert-NGX
+        # Retired from the matrix to stay within 256 jobs with 19 shards (code kept, re-addable): hist-*, sim-*,
+        # frontier-*, frontier2-*, fstress-*, workout-*, bench-* (the fair benchmarks run inside fin-*),
+        # procdiag-*, sens-*, repay-*, rc2v3-*, rc2orig-*, rc2matrix-* (rc2adm builds on the rc2matrix task
+        # list), lvattr-*, diag-*, wstress-*, rc2v31-* (the v0.3.1 GTCO case is re-run by attr829-NGX)
         # Partitioned execution: a part runs as `shards` jobs (request field, default 1);
-        # matrix entries beyond the requested count exit immediately.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        # matrix entries beyond the requested count exit immediately. v0.5.0 decisions verify the
+        # uncapped capacity and resolve unconfirmed amounts, so shards are kept near two hours.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     steps:
     - uses: actions/checkout@v4
       with:
@@ -69,7 +65,7 @@ jobs:
 
         n=$(jq -r ''.shards // 1'' infra/requests/validation.json 2>/dev/null || echo 1); [ "${{ matrix.shard }}" -ge "$n" ] && run=false
 
-        echo "SHARD=${{ matrix.shard }}/$n" >> "$GITHUB_ENV"; echo "PATHS=$(jq -r ''.paths // 0'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "SCALES=$(jq -r ''(.scales // []) | map(tostring) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"
+        base=$(jq -r ''.base_shard // ""'' infra/requests/validation.json 2>/dev/null || echo ""); if [ -n "$base" ]; then echo "SHARD=$base:${{ matrix.shard }}/$n" >> "$GITHUB_ENV"; else echo "SHARD=${{ matrix.shard }}/$n" >> "$GITHUB_ENV"; fi; echo "PATHS=$(jq -r ''.paths // 0'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "CRI_SRC1_POSITIONS=$(jq -r ''(.positions // []) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "CRI_METHOD_TASKS=$(jq -r ''(.tasks // ["layers"]) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "CRI_METHOD_SYMBOLS=$(jq -r ''(.symbols // []) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"; echo "SCALES=$(jq -r ''(.scales // []) | map(tostring) | join(",")'' infra/requests/validation.json)" >> "$GITHUB_ENV"
 
         echo "SOURCE_RUN=$src" >> "$GITHUB_ENV"; echo "run=$run" >> "$GITHUB_OUTPUT"
 
@@ -96,6 +92,18 @@ jobs:
         github-token: ${{ github.token }}
         path: snapshots
       if: steps.req.outputs.run == 'true'
+    - id: cry
+      if: steps.req.outputs.run == 'true' && (contains(matrix.part, 'CRYPTO') || matrix.part == 'layers-US')
+      run: |
+        echo "run_id=$(jq -r '.crypto_dataset_run // ""' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
+        echo "intraday=$(jq -r 'if .replay_intraday then "1" else "" end' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
+    - uses: actions/download-artifact@v4
+      if: steps.req.outputs.run == 'true' && (contains(matrix.part, 'CRYPTO') || matrix.part == 'layers-US') && steps.cry.outputs.run_id != ''
+      with:
+        name: crypto-research-dataset
+        run-id: ${{ steps.cry.outputs.run_id }}
+        github-token: ${{ github.token }}
+        path: crypto_ds
     - name: Verify inputs against snapshot
       run: 'snap=$(dirname "$(find snapshots -name SNAPSHOT.json | head -n 1)")
 
@@ -104,6 +112,11 @@ jobs:
         '
       if: steps.req.outputs.run == 'true'
     - name: Run
+      env:
+        ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+        ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+        CRI_CRYPTO_DATASET_DIR: ${{ steps.cry.outputs.run_id != '' && 'crypto_ds' || '' }}
+        CRI_REPLAY_INTRADAY: ${{ steps.cry.outputs.intraday }}
       run: 'set -o pipefail
 
         manifest=$(find data/simulation_results -name ''*.manifest.json'' | head -n 1)
@@ -130,6 +143,28 @@ jobs:
 
           '
         retention-days: 90
+  crypto-coverage-probe:
+    # 6 Dec: Alpaca's crypto volume covers its own venue only. Does Alpha Vantage (existing
+    # account) report a wider daily volume? Median daily volume (base units), 1 Sep to 25 Nov
+    # 2026, side by side. Counts only; no credential or response body is printed.
+    runs-on: ubuntu-latest
+    steps:
+    - env:
+        AK: ${{ secrets.ALPACA_API_KEY }}
+        AS: ${{ secrets.ALPACA_SECRET_KEY }}
+        AV: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
+      run: |
+        set +e
+        for s in BTC ETH SOL DOGE; do
+          a=$(curl -s -H "APCA-API-KEY-ID: $AK" -H "APCA-API-SECRET-KEY: $AS" \
+            "https://data.alpaca.markets/v1beta3/crypto/us/bars?symbols=$s/USD&timeframe=1Day&start=2026-09-01&end=2026-11-25&limit=1000" \
+            | jq -c --arg p "$s/USD" '[.bars[$p][]?.v] | sort | {n: length, median: (if length > 0 then .[length/2|floor] else null end)}')
+          raw=$(curl -s "https://www.alphavantage.co/query?function=DIGITAL_CURRENCY_DAILY&symbol=$s&market=USD&apikey=$AV")
+          v=$(echo "$raw" | jq -c '(.["Time Series (Digital Currency Daily)"] // {}) as $t | [$t | to_entries[] | select(.key >= "2026-09-01" and .key <= "2026-11-25") | .value["5. volume"] | tonumber] | sort | {n: length, median: (if length > 0 then .[length/2|floor] else null end)}')
+          info=$(echo "$raw" | jq -c '{meta: ."Meta Data", info: (.Information // .Note // ."Error Message")}' | cut -c1-300)
+          echo "VOLCMP $s alpaca=$a alphavantage=$v $info"
+          sleep 2
+        done
   us-coverage-probe:
     runs-on: ubuntu-latest
     steps:

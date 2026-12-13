@@ -1,0 +1,65 @@
+name: Lombard Markets test-network keys
+
+# Generates the test-network deployer, risk-signer and keeper keys straight into Secret Manager.
+# A key is never printed, logged or committed; only its public address is shown. A secret that
+# already has a version is left alone (keys are never replaced by this workflow).
+# Test networks only: these keys must never hold real funds.
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["infra/requests/markets_keys.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  keys:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+          echo "action=$(jq -r .action infra/requests/markets_keys.json)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Generate keys (addresses only are printed)
+        if: steps.cfg.outputs.action == 'create' || steps.cfg.outputs.action == 'replace-invalid'
+        env:
+          ACTION: ${{ steps.cfg.outputs.action }}
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          pick() {  # first field whose name matches $2, from cast's JSON ({data: [...]} envelope, array or object)
+            jq -j --arg re "$2" '(if type=="object" and has("data") then .data else . end) | (if type=="array" then .[0] else . end) | to_entries
+              | map(select(.key | test($re; "i")))[0].value // ""' "$1"
+          }
+          for name in deployer risk-signer keeper; do
+            secret="markets-testnet-$name-key"
+            n=$(gcloud secrets versions list "$secret" --project "$P" --format='value(name)' | wc -l)
+            # replace-invalid: the 11 Dec run stored an unparsed value; a new version supersedes it
+            if [ "$n" -gt 0 ] && [ "$ACTION" != "replace-invalid" ]; then
+              echo "MARKETSKEY $name exists (not replaced)"; continue
+            fi
+            k=$(mktemp)
+            cast wallet new --json > "$k"
+            addr=$(pick "$k" "addr")
+            if ! [[ "$addr" =~ ^0x[0-9a-fA-F]{40}$ ]] \
+               || [ "$(pick "$k" "priv" | xargs -0 -I{} cast wallet address --private-key {} 2>/dev/null)" != "$(cast to-check-sum-address "$addr")" ]; then
+              echo "::error::could not read cast's output (field names: $(jq -c '(if type=="object" and has("data") then .data else . end) | (if type=="array" then .[0] else . end) | keys' "$k"))"
+              shred -u "$k"; exit 1
+            fi
+            pick "$k" "priv" | gcloud secrets versions add "$secret" --project "$P" --data-file=- >/dev/null
+            shred -u "$k"
+            echo "MARKETSKEY $name $(cast to-check-sum-address "$addr")"
+          done

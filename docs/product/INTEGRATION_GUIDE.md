@@ -175,6 +175,35 @@ An approved recovery order executes against the recorded market data at each lat
 
 After settlement, the next monitoring run verifies the result against the restoration level (`loan.recovery_verified`). A loan closes when it is repaid in full, with the remaining collateral released. A remaining claim, if any, is written off.
 
+## 8a. Changes to the collateral, and blocking unsafe ones
+
+A borrower may want to sell pledged holdings, convert one into another (ETH into USDT, one share
+into another), add collateral or withdraw some. Each change is checked before it happens:
+
+- `POST /product/loans/{loan_id}/transactions` with a `kind` and `params`, and a reason:
+  - a conversion: `{"kind": "portfolio_trade", "params": {"convert": {"from": "ETH", "quantity": 10, "to": "USDT"}}}`
+    (the sale's proceeds, less your policy's spread cost, buy the other asset);
+  - a sale for cash: `{"kind": "portfolio_trade", "params": {"sell": [{"symbol", "quantity"}]}}`;
+  - a top-up: `collateral_addition` with `add`; a withdrawal: `collateral_withdrawal` with `remove`.
+- The CRI re-checks the loan with the holdings after the change. The result is on the loan
+  (`transactions`) and in `loan.transaction_assessed`:
+  - `authorized` or `declined`, with the reason;
+  - the collateral value, the LTV, the most the loan could be after the change (`capacity_after`), and the
+    margin-call outlook (`call_outlook_after`).
+- A change is allowed only while the loan is as it was when checked, on the same session. Any
+  other change to the loan makes the authorisation out of date.
+
+**Blocking at the custodian or broker.** Before it moves units out of a pledged account, the
+custodian or broker asks `POST /product/integrations/{source}/pre-trade-check` with an
+integration credential: `{"custody_account", "sell": [...], "withdraw": [...], "buy": [...]}`.
+- `allowed: true`: the change touches only units no loan holds a lien on, or Lombard authorised
+  it (`tx_id`) and the authorisation is still valid.
+- `allowed: false`: the units are pledged and the change has not been authorised. The check is
+  audited and `loan.trade_blocked` is sent to the lender.
+
+The sandbox applies an authorised change with `POST /product/loans/{loan_id}/transactions/{tx_id}/execute`.
+In production the custodian or broker executes it after the check passes.
+
 ## 9. Sandbox clock and market overlays
 
 Sandbox tenants run on a simulated clock over the recorded market history:

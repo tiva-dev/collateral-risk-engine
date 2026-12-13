@@ -36,7 +36,7 @@ module "cri" {
   alert_emails    = ["gilchrist.e@tivafinance.com"]
 
   # Production sizing: dedicated vCPUs, regional high availability, 30 backups.
-  # Not applied until Tiva approves production spend (about USD 300/month).
+  # Founder approved the production spend (about USD 300/month) on 13 Dec 2026.
   monthly_budget_usd       = 600
   db_tier                  = "db-custom-2-7680"
   db_availability          = "REGIONAL"
@@ -47,8 +47,26 @@ module "cri" {
   api_max_instances        = 10
   worker_max_instances     = 4
   schedules_enabled        = true
-  lending_permitted        = false
-  execution_permitted      = false
+  # Advisory until legal and compliance approve (founder rule, 11 Dec 2026): no lending
+  # decisions and no automatic sales in production.
+  lending_permitted   = false
+  execution_permitted = false
+  # The live watcher is how Lombard works (founder, 11 Dec 2026).
+  live_watcher_enabled = true
+  # Lombard Markets main networks wait for the audit and legal view: no test-network keys here.
+  markets_testnet_keys_enabled = false
+  # No institutional data to an external AI provider without contractual and privacy arrangements.
+  analyst_llm_enabled = false
+  # Staff sign-in: the same OAuth web client as staging (Internal audience, ID-token flow, no secret);
+  # its authorised origins must include the production addresses.
+  console_google_client_id = "792931274300-uul8sb01lrp9fqoq7fd3gvge834n6ep2.apps.googleusercontent.com"
+  console_allowed_emails   = ["gilchrist.e@tivafinance.com"]
+  watchlist = [
+    "NASDAQ:TSLA:USD:LISTED_EQUITY", "NASDAQ:NVDA:USD:LISTED_EQUITY", "NASDAQ:AAPL:USD:LISTED_EQUITY",
+    "NYSE:SPY:USD:ETF", "NASDAQ:QQQ:USD:ETF",
+    "NGX:MTNN:NGN:LISTED_EQUITY", "NGX:ZENITHBANK:NGN:LISTED_EQUITY", "NGX:GTCO:NGN:LISTED_EQUITY",
+    "NGX:DANGCEM:NGN:LISTED_EQUITY", "NGX:AIRTELAFRI:NGN:LISTED_EQUITY",
+  ]
 }
 
 variable "wif_pool_name" {

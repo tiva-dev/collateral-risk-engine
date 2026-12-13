@@ -86,9 +86,29 @@ jobs:
             -var "wif_pool_name=projects/${{ steps.ops.outputs.number }}/locations/global/workloadIdentityPools/github" \
             | tee plan.txt
           terraform show -no-color tfplan | grep -E '^\s+# .* will be|^Plan:' | tee summary.txt
+      - name: Start availability probe (database-backed readiness, every 2 s)
+        if: needs.request.outputs.action == 'apply'
+        working-directory: .
+        run: |
+          url=$(jq -r '.probe_url // ""' infra/requests/terraform.json)
+          if [ -n "$url" ]; then
+            nohup bash -c "while true; do c=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' $url/ready); echo \"\$(date -u +%s) \$c\" >> /tmp/probe.log; sleep 2; done" >/dev/null 2>&1 &
+            echo $! > /tmp/probe.pid
+          fi
       - name: Apply
         if: needs.request.outputs.action == 'apply'
         run: terraform apply -input=false -lock-timeout=5m -auto-approve tfplan
+      - name: Availability during and after the apply
+        if: always() && needs.request.outputs.action == 'apply'
+        working-directory: .
+        run: |
+          if [ -f /tmp/probe.pid ]; then
+            sleep 180
+            kill "$(cat /tmp/probe.pid)" || true
+            total=$(wc -l < /tmp/probe.log); bad=$(awk '$2 != "200"' /tmp/probe.log | wc -l)
+            echo "PROBE_RESULT {\"probes\":$total,\"non_200\":$bad,\"first\":$(head -1 /tmp/probe.log | cut -d' ' -f1),\"last\":$(tail -1 /tmp/probe.log | cut -d' ' -f1)}"
+            awk '$2 != "200"' /tmp/probe.log | head -20
+          fi
       - name: Outputs
         if: needs.request.outputs.action == 'apply'
         run: terraform output -json | jq 'del(.[] | select(.sensitive)) | map_values(.value)'

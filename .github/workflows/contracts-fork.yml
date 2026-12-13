@@ -1,0 +1,146 @@
+name: Lombard Markets fork custody
+
+# Can the LombardMarket contract hold real tokenized stocks? Runs ForkCustody.t.sol on forks of
+# Base, Robinhood Chain, BNB Chain and Ethereum with a real holder's tokens. Read-only public
+# RPCs; no keys, no transactions. A failing token is a finding, not a broken build.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "contracts/test/ForkCustody.t.sol"
+      - "contracts/test/ForkCustodyV2.t.sol"
+      - "contracts/test/ForkPools.t.sol"
+      - "contracts/test/ForkLiquidity.t.sol"
+      - "contracts/test/ForkVaultDefi.t.sol"
+      - "contracts/test/ForkCurated.t.sol"
+      - "contracts/test/ForkSameAddress.t.sol"
+      - "contracts/test/ForkBridges.t.sol"
+      - "contracts/test/ForkPasskey.t.sol"
+      - "contracts/src/v2/**"
+      - "contracts/src/liquidity/**"
+      - "research/fork/**"
+      - "contracts/src/adapters/**"
+      - "research/data_sources/fork_tokens.py"
+      - ".github/workflows/contracts-fork.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  custody:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Dependencies (pinned)
+        working-directory: contracts
+        run: |
+          forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
+          forge install foundry-rs/forge-std@v1.9.4 --no-git
+          forge build
+      - name: Sale adapter against Uniswap on Base
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORK_POOLS=true forge test --match-contract ForkPoolsTest --fork-url https://base-rpc.publicnode.com -vv \
+            | tee pools.txt
+          grep -E "PASS|FAIL|FORKPOOLS" pools.txt
+      - name: One-click conversion against Uniswap on Ethereum
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORK_SWAP=true forge test --match-contract ForkSwapTest --fork-url https://ethereum-rpc.publicnode.com -vv | tee swap.txt
+          grep -E "PASS|FAIL|FORKSWAP" swap.txt
+      - name: Same vault address on every chain (Base, Ethereum, Robinhood Chain testnet)
+        working-directory: contracts
+        shell: bash
+        env:
+          FORK_SAME_ADDRESS: "true"
+          RPC_BASE: https://base-rpc.publicnode.com
+          RPC_ETHEREUM: https://ethereum-rpc.publicnode.com
+          RPC_ROBINHOOD_TESTNET: https://rpc.testnet.chain.robinhood.com
+        run: |
+          set -euo pipefail
+          export BLOCK_BASE=$(( $(cast block-number --rpc-url "$RPC_BASE") - 20 ))
+          export BLOCK_ETHEREUM=$(( $(cast block-number --rpc-url "$RPC_ETHEREUM") - 20 ))
+          export BLOCK_ROBINHOOD_TESTNET=$(( $(cast block-number --rpc-url "$RPC_ROBINHOOD_TESTNET") - 20 ))
+          forge test --match-path test/ForkSameAddress.t.sol -vv | tee same.txt
+          grep -E "PASS|FAIL|FORKSAME" same.txt
+      - name: CCTP and USDT0 on Ethereum, as the back end calls them
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          B=$(( $(cast block-number --rpc-url https://ethereum-rpc.publicnode.com) - 20 ))
+          FORK_BRIDGES=true forge test --match-path test/ForkBridges.t.sol --fork-url https://ethereum-rpc.publicnode.com \
+            --fork-block-number $B -vv | tee bridges.txt || {
+            FORK_BRIDGES=true forge test --match-path test/ForkBridges.t.sol --fork-url https://ethereum-rpc.publicnode.com \
+              --fork-block-number $B --match-test usdt0 -vvvv 2>&1 | grep -vE "^\s*$" | tail -70; exit 1; }
+          grep -E "PASS|FAIL|FORKBRIDGE" bridges.txt
+      - name: A passkey account (Coinbase Smart Wallet) owns a vault and borrows, on Base
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          B=$(( $(cast block-number --rpc-url https://base-rpc.publicnode.com) - 20 ))
+          FORK_PASSKEY=true forge test --match-path test/ForkPasskey.t.sol --fork-url https://base-rpc.publicnode.com \
+            --fork-block-number $B -vv | tee passkey.txt
+          grep -E "PASS|FAIL|FORKPASSKEY" passkey.txt
+      - name: Lombard-curated Morpho vault on Ethereum
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          exports=$(MB_CHAIN=1 python3 -I ../research/fork/morpho_market.py)
+          eval "$exports"
+          echo "market $MB_ID ($MB_SYMBOL/USDC, LLTV $MB_LLTV)"
+          FORK_CURATED=true forge test --match-path test/ForkCurated.t.sol --fork-url https://ethereum-rpc.publicnode.com -vv | tee curated.txt
+          grep -E "PASS|FAIL|FORKCURATED" curated.txt
+      - name: Liquidity vault against Morpho Blue on Base
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          exports=$(python3 -I ../research/fork/morpho_market.py)
+          eval "$exports"
+          echo "market $MB_ID ($MB_SYMBOL/USDC, LLTV $MB_LLTV)"
+          FORK_MORPHO=true forge test --match-path test/ForkLiquidity.t.sol --fork-url https://base-rpc.publicnode.com -vv \
+            | tee morpho.txt
+          grep -E "PASS|FAIL|FORKMORPHO" morpho.txt
+          FORK_MORPHO=true forge test --match-path test/ForkVaultDefi.t.sol --fork-url https://base-rpc.publicnode.com -vv \
+            | tee vaultdefi.txt
+          grep -E "PASS|FAIL|FORKVAULT" vaultdefi.txt
+      - name: Find real tokens and holders
+        run: python -I research/data_sources/fork_tokens.py | tee targets.jsonl
+      - name: Fork tests
+        working-directory: contracts
+        run: |
+          set +e
+          while IFS= read -r row; do
+            chain=$(jq -r .chain <<<"$row"); sym=$(jq -r .symbol <<<"$row"); issuer=$(jq -r .issuer <<<"$row")
+            if jq -e .error <<<"$row" >/dev/null; then
+              echo "FORKCUSTODY $chain $sym | $issuer | skipped: $(jq -r .error <<<"$row")"; continue
+            fi
+            FORK=true FORK_TOKEN=$(jq -r .token <<<"$row") FORK_HOLDER=$(jq -r .holder <<<"$row") \
+              forge test --match-path 'test/ForkCustody*.t.sol' --fork-url "$(jq -r .rpc <<<"$row")" -vv \
+              > out.txt 2>&1
+            for t in test_fork_deposit_and_return_on_repayment test_fork_liquidation_sends_the_token_to_the_sale_adapter \
+                     test_fork_vault_withdraw_while_open_then_repay_and_take_back test_fork_vault_liquidation_sends_the_token_to_the_sale_adapter; do
+              line=$(grep -E "\[(PASS|FAIL)[^]]*\] $t" out.txt | head -1)
+              case "$line" in
+                *"[PASS]"*) r=pass ;;
+                *"[FAIL"*) r="FAIL: $(sed -E 's/.*\[FAIL: ?([^]]*)\].*/\1/' <<<"$line" | cut -c1-160)" ;;
+                *) r="no result: $(grep -m1 -iE 'error|revert' out.txt | cut -c1-160)" ;;
+              esac
+              echo "FORKCUSTODY $chain $sym | $issuer | $(jq -r .token <<<"$row") | ${t#test_fork_} | $r"
+            done
+          done < ../targets.jsonl

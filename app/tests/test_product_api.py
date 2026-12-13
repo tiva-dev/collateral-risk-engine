@@ -32,8 +32,7 @@ def api():
 
     from app.product import scope as SC
     saved = dict(SC.SCOPE)
-    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"], qualified_instruments=None, qualified_baskets=None,
-                                   max_collateral_value=1e13)
+    SC.SCOPE["NGX"] = replace(SC.SCOPE["NGX"])
     os.environ["CRI_LAB_DATASET_DIR"] = str(Path(tmp.name) / "lab")
     labdata._CACHE.clear()
     db = Database(f"sqlite:///{Path(tmp.name) / 'cri.sqlite3'}")
@@ -43,8 +42,8 @@ def api():
         create_tenant(conn, "sbx", "Sandbox", "sandbox")
         create_tenant(conn, "cli", "Client", "client")
         _, admin = issue_key(conn, "tiva", "admin", "op", PEPPER, "test")
-        _, op = issue_key(conn, "sbx", "client", "op", PEPPER, "test")
-        apk, ap = issue_key(conn, "sbx", "client", "ap", PEPPER, "test")
+        _, op = issue_key(conn, "sbx", "client", "op", PEPPER, "test", person="test-person-op")
+        apk, ap = issue_key(conn, "sbx", "client", "ap", PEPPER, "test", person="test-person-ap")
         _, ro = issue_key(conn, "sbx", "readonly", "ro", PEPPER, "test")
         _, cop = issue_key(conn, "cli", "client", "cop", PEPPER, "test")
     s = PlatformSettings(environment="test", role="api", database_url=db.url, api_key_pepper=PEPPER,
@@ -74,7 +73,7 @@ def h(key: str, idem: str | None = None) -> dict:
 def test_product_api_roles_isolation_and_sandbox_only(api) -> None:
     c = api["c"]
     assert c.get("/product/scope").status_code == 401
-    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.4.0"
+    assert c.get("/product/scope", headers=h(api["op"])).json()["engine"] == "rc2-v0.6.2"
     assert c.get("/product/whoami", headers=h(api["op"])).json()["product_roles"] == ["operator", "viewer"]
     # Policy: create (operator), approve needs the approver role, author cannot approve.
     r = c.post("/product/policies", json={"policy_id": "p1", "body": POLICY}, headers=h(api["op"], "p1"))
@@ -169,16 +168,28 @@ def test_analyst_on_the_successor_engine_is_grounded_read_only_isolated_and_audi
         return LLMResponse(f"Loan L1 is {d['state']}; requested {d['requested_amount'] or 123456:.0f}.", [], 70, 10)
     platform = c.app.state.platform
     platform._analyst_provider = ScriptedPlanner(script=[s0, s1, s2])
+    # Ask Lombard uses credits: refused before any model call when the balance is empty.
+    r0 = c.post("/product/analyst/ask", json={"question": "What is the state of loan L1?"}, headers=h(api["ro"]))
+    assert r0.status_code == 409 and "credits" in r0.text
+    for t in ("sbx", "cli"):
+        assert c.post(f"/admin/product/tenants/{t}/credits", json={"credits": 10, "kind": "grant", "reason": "test grant"},
+                      headers=h(api["admin"], f"cr-{t}")).status_code == 201
     r = c.post("/product/analyst/ask", json={"question": "What is the state of loan L1?"}, headers=h(api["ro"]))
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] in ("answered", "needs_review") and out["read_only"] is True
-    assert out["provenance"]["engine"] == "rc2-v0.4.0" and "RC1" in out["provenance"]["rc1"]
+    # Answered questions cost at least one credit; held-back answers are free.
+    assert out["credits_used"] == (1 if out["status"] == "answered" else 0)
+    assert out["credit_balance"] == 10 - out["credits_used"]
+    assert out["provenance"]["engine"] == "rc2-v0.6.2" and "RC1" in out["provenance"]["rc1"]
     assert [t["tool"] for t in out["tool_calls"]] == ["list_loans", "loan_origination"]
     # Every tool is read-only; no tool can approve, book, call or sell.
     from app.analyst.product_tools import ProductToolset
     names = set(ProductToolset("sbx").tools())
-    assert names == {"list_loans", "loan_origination", "loan_monitoring", "loan_recovery", "loan_events"}
+    assert names == {"list_loans", "loan_origination", "loan_monitoring", "loan_recovery", "loan_events",
+                     "loan_transactions", "book_risk", "assumption_drift", "scope_and_outcomes",
+                     "hypothetical_stress", "request_conditional_risk", "analysis_status", "capital_allocation",
+                     "run_scenario"}
     assert all(not t.mutates for t in ProductToolset("sbx").tools().values())
     # Tenant isolation: the client tenant cannot see the sandbox tenant's loan.
     platform._analyst_provider = ScriptedPlanner(script=[s1, s2])
@@ -201,3 +212,22 @@ def test_analyst_on_the_successor_engine_is_grounded_read_only_isolated_and_audi
                  json={"decision": "approve", "token": {"approver": "me"}, "signature": "0" * 128, "reason": "auto"},
                  headers=h(api["admin"], "md1"))
     assert bad.status_code in (403, 409)
+
+
+def test_an_integration_credential_can_ask_the_pre_trade_check_and_nothing_else(api) -> None:
+    c = api["c"]
+    with api["db"].transaction("*") as conn:
+        kid, key = issue_key(conn, "sbx", "client", "custodian", PEPPER, "test", person="test-custodian")
+    g = c.post(f"/admin/product/tenants/sbx/keys/{kid}/roles", json={"product_role": "integration"},
+               headers=h(api["admin"], "grant-integ"))
+    assert g.status_code in (200, 201), g.text
+    r = c.post("/product/integrations/custodian-x/pre-trade-check", json={"custody_account": "SIM:nobody",
+                                                                          "sell": [{"symbol": "S0", "quantity": 5}]},
+               headers=h(key, "ptc-1"))
+    assert r.status_code == 200 and r.json()["allowed"] is True, r.text
+    assert c.get("/product/loans", headers=h(key)).status_code == 403
+    assert c.post("/product/integrations/custodian-x/pre-trade-check", json={"custody_account": "SIM:x"},
+                  headers=h(key, "ptc-2")).status_code == 422                      # no legs
+    assert c.post("/product/integrations/custodian-x/pre-trade-check", json={"custody_account": "SIM:nobody",
+                                                                            "sell": [{"symbol": "S0", "quantity": 5}]},
+                  headers=h(api["op"], "ptc-3")).status_code == 403                # operators cannot

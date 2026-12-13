@@ -11,8 +11,11 @@ from dataclasses import fields, replace
 from datetime import date
 from typing import Any
 
+import numpy as np
+
 from app.lab.data import (
     CCY,
+    COMPOSITES,
     DATASETS,
     LabDataError,
     build_position,
@@ -42,6 +45,9 @@ PRESETS = {
             "portfolios": {"banks": {"GTCO": .25, "ZENITHBANK": .25, "ACCESSCORP": .25, "UBA": .25},
                            "mixed": {"MTNN": .25, "DANGCEM": .25, "GTCO": .25, "SEPLAT": .25},
                            "telco": {"MTNN": .6, "AIRTELAFRI": .4}}},
+    "CRYPTO": {"single": ["BTC", "ETH", "SOL", "XRP", "LTC"],
+               "portfolios": {"majors": {"BTC": .6, "ETH": .4}, "basket": {"BTC": .4, "ETH": .3, "SOL": .15,
+                                                                          "XRP": .15}}},
 }
 CONTRACT_TEMPLATES = {
     "one_year_capitalised": {"tenor_days": 365, "interest_treatment": "capitalised"},
@@ -74,10 +80,10 @@ INPUT_EFFECTS = [
 
 
 def _num(x: Any, name: str, lo: float, hi: float) -> float:
-    try:
-        v = float(x)
-    except (TypeError, ValueError) as exc:
-        raise LabDataError(f"{name} must be a number") from exc
+    # Strict types (F46): booleans, numeric strings and other coercible values are rejected.
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        raise LabDataError(f"{name} must be a number (got {type(x).__name__})")
+    v = float(x)
     if not (math.isfinite(v) and lo <= v <= hi):
         raise LabDataError(f"{name} must be between {lo} and {hi}")
     return v
@@ -85,7 +91,8 @@ def _num(x: Any, name: str, lo: float, hi: float) -> float:
 
 def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
     d = dict(d or {})
-    base: dict[str, Any] = {"annual_rate": 0.25 if market == "NGX" else 0.10}
+    ngn = market == "NGX" or market.endswith("@NGN")          # naira loans
+    base: dict[str, Any] = {"annual_rate": 0.25 if ngn else 0.10}
     if d.get("template"):
         if d["template"] not in CONTRACT_TEMPLATES:
             raise LabDataError(f"template must be one of {sorted(CONTRACT_TEMPLATES)}")
@@ -100,7 +107,10 @@ def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
     for k in ("tenor_days", "accrual_period_days", "margin_call_grace_sessions", "liquidation_delay_sessions",
               "settlement_days"):
         if k in base:
-            base[k] = int(_num(base[k], k, 0 if k != "tenor_days" else 1, 3650))
+            x = _num(base[k], k, 0 if k != "tenor_days" else 1, 3650)
+            if x != int(x):
+                raise LabDataError(f"{k} must be a whole number")
+            base[k] = int(x)
     for k in ("annual_rate", "upfront_fee_rate", "periodic_fee_rate"):
         if k in base:
             base[k] = _num(base[k], k, 0, 2)
@@ -108,8 +118,8 @@ def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
         if k in base:
             base[k] = _num(base[k], k, 0, 1)
     for k in ("fee_financed", "refinancing_allowed"):
-        if k in base:
-            base[k] = bool(base[k])
+        if k in base and not isinstance(base[k], bool):
+            raise LabDataError(f"{k} must be true or false")
     try:
         return ContractTerms(**base)
     except (TypeError, ValueError) as exc:
@@ -119,7 +129,7 @@ def parse_contract(d: dict[str, Any] | None, market: str) -> ContractTerms:
 def parse_policy(d: dict[str, Any] | None) -> LenderPolicy:
     d = dict(d or {})
     lp = LenderPolicy()
-    for k in ("listed_equity_ltv", "etf_ltv", "portfolio_cap", "capacity_utilisation", "lifetime_el_budget",
+    for k in ("listed_equity_ltv", "etf_ltv", "crypto_ltv", "portfolio_cap", "capacity_utilisation", "lifetime_el_budget",
               "max_intervention_probability_term"):
         if d.get(k) not in (None, ""):
             lp = replace(lp, **{k: _num(d[k], k, 0, 1)})
@@ -137,18 +147,31 @@ def _date(x: Any) -> date | None:
         raise LabDataError("as_of must be YYYY-MM-DD or 'latest'") from exc
 
 
+def _vols(v: Any) -> dict[str, float] | None:
+    """Per-instrument volume multipliers of a hypothetical scenario (0.01 to 100)."""
+    if not v:
+        return None
+    if not isinstance(v, dict) or len(v) > 100:
+        raise LabDataError("volume_multipliers must map at most 100 symbols to multipliers")
+    return {str(k).upper(): _num(x, f"volume_multipliers[{k}]", 0.01, 100) for k, x in v.items()}
+
+
 def _common(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
             ) -> tuple[str, Any, ContractTerms, LenderPolicy, int, int | None]:
     market = str(req.get("market", "")).upper()
-    if market not in DATASETS:
-        raise LabDataError(f"market must be one of {sorted(DATASETS)}")
+    from app.lab.data import is_market
+    if not is_market(market):
+        raise LabDataError(f"market must be one of {sorted(DATASETS) + sorted(COMPOSITES)}, or a dollar market with "
+                           "@NGN for a naira loan")
     va = str(req.get("volume_assumption", "observed_only"))
     if va != "observed_only" and not (va.startswith("assume_") and va.endswith("d")
                                        and va[7:-1].isdigit() and 1 <= int(va[7:-1]) <= 250):
         raise LabDataError("volume_assumption must be observed_only or assume_<N>d (N sessions at 10%)")
     pos = build_position(market, list(req.get("positions") or []), _date(req.get("as_of")), va,
                          _num(req.get("volume_multiplier", 1.0), "volume_multiplier", 0.01, 100),
-                         price_overlay=price_overlay)
+                         price_overlay=price_overlay, supplement=req.get("feed_supplement"),
+                         quotes=req.get("quotes"), volume_multipliers=_vols(req.get("volume_multipliers")),
+                         fx_history=req.get("fx_history"), currency_conversion=req.get("currency_conversion"))
     n_paths = int(_num(req.get("n_paths", 1000), "n_paths", 200, MAX_PATHS))
     seed = None if req.get("seed") in (None, "") else int(_num(req["seed"], "seed", 0, 2**62))
     return market, pos, parse_contract(req.get("contract"), market), parse_policy(req.get("policy")), n_paths, seed
@@ -204,9 +227,11 @@ def admission(req: dict[str, Any], pos: Any) -> dict[str, Any]:
     if va != "observed_only" or vm != 1.0:
         return {"admissible": False, "mode": "hypothetical_stress",
                 "reason": f"volume assumption {va}, multiplier {vm}: hypothetical inputs, not evidence"}
+    from app.markets.rc2_profiles import profile_for_exchange
     market = str(req.get("market", "")).upper()
-    el = [check_instrument(h.asset_id, market, pos.bars.get(data_key(h), []), pos.decision_date, h.currency,
-                           pos.currency).as_dict() for h in pos.holdings]
+    el = [check_instrument(h.asset_id, getattr(profile_for_exchange(h.exchange), "code", None) or market,
+                           pos.bars.get(data_key(h), []), pos.decision_date, h.currency, pos.currency,
+                           calendar_market=pos.grid_market).as_dict() for h in pos.holdings]
     return {"admissible": all(e["eligible"] for e in el), "mode": "admissible", "eligibility": el}
 
 
@@ -338,7 +363,9 @@ def _v3_inputs(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
     try:
         borrower = SCH.borrower(req.get("borrower"))
         policy = SCH.policy(req.get("monitoring"), admissible=(mode == "admissible"))
-        econ = SCH.economics(req.get("economics") or {"funding_rate": 0.20 if market == "NGX" else 0.05})
+        from app.lab.data import loan_currency
+        econ = SCH.economics(req.get("economics") or {"funding_rate": 0.20 if loan_currency(market) == "NGN"
+                                                      else 0.05})
     except SCH.InputError as exc:
         raise LabDataError(str(exc)) from exc
     liquidity = {str(k).upper(): _num(v, f"liquidity[{k}]", 1, 1e13) for k, v in (req.get("liquidity") or {}).items()}
@@ -379,8 +406,8 @@ def v3_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
                           "advisory": "advisory research only: no lending, no liquidation"})
     except ValueError as exc:
         raise LabDataError(str(exc)) from exc
-    out = V3.decision(m, appetite, borrower, policy, econ, lp, rounding=_num(req.get("rounding", 1000), "rounding",
-                                                                             1, 1e9),
+    out = V3.decision(m, appetite, borrower, policy, econ, lp,
+                      rounding=(None if req.get("rounding") in (None, "") else _num(req["rounding"], "rounding", 1, 1e9)),
                       with_frontier=bool(opts.get("frontier", True)), with_compare=bool(opts.get("compare", True)),
                       requested_amount=(None if requested in (None, "") else
                                         _num(requested, "requested_amount", 0, 1e13)),
@@ -394,6 +421,225 @@ def v3_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None
     out["position"] = pos.data_notes
     out["liquidity_scenario"] = liquidity or None
     out["advisory"] = "advisory research only: no lending, no liquidation"
+    return _sanitize(out)
+
+
+def _ttc_policy(req: dict[str, Any]) -> Any:
+    from app.rc2.v3 import ttc as T
+    js = dict(req.get("time_to_cash") or {})
+    bad = sorted(set(js) - {"confidence", "first_month_call_share"})
+    if bad:
+        raise LabDataError(f"unknown time_to_cash fields: {bad}")
+    return T.TTCPolicy(confidence=_num(js.get("confidence", 0.99), "time_to_cash.confidence", 0.9, 0.999),
+                       first_month_call_share=_num(js.get("first_month_call_share", 0.10),
+                                                   "time_to_cash.first_month_call_share", 0.01, 0.5))
+
+
+# Empirical qualification of the time-to-cash method by market: a market is "qualified" once its
+# backtest and calibration on real history have passed; until then decisions say so.
+# Markets not listed here are qualified (US, NGX, US+CRYPTO and the naira loans on dollar
+# collateral; approvals and their evidence: docs/governance/MARKET_QUALIFICATIONS.md).
+MARKET_QUALIFICATION = {
+                        "CRYPTO": "provisional: replayed on real prices from 2021 to 2026 with monitoring every 15 "
+                                  "minutes, 1 of 2,278 loans lost money (3.9% of the loan, a 15-minute crash in June "
+                                  "2023 after a warning 5 days earlier); in the March 2020 crash (daily prices only) "
+                                  "6 of 480 did; a side-by-side with a fixed 50% lender under the same monitoring is "
+                                  "pending"}
+
+
+# Instruments accepted before their own validation is approved: any decision holding one says
+# "provisional" with this evidence (9 Dec 2026; docs/research/STABLECOIN_PROTOCOL.md).
+INSTRUMENT_QUALIFICATION = {
+    "USDT": ("provisional: USDT (a dollar stablecoin) failed the engine's own bad-case check on 9 Dec 2026 (its "
+             "real 5-session low beat the model's 1-in-100 on 3.2% of dates, limit 2%); a de-peg method tested on "
+             "15-minute prices on 10 Dec 2026 passed for USDT, and awaits approval and building into the engine"),
+    "USDG": ("provisional: USDG (Paxos Global Dollar) passed the de-peg method's tests on 15-minute prices on "
+             "10 Dec 2026 (55 dates, 247 loans, none lost) on 15 months of history with no de-peg of its own; the "
+             "method awaits approval and building into the engine, which still uses its own bad case"),
+    "USDC": ("provisional: USDC failed the de-peg method's replay on 15-minute prices on 10 Dec 2026: a loan "
+             "opened during its March 2023 de-peg lost 9.3% (1 of 1,944 loans)"),
+    "OUSD": ("provisional: OUSD (Open USD, launched 30 Sep 2026) has too little price history to be tested")}
+
+
+def method_applied(market: str, symbols: list[str]) -> list[str]:
+    """Instruments added to a market's dataset after the method was tested (the dataset records
+    them under ``extends.added``): the same method is applied to each one's own data (founder,
+    10 Dec 2026: test on a subset, apply across stocks and markets); decisions say so instead of
+    calling them tested."""
+    from app.lab.data import components, dataset
+    added: dict[str, set[str]] = {}
+    for m_ in components(market):
+        try:
+            added[m_] = set(((dataset(m_).get("meta") or {}).get("extends") or {}).get("added") or {})
+        except Exception:  # noqa: BLE001, S112 - no dataset for this market on this service
+            continue
+    out: set[str] = set()
+    for x in symbols:
+        exch, _, sym = x.rpartition(":")
+        # the holding's market from its exchange (crypto "BTC" is not the US trust "BTC")
+        hm = ("CRYPTO" if exch.upper() in ("CRYPTO", "ALPACA_CRYPTO") else "NGX" if exch.upper() == "NGX"
+              else "US" if exch else None)
+        cands = [hm] if hm else list(added)
+        if any(sym in added.get(c, set()) for c in cands):
+            out.add(sym)
+    return sorted(out)
+
+
+def qualification(market: str, symbols: list[str]) -> str:
+    """The decision's qualification: the market's, or an instrument's provisional evidence. The
+    method is the market's; instruments added after it was tested are recorded in the decision's
+    evidence (``instruments_added_after_validation``), not as a label (founder, 11 Dec 2026)."""
+    q = MARKET_QUALIFICATION.get(market, "qualified")
+    extra = [INSTRUMENT_QUALIFICATION[s_.split(":")[1] if ":" in s_ else s_] for s_ in symbols
+             if (s_.split(":")[1] if ":" in s_ else s_) in INSTRUMENT_QUALIFICATION]
+    if not extra:
+        return q
+    return "; ".join(dict.fromkeys(([q] if q != "qualified" else []) + extra))
+
+
+def ttc_decision(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
+    """CRI's lending decision by time-to-cash (adopted 6 Dec 2026): the starting amount and
+    the margin-call level from the time the collateral takes to turn into cash, the bad-case
+    fall over that time, selling costs and interest; the approved amount is the lower of that
+    and the institution's maximum. Unsupported data returns UNSUPPORTED_DATA (no numbers)."""
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import engine as V3
+    from app.rc2.v3 import ttc as T
+    (market, pos, c, lp, n_paths, seed, mode, _borrower, policy, _econ, liquidity, cash,
+     partial) = _v3_inputs(req, price_overlay)
+    tp = _ttc_policy(req)
+    requested = req.get("requested_amount")
+    try:
+        m = _v3_model(pos, c, lp, min(n_paths, 200), seed, cash, liquidity, mode, partial, policy, surfaces=False)
+    except UnsupportedData as exc:
+        return _sanitize({**exc.payload(), "position": pos.data_notes,
+                          "advisory": "advisory research only: no lending, no liquidation"})
+    except ValueError as exc:
+        raise LabDataError(str(exc)) from exc
+    delay = int(policy.delays(c)["call_and_grace"])
+    t = T.assess(m, tp, action_delay=delay)
+    # Amounts are rounded down to the lending unit (as the simulation's search: 1,000 by default).
+    unit = 1000.0 if req.get("rounding") in (None, "") else _num(req["rounding"], "rounding", 1, 1e9)
+    start = math.floor(float(t["starting_amount"]) / unit) * unit
+    ceiling = math.floor(float(m.ceiling) / unit) * unit
+    approved = min(start, ceiling)
+    binding = "time-to-cash starting amount" if start <= ceiling else "institutional maximum"
+    confirmed = bool(t["independent_rerun"]["confirmed"])
+    out: dict[str, Any] = {
+        "method": T.METHOD, "engine": V3.ENGINE, "mode": mode, "market": market,
+        "decision_status": "CONFIRMED" if confirmed else "UNCONFIRMED",
+        "status": ("time-to-cash decision; confirmed by an independent resampling" if confirmed else
+                   "time-to-cash decision: the independent resampling disagreed beyond the tolerance"),
+        "collateral_value": m.mv, "cri_amount": start, "cri_ltv": start / max(m.mv, 1e-12),
+        "cri_capacity_verified_amount": start if confirmed else None,
+        "cri_capacity_verification": {"method": "independent resampling", **t["independent_rerun"]},
+        "institutional_maximum": ceiling, "approved_amount": approved, "final_amount": approved,
+        "binding": binding, "time_to_cash": t,
+        "monitoring_reference": {"origination_capacity": start, "origination_recoverable": t["call_amount"],
+                                 "call_amount": t["call_amount"], "call_ltv": t["call_ltv"],
+                                 "use": "margin call when the obligation exceeds the time-to-cash call amount "
+                                        "recomputed at the current state; new draws restricted above the starting "
+                                        "amount recomputed at the current state"},
+        "constraint_satisfaction": {"constraints": {
+            "first_month_call_share": {"value": tp.first_month_call_share, "limit": tp.first_month_call_share,
+                                       "ok": True},
+            "independent_resampling": {"value": t["independent_rerun"]["difference"],
+                                       "limit": t["independent_rerun"]["tolerance"], "ok": confirmed}}},
+        "explanation_lines": T.explain(t, CCY.get(market, "")),
+        "low_ltv_explanation": T.explain(t, CCY.get(market, "")) if start / max(m.mv, 1e-12) < 0.3 else None,
+        "eligibility": getattr(m, "eligibility", None), "excluded_collateral": getattr(m, "excluded", None),
+        "position": pos.data_notes, "advisory": "advisory research only: no lending, no liquidation",
+        "qualification": qualification(market, [f"{h.exchange}:{h.asset_id}" for h in pos.holdings]),
+        "instruments_added_after_validation": method_applied(market, [f"{h.exchange}:{h.asset_id}" for h in pos.holdings])}
+    if requested not in (None, ""):
+        out["requested_amount"] = _num(requested, "requested_amount", 0, 1e13)
+    # The lender's view of margin calls over the term: at the approved amount, at the requested
+    # amount when one is given, and across starting LTVs.
+    prep = T.prepare(m, delay)
+    grid = [round(x, 2) for x in np.arange(0.10, min(0.95, t["call_ltv"]) + 1e-9, 0.05)]
+    out["call_outlook"] = {"at_approved": T.call_outlook(prep, approved, t["call_ltv"], ltv_grid=grid)}
+    if out.get("requested_amount"):
+        out["call_outlook"]["at_requested"] = T.call_outlook(prep, float(out["requested_amount"]), t["call_ltv"])
+    out["assessment_outcome"] = V3.assessment_outcome(out)
+    return _sanitize(out)
+
+
+def _initial_state(js: Any, _unused: Any, m: Any) -> dict[str, Any] | None:
+    """Validate an existing loan's state (F19) and map per-symbol order quantities onto the
+    model's instrument order. Strict types; unknown keys are refused."""
+    if not js:
+        return None
+    if not isinstance(js, dict):
+        raise LabDataError("initial_state must be an object")
+    bad = sorted(set(js) - {"principal", "accrued", "arrears", "days_elapsed", "pending", "open_order"})
+    if bad:
+        raise LabDataError(f"unknown initial_state fields: {bad}")
+    out: dict[str, Any] = {}
+    for k in ("principal", "accrued", "arrears", "days_elapsed"):
+        if k in js:
+            out[k] = _num(js[k], f"initial_state.{k}", 0, 1e13)
+    out["pending"] = [[int(_num(a, "initial_state.pending sessions", 1, 60)), _num(b, "initial_state.pending amount",
+                                                                                     0, 1e13)]
+                      for a, b in (js.get("pending") or [])]
+    oo = js.get("open_order")
+    if oo:
+        names = [str(i.key).upper() for i in m.ins]
+
+        def vec(d: dict[str, Any]) -> list[float]:
+            v = [0.0] * len(names)
+            for sym, qv in (d or {}).items():
+                hit = [j for j, nm in enumerate(names) if str(sym).upper() in nm.replace(":", " ").replace("|", " ").split()]
+                if not hit:
+                    raise LabDataError(f"initial_state.open_order: {sym} is not in the collateral")
+                v[hit[0]] = _num(qv, "initial_state.open_order quantity", 0, 1e13)
+            return v
+        mode = oo.get("mode", 1)
+        if mode not in (1, 2, 3):
+            raise LabDataError("initial_state.open_order.mode must be 1, 2 or 3")
+        out["open_order"] = {"live": vec(oo.get("live") or {}), "mode": mode,
+                             "scheduled": [[int(_num(k, "scheduled sessions", 1, 60)), vec(d)]
+                                           for k, d in (oo.get("scheduled") or [])]}
+    return out
+
+
+def onchain_levels(req: dict[str, Any], price_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Lombard Markets (11 Dec 2026): the levels Lombard signs for a loan held in the market
+    contract, from the same time-to-cash method as every Lombard decision:
+      - target: the starting LTV (a liquidation sells only enough to restore it);
+      - call: the margin-call LTV (past it the time to turn the collateral into cash, during the
+        borrower's cure window, no longer covers the debt in the bad case);
+      - liquidation: the LTV at which a sale started at once recovers the debt in the bad case
+        (no waiting: past it, every day lowers what a sale recovers below the debt);
+      - start cap: the approved LTV (the lower of the starting amount and the institution's maximum).
+    Unsupported data returns UNSUPPORTED_DATA and no levels."""
+    from app.rc2.eligibility import UnsupportedData
+    from app.rc2.v3 import ttc as T
+    (market, pos, c, lp, n_paths, seed, mode, _borrower, policy, _econ, liquidity, cash,
+     partial) = _v3_inputs(req, price_overlay)
+    tp = _ttc_policy(req)
+    try:
+        m = _v3_model(pos, c, lp, min(n_paths, 200), seed, cash, liquidity, mode, partial, policy, surfaces=False)
+    except UnsupportedData as exc:
+        return _sanitize({**exc.payload(), "position": pos.data_notes})
+    except ValueError as exc:
+        raise LabDataError(str(exc)) from exc
+    delay = int(policy.delays(c)["call_and_grace"])
+    t = T.assess(m, tp, action_delay=delay)
+    prep = T.prepare(m, delay)
+    now = T.recoverable(prep, [0], tp)[0]
+    mv = max(float(m.mv), 1e-12)
+    start = float(t["starting_amount"])
+    approved = min(start, float(m.ceiling))
+    out = {"status": "LEVELS", "market": market, "collateral_value": float(m.mv),
+           "target_ltv": start / mv, "call_ltv": float(t["call_ltv"]),
+           "liquidation_ltv": min(float(now["recoverable"]) / mv, 0.99), "approved_ltv": approved / mv,
+           "approved_amount": approved, "binding": ("time-to-cash starting amount" if start <= float(m.ceiling)
+                                                    else "institutional maximum"),
+           "decision_status": "CONFIRMED" if bool(t["independent_rerun"]["confirmed"]) else "UNCONFIRMED",
+           "bad_case_fall_now": float(now["bad_case_fall"]),
+           "explanation_lines": T.explain(t, CCY.get(market, "")),
+           "qualification": qualification(market, [f"{h.exchange}:{h.asset_id}" for h in pos.holdings]),
+           "position": pos.data_notes}
     return _sanitize(out)
 
 
@@ -428,6 +674,31 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
                           "advisory": "advisory research only: no lending, no liquidation"})
     except ValueError as exc:
         raise LabDataError(str(exc)) from exc
+    rec_fn = None
+    restore_fn = None
+    ttc_now = None
+    if str(req.get("method", "time_to_cash")) == "time_to_cash":
+        from app.rc2.v3 import ttc as T
+        tp = _ttc_policy(req)
+        ttc_now = T.assess(m, tp, action_delay=int(policy.delays(c)["call_and_grace"]))
+        prep = T.prepare(m, int(policy.delays(c)["call_and_grace"]))
+
+        def rec_fn(ds: list[int]) -> dict[int, float]:
+            r = T.recoverable(prep, list(ds), tp)
+            return {d: r[d]["recoverable"] for d in ds}
+
+        target = str(req.get("recovery_target") or "notice")
+
+        def restore_fn(call_threshold: float) -> float:
+            # The restoration level of the institution's recovery target (policy recovery_target).
+            if target == "escalation":
+                d_esc = int(policy.delays(c)["escalation"])
+                return float(T.recoverable(prep, [d_esc], tp)[d_esc]["recoverable"])
+            return T.notice_clear_level(prep, call_threshold, quantile=0.10 if target == "notice_1in10" else 0.01,
+                                        pol=tp)
+        # New draws are restricted above the starting amount recomputed now (no stale capacity).
+        ccap = ttc_now["starting_amount"]
+        req = {**req, "current_capacity_as_of": f"{pos.decision_date} (time-to-cash, this pass)"}
     out = V3.monitor(m, debt, policy, borrower, econ,
                      None if cap in (None, "") else _num(cap, "origination_capacity", 0, 1e13),
                      None if rec0 in (None, "") else _num(rec0, "origination_recoverable", 0, 1e13),
@@ -435,7 +706,17 @@ def v3_monitor(req: dict[str, Any], price_overlay: dict[str, Any] | None = None)
                      int(_num(req.get("call_age_sessions", 0), "call_age_sessions", 0, 250)),
                      pending_proceeds=pending,
                      current_capacity=None if ccap in (None, "") else _num(ccap, "current_capacity", 0, 1e13),
-                     current_capacity_as_of=req.get("current_capacity_as_of"), conditional=conditional)
+                     current_capacity_as_of=req.get("current_capacity_as_of"), conditional=conditional,
+                     initial_state=_initial_state(req.get("initial_state"), None, m), recoverable_fn=rec_fn,
+                     restoration_fn=restore_fn if rec_fn is not None else None)
+    if ttc_now is not None:
+        out["time_to_cash"] = ttc_now
+        out["explanation_lines"] = T.explain(ttc_now)
+        out["margin_call_warning"] = T.advance_warning(prep, float(out.get("obligation_used", debt)),
+                                                       float(out["call_threshold"]), int(out.get("stage", 0)), pol=tp)
+        rem = int(req.get("remaining_days") or c.tenor_days)
+        out["call_outlook"] = T.call_outlook(prep, float(out.get("obligation_used", debt)), ttc_now["call_ltv"],
+                                             sessions=max(1, round(rem * prep.spy / 365)))
     out["status"] = "MONITORED"
     out["position"] = pos.data_notes
     out["advisory"] = "advisory research only: no orders are placed"

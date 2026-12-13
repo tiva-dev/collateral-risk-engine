@@ -1,0 +1,119 @@
+name: Lombard Markets test loan
+
+# A borrower wallet (the test deployer) asks Lombard's API for signed terms, then borrows on the
+# test network: approve the stock tokens, submit the terms, read the loan back. Test networks only.
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["infra/requests/markets_demo.json"]
+  workflow_dispatch:
+    inputs:
+      request:
+        description: "request file under infra/requests"
+        default: "markets_demo.json"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  loan:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          R=infra/requests/${{ inputs.request || 'markets_demo.json' }}
+          echo "request=$R" >> "$GITHUB_OUTPUT"
+          echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+          echo "network=$(jq -r .network $R)" >> "$GITHUB_OUTPUT"
+          case "$(jq -r .network $R)" in robinhood-testnet|robinhood-testnet-v2) ;; *) echo "::error::test networks only"; exit 1 ;; esac
+          echo "rpc=https://rpc.testnet.chain.robinhood.com" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: RPC from Python (diagnostic; default and generic user agent)
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, urllib.error
+          body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}).encode()
+          for ua in (None, "rpc-client/1.0"):
+              h = {"content-type": "application/json"}
+              if ua:
+                  h["user-agent"] = ua
+              try:
+                  with urllib.request.urlopen(urllib.request.Request("https://rpc.testnet.chain.robinhood.com", data=body, headers=h), timeout=20) as r:
+                      print("RPCDIAG", ua or "python default", r.status, r.read()[:80])
+              except urllib.error.HTTPError as e:
+                  print("RPCDIAG", ua or "python default", "HTTP", e.code, e.read()[:120])
+              except Exception as e:
+                  print("RPCDIAG", ua or "python default", type(e).__name__, str(e)[:120])
+          PY
+      - name: Ask Lombard for signed terms
+        id: terms
+        run: |
+          set -euo pipefail
+          R=${{ steps.cfg.outputs.request }}
+          API=https://uselombard.io/markets/v1
+          body=$(jq -c '{borrower, offer_id, assets: [.collateral[].token], amounts: [.collateral[] | select(.amount) | .amount], amount}' $R)
+          echo "request $body"
+          job=$(curl -sS -X POST -H 'content-type: application/json' -d "$body" "$API/terms/${{ steps.cfg.outputs.network }}")
+          echo "queued $job"
+          poll=$(jq -r .poll <<<"$job")
+          for i in $(seq 1 60); do
+            sleep 10
+            res=$(curl -sS "https://uselombard.io$poll")
+            st=$(jq -r .status <<<"$res")
+            [ "$st" = "succeeded" ] || [ "$st" = "failed" ] && break
+          done
+          echo "$res" | jq '{status, error, outcome: .result.outcome, reason: .result.reason, collateral_value: .result.collateral_value, approved_amount: .result.approved_amount, levels: .result.levels, max_ltv_bps: .result.max_ltv_bps, notes: .result.notes, decision_status: .result.decision_status, qualification: .result.qualification, explanation: .result.explanation, signer: .result.signer, seconds: .result.seconds}'
+          [ "$(jq -r .result.outcome <<<"$res")" = "SIGNED" ] || { echo "::error::no signed terms"; exit 1; }
+          echo "$res" > terms.json
+      - name: Borrow on the test network (deployer key from Secret Manager, never printed)
+        run: |
+          set -euo pipefail
+          RPC=${{ steps.cfg.outputs.rpc }}
+          PK=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PK"
+          r=$(jq -c .result terms.json)
+          M=$(jq -r .market <<<"$r")
+          V=$(jq -r '.version // 1' <<<"$r")
+          if [ "$V" = "1" ]; then
+            for a in $(jq -r '.assets[]' <<<"$r"); do
+              cast send "$a" "approve(address,uint256)" "$M" "$(cast max-uint)" --rpc-url "$RPC" --private-key "$PK" >/dev/null
+            done
+          fi
+          t=$(jq -r '.terms | "(\(.borrower),\(.offerId),\(.portfolio),\(.amount),\(.maxLtvBps),(\(.levels.callBps),\(.levels.liquidationBps),\(.levels.targetBps)),\(.nonce),\(.deadline))"' <<<"$r")
+          assets="[$(jq -r '.assets | join(",")' <<<"$r")]"
+          amounts="[$(jq -r '.amounts | join(",")' <<<"$r")]"
+          B=$(jq -r .terms.borrower <<<"$r")
+          if [ "$V" = "1" ]; then
+            tx=$(cast send "$M" "borrow((address,uint64,bytes32,uint256,uint16,(uint16,uint16,uint16),uint64,uint64),bytes,address[],uint256[],address)" \
+                   "$t" "$(jq -r .signature <<<"$r")" "$assets" "$amounts" "$B" --rpc-url "$RPC" --private-key "$PK" --json)
+          else
+            # vault loan: the tokens stay in the vault; the loan is paid to the receiver (here the borrower's wallet)
+            tx=$(cast send "$M" "borrow((address,uint64,bytes32,uint256,uint16,(uint16,uint16,uint16),uint64,uint64),bytes,address,address[],uint256[],address)" \
+                   "$t" "$(jq -r .signature <<<"$r")" "$(jq -r .vault <<<"$r")" "$assets" "$amounts" "$B" --rpc-url "$RPC" --private-key "$PK" --json)
+          fi
+          echo "MARKETSLOAN tx $(jq -r .transactionHash <<<"$tx") status $(jq -r .status <<<"$tx")"
+          echo "MARKETSLOAN version $V vault $(jq -r '.vault // "-"' <<<"$r")"
+          echo "MARKETSLOAN ltv_bps $(cast call "$M" "ltvBps(uint256)(uint256)" 0 --rpc-url "$RPC")"
+          echo "MARKETSLOAN levels_now $(cast call "$M" "levelsNow(uint256)((uint16,uint16,uint16))" 0 --rpc-url "$RPC")"
+          echo "MARKETSLOAN collateral $(cast call "$M" "collateral(uint256)(address[],uint256[])" 0 --rpc-url "$RPC")"
+      - name: API errors (tracebacks behind a 5xx)
+        if: failure()
+        run: |
+          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-api" AND severity>=ERROR' \
+            --project tiva-cri-stg-cda9 --freshness=30m --limit=6 --format='value(timestamp, textPayload, jsonPayload.message)' || true
+      - name: Keeper activity in the live watcher (last 2 hours)
+        if: always()
+        run: |
+          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-watcher" AND (textPayload:"markets" OR jsonPayload.watcher:"markets")' \
+            --project tiva-cri-stg-cda9 --freshness=2h --limit=6 --format=json \
+            | jq -c '.[] | {t: .timestamp, rev: .resource.labels.revision_name, p: (.jsonPayload // .textPayload)}' | cut -c1-1500 || true

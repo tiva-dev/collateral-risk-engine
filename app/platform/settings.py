@@ -41,6 +41,10 @@ class PlatformSettings:
         default_factory=lambda: int(os.environ.get("CRI_WEBHOOK_MAX_ATTEMPTS", "12"))
     )
     webhook_allow_http: bool = field(default_factory=lambda: _flag("CRI_WEBHOOK_ALLOW_HTTP"))
+    # The original (RC1-era) risk, credit, draw-check, portfolio-action and account-monitoring
+    # interfaces are historical references. They make no operational decision unless this
+    # deployment explicitly serves them as labelled references (research or tests only).
+    legacy_reference_endpoints: bool = field(default_factory=lambda: _flag("CRI_LEGACY_REFERENCE_ENDPOINTS"))
 
     @property
     def is_cloud(self) -> bool:

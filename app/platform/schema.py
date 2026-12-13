@@ -12,8 +12,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.learning import store as _intel
+from app.onchain import screening as _screening
 from app.platform import console_auth as _console
 from app.platform.db import Database
+from app.product import billing as _billing
+from app.product import credits as _credits
+from app.product import datasources as _sources
+from app.product import marketfeed as _feed
 from app.product import store as _product
 
 _TYPES = {
@@ -237,20 +242,30 @@ def _shadow_rls() -> str:
     )
 
 
+# F49: two alternating application logins (cri_app, cri_app_b) hold identical privileges,
+# so the application credential can be rotated without downtime (docs/operations/
+# DB_CREDENTIAL_ROTATION.md): the inactive login is rotated, then made active.
+APP_ROLES = ("cri_app", "cri_app_b")
+
+
 def _grants() -> str:
-    return """
+    out = []
+    template = """
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cri_app') THEN
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO cri_app;
-    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO cri_app;
-    REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM cri_app;
-    REVOKE UPDATE, DELETE, TRUNCATE ON market_quote_history FROM cri_app;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO cri_app;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO cri_app;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '@ROLE@') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO @ROLE@;
+    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO @ROLE@;
+    REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM @ROLE@;
+    REVOKE UPDATE, DELETE, TRUNCATE ON market_quote_history FROM @ROLE@;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO @ROLE@;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO @ROLE@;
   END IF;
 END $$;
 """
+    for role in APP_ROLES:
+        out.append(template.replace("@ROLE@", role))
+    return "".join(out)
 
 
 _M4 = """
@@ -383,6 +398,41 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
       "sqlite": _intel.M11}),
     (12, "Control Centre Google sign-in: staff identities and server-side sessions",
      {"postgres": _console.M12 + _grants() + _intel.revoke(), "sqlite": _console.M12}),
+    (13, ("v0.5.0 successor: results superseded by a state change or a newer claim are recorded as superseded; "
+          "keys bound to individual persons for four-eyes"),
+     {"postgres": (_product.M13_POSTGRES_HEAD + _product.M13_POSTGRES + _product._M13_CUSTODY
+                   + _product.custody_rls() + _grants()), "sqlite": _product.M13_SQLITE}),
+    (14, ("contract amendments in the ledger; authenticated idempotent external events (custodian/broker "
+          "adapters); function, account and integration permissions on keys"),
+     {"postgres": _product.M14_POSTGRES + _product.external_rls() + _grants() + _intel.revoke(),
+      "sqlite": _product.M14_SQLITE}),
+    (15, "successor operational market-data store: provenance, observation/publication/ingestion times, revisions",
+     {"postgres": _feed.M15 + _grants() + _intel.revoke(), "sqlite": _feed.M15}),
+    (16, "second application login (cri_app_b) with identical privileges, for zero-downtime credential rotation",
+     {"postgres": _grants() + _intel.revoke(), "sqlite": ""}),
+    (17, "stress-test credits: append-only per-institution ledger of grants, purchases, consumption and refunds",
+     {"postgres": _credits.M17 + _credits.rls() + _grants() + _intel.revoke() + _credits.revoke(),
+      "sqlite": _credits.M17}),
+    (18, "live quotes (bid, ask, last) for real-time valuation and the quoted spread",
+     {"postgres": _feed.M18 + _grants() + _intel.revoke(), "sqlite": _feed.M18}),
+    (19, "Lombard institution members: Google sign-in for institution staff, access per person",
+     {"postgres": _console.M19 + _console.members_rls() + _grants() + _intel.revoke(), "sqlite": _console.M19}),
+    (20, "Lombard member invitations: an approver invites, a different person confirms (four-eyes)",
+     {"postgres": _console.M20 + _console.invitations_rls() + _grants() + _intel.revoke(), "sqlite": _console.M20}),
+    (21, "plans and billing: append-only history of each institution's plan, billing cycle and reference FX rate",
+     {"postgres": _billing.M21 + _billing.rls() + _grants() + _intel.revoke() + _credits.revoke() + _billing.revoke(),
+      "sqlite": _billing.M21}),
+    (22, ("data sources: each institution's choice of source per market and data type, its own prices and "
+          "quotes (its account only) and exchange rates with their source"),
+     {"postgres": _sources.M22 + _sources.rls() + _grants() + _intel.revoke() + _credits.revoke()
+      + _billing.revoke() + _sources.revoke(), "sqlite": _sources.M22}),
+    (23, "Lombard Markets: signed terms and withdrawal approvals for on-chain loans (product jobs)",
+     {"postgres": _product.M23_POSTGRES, "sqlite": ""}),
+    (24, "Lombard Markets: Lombard's own view of the collateral in Aave and Morpho markets (product jobs)",
+     {"postgres": _product.M24_POSTGRES, "sqlite": ""}),
+    (25, "Lombard Markets: each lender's sanctions-screening setting, changed only with the lender's signature",
+     {"postgres": _screening.M25_SQL + _screening.M25_RLS + _grants() + _intel.revoke() + _credits.revoke()
+      + _billing.revoke() + _sources.revoke(), "sqlite": _screening.M25_SQL}),
 ]
 
 

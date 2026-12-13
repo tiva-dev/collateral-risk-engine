@@ -408,8 +408,17 @@ async function renderPolicies() {
     try { await api(`/admin/policies/${encodeURIComponent(S.tenant || S.who.tenant_id)}/${encodeURIComponent(r.policy_id)}/${r.version}/approve`, { method: "POST", body: { value: true, reason } }); go("policies"); }
     catch (e) { window.alert(e.message); }
   };
+  let guide = null; try { guide = await api("/product/policy-guide"); } catch { guide = null; }
+  const rec = guide && guide.recovery_target;
+  const recBox = rec ? h("div", { "data-panel": "recovery-choice" }, h("h3", {}, rec.question),
+    ...rec.options.map((o) => h("label", { class: "card small" },
+      h("input", { type: "radio", name: "recovery_target", value: o.value, checked: o.value === rec.default,
+        onchange: () => { try { const b = JSON.parse(body.value); b.recovery_target = o.value; body.value = JSON.stringify(b, null, 2); } catch { /* keep text */ } } }),
+      h("b", {}, " " + o.label), h("div", {}, o.meaning), h("div", { class: "muted" }, "On real crashes: " + o.on_real_crashes),
+      h("div", { class: "muted" }, "Choose this if: " + o.choose_if)))) : null;
   return h("div", {}, h("h2", {}, "Lending policy versions"),
     h("div", { class: "notice" }, "Policies are client ceilings and controls. Versions are immutable; approval requires a Tiva administrator who did not author the version."),
+    recBox,
     table([{ t: "Policy", k: "policy_id" }, { t: "Version", n: 1, k: "version" }, { t: "Status", f: (r) => pill(r.status) },
       { t: "Created by", f: (r) => h("span", { class: "small mono" }, r.created_by) }, { t: "Approved by", f: (r) => r.approved_by || "—" },
       { t: "Body", f: (r) => h("span", { class: "mono" }, JSON.stringify(r.body)) },
@@ -432,6 +441,32 @@ async function renderAdmin() {
   const revoke = async () => { try { await api(`/admin/keys/${encodeURIComponent(revokeId.value)}`, { method: "DELETE" }); out.textContent = `Revoked ${revokeId.value}`; } catch (e) { out.textContent = e.message; } };
   const toggle = async (key, value) => { const reason = window.prompt(`Set ${key} = ${value}. Reason (min 10 characters):`); if (!reason) return;
     try { await api(`/admin/controls/${key}`, { method: "PUT", body: { value, reason } }); go("admin"); } catch (e) { window.alert(e.message); } };
+  // Lombard members: institution staff who sign in to Lombard with Google.
+  const inst = (t.tenants || []).filter((x) => x.kind !== "internal");
+  const mTenant = h("select", {}, ...inst.map((x) => h("option", { value: x.tenant_id }, `${x.tenant_id} (${x.kind})`)));
+  const mEmail = h("input", { placeholder: "person@institution.com", type: "email" }), mName = h("input", { placeholder: "Full name" });
+  const mAccess = h("select", {}, h("option", { value: "operator" }, "operator"), h("option", { value: "approver" }, "approver"), h("option", { value: "viewer" }, "viewer"));
+  const mOut = h("div", { class: "small mono" }), mList = h("div");
+  const loadMembers = async () => {
+    if (!mTenant.value) { mList.replaceChildren(h("div", { class: "small muted" }, "Create an institution tenant first.")); return; }
+    try {
+      const r = await api(`/admin/tenants/${encodeURIComponent(mTenant.value)}/members`);
+      mList.replaceChildren(table([{ t: "Name", k: "display_name" }, { t: "Email", k: "email" }, { t: "Access", k: "access" }, { t: "Status", f: (m) => pill(m.status === "active" ? "ok" : "bad") },
+        { t: "Last sign-in", f: (m) => m.last_signin_at ? String(m.last_signin_at).slice(0, 16).replace("T", " ") : "—" },
+        { t: "", f: (m) => m.status === "active" ? h("button", { class: "ghost", onclick: async () => {
+          if (!window.confirm(`Remove ${m.email} from ${mTenant.value}? Their Lombard access ends at once.`)) return;
+          try { await api(`/admin/tenants/${encodeURIComponent(mTenant.value)}/members/${encodeURIComponent(m.email)}`, { method: "DELETE" }); loadMembers(); } catch (e) { mOut.textContent = e.message; } } }, "Remove") : "" }],
+        r.members || []));
+    } catch (e) { mList.replaceChildren(h("div", { class: "small" }, e.message)); }
+  };
+  const addMember = async () => {
+    try { await api(`/admin/tenants/${encodeURIComponent(mTenant.value)}/members`, { method: "POST", body: { email: mEmail.value, display_name: mName.value, access: mAccess.value } });
+      mOut.textContent = `${mEmail.value} can now sign in to Lombard with Google.`; mEmail.value = ""; mName.value = ""; loadMembers(); } catch (e) { mOut.textContent = e.message; } };
+  mTenant.addEventListener("change", loadMembers);
+  setTimeout(loadMembers);
+  const membersSection = [h("h3", {}, "Lombard members (Google sign-in)"),
+    card(h("div", { class: "row" }, mTenant, mEmail, mName, mAccess, h("button", { onclick: addMember }, "Add member")), mOut, mList),
+    h("div", { class: "small muted" }, "Members sign in at /lombard with their Google account. Operators assess and book; approvers also approve policies and sales; viewers read. Changing access applies at once; removal ends every session.")];
   return h("div", {}, h("h2", {}, "Tenants, access and controls"),
     h("h3", {}, "Platform controls"),
     table([{ t: "Control", k: "k" }, { t: "Effective", f: (r) => pill(String(r.v)) },
@@ -442,7 +477,8 @@ async function renderAdmin() {
     table([{ t: "Tenant", k: "tenant_id" }, { t: "Name", k: "name" }, { t: "Kind", k: "kind" }, { t: "Status", f: (r) => pill(r.status === "active" ? "ok" : "bad") },
       { t: "Created", f: (r) => String(r.created_at).slice(0, 10) }, { t: "", f: (r) => h("button", { class: "ghost", onclick: () => issue(r) }, "Issue key…") }], t.tenants || []),
     h("h3", {}, "Create tenant"), card(h("div", { class: "row" }, tid, tname, kind, h("button", { onclick: create }, "Create")),
-      h("div", { class: "row" }, revokeId, h("button", { class: "ghost", onclick: revoke }, "Revoke key")), out));
+      h("div", { class: "row" }, revokeId, h("button", { class: "ghost", onclick: revoke }, "Revoke key")), out),
+    ...membersSection);
 }
 
 async function renderAudit() {
@@ -500,7 +536,7 @@ const LAB_CONTRACT = [
   ["amortisation", "Principal repayment"], ["margin_call_grace_sessions", "Margin-call grace (sessions)"],
   ["liquidation_delay_sessions", "Execution delay (sessions)"], ["settlement_days", "Settlement (sessions)"],
   ["cure_probability", "Borrower cure probability (lifecycle only)"], ["refinancing_allowed", "Refinancing allowed (lifecycle only)"]];
-const LAB_POLICY = [["listed_equity_ltv", "Institutional ceiling, listed equity"], ["etf_ltv", "Institutional ceiling, ETFs"],
+const LAB_POLICY = [["listed_equity_ltv", "Institutional ceiling, listed equity"], ["etf_ltv", "Institutional ceiling, ETFs"], ["crypto_ltv", "Institutional ceiling, crypto"],
   ["portfolio_cap", "Portfolio LTV cap"], ["max_participation_rate", "Max participation in daily volume"],
   ["capacity_utilisation", "Capacity utilisation buffer"],
   ["lifetime_el_budget", "Lifetime expected-loss budget (share of obligation)"],
@@ -729,7 +765,7 @@ async function v3Run() {
 function v3Panel() {
   const grid = (obj, spec) => h("div", { class: "lab-grid" }, spec.map(([k, t]) => field(t, numIn(obj, k))));
   const sel = (obj, k, opts) => h("select", { onchange: (e) => { obj[k] = e.target.value; } }, opts.map((o) => h("option", { value: o, selected: obj[k] === o }, o)));
-  const liq = h("input", { type: "text", size: 50, placeholder: "e.g. DANGCEM=350000 (median executable shares per session)",
+  const liq = h("input", { type: "text", size: 50, placeholder: "e.g. DANGCEM=350000 (median executable units per session)",
     value: Object.entries(V3.liquidity).map(([k, v]) => `${k}=${v}`).join(", "),
     onchange: (e) => { V3.liquidity = Object.fromEntries(e.target.value.split(",").map((x) => x.split("=").map((y) => y.trim())).filter((p) => p[0] && p[1]).map(([k, v]) => [k.toUpperCase(), Number(v)])); } });
   return card(h("h3", {}, "Lending decision: RC2 v0.3 (recoverability and full lifecycle)"),
@@ -780,6 +816,61 @@ function v3MonitorPanel() {
           Object.entries(inc).map(([k, v]) => ({ k, ...v }))))) : null);
 }
 
+// Margin calls over the term (6 Dec): the chance at the approved (and requested) amount, when
+// a call is likely, and the chance at other starting LTVs.
+function outlookPanel(co) {
+  const block = (o, label) => o ? h("div", {}, h("b", {}, label), h("ul", {}, (o.plain || []).map((x) => h("li", {}, x)))) : null;
+  const grid = (co.at_approved && co.at_approved.by_starting_ltv) || [];
+  return h("div", { "data-panel": "call-outlook" },
+    h("h3", {}, "Margin calls over the loan"),
+    block(co.at_approved, "At the approved amount"), block(co.at_requested, "At the requested amount"),
+    grid.length ? table([{ t: "Starting LTV", n: 1, f: (r) => pct(r.ltv, 0) }, { t: "Chance of a margin call during the loan", n: 1, f: (r) => pct(r.p_call_during_term, 0) }], grid) : null);
+}
+
+// What if the LTV were different? (6 Dec): the lender types LTVs and sees what changes.
+function whatIfBox(loanId) {
+  const inp = h("input", { placeholder: "LTVs in %, e.g. 40, 50, 60", value: "40, 50, 60" });
+  const out = h("div", {});
+  const run = async () => {
+    out.textContent = "Calculating…";
+    try {
+      const ltvs = inp.value.split(/[,\s]+/).filter(Boolean).map((x) => Number(x) / 100);
+      const r = await api(`/product/loans/${encodeURIComponent(loanId)}/what-if`, { method: "POST", body: { ltvs } });
+      out.replaceChildren(table([{ t: "LTV", n: 1, f: (x) => pct(x.ltv, 0) }, { t: "Loan amount", n: 1, f: (x) => fmt(x.amount) },
+        { t: "Fall that triggers a margin call", n: 1, f: (x) => pct(x.fall_to_call, 0) },
+        { t: "Chance of a call: 1 week / 1 month / whole loan", n: 1, f: (x) => `${pct((x.p_call_within || {})["5"], 0)} / ${pct((x.p_call_within || {})["21"], 0)} / ${pct(x.p_call_during_term, 0)}` },
+        { t: "Interest over the loan", n: 1, f: (x) => fmt(x.interest_over_term) },
+        { t: "Room for new borrowing", n: 1, f: (x) => fmt(x.room_for_new_borrowing) },
+        { t: "Starts", f: (x) => x.above_margin_call_level ? pill("bad") : x.starts_with_warning ? pill("warning") : pill("ok") }], r.rows),
+      h("div", { class: "small muted" }, `CRI's starting LTV for this collateral: ${pct(r.cri_starting_ltv, 1)}; margin call at ${pct(r.call_ltv, 1)}.`));
+    } catch (e) { out.textContent = e.message; }
+  };
+  return h("div", { "data-panel": "what-if" }, h("h3", {}, "What if the LTV were different?"), h("div", { class: "row" }, inp, h("button", { onclick: run }, "Show")), out);
+}
+
+// Time-to-cash (CRI's LTV method since 6 Dec 2026): the five numbers behind each decision.
+function ttcPanel(t) {
+  const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, v)))));
+  const rr = t.independent_rerun || {};
+  return h("div", { "data-panel": "time-to-cash" },
+    h("h3", {}, "Why this LTV (time-to-cash)"),
+    kv([["Starting LTV", h("span", { "data-field": "ttc_starting_ltv" }, `${fmt(t.starting_amount)} (${pct(t.starting_ltv, 1)})`)],
+      ["Margin call at", h("span", { "data-field": "ttc_call_ltv" }, `${fmt(t.call_amount)} (${pct(t.call_ltv, 1)})`)],
+      [`Bad-case fall before the cash arrives (${pct(t.confidence, 0)} confidence)`, pct(t.bad_case_fall, 1)],
+      ["Interest until the cash arrives", pct(t.interest_to_cash, 2)],
+      [`Room before a first-month margin call (about ${pct(t.first_month_call_share, 0)} of borrowers)`, pct(t.first_month_cushion_fall, 1)],
+      ["Chance of a margin call during the term", pct(t.p_call_during_term, 0)],
+      ["Holdings move together on", t.joint_movement || "—"],
+      ["Independent resampling", h("span", {}, pill(rr.confirmed ? "ok" : "bad"), ` difference ${pct(rr.difference, 2)} (tolerance ${pct(rr.tolerance, 1)})`)]]),
+    table([{ t: "Holding", k: "holding" },
+      { t: "Days to sell", n: 1, f: (r) => (r.sessions_to_sell == null ? "cannot be sold" : r.sessions_to_sell < 1 ? "under 1" : Math.round(r.sessions_to_sell).toLocaleString()) },
+      { t: "Sellable in 120 days", n: 1, f: (r) => pct(r.sellable_share, 0) },
+      { t: "Days at risk", n: 1, f: (r) => r.time_at_risk_sessions },
+      { t: "Selling cost", n: 1, f: (r) => pct(r.selling_cost, 2) },
+      { t: "Volatility now / long run (a year)", n: 1, f: (r) => `${pct(r.annual_volatility_now, 0)} / ${pct(r.annual_volatility_long_run, 0)}` }],
+      t.holdings || []));
+}
+
 function v3Results(o) {
   const a = o.at_final || {}, cs = o.constraint_satisfaction || {};
   const kv = (rows) => h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "n" }, v)))));
@@ -789,7 +880,13 @@ function v3Results(o) {
   const ev = Object.entries(o.evidence || {});
   return h("div", {},
     h("div", { class: "notice" }, `${o.status}. ${o.advisory}.`),
-    kv([["Collateral market value", fmt(o.collateral_value)], ["Independent CRI amount", `${fmt(o.cri_amount)} (${pct(o.cri_ltv, 2)})`],
+    kv([["Decision status", h("span", {}, pill(o.decision_status),
+        String(o.decision_status || "").startsWith("CONFIRMED") ? "" : " — not a lending recommendation: independent paths did not confirm it")],
+      ["Collateral market value", fmt(o.collateral_value)],
+      ["CRI capacity (independently verified)", o.cri_capacity_verified_amount != null
+        ? `${fmt(o.cri_capacity_verified_amount)} (${pct(o.cri_capacity_verified_ltv, 2)})` : "not independently confirmed"],
+      ["CRI search result (in-sample)", `${fmt(o.cri_amount)} (${pct(o.cri_ltv, 2)})`
+        + (o.cri_capacity_verified_amount != null && Math.abs(o.cri_capacity_verified_amount - o.cri_amount) < 0.5 ? " — confirmed" : " — estimate, not confirmed on independent paths")],
       ["Institutional maximum", `${fmt(o.institutional_maximum)} (${pct(o.institutional_maximum_ltv, 2)})`],
       ["Approved = MIN(CRI, institutional maximum)", `${fmt(o.approved_amount)} (${pct(o.approved_ltv, 2)})`],
       [h("b", {}, "Final lending amount"), h("b", {}, `${fmt(o.final_amount)} (${pct(o.final_ltv, 2)})`)], ["Binding", o.binding],
@@ -887,8 +984,18 @@ async function renderLoanDetail(id) {
       ["active", "in_recovery"].includes(v.state) ? h("button", { class: "ghost", onclick: () => act(`/product/loans/${encodeURIComponent(id)}/monitor`) }, "Monitor now") : null,
       ["active", "in_recovery"].includes(v.state) ? h("button", { class: "ghost", onclick: () => act(`/product/loans/${encodeURIComponent(id)}/refresh-capacity`) }, "Refresh capacity") : null),
     h("h3", {}, "Assessment"),
-    a.decision_status ? kv([["Decision status", pill(a.decision_status)], ["Collateral value", fmt(a.collateral_value)],
-      ["Independent CRI amount", h("span", { "data-field": "cri_amount" }, `${fmt(a.cri_amount)} (${pct(a.cri_ltv, 2)})`)],
+    a.decision_status ? kv([["Decision status", h("span", {}, pill(a.decision_status),
+        String(a.decision_status).startsWith("CONFIRMED") ? "" : " — not a lending recommendation: independent paths did not confirm it")],
+      ["Assessment outcome", h("span", { "data-field": "assessment_outcome" },
+        a.assessment_outcome && a.assessment_outcome.code ? `${a.assessment_outcome.code}${a.assessment_outcome.reason ? " — " + a.assessment_outcome.reason : ""}` : "—")],
+      ["Collateral value", fmt(a.collateral_value)],
+      // The CRI capacity shown as a capacity is the independently verified one; the in-sample
+      // search result is labelled as such when independent paths did not confirm it.
+      ["CRI capacity (independently verified)", h("span", { "data-field": "cri_capacity_verified_amount" },
+        a.cri_capacity_verified_amount != null ? `${fmt(a.cri_capacity_verified_amount)} (${pct(a.cri_capacity_verified_amount / Math.max(a.collateral_value || 0, 1e-12), 2)})`
+          : "not independently confirmed")],
+      ["CRI search result (in-sample)", h("span", { "data-field": "cri_amount" }, `${fmt(a.cri_amount)} (${pct(a.cri_ltv, 2)})`
+        + (a.cri_capacity_verified_amount != null && Math.abs(a.cri_capacity_verified_amount - a.cri_amount) < 0.5 ? " — confirmed" : " — estimate, not confirmed on independent paths"))],
       ["Institutional maximum", h("span", { "data-field": "institutional_maximum" }, `${fmt(a.institutional_maximum)} (${pct(a.institutional_maximum_ltv, 2)})`)],
       [h("b", {}, "Approved = MIN(CRI, institutional maximum)"), h("b", { "data-field": "approved_amount" }, `${fmt(a.approved_amount)} (${pct(a.approved_ltv, 2)})`)],
       ["Binding constraint", h("span", { "data-field": "binding_constraint" }, a.binding_constraint || "—")],
@@ -896,10 +1003,22 @@ async function renderLoanDetail(id) {
       ["Profile at CRI amount", prof(a.profile_at_cri_capacity)], ["Profile at approved", prof(a.profile_at_approved)],
       ["Profile at requested", (a.profile_at_requested && a.profile_at_requested.hypothetical ? "HYPOTHETICAL (outside approved limits): " : "") + prof(a.profile_at_requested)],
       ["Profile at institutional maximum", (a.profile_at_institutional_maximum && a.profile_at_institutional_maximum.hypothetical ? "HYPOTHETICAL: " : "") + prof(a.profile_at_institutional_maximum)]]) : h("div", { class: "muted" }, `No assessment yet (job ${v.evaluation_job_id || "—"}).`),
+    a.qualification && a.qualification !== "qualified" ? h("div", { class: "notice", "data-field": "qualification" }, `Provisional: ${a.qualification}`) : null,
+    a.time_to_cash ? ttcPanel(a.time_to_cash) : null,
+    a.call_outlook ? outlookPanel(a.call_outlook) : null,
+    whatIfBox(id),
     (a.explanation || []).length ? h("ul", { class: "small" }, a.explanation.map((x) => h("li", {}, x))) : null,
     h("h3", {}, "Monitoring"),
     mon.as_of ? kv([["As of", mon.as_of + (mon.simulated_prices ? " (simulated prices)" : "")], ["Stage", stagePill(mon.stage)],
-      ["Recommended action", mon.recommended_action || "—"], ["Obligation", fmt(mon.debt)], ["Pending sale proceeds", fmt(mon.pending_proceeds)],
+      ["Recommended action", mon.recommended_action || "—"],
+      ["Margin call possible within 5 trading days", h("span", { "data-field": "margin_call_warning" }, mon.margin_call_warning
+        ? h("span", {}, pill(mon.margin_call_warning.active ? "warning" : "ok"), " ", mon.margin_call_warning.reading) : "—")],
+      ["Chance of a margin call during the rest of the loan", mon.term_outlook ? pct(mon.term_outlook.p_margin_call_during_term, 0) : "—"],
+      ["Margin calls (current data)", mon.call_outlook ? h("ul", {}, (mon.call_outlook.plain || []).map((x) => h("li", {}, x))) : "—"],
+      ["Latest stress test (add-on, credits)", h("span", { "data-field": "stress_test" }, v.stress_test
+        ? h("span", {}, pill(v.stress_test.disagreement ? "warning" : "ok"), ` ${v.stress_test.as_of}: ${v.stress_test.comparison || ""}`)
+        : (v.stress_test_last_queued ? `queued ${v.stress_test_last_queued.as_of} (${v.stress_test_last_queued.trigger}, ${v.stress_test_last_queued.credits} credits)` : "none"))],
+      ["Obligation", fmt(mon.debt)], ["Pending sale proceeds", fmt(mon.pending_proceeds)],
       ["Collateral value", fmt(mon.collateral_value)], ["Safe waiting (sessions)", mon.safe_waiting_sessions ?? "—"],
       ["Warning level", `${fmt(mon.warning_level)} — ${mon.warning_basis || ""}`], ["Restoration level", fmt(mon.restoration_level)],
       ["Capacity used for Stage 1", h("span", { "data-field": "capacity_freshness" }, mon.capacity_freshness ? (mon.capacity_freshness.fresh
@@ -969,7 +1088,7 @@ async function renderRecs() {
 
 async function renderSandbox() {
   const who = await api("/product/whoami");
-  const market = h("select", {}, ["NGX", "US"].map((m) => h("option", { value: m, selected: m === (S.market || "NGX") }, m)));
+  const market = h("select", {}, ["NGX", "US", "CRYPTO"].map((m) => h("option", { value: m, selected: m === (S.market || "NGX") }, m)));
   market.onchange = () => { S.market = market.value; go("sandbox"); };
   const mk = S.market || "NGX";
   const [clk, ovs, pfs] = await Promise.all([api(`/product/sandbox/clock?market=${mk}`), api("/product/sandbox/market-overlays"), api("/product/portfolios")]);

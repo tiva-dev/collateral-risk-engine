@@ -1,0 +1,60 @@
+{
+ "verdict": {
+  "calibration": {
+   "decisions": 395,
+   "exceedance_5_sessions": 0.015189873417721518,
+   "errors": 55,
+   "pass": true
+  },
+  "replay": {
+   "loans": 395,
+   "errors": 55,
+   "loans_losing": 1,
+   "max_loss": 0.01086998358962801,
+   "appreciation_loans": 14,
+   "appreciation_losing": 0,
+   "called_or_sold": 0.1468354430379747,
+   "pass": true
+  },
+  "currency_effect": {
+   "checked": 395,
+   "naira_above_dollar_by_over_1pt": 15,
+   "pass": true
+  },
+  "by_market": {
+   "US@NGN": {
+    "calibration": [
+     3,
+     135
+    ],
+    "loans": 135,
+    "losing": 0,
+    "mean_ltv0": 0.7535588888888889,
+    "mean_usd_ltv0": 0.8339082054851852
+   },
+   "CRYPTO@NGN": {
+    "calibration": [
+     2,
+     137
+    ],
+    "loans": 137,
+    "losing": 1,
+    "mean_ltv0": 0.515798795620438,
+    "mean_usd_ltv0": 0.547647067350365
+   },
+   "US+CRYPTO@NGN": {
+    "calibration": [
+     1,
+     123
+    ],
+    "loans": 123,
+    "losing": 0,
+    "mean_ltv0": 0.6609730487804879,
+    "mean_usd_ltv0": 0.7219607278577236
+   }
+  },
+  "qualified": true
+ },
+ "calibration_rows": 450,
+ "replay_rows": 450
+}

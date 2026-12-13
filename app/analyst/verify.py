@@ -35,11 +35,15 @@ FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "limit": (("approved limit", "credit limit", "approved credit", "capacity"),
               ("limit", "capacity")),
     "cure": (("cure",), ("cure",)),
-    "balance": (("loan balance", "outstanding", "balance", "debt"), ("balance",)),
+    "balance": (("loan balance", "outstanding", "balance", "debt"), ("balance", "debt", "outstanding", "obligation")),
     "probability": (("probability", "likelihood", "chance"), ("p_", "probability")),
     "risk_score": (("risk score",), ("risk_score",)),
     "exposure": (("exposure",), ("exposure", "market_value")),
     "slippage": (("slippage", "execution cost"), ("slippage",)),
+    # A money figure in a sentence that also names a ratio ("LTV 58% on a loan of N42.5m").
+    "amount": (("amount", "principal", "loan of", "lent", "lend", "borrow", "₦", "$", "ngn", "usd"),
+               ("amount", "principal", "debt", "balance", "value", "collateral", "capacity", "limit", "maximum",
+                "level", "threshold", "obligation", "proceeds", "total", "recoverable")),
 }
 # Capacity classification (Report 17 review, section 6): experimental (research) capacity must
 # never pass verification under an approved-credit label.
@@ -47,9 +51,12 @@ EXPERIMENTAL_FIELDS = ("risk_supported",)
 APPROVED_WORDS = re.compile(r"\b(approved|credit limit|available credit|can (?:lend|borrow|extend))\b", re.IGNORECASE)
 EXPERIMENTAL_WORDS = re.compile(r"\b(experimental|research|not approved|illustrative|hypothetical)\b",
                                 re.IGNORECASE)
-RATIO_FIELDS = ("ltv", "rate", "p_", "probability", "share", "risk_score", "slippage", "change")
+RATIO_FAMILIES = {"ltv", "probability", "risk_score", "slippage"}
+AMOUNT_FAMILIES = {"collateral", "available", "limit", "cure", "balance", "exposure", "amount"}
+RATIO_FIELDS = ("ltv", "rate", "p_", "probability", "share", "risk_score", "slippage", "change", "fall")
 AMOUNT_FIELDS = ("value", "balance", "credit", "amount", "limit", "capacity", "exposure", "cure", "collateral",
-                 "available", "income", "cost", "loss")
+                 "available", "income", "cost", "loss", "debt", "level", "threshold", "obligation", "proceeds",
+                 "total", "principal", "maximum", "recoverable")
 UP = re.compile(r"\b(rise|rises|rising|rose|increase|increases|increased|up|higher|grow|grows|jump|jumps)\b", re.IGNORECASE)
 DOWN = re.compile(r"\b(fall|falls|falling|fell|decline|declines|declined|drop|drops|dropped|lower|decrease|"
                   r"decreases|decreased|down|shrink|shrinks)\b", re.IGNORECASE)
@@ -79,9 +86,32 @@ def _leaves(obj: Any, field: str = "", account: str | None = None, path: str = "
     return out
 
 
+def _aggregates(obj: Any) -> list[Leaf]:
+    """Counts of records and per-field totals over lists of records in a tool result: the
+    aggregates a risk team states ("18 loans", "total outstanding"), computed from tool values."""
+    out: list[Leaf] = []
+    if isinstance(obj, dict):
+        for v in obj.values():
+            out += _aggregates(v)
+    elif isinstance(obj, list):
+        out.append(Leaf(float(len(obj)), "count", None))
+        recs = [x for x in obj if isinstance(x, dict)]
+        if recs:
+            fields = {k for x in recs for k, v in x.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+            for f in fields:
+                if any(fr in f.lower() for fr in AMOUNT_FIELDS):
+                    out.append(Leaf(sum(float(x.get(f) or 0) for x in recs
+                                        if isinstance(x.get(f), (int, float)) and not isinstance(x.get(f), bool)),
+                                    f, None, "sum"))
+        for v in obj:
+            out += _aggregates(v)
+    return out
+
+
 def tool_leaves(results: list[dict[str, Any]]) -> list[Leaf]:
     leaves: list[Leaf] = []
     for r in results:
+        leaves += _aggregates(r.get("data", {}))
         pairs = _leaves(r.get("data", {}))
         by_path = dict(pairs)
         leaves += [lf for _, lf in pairs]
@@ -166,10 +196,20 @@ def verify_answer(answer: str, results: list[dict[str, Any]], question: str,
                 else:
                     issues.append(f"{tok}: value belongs to a different account than {', '.join(sorted(named))}")
                     continue
-            if fams:
-                fit = [c for c in cands if _family_of(c.field) & fams]
+            # "22 sessions": a count of sessions or days is checked against session/day fields only.
+            if unit == "" and dec == 0 and re.match(r"\s*(?:trading\s+)?(?:sessions?|days?)\b", seg[m.end():], re.IGNORECASE):
+                if not any(("session" in c.field.lower() or "day" in c.field.lower()) for c in cands):
+                    issues.append(f"{tok}: value is not a session count")
+                continue
+            # A sentence can name a ratio (LTV) and state an amount, or the reverse: the metric
+            # check applies only to the families of the same kind as the figure.
+            kinds = (RATIO_FAMILIES if unit in ("%", "pp") else AMOUNT_FAMILIES
+                     if unit in ("k", "K", "m", "M", "bn") or abs(x) >= 1000 else set(FAMILIES) - {"amount"})
+            fam_n = (fams & kinds) or (fams - {"amount"})
+            if fam_n:
+                fit = [c for c in cands if _family_of(c.field) & fam_n]
                 if not fit:
-                    issues.append(f"{tok}: value is not a {'/'.join(sorted(fams))} figure")
+                    issues.append(f"{tok}: value is not a {'/'.join(sorted(fam_n))} figure")
                     continue
                 cands = fit
             if (all(any(e in c.field.lower() for e in EXPERIMENTAL_FIELDS) for c in cands)
@@ -188,13 +228,14 @@ def verify_answer(answer: str, results: list[dict[str, Any]], question: str,
 
 
 def _scenario_issues(question: str, tool_calls: list[dict[str, Any]]) -> list[str]:
-    stress = [c for c in tool_calls if c.get("tool") == "stress_test" and c.get("ok")]
+    stress = [c for c in tool_calls if c.get("tool") in ("stress_test", "run_scenario") and c.get("ok")]
     if not stress:
         return []
     applied: set[float] = set()
     for c in stress:
         sc = (c.get("args") or {}).get("scenario") or {}
-        applied |= {round(abs(float(s.get("change", 0))), 4) for s in sc.get("price_shocks", [])}
+        applied |= {round(abs(float(s.get("change", 0))), 4) for s in sc.get("price_shocks", [])
+                    + sc.get("volume_shocks", [])}
         if sc.get("volume_change") is not None:
             applied.add(round(abs(float(sc["volume_change"])), 4))
     out = []

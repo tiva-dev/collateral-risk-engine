@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -52,9 +52,18 @@ from app.version import (
 
 logger = logging.getLogger("cri.platform")
 
+LOMBARD_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+               "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+               "base-uri 'none'; form-action 'self'; object-src 'none'")
 PUBLIC_PATHS = {"/health", "/ready", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 IDEMPOTENCY_REQUIRED_PREFIXES = ("/monitoring/accounts", "/webhooks", "/policies", "/admin")
 LENDING_PATHS = ("/credit/originate", "/credit/draw/check")
+# Interfaces of the original architecture that decide (directive section 3): only the
+# successor (/product/...) is the current financial authority. Reads of historical records
+# stay available, labelled as historical references.
+LEGACY_DECISION_PATHS = ("/risk/evaluate", "/risk/pre-trade-check", "/portfolio/action/check", "/credit/",
+                         "/loan/monitor", "/monitoring/tick", "/monitoring/market-data/update")
+LEGACY_READ_PATHS = ("/monitoring/", "/risk/", "/backtests")
 # Long-running read-only endpoints that wait on external services (the Analyst waits on the
 # LLM for minutes): they must not hold one database transaction open for the whole request,
 # so the endpoint opens short transactions itself.
@@ -71,6 +80,21 @@ def _json_error(status: int, detail: Any) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=status)
 
 
+PUBLIC_DOMAIN = os.environ.get("CRI_PUBLIC_DOMAIN", "uselombard.io")
+
+
+def public_home(host: str) -> str | None:
+    """Where the root of a public host leads (None: not a public host)."""
+    h = host.split(":")[0].lower().rstrip(".")
+    if h == PUBLIC_DOMAIN:
+        return "/lombard/"
+    if h == f"www.{PUBLIC_DOMAIN}":
+        return f"https://{PUBLIC_DOMAIN}/lombard/"
+    if h == f"markets.{PUBLIC_DOMAIN}":
+        return "/lombard/markets.html"
+    return None
+
+
 class PlatformMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: Any, platform: Platform) -> None:
         super().__init__(app)
@@ -79,8 +103,22 @@ class PlatformMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Any) -> Response:
         path = request.url.path
         s = self.p.settings
-        if path in PUBLIC_PATHS or (path.startswith("/console") and s.role == "api"):
+        if s.role == "api" and path == "/":
+            # Lombard's public domain (11 Dec 2026): uselombard.io opens Lombard, markets. opens
+            # Lombard Markets; www. goes to the bare domain.
+            dest = public_home(request.headers.get("host", ""))
+            if dest:
+                return RedirectResponse(dest, status_code=302)
+        if path in PUBLIC_PATHS or (path.startswith(("/console", "/lombard", "/markets/v1/")) and s.role == "api"):
             response = await call_next(request)
+            if path.startswith("/lombard"):
+                # Lombard, the client product: static files only; data comes from /product with
+                # the institution's key. Fonts from Google Fonts; nothing else leaves the origin.
+                response.headers["Content-Security-Policy"] = LOMBARD_CSP
+                response.headers["X-Frame-Options"] = "DENY"
+                response.headers["Referrer-Policy"] = "no-referrer"
+                response.headers["X-Content-Type-Options"] = "nosniff"
+                response.headers["Cache-Control"] = "no-cache"
             if path.startswith("/console"):
                 response.headers["Content-Security-Policy"] = (
                     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -106,6 +144,14 @@ class PlatformMiddleware(BaseHTTPMiddleware):
                 reset_principal(token)
         if is_internal:
             return _json_error(404, "not found")
+        method0 = request.method.upper()
+        legacy_decision = path.startswith(LEGACY_DECISION_PATHS) or (
+            path.startswith("/monitoring/accounts") and method0 in {"POST", "PUT", "PATCH", "DELETE"})
+        if legacy_decision and not s.legacy_reference_endpoints:
+            return _json_error(410, "this interface belongs to the superseded original architecture and makes no "
+                                    "decision; the RC2 successor (/product/...) is the sole financial authority: "
+                                    "origination /product/loans, collateral and draw transactions "
+                                    "/product/loans/{loan_id}/transactions/assess, monitoring /product/monitoring")
         auth = request.headers.get("authorization", "")
         raw = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         principal = keymod.authenticate(self.p.db, raw, s.api_key_pepper) if raw else None
@@ -114,9 +160,16 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         if principal is None and not raw and s.role == "api":
             # Control Centre staff session (Google sign-in; app.platform.console_auth).
             from app.platform import console_auth
-            principal = console_auth.session_principal(self.p.db, request.cookies.get(console_auth.SESSION_COOKIE))
-            if principal is not None and mutating and request.headers.get("x-cri-console") != "1":
-                return _json_error(403, "console session requests must come from the Control Centre")
+            if request.headers.get("x-lombard") == "1":
+                # Lombard member session (institution staff; Google sign-in). The custom header
+                # cannot be set by a cross-site form, on top of SameSite=Strict.
+                principal = console_auth.session_principal(self.p.db, request.cookies.get(console_auth.LOMBARD_COOKIE))
+                if principal is not None and principal.tenant_kind == "internal":
+                    principal = None
+            else:
+                principal = console_auth.session_principal(self.p.db, request.cookies.get(console_auth.SESSION_COOKIE))
+                if principal is not None and mutating and request.headers.get("x-cri-console") != "1":
+                    return _json_error(403, "console session requests must come from the Control Centre")
         if principal is None:
             return _json_error(401, "missing or invalid API key")
         act_as = request.headers.get("x-cri-tenant")
@@ -129,10 +182,12 @@ class PlatformMiddleware(BaseHTTPMiddleware):
                 t = conn.fetchone("SELECT kind, status FROM tenants WHERE tenant_id=%s", (act_as,))
                 if t is None:
                     return _json_error(404, "tenant not found")
-                if mutating:
-                    append_audit("operator_acted_as_tenant", {"tenant_id": act_as, "method": method, "path": path},
-                                 tenant_id="*", actor=principal.actor)
-            principal = Principal(tenant_id=act_as, role="admin", key_id=principal.key_id, tenant_kind=t["kind"])
+                # Every privileged use is recorded, reads included (F45).
+                append_audit("operator_acted_as_tenant", {"tenant_id": act_as, "method": method, "path": path,
+                                                          "read": not mutating, "person": principal.person},
+                             tenant_id="*", actor=principal.actor)
+            principal = Principal(tenant_id=act_as, role="admin", key_id=principal.key_id, tenant_kind=t["kind"],
+                                  person=principal.person)
         if path.startswith("/admin") and (principal.role != "admin" or principal.tenant_kind != "internal"):
             # Administration is for Tiva operator keys of the internal tenant only.
             return _json_error(403, "admin role required")
@@ -157,6 +212,8 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         response = await self._run(request, call_next, principal, idem=mutating, tx_tenant=tx_tenant)
         if path.startswith(LENDING_PATHS) and not controls["lending_enabled"]:
             response.headers["X-CRI-Lending"] = "disabled-non-binding"
+        if path.startswith(LEGACY_READ_PATHS) or legacy_decision:
+            response.headers["X-CRI-Authority"] = "historical-reference (original architecture; not a current decision)"
         response.headers["X-CRI-Environment"] = s.environment
         return response
 
@@ -314,6 +371,13 @@ class TenantCreate(BaseModel):
 class KeyCreate(BaseModel):
     role: str = Field(pattern=r"^(client|readonly|admin)$")
     label: str = ""
+    person: str | None = Field(default=None, max_length=200)
+
+
+class MemberIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    display_name: str = Field(min_length=1, max_length=120)
+    access: str = Field(pattern=r"^(viewer|operator|approver)$")
 
 
 class ControlUpdate(BaseModel):
@@ -678,9 +742,34 @@ def build_router(p: Platform) -> APIRouter:
         if req.role == "admin" and (kind or {}).get("kind") != "internal":
             raise HTTPException(422, "admin keys are issued to the internal operator tenant only")
         key_id, raw = keymod.issue_key(conn, tenant_id, req.role, req.label, p.settings.api_key_pepper,
-                                       p.settings.environment)
-        append_audit("api_key_issued", {"tenant_id": tenant_id, "key_id": key_id, "role": req.role}, tenant_id="*")
-        return {"key_id": key_id, "api_key": raw, "role": req.role}
+                                       p.settings.environment, person=req.person)
+        append_audit("api_key_issued", {"tenant_id": tenant_id, "key_id": key_id, "role": req.role,
+                                        "person": req.person}, tenant_id="*")
+        return {"key_id": key_id, "api_key": raw, "role": req.role, "person": req.person}
+
+    # Lombard members: institution staff who sign in with Google (app.platform.console_auth).
+    @r.get("/admin/tenants/{tenant_id}/members")
+    def admin_list_members(tenant_id: str) -> dict[str, Any]:
+        from app.platform import console_auth as ca
+        return {"tenant_id": tenant_id, "members": ca.list_members(current_connection(), tenant_id)}
+
+    @r.post("/admin/tenants/{tenant_id}/members", status_code=201)
+    def admin_add_member(tenant_id: str, req: MemberIn) -> dict[str, Any]:
+        from app.platform import console_auth as ca
+        try:
+            m = ca.add_member(current_connection(), tenant_id, req.email, req.display_name, req.access,
+                              require_principal().actor)
+        except ca.MemberError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {k: m.get(k) for k in ("email", "tenant_id", "display_name", "access", "status", "created_at")}
+
+    @r.delete("/admin/tenants/{tenant_id}/members/{email}")
+    def admin_remove_member(tenant_id: str, email: str) -> dict[str, Any]:
+        from app.platform import console_auth as ca
+        try:
+            return ca.remove_member(current_connection(), tenant_id, email, require_principal().actor)
+        except ca.MemberError as exc:
+            raise HTTPException(404, str(exc)) from exc
 
     @r.delete("/admin/keys/{key_id}")
     def admin_revoke_key(key_id: str) -> dict[str, Any]:
@@ -976,7 +1065,11 @@ def build_internal_router(p: Platform) -> APIRouter:
     def tick_all() -> dict[str, Any]:
         if not _controls()["monitoring_enabled"]:
             return {"skipped": "monitoring_enabled is false"}
-        results = _per_tenant(lambda svc: svc.tick_all())
+        # The original account monitoring decides margin calls with the original methodology:
+        # it runs only where the deployment serves it as a labelled reference.
+        results = (_per_tenant(lambda svc: svc.tick_all()) if p.settings.legacy_reference_endpoints else
+                   [{"skipped": "original-architecture monitoring is a historical reference; the successor "
+                                "monitors product loans"}])
         return {"tenants": len(results), "results": results, "product": _launch_product_pass()}
 
     def _launch_product_pass() -> dict[str, Any]:
@@ -990,7 +1083,7 @@ def build_internal_router(p: Platform) -> APIRouter:
             # tenant's current date (sandbox clock) or has never been monitored.
             n = conn.fetchone(
                 "SELECT (SELECT COUNT(*) FROM product_loans l LEFT JOIN product_clock c ON c.tenant_id=l.tenant_id "
-                "AND c.market=l.market WHERE l.state IN ('active','in_recovery') AND (l.last_monitored_on IS NULL "
+                "AND c.market=l.market WHERE l.state IN ('active','in_recovery','settling') AND (l.last_monitored_on IS NULL "
                 "OR (c.as_of IS NOT NULL AND l.last_monitored_on < c.as_of))) + "
                 "(SELECT COUNT(*) FROM product_jobs WHERE status='queued' OR (status='running' AND lease_until < %s)) "
                 "AS n", (datetime.now(UTC).isoformat(),))
@@ -1007,15 +1100,30 @@ def build_internal_router(p: Platform) -> APIRouter:
             return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
     @r.post("/market-data/ingest")
-    def ingest() -> dict[str, Any]:
+    def ingest(markets: str | None = None) -> dict[str, Any]:
+        """Exchange markets by default; ``markets=CRYPTO`` (its own every-day schedule) for
+        crypto, whose daily bars are fetched at most once a day."""
         from app.platform import ingestion
 
         if not _controls()["ingestion_enabled"]:
             return {"skipped": "ingestion_enabled is false"}
         started = datetime.now(UTC)
-        instruments = ingestion.universe(p.db)
+        want_crypto = (markets or "").upper() == "CRYPTO"
+        instruments = [i for i in ingestion.universe(p.db)
+                       if (i.exchange.upper() in ingestion.CRYPTO_EXCHANGES) == want_crypto]
         bars: dict[str, list[Any]] = {}
-        quotes, errors = ingestion.fetch_quotes(instruments, bars_out=bars)
+        if want_crypto:
+            # Crypto held by product loans is ingested too, and their live bid/ask (Alpaca) is stored
+            # for real-time valuation and the quoted spread.
+            from app.historical_data.alpaca_crypto import identity as crypto_identity
+            held = ingestion.product_crypto_symbols(p.db)
+            have = {i.symbol.upper() for i in instruments}
+            instruments += [crypto_identity(s) for s in held if s not in have]
+        ckeys = [i.stable_key for i in instruments if i.exchange.upper() in ingestion.CRYPTO_EXCHANGES]
+        daily = ingestion.crypto_needs_daily(p.db, ckeys)
+        quotes, errors = ingestion.fetch_quotes(instruments, bars_out=bars, crypto_daily=daily,
+                                                stored=None if daily or not ckeys else
+                                                ingestion.stored_series(p.db, ckeys))
         if bars:
             try:
                 ingestion.store_bars(p.db, bars, {k: q.provider_name or "unknown" for k, q in quotes.items()})
@@ -1024,6 +1132,50 @@ def build_internal_router(p: Platform) -> APIRouter:
         if quotes:
             with p.db.transaction("*"):
                 p.services.market_data_cache.merge(quotes, {}, "cri_ingestion", started)
+        feed: dict[str, Any] = {}
+        if not want_crypto:
+            try:
+                ingestion.push_us_quotes(p.db, ingestion.product_symbols(p.db, "US"))
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "alpaca:us_latest_quotes", "error": str(exc)[:300]})
+            # Lombard's price store (10 Dec 2026): US daily bars every run, NGX daily bars after
+            # each close, and today's NGX prices from NGNMarket's stream during the session.
+            for name, fn in (("US", ingestion.feed_us), ("NGX", ingestion.feed_ngx_daily),
+                             ("NGX_list", ingestion.feed_ngx_list), ("NGX_stream", ingestion.feed_ngx_intraday)):
+                try:
+                    r_ = fn(p.db)
+                    errors += r_.pop("errors", [])
+                    feed[name] = r_
+                except Exception as exc:  # noqa: BLE001 - reported with the run
+                    errors.append({"instrument": f"feed:{name}", "error": str(exc)[:300]})
+        elif bars:
+            try:
+                feed["CRYPTO"] = ingestion.feed_crypto(p.db, bars)
+                try:
+                    feed["TOKENIZED"] = ingestion.feed_tokenized(p.db)
+                except Exception as exc:  # noqa: BLE001 - isolate the tokenized-stock feed
+                    feed["TOKENIZED"] = {"error": str(exc)[:300]}
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "feed:CRYPTO", "error": str(exc)[:300]})
+        if want_crypto:
+            try:
+                ingestion.push_crypto_quotes(p.db, sorted({i.symbol.upper() for i in instruments}))
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "alpaca:crypto_latest_quotes", "error": str(exc)[:300]})
+            try:
+                ingestion.push_venue_quotes(p.db, ingestion.product_crypto_symbols(p.db))
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "coinbase:crypto_quotes", "error": str(exc)[:300]})
+            try:
+                ingestion.backfill_fx(p.db)        # once; afterwards a single count per run
+            except Exception as exc:  # noqa: BLE001 - reported with the run
+                errors.append({"instrument": "fx:backfill", "error": str(exc)[:300]})
+            if ingestion.fx_needs_refresh(p.db):
+                try:
+                    fxr = ingestion.ingest_fx(p.db)
+                    errors += fxr["errors"]
+                except Exception as exc:  # noqa: BLE001 - reported with the run
+                    errors.append({"instrument": "fx", "error": str(exc)[:300]})
         run_id = ingestion.record_run(p.db, started, len(instruments), len(quotes), errors)
         for err in errors:
             logger.error("market_data_ingestion_error %s", json.dumps({"run_id": run_id, **err}))
@@ -1037,7 +1189,7 @@ def build_internal_router(p: Platform) -> APIRouter:
         if keys and not published and _controls()["monitoring_enabled"]:
             ticks = _per_tenant(lambda svc: svc.ingest_market_data_update({}, {}, keys, "cri_ingestion", True))
         return {"run_id": run_id, "instruments": len(instruments), "quotes": len(quotes), "errors": errors,
-                "pubsub_message_id": published, "direct_ticks": len(ticks)}
+                "pubsub_message_id": published, "direct_ticks": len(ticks), "lombard_feed": feed}
 
     @r.post("/pubsub/market-data")
     async def pubsub_market_data(request: Request) -> dict[str, Any]:
@@ -1124,6 +1276,9 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
         console_dir = Path(__file__).parent / "console"
         if console_dir.exists():
             application.mount("/console", StaticFiles(directory=console_dir, html=True), name="console")
+        lombard_dir = Path(__file__).parent / "lombard"
+        if lombard_dir.exists():
+            application.mount("/lombard", StaticFiles(directory=lombard_dir, html=True), name="lombard")
     from app.product.routes import (
         build_product_admin_router,
         build_product_internal_router,
@@ -1132,6 +1287,8 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
 
     application.include_router(build_router(platform))
     application.include_router(build_product_router(platform))
+    from app.onchain.routes import build_markets_router
+    application.include_router(build_markets_router(platform))
     application.include_router(build_product_admin_router())
     application.include_router(build_internal_router(platform))
     application.include_router(build_product_internal_router(platform))

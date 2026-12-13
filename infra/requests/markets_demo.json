@@ -1,0 +1,5 @@
+{"network": "robinhood-testnet", "borrower": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F", "offer_id": 0,
+ "collateral": [{"symbol": "TSLA", "token": "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E", "amount": "2000000000000000000"},
+                {"symbol": "AMZN", "token": "0x5884aD2f920c162CFBbACc88C9C51AA75eC09E02", "amount": "2000000000000000000"}],
+ "amount": "200000000",
+ "note": "First Lombard Markets test loan: 200 tUSD against 2 TSLA + 2 AMZN (Robinhood test Stock Tokens), terms signed by Lombard's risk signer."}

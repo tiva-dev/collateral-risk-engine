@@ -1,0 +1,160 @@
+{
+  "note": "Lombard Markets test-network addresses (public). Keys live only in Secret Manager (tiva-cri-stg-cda9): markets-testnet-deployer-key, markets-testnet-risk-signer-key, markets-testnet-keeper-key. Generated 11 Dec 2026 by the markets-keys workflow; founder approved 14:46 Lagos. Test networks only: never send real funds to these addresses.",
+  "deployer": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
+  "risk_signer": "0x99cf3A065cc0a20914d304A38c70bcA738668e4F",
+  "keeper": "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a",
+  "networks": {
+    "base-sepolia": {
+      "chain_id": 84532,
+      "status": "not deployed: the public faucets need a mainnet balance or a new sign-in"
+    },
+    "robinhood-testnet": {
+      "chain_id": 46630,
+      "rpc": "https://rpc.testnet.chain.robinhood.com",
+      "explorer": "https://explorer.testnet.chain.robinhood.com",
+      "deployed": "2026-12-11",
+      "market": "0x1F2047A0ae7909900a372F97AEaa6129d4b09EB1",
+      "tUSD": "0x76E37Ed1bB59561f1ED9C73c8Aff6D55cA90b52C",
+      "offer_0": "all markets, automatic, 500,000 tUSD, 12% a year, 90 days, 1-day cure window (deployer as test lender)",
+      "assets": {
+        "TSLA": {
+          "token": "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E",
+          "oracle": "0xDF3E197B05c559D6c3E2274AE909084517CE8765"
+        },
+        "AMZN": {
+          "token": "0x5884aD2f920c162CFBbACc88C9C51AA75eC09E02",
+          "oracle": "0xC015611a50C6C68C54dD1F2b422B5A7b9F464d52"
+        },
+        "PLTR": {
+          "token": "0x1FBE1a0e43594b3455993B5dE5Fd0A7A266298d0",
+          "oracle": "0x4d28D05B2286725DcFDfdCf9d488e37458777cd2"
+        },
+        "NFLX": {
+          "token": "0x3b8262A63d25f0477c4DDE23F83cfe22Cb768C93",
+          "oracle": "0x9A8df2c729cfB0Fd6FEDb720B2e5115168ef3afC"
+        },
+        "AMD": {
+          "token": "0x71178BAc73cBeb415514eB542a8995b82669778d",
+          "oracle": "0xf67F51CCa62BDB78598c1AdAd4a334Eae20C7831"
+        }
+      }
+    },
+    "robinhood-testnet-v2": {
+      "chain_id": 46630,
+      "deployed": "2026-12-11",
+      "version": 2,
+      "market": "0x4CB529b2392B4175d0C17Ff1Bc1080c6f87570c4",
+      "factory": "0x0B07160ad5c353D804671255cF528ACe3b702c45",
+      "tUSD": "0x76E37Ed1bB59561f1ED9C73c8Aff6D55cA90b52C",
+      "offer_0": "all markets, automatic, 500,000 tUSD, 12% a year, 90 days, 1-day cure window",
+      "deployer_vault": "0xF04f23B8600d9C39928596f052A024a06dC01301",
+      "vault_holds": "2 PLTR + 2 NFLX (plain transfers)",
+      "oracles": "same pushed prices as v1",
+      "wrapped_btc": {
+        "token": "0x66B9b0918282C1C8cb0464fb7858Ef96b2B59210",
+        "symbol": "tWBTC",
+        "decimals": 8,
+        "oracle": "0x337CA196D36Df87D0bc9617d7D852B9F5fBa9940",
+        "priced_as": "BTC",
+        "listed": "2026-12-12, v2 market only, 1% sale slippage",
+        "sent": "0.05 tWBTC to the deployer's demo vault 0xF04f23B8600d9C39928596f052A024a06dC01301"
+      }
+    }
+  },
+  "sale_adapters": {
+    "robinhood-testnet": {
+      "quote_adapter": "0x2f052B19b67fd1ED985a29cAd4c7d0ee22FC1ff5",
+      "callers": [
+        "v1 market",
+        "v2 market"
+      ],
+      "test_market_maker": "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a (keeper; 200k tUSD, no value)",
+      "deployed": "2026-12-11"
+    }
+  },
+  "liquidity_vaults": {
+    "robinhood-testnet-v2": [
+      {
+        "vault": "0xfEF24176051B5007a4b082d21BCb96a387386fb1",
+        "institution": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F (deployer, test institution)",
+        "allocator": "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a (keeper)",
+        "funding_tusd": 1000000,
+        "lombard_offer": {
+          "id": 1,
+          "amount_tusd": 600000,
+          "rate_bps": 1100,
+          "term_days": 90,
+          "automatic": true
+        },
+        "deployed": "2026-12-11"
+      }
+    ]
+  },
+  "solana_devnet": {
+    "deployed": "2026-12-11",
+    "cluster": "devnet",
+    "deployer": "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf",
+    "vault_program": "HVGMqbMo71t9EnTTEs2pwH7TapKDZD6n4yEtxmUVjTVD",
+    "loan_program": "2MLx4myNoH4MbhJP3ErWVAW5bkK3B4GqaoMphYKuxE1X",
+    "vault_config": "DR7cFXm9yzzuVBJYXNqTNnyNYLRwoMq81zU1qJwVg9do",
+    "loan_config": "9vfnFqfSt7kBtHABMPgzXAozmhQW3V27PG6RutqWBbaM",
+    "loan_program_authority": "BjypoTCa1S72gLREWLyAG4zxKob3EQZzNpfsHitABukJ (the only key the vault program lets pledge or release)",
+    "risk_signer_ed25519": "H11UB3rhGvA3rKhQGc5Vvq5EFKpcYpUHgyP5gDUF1czH",
+    "funding": "2.5 devnet SOL from the faucet (founder); about 0.56 spent on deployment",
+    "test_setup": {
+      "tUSD": "DGNpaXZiCFKPida5DNVcFXqyXej3drx1T41GonpRaBBg",
+      "TSLA (Token-2022)": "5Tyt4BbqCuVJEKmw7ENmKriofmDyiZnXs588ECpPG8Rw",
+      "NVDA (Token-2022)": "B1w9H2kkNK5gFNYV9zCEjqTyCYERjJqg35jrhAsVRUUn",
+      "deployer_vault": "Eq5g1mwKfxqCdFyda5QvkMLStdbPNdKAt4kHRL5CpNxD",
+      "offer": "FQBLUCU5SHntvBez18VGECQsfG3gqpy7JewiJsacSfVG (offer 1: 400k tUSD, 12%, 90 days, one-day cure window; offer 0 predates the upgrade and is unreadable, its test tUSD stays in escrow)"
+    },
+    "first_loan": {
+      "date": "2026-12-12",
+      "collateral": "2 TSLA + 2 NVDA in the deployer's vault",
+      "value_usd": 953.4,
+      "approved_up_to_usd": 636.2,
+      "levels_bps": {
+        "call": 8582,
+        "liquidation": 8869,
+        "target": 6673
+      },
+      "borrowed_tusd": 100,
+      "borrow_tx": "3dKe9QiAX6U5nst9NzEEVUYwVCsvGK38Zc1QnW1hEpZtVACVsz1oSfQqjbA3xp8ie1QY2Cc1gHw9JgkDAvrszAUw",
+      "repay_tx": "4nFdaGNdDFk6K1TRcbx5eVJtstNtMSxwjy2DLRhrEJcQYEGTi2r7dzs3iasy13vQorZape4dt1tnN54UBtR1CHL9",
+      "result": "vault pledged while open; repaid in full; vault released; loan account closed"
+    },
+    "keeper": "HA1rBNJY7V3HTbg2dPFbQc8DPJTRxZasnJJHKJexrXYY (keeper role; also the test market maker: 0.3 SOL, 100k tUSD)",
+    "listed": {
+      "TSLA": {
+        "price_account": "27Ah2Pi3h1EvJHpdNTY6daY19fgkPtKbogDDe4EFzcXU",
+        "first_price_usd": 349.17,
+        "max_slippage_bps": 500
+      },
+      "NVDA": {
+        "price_account": "3HGfvBi5XEQFTuuzBKQtNFwvLfQUmXxphcH4N4xhYTFw",
+        "first_price_usd": 127.53,
+        "max_slippage_bps": 500
+      }
+    },
+    "wallet_style_loan": {
+      "date": "2026-12-12",
+      "transaction_bytes": 1125,
+      "borrow_tx": "3CkkwhFWXCYjCPM52JmvYmSxiLg16iuTX8SxuzzsKpW5ExaPR5N5a9B3VVM7P9HwDGdTu5o2azNbLPCDdkAuMaGw",
+      "repay_tx": "63z7GRX44M8NsFYuNcZTsfAy9iCoDmrhYzngTf9jivxX8QYuZX5VV6u3or9EnyKdT1UnNrLjvVPcvvuZW65HokRW"
+    },
+    "keeper_drill": {
+      "date": "2026-12-12",
+      "note": "prices lowered to 55% on purpose; everything else real",
+      "borrowed_tusd": 500,
+      "ltv_bps_after_fall": 9535,
+      "margin_call_tx": "4kz4pcZDSV9NTX1xwD7v2xbAbSAwS2KtxeP5SfHgjBQreYxQA35tY8kns2uJxc2WmPPyu63nt8UFBKWwfHMFf2CG",
+      "sale": {
+        "sold": "2 TSLA",
+        "paid_to_lender_tusd": 382.17,
+        "tx": "27Fco2RCpUH2dG6foYzZ3mxUwrCxgRDAwBQQftAFgogyw3STatzPucXxiuY1fYbBCU57YZNV1dGFpzM182tAZh1y"
+      },
+      "debt_after_sale_tusd": 117.83,
+      "then": "prices restored, repaid, loan closed, vault restored to 2 TSLA + 2 NVDA"
+    }
+  }
+}

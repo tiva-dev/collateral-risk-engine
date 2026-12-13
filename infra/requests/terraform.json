@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "apply", "note": "Control Centre Google sign-in: API service env CRI_CONSOLE_GOOGLE_CLIENT_ID and CRI_CONSOLE_ALLOWED_EMAILS. Plan reviewed in run 46463524884: 0 to add, 2 in place (the two env vars on api; deploy-set CRI_GIT_SHA drift on api and worker), 0 to destroy."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "Apply: the live watcher gets the Solana keeper key (CRI_MARKETS_SOLANA_KEEPER_KEY; the secret has a version)."}

@@ -32,3 +32,5 @@ Every delivery has `advisory_only: true`. `simulated` is `true` for sandbox tena
 | `loan.borrower_payment` | Simulated external repayment | `amount`, `debt` |
 | `loan.data_review` | Ineligible data or a monitoring failure | `status` |
 | `loan.closed` | Closed | `reason` (`repaid`, `repaid_at_maturity`, `repaid_from_recovery`, `collateral_exhausted`), `write_off` |
+| `loan.transaction_assessed` | A proposed change (a drawdown, a conversion, a sale, a top-up, a withdrawal) was checked | `tx_id`, `kind`, `status` (`authorized` or `declined`), `reason` |
+| `loan.trade_blocked` | A custodian or broker asked to move pledged units that Lombard had not authorised | `custody_account`, `pledged` (units by instrument), `source` |

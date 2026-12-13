@@ -37,13 +37,14 @@ from __future__ import annotations
 
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any
 
 import numpy as np
 
 from app.historical_data.calendars import ngx_calendar, nyse_calendar
+from app.markets.hierarchical import Prior
 from app.rc2.bars import NGX_VOLUME_FROM
 
 MIN_VOLUME_EVIDENCE = 60            # traded or zero-volume sessions needed for an evidence-based model
@@ -102,6 +103,10 @@ class VolumeModel:
 
 
 def calendar_for(market: str, start: date, end: date) -> Any:
+    if market == "CRYPTO":
+        # Crypto trades every calendar day (one daily bar per UTC day).
+        from app.historical_data.calendars import SessionCalendar
+        return SessionCalendar("CRYPTO-24x7", {}, weekends=True)
     return ngx_calendar(start, end) if market == "NGX" else nyse_calendar(start, end)
 
 
@@ -196,6 +201,43 @@ def limit_down_evidence(bars: list[dict[str, Any]], cls: dict[date, str], limit:
             "zero_share": (sum(1 for x in ratios if x <= 0) / len(ratios)) if ratios else None,
             "median_ratio": float(np.median(ratios)) if ratios else None,
             "basis": "observed limit-down sessions with reported volume"}
+
+
+@dataclass(frozen=True)
+class MarketPrior(Prior):
+    """RC1's group prior plus the market's record of trading on sessions that closed at the
+    lower price limit (reported volume relative to each instrument's median), used for an
+    instrument with no such session of its own (5 Dec). RC2 only; RC1's Prior is frozen."""
+    limit_down_ratios: tuple[float, ...] = ()
+
+
+def with_limit_down(p: Prior, ratios: tuple[float, ...]) -> MarketPrior:
+    return MarketPrior(**{**asdict(p), "limit_down_ratios": tuple(ratios)})
+
+
+def pooled_limit_down_ratios(bars_by_key: dict[str, list[dict[str, Any]]], limit: float | None,
+                             window: int = 500) -> tuple[float, ...]:
+    """Reported volume on sessions that closed at the lower price limit, relative to the
+    instrument's median reported traded volume, across a market's instruments (5 Dec): the
+    market's own record of trading at the limit. Only bars whose volume is reported count, and
+    only one-session moves (consecutive business days)."""
+    if not limit:
+        return ()
+    dn = math.log(1 - limit)
+    out: list[float] = []
+    for bars in bars_by_key.values():
+        rep = [b for b in bars[-window - 1:] if b.get("volume_source", "observed" if b.get("volume_reported")
+                                                                  else "missing") == "observed"]
+        pos = [float(b["volume"]) for b in rep if float(b.get("volume") or 0) > 0]
+        if len(pos) < 20:
+            continue
+        med = float(np.median(pos))
+        for p_, c in itertools.pairwise(rep):
+            if int(np.busday_count(p_["bar_date"], c["bar_date"])) != 1:
+                continue
+            if math.log(max(float(c["close"]), 1e-12) / max(float(p_["close"]), 1e-12)) <= dn + LIMIT_TOL:
+                out.append(float(c.get("volume") or 0.0) / med)
+    return tuple(out)
 
 
 def estimate_volume(market: str, bars: list[dict[str, Any]], cls: dict[date, str], z_by_date: dict[date, float],

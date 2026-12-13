@@ -11,10 +11,10 @@ on:
   workflow_dispatch:
     inputs:
       market:
-        description: "US, NGX or both"
+        description: "US, NGX, both (US and NGX), CRYPTO NGX_ALL (every NGX-listed company) US_ALL (every US-listed stock and ETF, sharded) or CRYPTO_TOKENIZED (Kraken xStocks added to the crypto dataset)"
         default: both
         type: choice
-        options: [both, US, NGX]
+        options: [both, US, NGX, CRYPTO, NGX_ALL, US_ALL, CRYPTO_TOKENIZED]
 
 permissions:
   actions: read
@@ -141,3 +141,294 @@ jobs:
           echo "published $dest"
           echo "### ${{ matrix.market }} research dataset" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat build.json >> "$GITHUB_STEP_SUMMARY"; echo "$dest" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # Crypto (6 Dec 2026): daily USD bars from Alpha Vantage (prices and the market's daily
+  # volume; Alpaca's venue-only volume understates liquidity thousands of times), cut at the
+  # same examined-through boundary and published the same way. Crypto is not part of RC1, so no
+  # RC1 snapshot applies. The dataset is also kept as a run artifact for the validation runs.
+  publish-crypto:
+    if: ${{ inputs.market == 'CRYPTO' }}
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Build dataset (cut at the examined-through boundary)
+        id: build
+        run: |
+          python -m app.learning.datasets build-crypto --out ds | tee build.json
+          python -m app.learning.datasets verify ds
+          echo "id=$(python -c 'import json;print(json.load(open("ds/DATASET.json"))["dataset_id"])')" >> "$GITHUB_OUTPUT"
+          python -c 'import json;m=json.load(open("ds/DATASET.json"));print("excluded:", m["excluded_other_market_symbols"])'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crypto-research-dataset
+          path: ds/
+          retention-days: 90
+      - id: cfg
+        run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Publish (create-only; existing versions are never overwritten)
+        run: |
+          tok=$(gcloud auth print-access-token)
+          bucket=tiva-cri-stg-cda9-research-data
+          prefix="examined/CRYPTO/${{ steps.build.outputs.id }}"
+          for f in bars.csv.gz fx.csv.gz DATASET.json; do
+            name=$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$prefix/$f")
+            code=$(curl -sS -o resp.json -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" \
+              -H "Content-Type: application/octet-stream" --data-binary "@ds/$f" \
+              "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&ifGenerationMatch=0&name=$name")
+            case "$code" in
+              200) echo "$f uploaded" ;;
+              412) echo "$f already published (content-addressed path)" ;;
+              *) echo "upload of $f failed: HTTP $code"; cat resp.json; exit 1 ;;
+            esac
+          done
+          echo "published gs://$bucket/$prefix"
+          echo "### CRYPTO research dataset" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; cat build.json >> "$GITHUB_STEP_SUMMARY"; echo "gs://$bucket/$prefix" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # Every NGX-listed company (10 Dec 2026): the current NGX dataset's rows and rates are kept
+  # unchanged and each listed company not in it is added from NGNMarket, cut at the same boundary.
+  publish-ngx-all:
+    if: ${{ inputs.market == 'NGX_ALL' }}
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      NGNMARKET_API_KEY: ${{ secrets.NGNMARKET_API_KEY }}
+      CURRENT: examined/NGX/ngx-4715f9503c941403
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - id: cfg
+        run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      # The current NGX dataset, rebuilt exactly from its recorded source run (content-addressed:
+      # the rebuilt id must equal the one Lombard runs on).
+      - name: Download evidence artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: official-provider-validation-evidence
+          run-id: "45681534542"
+          github-token: ${{ github.token }}
+          path: data
+      - name: Rebuild the current NGX dataset
+        run: |
+          manifest=$(find data/simulation_results -name '*.manifest.json' | head -n 1)
+          python -m app.learning.datasets build "$manifest" --market NGX --source-run 45681534542 \
+            --snapshot-id 3410aba88472a047143e2c392f50071c387ba1914b033fba28c2e8de629c5205 --out cur
+          python -m app.learning.datasets verify cur
+          got=$(python -c 'import json;print(json.load(open("cur/DATASET.json"))["dataset_id"])')
+          [ "examined/NGX/$got" = "$CURRENT" ] || { echo "rebuilt $got is not $CURRENT"; exit 1; }
+      - name: Add every listed company (cut at the examined-through boundary)
+        id: build
+        run: |
+          python -m app.learning.datasets extend-ngx cur --out ds | tee build.json
+          python -m app.learning.datasets verify ds
+          echo "id=$(python -c 'import json;print(json.load(open("ds/DATASET.json"))["dataset_id"])')" >> "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import json
+          m = json.load(open("ds/DATASET.json"))["extends"]
+          print("listed:", m["listed_companies"], "kept:", len(m["instruments_kept_unchanged"]),
+                "added:", len(m["added"]), "not added:", len(m["not_added"]))
+          print("NOT_ADDED", json.dumps(m["not_added"]))
+          short = {k: v for k, v in m["added"].items() if v["sessions"] < 300}
+          print("ADDED_UNDER_300_SESSIONS", len(short), json.dumps(short)[:3000])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngx-all-research-dataset
+          path: ds/
+          retention-days: 90
+      - name: Publish (create-only; existing versions are never overwritten)
+        run: |
+          tok=$(gcloud auth print-access-token)
+          bucket=tiva-cri-stg-cda9-research-data
+          prefix="examined/NGX/${{ steps.build.outputs.id }}"
+          for f in bars.csv.gz fx.csv.gz DATASET.json; do
+            name=$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$prefix/$f")
+            code=$(curl -sS -o resp.json -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" \
+              -H "Content-Type: application/octet-stream" --data-binary "@ds/$f" \
+              "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&ifGenerationMatch=0&name=$name")
+            case "$code" in
+              200) echo "$f uploaded" ;;
+              412) echo "$f already published (content-addressed path)" ;;
+              *) echo "upload of $f failed: HTTP $code"; cat resp.json; exit 1 ;;
+            esac
+          done
+          echo "published gs://tiva-cri-stg-cda9-research-data/$prefix"
+          echo "### NGX (every listed company) research dataset" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; cat build.json >> "$GITHUB_STEP_SUMMARY"; echo "gs://tiva-cri-stg-cda9-research-data/$prefix" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # Every US-listed stock and ETF (10 Dec 2026), sharded one file per instrument: the current US
+  # dataset's instruments are kept unchanged and every active, tradable stock and ETF on the
+  # national exchanges is added from Alpaca's SIP daily bars, cut at the same boundary.
+  publish-us-all:
+    if: ${{ inputs.market == 'US_ALL' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    environment: staging
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      CURRENT: examined/US/us-7e52490d642809f8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Download evidence artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: official-provider-validation-evidence
+          run-id: "45873299276"
+          github-token: ${{ github.token }}
+          path: data
+      - name: Rebuild the current US dataset
+        run: |
+          manifest=$(find data/simulation_results -name '*.manifest.json' | head -n 1)
+          python -m app.learning.datasets build "$manifest" --market US --source-run 45873299276 \
+            --snapshot-id cfa1e9c2f3a34b326a2422481f0e9d261e1a63098a2a4a9b7635ca76cdf6ccdd --out cur
+          python -m app.learning.datasets verify cur
+          got=$(python -c 'import json;print(json.load(open("cur/DATASET.json"))["dataset_id"])')
+          [ "examined/US/$got" = "$CURRENT" ] || { echo "rebuilt $got is not $CURRENT"; exit 1; }
+      - name: Add every US-listed stock and ETF (cut at the examined-through boundary)
+        id: build
+        run: |
+          python -m app.learning.datasets build-us-all cur --out ds | tee build.json
+          python -m app.learning.datasets verify ds
+          echo "id=$(python -c 'import json;print(json.load(open("ds/DATASET.json"))["dataset_id"])')" >> "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import json
+          m = json.load(open("ds/DATASET.json"))
+          e = m["extends"]
+          short = sum(1 for v in e["added"].values() if v["sessions"] < 300)
+          print("listed:", e["listed"], "kept:", len(e["instruments_kept_unchanged"]), "added:", len(e["added"]),
+                "not added:", len(e["not_added"]), "added with under 300 sessions:", short, "rows:", m["rows"])
+          PY
+          du -sh ds
+      - id: cfg
+        run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Publish (create-only; existing versions are never overwritten)
+        run: |
+          export TOK=$(gcloud auth print-access-token)
+          export BUCKET=tiva-cri-stg-cda9-research-data
+          export PREFIX="examined/US/${{ steps.build.outputs.id }}"
+          cd ds
+          up() {
+            name=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$PREFIX/$1")
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOK" \
+              -H "Content-Type: application/octet-stream" --data-binary "@$1" \
+              "https://storage.googleapis.com/upload/storage/v1/b/$BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$name")
+            case "$code" in 200|412) ;; *) echo "upload of $1 failed: HTTP $code"; return 1 ;; esac
+          }
+          export -f up
+          find bars -type f | xargs -P 16 -I{} bash -c 'up "$@"' _ {}
+          for f in instruments.json.gz sessions.json.gz fx.csv.gz DATASET.json; do up "$f"; done
+          echo "published gs://$BUCKET/$PREFIX"
+          echo "### US (every listed stock and ETF) research dataset" >> "$GITHUB_STEP_SUMMARY"
+          echo "gs://$BUCKET/$PREFIX" >> "$GITHUB_STEP_SUMMARY"
+
+  # Tokenized stocks (11 Dec 2026): the crypto dataset rebuilt exactly (its id must equal the one
+  # Lombard runs on), then Kraken's xStocks added, the existing instruments unchanged.
+  publish-crypto-tokenized:
+    if: ${{ inputs.market == 'CRYPTO_TOKENIZED' }}
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
+      CURRENT: crypto-f463cf4481da8cc2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Rebuild the current crypto dataset
+        run: |
+          python -m app.learning.datasets build-crypto --out cur
+          python -m app.learning.datasets verify cur
+          got=$(python -c 'import json;print(json.load(open("cur/DATASET.json"))["dataset_id"])')
+          [ "$got" = "$CURRENT" ] || { echo "rebuilt $got is not $CURRENT: the venues' history changed; not extending"; exit 1; }
+      - name: Add Kraken's tokenized stocks
+        id: build
+        run: |
+          python -m app.learning.datasets extend-crypto-tokenized cur --out ds | tee build.json
+          python -m app.learning.datasets verify ds
+          echo "id=$(python -c 'import json;print(json.load(open("ds/DATASET.json"))["dataset_id"])')" >> "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import json
+          e = json.load(open("ds/DATASET.json"))["extends"]
+          short = {k: v["sessions"] for k, v in e["added"].items() if v["sessions"] < 300}
+          print("listed:", e["listed_tokenized"], "added:", len(e["added"]), "not added:", len(e["not_added"]),
+                "under 300 sessions:", len(short))
+          PY
+      - id: cfg
+        run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Publish (create-only; existing versions are never overwritten)
+        run: |
+          tok=$(gcloud auth print-access-token)
+          bucket=tiva-cri-stg-cda9-research-data
+          prefix="examined/CRYPTO/${{ steps.build.outputs.id }}"
+          for f in bars.csv.gz fx.csv.gz DATASET.json; do
+            name=$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$prefix/$f")
+            code=$(curl -sS -o resp.json -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" \
+              -H "Content-Type: application/octet-stream" --data-binary "@ds/$f" \
+              "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&ifGenerationMatch=0&name=$name")
+            case "$code" in 200|412) echo "$f ok ($code)" ;; *) echo "upload of $f failed: HTTP $code"; cat resp.json; exit 1 ;; esac
+          done
+          echo "published gs://$bucket/$prefix"

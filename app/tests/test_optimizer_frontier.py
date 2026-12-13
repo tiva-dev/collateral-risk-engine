@@ -239,3 +239,26 @@ def test_execution_cost_is_principal_weighted_and_split() -> None:
     assert abs(p["expected_loss"] - 0.05) < 1e-12                               # per-loan mean kept
     legacy = [{k: v for k, v in r.items() if k != "execution_costs_workout"} for r in rows]
     assert point(legacy, LifecycleEconomics(funding_rate=0.05))["execution_cost_maturity_workout"] is None
+
+
+def test_allocation_is_correct_for_non_concave_curves_f31() -> None:
+    # F31 counterexample: profit 0, -1, 10 at amounts 0, 1, 2 with capital 1. The increment LP
+    # reported profit 11 by taking the second increment alone; the optimum is not to lend.
+    pts = {0.0: 0.0, 1.0: -1.0, 2.0: 10.0}
+    o = Opportunity("x", "g", 2.0, lambda b: pts[round(b)], amounts=(1.0, 2.0))
+    r = allocate([o], total_capital=1.0)
+    assert r["allocations"]["x"] == 0.0 and r["profit"] == 0.0
+    r2 = allocate([o], total_capital=2.0)
+    assert r2["allocations"]["x"] == 2.0 and r2["profit"] == 10.0 and r2["reevaluation_mismatch"] < 1e-9
+
+
+def test_allocation_aggregates_the_economic_borrower_and_excludes_infeasible_amounts() -> None:
+    lin = lambda b: 0.1 * b
+    a = Opportunity("a1", "g", 100.0, lin, borrower="B", amounts=(25.0, 50.0, 75.0, 100.0))
+    b = Opportunity("a2", "g", 100.0, lin, borrower="B", amounts=(25.0, 50.0, 75.0, 100.0))
+    r = allocate([a, b], total_capital=200.0, max_share_per_borrower=0.5)
+    assert r["by_economic_borrower"]["B"] <= 100.0 + 1e-9       # connected opportunities share one cap
+    # Non-monotone feasibility: 50 infeasible, 75 feasible.
+    c = Opportunity("c", "g", 100.0, lin, amounts=(25.0, 50.0, 75.0), feasible=lambda x: x != 50.0)
+    r2 = allocate([c], total_capital=60.0)
+    assert r2["allocations"]["c"] == 25.0 and r2["infeasible_amounts_excluded"] == {"c": 1}

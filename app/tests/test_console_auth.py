@@ -131,7 +131,7 @@ def test_google_sign_in_end_to_end_through_the_api(signer, monkeypatch) -> None:
         monkeypatch.setattr(obj, "audit_logger", getattr(obj, "audit_logger", None), raising=False)
     s = PlatformSettings(environment="test", role="api", database_url=db.url, api_key_pepper="p" * 20)
     c = TestClient(create_app(s, db), base_url="https://testserver")
-    assert c.get("/console/auth/config").json() == {"google": True}
+    assert c.get("/console/auth/config").json() == {"google": True, "lombard": True}
     assert c.get("/platform/whoami").status_code == 401
     st = c.get("/console/auth/start", follow_redirects=False)
     assert st.status_code == 302 and st.headers["location"].startswith(ca.GOOGLE_AUTH)

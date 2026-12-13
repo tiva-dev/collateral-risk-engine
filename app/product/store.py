@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS product_loans (
   policy_version INTEGER NOT NULL,
   market TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('proposed','evaluating','evaluated','declined','active','in_recovery',
-                                          'closed')),
+                                          'settling','closed')),
   requested_amount DOUBLE PRECISION,
   recommended_amount DOUBLE PRECISION,
   decision_status TEXT,
@@ -63,9 +63,9 @@ CREATE INDEX IF NOT EXISTS product_loans_state ON product_loans(tenant_id, state
 CREATE TABLE IF NOT EXISTS product_jobs (
   tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
   job_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk')),
+  kind TEXT NOT NULL CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal','markets_view')),
   loan_id TEXT,
-  status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed')),
+  status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed','superseded')),
   request TEXT NOT NULL,
   request_sha256 TEXT NOT NULL,
   result TEXT,
@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS product_ledger (
   entry_id TEXT NOT NULL,
   loan_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('disbursement','interest','borrower_payment','sale','settlement',
-                                      'write_off','collateral_release')),
+                                      'write_off','collateral_release','collateral_change','order_cancelled')),
   amount DOUBLE PRECISION NOT NULL,
   instrument TEXT,
   quantity DOUBLE PRECISION,
@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS product_recommendations (
   rec_id TEXT NOT NULL,
   loan_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('issue_formal_call','cancel_call','urgent_recovery','recovery_at_grace_end',
-                                      'maturity_recovery','data_review','restrict_new_borrowing')),
+                                      'maturity_recovery','data_review','restrict_new_borrowing','recovery_top_up')),
   status TEXT NOT NULL CHECK (status IN ('open','approved','rejected','executed','superseded')),
   approvals_required INTEGER NOT NULL,
   approvals TEXT NOT NULL DEFAULT '[]',
@@ -176,6 +176,65 @@ CREATE TABLE IF NOT EXISTS product_clock (
 
 # Migration 10: asynchronous forward-looking conditional risk jobs (postgres; a fresh sqlite
 # database is created from M9, which already allows the kind).
+CUSTODY_TABLES = ("product_custody_positions", "product_collateral_liens")
+_M13_CUSTODY = """
+CREATE TABLE IF NOT EXISTS product_custody_positions (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  custody_account TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  quantity DOUBLE PRECISION NOT NULL,
+  adapter TEXT NOT NULL,
+  verified_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, custody_account, symbol)
+);
+CREATE TABLE IF NOT EXISTS product_collateral_liens (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  lien_id TEXT NOT NULL,
+  custody_account TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  quantity DOUBLE PRECISION NOT NULL,
+  loan_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('reserved','pledged','released')),
+  adapter TEXT NOT NULL,
+  created_at {TS} NOT NULL,
+  released_at {TS},
+  PRIMARY KEY (tenant_id, lien_id)
+);
+CREATE INDEX IF NOT EXISTS product_liens_account ON product_collateral_liens(tenant_id, custody_account, symbol, status);
+"""
+
+M13_SQLITE = """
+ALTER TABLE api_keys ADD COLUMN person_id TEXT;
+""" + _M13_CUSTODY
+
+M13_POSTGRES_HEAD = """
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS person_id TEXT;
+ALTER TABLE product_ledger DROP CONSTRAINT IF EXISTS product_ledger_kind_check;
+ALTER TABLE product_ledger ADD CONSTRAINT product_ledger_kind_check CHECK (kind IN ('disbursement','interest','borrower_payment','sale','settlement','write_off','collateral_release','collateral_change','order_cancelled'));
+"""
+
+M13_POSTGRES = """
+ALTER TABLE product_loans DROP CONSTRAINT IF EXISTS product_loans_state_check;
+ALTER TABLE product_loans ADD CONSTRAINT product_loans_state_check CHECK (state IN ('proposed','evaluating','evaluated','declined','active','in_recovery','settling','closed'));
+ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction'));
+ALTER TABLE product_recommendations DROP CONSTRAINT IF EXISTS product_recommendations_kind_check;
+ALTER TABLE product_recommendations ADD CONSTRAINT product_recommendations_kind_check CHECK (kind IN ('issue_formal_call','cancel_call','urgent_recovery','recovery_at_grace_end','maturity_recovery','data_review','restrict_new_borrowing','recovery_top_up'));
+ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_status_check;
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_status_check CHECK (status IN ('queued','running','succeeded','failed','superseded'));
+"""
+
+# Lombard Markets (11 Dec 2026): signed terms and withdrawal approvals for on-chain loans are product jobs.
+M23_POSTGRES = """
+ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal'));
+"""
+
+M24_POSTGRES = """
+ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
+ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk','transaction','markets_terms','markets_withdrawal','markets_view'));
+"""
+
 M10_POSTGRES = """
 ALTER TABLE product_jobs DROP CONSTRAINT IF EXISTS product_jobs_kind_check;
 ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN ('evaluation','recovery_plan','conditional_risk'));
@@ -185,6 +244,109 @@ ALTER TABLE product_jobs ADD CONSTRAINT product_jobs_kind_check CHECK (kind IN (
 def rls() -> str:
     out = []
     for table in PRODUCT_TABLES:
+        out.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        out.append(f"DROP POLICY IF EXISTS tenant_isolation ON {table};")
+        out.append(
+            f"CREATE POLICY tenant_isolation ON {table} USING ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true)) WITH CHECK ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true));"
+        )
+    return "\n".join(out)
+
+
+def custody_rls() -> str:
+    out = []
+    for table in CUSTODY_TABLES:
+        out.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        out.append(f"DROP POLICY IF EXISTS tenant_isolation ON {table};")
+        out.append(
+            f"CREATE POLICY tenant_isolation ON {table} USING ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true)) WITH CHECK ("
+            "current_setting('cri.tenant_id', true) = '*' OR "
+            "tenant_id = current_setting('cri.tenant_id', true));"
+        )
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- migration 14
+# Contract amendments in the ledger (refinancing, resizing); authenticated, idempotent
+# external events from custodian/broker adapters (F53); function, account and integration
+# permissions on keys (F45).
+LEDGER_KINDS = ("disbursement", "interest", "borrower_payment", "sale", "settlement", "write_off", "collateral_release",
+                "collateral_change", "order_cancelled", "contract_amendment")
+EXTERNAL_TABLES = ("product_external_events",)
+_LEDGER_CHECK = "kind IN (" + ",".join(f"'{k}'" for k in LEDGER_KINDS) + ")"
+_ROLE_CHECK = ("product_role IN ('approver','integration') OR substr(product_role, 1, 3) = 'fn:' OR "
+               "substr(product_role, 1, 8) = 'account:'")
+_M14_EXTERNAL = """
+CREATE TABLE IF NOT EXISTS product_external_events (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  source TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  loan_id TEXT,
+  seq {BIGINT} NOT NULL,
+  event_type TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('applied','late_applied','discrepancy','rejected','corrected')),
+  detail TEXT,
+  received_by TEXT NOT NULL,
+  received_at {TS} NOT NULL,
+  PRIMARY KEY (tenant_id, source, event_id)
+);
+CREATE INDEX IF NOT EXISTS product_external_seq ON product_external_events(tenant_id, source, loan_id, seq);
+"""
+M14_POSTGRES = (
+    "ALTER TABLE product_ledger DROP CONSTRAINT IF EXISTS product_ledger_kind_check;\n"
+    f"ALTER TABLE product_ledger ADD CONSTRAINT product_ledger_kind_check CHECK ({_LEDGER_CHECK});\n"
+    "ALTER TABLE product_key_roles DROP CONSTRAINT IF EXISTS product_key_roles_product_role_check;\n"
+    f"ALTER TABLE product_key_roles ADD CONSTRAINT product_key_roles_product_role_check CHECK ({_ROLE_CHECK});\n"
+) + _M14_EXTERNAL
+_M14_SQLITE_TEMPLATE = """
+CREATE TABLE product_ledger_m14 (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  entry_id TEXT NOT NULL,
+  loan_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (@LEDGER_CHECK@),
+  amount DOUBLE PRECISION NOT NULL,
+  instrument TEXT,
+  quantity DOUBLE PRECISION,
+  price DOUBLE PRECISION,
+  value_date TEXT NOT NULL,
+  settles_on TEXT,
+  settled INTEGER NOT NULL DEFAULT 0,
+  ref TEXT,
+  simulated INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, entry_id)
+);
+INSERT INTO product_ledger_m14 SELECT tenant_id, entry_id, loan_id, kind, amount, instrument, quantity, price, value_date,
+  settles_on, settled, ref, simulated, created_at FROM product_ledger;
+DROP TABLE product_ledger;
+ALTER TABLE product_ledger_m14 RENAME TO product_ledger;
+CREATE INDEX IF NOT EXISTS product_ledger_loan ON product_ledger(tenant_id, loan_id, value_date);
+CREATE TABLE product_key_roles_m14 (
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  key_id TEXT NOT NULL,
+  product_role TEXT NOT NULL CHECK (@ROLE_CHECK@),
+  granted_by TEXT NOT NULL,
+  granted_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, key_id, product_role)
+);
+INSERT INTO product_key_roles_m14 SELECT tenant_id, key_id, product_role, granted_by, granted_at FROM product_key_roles;
+DROP TABLE product_key_roles;
+ALTER TABLE product_key_roles_m14 RENAME TO product_key_roles;
+"""
+M14_SQLITE = "".join((_M14_SQLITE_TEMPLATE.replace("@LEDGER_CHECK@", _LEDGER_CHECK).replace("@ROLE_CHECK@",
+                                                                                           _ROLE_CHECK),
+                      _M14_EXTERNAL))
+
+
+def external_rls() -> str:
+    out = []
+    for table in EXTERNAL_TABLES:
         out.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
         out.append(f"DROP POLICY IF EXISTS tenant_isolation ON {table};")
         out.append(

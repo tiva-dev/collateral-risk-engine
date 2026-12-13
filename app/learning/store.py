@@ -76,14 +76,15 @@ def rls() -> str:
 
 
 def revoke() -> str:
-    return """
+    template = """
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cri_app') THEN
-    REVOKE UPDATE, DELETE, TRUNCATE ON intel_events FROM cri_app;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '@ROLE@') THEN
+    REVOKE UPDATE, DELETE, TRUNCATE ON intel_events FROM @ROLE@;
   END IF;
 END $$;
 """
+    return "".join(template.replace("@ROLE@", role) for role in ("cri_app", "cri_app_b"))
 
 
 def canonical(obj: Any) -> str:

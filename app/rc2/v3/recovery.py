@@ -26,6 +26,7 @@ actual simulated states.
 from __future__ import annotations
 
 import math
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -42,10 +43,15 @@ class Execution:
     sold: np.ndarray            # (M, n) quantity sold
     last_sale: np.ndarray       # (M,) session of the last sale (start if nothing sold)
     complete: np.ndarray        # (M,) bool: target or full quantity reached
+    proceeds_by: np.ndarray | None = None   # (M, n) net proceeds per instrument
+    # With per-session discount factors: each session's proceeds discounted from its own
+    # settlement (the debt is reduced when they settle), total and per instrument.
+    proceeds_disc: np.ndarray | None = None
+    proceeds_disc_by: np.ndarray | None = None
 
 
 def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.ndarray, impact_k: float,
-            target: np.ndarray | None = None, max_sessions: int = 120) -> Execution:
+            target: np.ndarray | None = None, max_sessions: int = 120, disc: np.ndarray | None = None) -> Execution:
     m = sc.level.shape[0]
     n = len(ins)
     q = np.broadcast_to(np.asarray(qty, dtype=float), (m, n)).copy() if np.ndim(qty) == 1 else np.asarray(qty).copy()
@@ -57,6 +63,9 @@ def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.nda
     got = np.zeros(m)
     gross = np.zeros(m)
     sold = np.zeros((m, n))
+    got_by = np.zeros((m, n))
+    got_d = np.zeros(m)
+    got_d_by = np.zeros((m, n))
     last = start.copy()
     rem = q.copy()
     t_end = min(sc.horizon, int(start.max()) + max_sessions) if m else 0
@@ -80,13 +89,27 @@ def execute(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, start: np.nda
         scale[over] = np.where(val[over] > 0, np.maximum(need[over], 0.0) / np.maximum(val[over], 1e-300), 0.0)
         cap = cap * scale[:, None]
         got += (cap * net).sum(axis=1)
+        got_by += cap * net
+        if disc is not None:
+            got_d += (cap * net).sum(axis=1) * disc[t]
+            got_d_by += cap * net * disc[t]
         gross += (cap * px).sum(axis=1)
         sold += cap
         rem -= cap
         last = np.where(cap.sum(axis=1) > 0, t, last)
     done = (got >= tgt - 1e-9) | (rem.sum(axis=1) <= 1e-9)
     del rows
-    return Execution(got, gross, sold, last, done)
+    return Execution(got, gross, sold, last, done, got_by, got_d if disc is not None else None,
+                     got_d_by if disc is not None else None)
+
+
+def session_discount(g_dist: np.ndarray, settle: int, growth_from: int, sessions: int) -> np.ndarray:
+    """Discount factor per session of an inner simulation for proceeds received then: the
+    distress obligation's growth from the state to that session's settlement (v0.5.12: the
+    recoverable value discounts each sale's proceeds from its own settlement, not all
+    proceeds to the last sale of the whole recovery)."""
+    g0 = g_dist[min(growth_from, g_dist.size - 1)]
+    return np.asarray(g0 / growth_factor(g_dist, growth_from + np.arange(sessions) + settle))
 
 
 def growth_factor(g: np.ndarray, sessions: np.ndarray) -> np.ndarray:
@@ -259,10 +282,10 @@ def recoverable_direct(ins: list[Instrument], qty: np.ndarray, var_mult: np.ndar
         else susp_remaining
     sc = simulate(ins, m_in, grace + horizon + 1, rng, var_mult=var_mult, x0=x0, susp0=susp0,
                   susp_remaining=rem, lam=lam, carry0=carry0, **(process or {}))
-    ex = execute(sc, ins, qty, np.full(m_in, grace + 1), impact_k, None, horizon)
+    ex = execute(sc, ins, qty, np.full(m_in, grace + 1), impact_k, None, horizon,
+                 session_discount(g_dist, settle, growth_from, sc.level.shape[1]))
     v = float(qty @ np.array([i.price for i in ins]))
-    g0 = g_dist[min(growth_from, g_dist.size - 1)]
-    cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v, 1e-12)
+    cover = np.asarray(ex.proceeds_disc, dtype=float) / max(v, 1e-12)
     k = max(1, math.ceil((1 - alpha) * cover.size))
     return float(np.sort(cover)[:k].mean())
 
@@ -272,7 +295,8 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
                              alpha: float, m_in: int, horizon: int, impact_k: float, rng: np.random.Generator,
                              lam: float, process: dict[str, Any] | None = None,
                              susp_remaining: np.ndarray | None = None, carry0: np.ndarray | None = None,
-                             growth_from: int = 0) -> np.ndarray:
+                             growth_from: int = 0, return_se: bool = False, _short: bool = True,
+                             _need_complete: bool = False) -> Any:
     """Direct nested recoverable share for a block of ``B`` starting states at once.
 
     ``var_mult`` and ``x0`` are (B, n): each state gets its own ``m_in`` inner paths (one
@@ -280,6 +304,14 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
     remaining-share scale in ``qscales`` and every action delay (the market evolution does
     not depend on the quantity sold, so quantity and delay comparisons are exact common-path
     comparisons). Returns (B, len(qscales), len(delays)), delays sorted ascending."""
+    if _short and horizon > SHORT_SALE_HORIZON:
+        # Sales of liquid holdings finish within a few sessions: try a short sale window and
+        # keep it only if every inner path sold out within it; otherwise the full window.
+        got = recoverable_direct_block(ins, qty, qscales, var_mult, x0, susp0, delays, settle, g_dist, alpha, m_in,
+                                       SHORT_SALE_HORIZON, impact_k, rng, lam, process, susp_remaining, carry0,
+                                       growth_from, True, False, True)
+        if got is not None:
+            return got if return_se else got[0]
     vm = np.atleast_2d(np.asarray(var_mult, dtype=float))
     xs = np.atleast_2d(np.asarray(x0, dtype=float))
     b = vm.shape[0]
@@ -292,14 +324,23 @@ def recoverable_direct_block(ins: list[Instrument], qty: np.ndarray, qscales: li
                   susp_remaining=np.broadcast_to(rem, (b * m_in, n)), lam=lam,
                   carry0=(None if carry0 is None else np.broadcast_to(carry0, (b * m_in, n))), **(process or {}))
     v = float(qty @ np.array([i.price for i in ins]))
-    g0 = g_dist[min(growth_from, g_dist.size - 1)]
     k = max(1, math.ceil((1 - alpha) * m_in))
+    disc = session_discount(g_dist, settle, growth_from, sc.level.shape[1])
     out = np.empty((b, len(qscales), len(ds)))
+    se = np.empty((b, len(qscales), len(ds)))
     for qi, qs in enumerate(qscales):
         for di, d in enumerate(ds):
-            ex = execute(sc, ins, qty * qs, np.full(b * m_in, d + 1), impact_k, None, horizon)
-            cover = ex.proceeds / (growth_factor(g_dist, growth_from + ex.last_sale + settle) / g0) / max(v * qs, 1e-12)
-            out[:, qi, di] = np.sort(cover.reshape(b, m_in), axis=1)[:, :k].mean(axis=1)
+            ex = execute(sc, ins, qty * qs, np.full(b * m_in, d + 1), impact_k, None, horizon, disc)
+            if _need_complete and not bool(np.all(ex.complete)):
+                return None
+            cover = np.asarray(ex.proceeds_disc, dtype=float) / max(v * qs, 1e-12)
+            tail = np.sort(cover.reshape(b, m_in), axis=1)[:, :k]
+            out[:, qi, di] = tail.mean(axis=1)
+            # Standard error of the tail mean (the spread of the tail samples over their
+            # count): the estimate's own noise, used for adaptive precision.
+            se[:, qi, di] = tail.std(axis=1, ddof=1) / math.sqrt(k) if k > 1 else 0.0
+    if return_se:
+        return out, se
     return out
 
 
@@ -307,15 +348,196 @@ def recoverable_direct_multi(ins: list[Instrument], qty: np.ndarray, var_mult: n
                              susp0: np.ndarray, delays: list[int], settle: int, g_dist: np.ndarray, alpha: float,
                              m_in: int, horizon: int, impact_k: float, rng: np.random.Generator, lam: float,
                              process: dict[str, Any] | None = None, susp_remaining: np.ndarray | None = None,
-                             carry0: np.ndarray | None = None, growth_from: int = 0) -> dict[int, float]:
+                             carry0: np.ndarray | None = None, growth_from: int = 0,
+                             adaptive: bool = False) -> dict[int, float]:
     """Direct nested recoverable share at several action delays from one set of inner paths
     (the same market evolution, sale starting after each delay): consistent across delays
-    and one simulation instead of one per delay."""
+    and one simulation instead of one per delay. With ``adaptive``, recomputed on more paths
+    (at most x4) when the measured tail noise exceeds the target, as the lifecycle's own
+    direct estimates are."""
     ds = sorted({int(d) for d in delays})
-    r = recoverable_direct_block(ins, qty, [1.0], np.asarray(var_mult, dtype=float)[None, :],
-                                 np.asarray(x0, dtype=float)[None, :], susp0, ds, settle, g_dist, alpha, m_in,
-                                 horizon, impact_k, rng, lam, process, susp_remaining, carry0, growth_from)
+    r, se = recoverable_direct_block(ins, qty, [1.0], np.asarray(var_mult, dtype=float)[None, :],
+                                     np.asarray(x0, dtype=float)[None, :], susp0, ds, settle, g_dist, alpha, m_in,
+                                     horizon, impact_k, rng, lam, process, susp_remaining, carry0, growth_from,
+                                     return_se=True)
+    if adaptive:
+        need = math.ceil((float(se.max()) / max(SURFACE_SE_TARGET, 1e-9)) ** 2)
+        if need > 1:
+            f_ = int(min(4, 2 ** math.ceil(math.log2(need))))
+            r = recoverable_direct_block(ins, qty, [1.0], np.asarray(var_mult, dtype=float)[None, :],
+                                         np.asarray(x0, dtype=float)[None, :], susp0, ds, settle, g_dist, alpha,
+                                         m_in * f_, horizon, impact_k, rng, lam, process, susp_remaining, carry0,
+                                         growth_from)
     return {d: float(r[0, 0, i]) for i, d in enumerate(ds)}
+
+
+def recoverable_direct_states(ins: list[Instrument], q: np.ndarray, level: np.ndarray, var_mult: np.ndarray,
+                              x0: np.ndarray, susp0: np.ndarray, carry0: np.ndarray | None, delays: list[int],
+                              settle: int, g_dist: np.ndarray, alpha: float, m_in: int, horizon: int,
+                              impact_k: float, rng: np.random.Generator, lam: float,
+                              process: dict[str, Any] | None = None, growth_from: int = 0,
+                              max_rows: int = 8000, adaptive: bool = False) -> np.ndarray:
+    """Direct nested recoverable share of current value for ``B`` arbitrary states at once:
+    each state has its own residual holdings ``q`` (B, n) (heterogeneous residuals are exact),
+    current price levels ``level`` (B, n) relative to ``ins`` prices, volatility multipliers,
+    volume states, suspension flags and outstanding carry. Returns (B, len(delays)), delays
+    ascending. This is the direct estimator the lifecycle falls back to wherever the surface
+    cannot represent the state (directive section 4.3)."""
+    q = np.atleast_2d(np.asarray(q, dtype=float))
+    b = q.shape[0]
+    ds = sorted({int(d) for d in delays})
+    out = np.empty((b, len(ds)))
+    se = np.zeros((b, len(ds)))
+    per = max(1, max_rows // max(1, m_in))
+    price = np.array([i.price for i in ins])
+    rem_default = np.array([max(1.0, i.susp_mean) for i in ins])
+    k = max(1, math.ceil((1 - alpha) * m_in))
+    for a in range(0, b, per):
+        sl = slice(a, min(b, a + per))
+        nb = sl.stop - sl.start
+        su = np.asarray(susp0, dtype=bool)[sl]
+        sc = simulate(ins, nb * m_in, ds[-1] + horizon + 1, rng,
+                      var_mult=np.repeat(np.asarray(var_mult, dtype=float)[sl], m_in, axis=0),
+                      x0=np.repeat(np.asarray(x0, dtype=float)[sl], m_in, axis=0),
+                      susp0=np.repeat(su, m_in, axis=0),
+                      susp_remaining=np.repeat(np.where(su, rem_default, 0.0), m_in, axis=0), lam=lam,
+                      carry0=(None if carry0 is None else np.repeat(np.asarray(carry0, dtype=float)[sl], m_in,
+                                                                    axis=0)),
+                      **(process or {}))
+        lv = np.repeat(np.asarray(level, dtype=float)[sl], m_in, axis=0)
+        sc.level = sc.level * lv[:, None, :]
+        qq = np.repeat(q[sl], m_in, axis=0)
+        v = (q[sl] * price * np.asarray(level, dtype=float)[sl]).sum(axis=1)
+        for di, d in enumerate(ds):
+            ex = execute(sc, ins, qq, np.full(nb * m_in, d + 1), impact_k, None, horizon,
+                         session_discount(g_dist, settle, growth_from, sc.level.shape[1]))
+            cover = np.asarray(ex.proceeds_disc, dtype=float).reshape(nb, m_in)
+            cover = cover / np.maximum(v, 1e-12)[:, None]
+            tail = np.sort(cover, axis=1)[:, :k]
+            out[sl, di] = tail.mean(axis=1)
+            if adaptive:
+                se[sl, di] = tail.std(axis=1, ddof=1) / math.sqrt(k) if k > 1 else 0.0
+    if adaptive:
+        # Adaptive precision by measured noise, as for the surface grid points: states whose
+        # tail estimate is noisier than the target are recomputed on (SE/target)^2 more paths,
+        # rounded to a power of two, at most x4 (v0.5.9: AIRTELAFRI's extreme directly
+        # computed states were 5.5 pp off at 4,000 paths).
+        se_row = se.max(axis=1)
+        need = np.ceil((se_row / max(SURFACE_SE_TARGET, 1e-9)) ** 2)
+        fac = np.where(need <= 1, 1, np.minimum(4, 2 ** np.ceil(np.log2(np.maximum(need, 1)))))
+        for f_ in np.unique(fac[fac > 1]).astype(int):
+            rows_ = np.flatnonzero(fac == f_)
+            out[rows_] = recoverable_direct_states(
+                ins, q[rows_], np.asarray(level, dtype=float)[rows_], np.asarray(var_mult, dtype=float)[rows_],
+                np.asarray(x0, dtype=float)[rows_], np.asarray(susp0, dtype=bool)[rows_],
+                None if carry0 is None else np.asarray(carry0, dtype=float)[rows_], delays, settle, g_dist, alpha,
+                int(m_in * f_), horizon, impact_k, rng, lam, process, growth_from=growth_from, max_rows=max_rows)
+    return out
+
+
+@dataclass
+class DirectFallback:
+    """Direct resolution of lifecycle states the recovery surface cannot represent.
+
+    Used by ``lifecycle.run``: a live state outside the surface domain (volatility, volume
+    state or carry beyond the grid, heterogeneous residual legs, a partial suspension) is
+    first bracketed by the surface's monotone shape. Where the bracket already decides the
+    comparison with the obligation, nothing more is needed; otherwise (and wherever the
+    recoverable value itself is used as an amount) the state is computed directly with the
+    surface's own precision. Results for full-holding states are cached by (path, session),
+    so repeated evaluations of the same model (the amount search) reuse them. The budget
+    bounds the work per lifecycle run; states left unresolved when it is exhausted are
+    counted and reported, never silently treated as resolved."""
+    ins: list[Instrument]
+    qty0: np.ndarray
+    settle: int
+    g_dist: np.ndarray
+    alpha: float
+    m_in: int
+    horizon: int
+    impact_k: float
+    lam: float
+    process: dict[str, Any]
+    seed: int
+    budget_states: int = 4000
+    cache: dict[tuple[int, int, tuple[int, ...]], np.ndarray] = field(default_factory=dict)
+    stats: dict[str, int] = field(default_factory=lambda: {"ambiguous": 0, "direct": 0, "cache_hits": 0,
+                                                            "unresolved": 0, "bracket_decided": 0})
+
+    def reset_run(self) -> dict[str, int]:
+        old = dict(self.stats)
+        self.stats.update({k: 0 for k in self.stats})
+        self._used = 0
+        return old
+
+    def shares(self, sc: Any, rows: np.ndarray, t: int, q: np.ndarray, delays: list[int], sigma0: np.ndarray
+               ) -> tuple[np.ndarray, np.ndarray]:
+        """Direct shares (len(rows), len(delays)) and a resolved flag per row (False where
+        the budget ran out)."""
+        ds = sorted({int(d) for d in delays})
+        key_d = tuple(ds)
+        out = np.full((rows.size, len(ds)), np.nan)
+        full = np.all(np.abs(q - self.qty0[None, :]) <= 1e-9 * np.maximum(1.0, self.qty0[None, :]), axis=1)
+        todo = []
+        for j, i in enumerate(rows):
+            if full[j]:
+                hit = self.cache.get((int(i), int(t), key_d))
+                if hit is not None:
+                    out[j] = hit
+                    self.stats["cache_hits"] += 1
+                    continue
+            todo.append(j)
+        used = getattr(self, "_used", 0)
+        room = max(0, self.budget_states - used)
+        run, skip = todo[:room], todo[room:]
+        if run:
+            rr = rows[run]
+            rng = np.random.default_rng([self.seed, int(t), int(rr[0]), len(rr)])
+            car = sc.carry[rr, t] if sc.carry is not None else None
+            vmr = sc.sigma[rr, t] / np.maximum(sigma0, 1e-12)
+            mult = precision_multiplier(vmr.max(axis=1) if vmr.ndim > 1 else vmr)
+            vals = np.empty((len(run), len(ds)))
+            run_a = np.asarray(run)
+            for mk in np.unique(mult):
+                sel = np.flatnonzero(mult == mk)
+                vals[sel] = recoverable_direct_states(
+                    self.ins, q[run_a[sel]], sc.level[rr[sel], t], vmr[sel], sc.x[rr[sel], t], sc.susp[rr[sel], t],
+                    None if car is None else car[sel], ds, self.settle, self.g_dist, self.alpha, int(self.m_in * mk),
+                    self.horizon, self.impact_k, rng, self.lam, self.process, growth_from=int(t), adaptive=True)
+            out[run] = vals
+            for jj, j in enumerate(run):
+                if full[j]:
+                    self.cache[(int(rows[j]), int(t), key_d)] = vals[jj]
+            self._used = used + len(run)
+            self.stats["direct"] += len(run)
+        self.stats["unresolved"] += len(skip)
+        ok = np.ones(rows.size, dtype=bool)
+        ok[skip] = False
+        return out, ok
+
+
+# Summary fidelity (computational settings, validated by ``engine.recovery_validation``): the
+# surface represents a portfolio by value-weighted summaries of volatility, volume state and
+# carry. Where the instruments' own states disperse around those summaries by more than this,
+# the summary cannot represent the state (campaign 46668720586: a mixed portfolio under stress
+# was overestimated by up to 30 pp) and the state is computed directly.
+SUMMARY_DISPERSION = {"s_rel": 0.25, "dx": 0.75, "carry": 0.05}
+
+
+def summary_faithful(w: np.ndarray, vm: np.ndarray, xs: np.ndarray, carry: np.ndarray | None) -> np.ndarray:
+    """True where per-instrument states ((rows, n) volatility multipliers, standardised volume
+    states, carries; weights ``w``) lie close enough to their value-weighted summaries."""
+    w = np.atleast_2d(w)
+    vm, xs = np.atleast_2d(vm), np.atleast_2d(xs)
+    s = (w * vm).sum(axis=1)
+    ok = (w * np.abs(vm - s[:, None])).sum(axis=1) <= SUMMARY_DISPERSION["s_rel"] * np.maximum(s, 1e-12)
+    d = (w * xs).sum(axis=1)
+    ok &= (w * np.abs(xs - d[:, None])).sum(axis=1) <= SUMMARY_DISPERSION["dx"]
+    if carry is not None:
+        c = np.atleast_2d(carry)
+        cm = (w * c).sum(axis=1)
+        ok &= (w * np.abs(c - cm[:, None])).sum(axis=1) <= SUMMARY_DISPERSION["carry"]
+    return ok
 
 
 # Outstanding carry (weighted log move still to be realised after a limit close or a
@@ -327,9 +549,83 @@ DX_GRID = np.array([-3.0, -2.0, -1.0, -0.4, 0.2, 0.8, 1.6, 2.8])
 Q_GRID = np.array([0.25, 0.5, 1.0])
 
 
+def _extend(base: np.ndarray, lo: float, hi: float, step: float, lattice: float) -> np.ndarray:
+    """``base`` extended so that it covers [lo, hi]: points ``step`` apart beyond each end,
+    the last one at or beyond the extreme, rounded outward to ``lattice`` (so builds whose
+    scenarios reach similar extremes share the same grid)."""
+    pts = [float(v) for v in base]
+    if np.isfinite(lo) and lo < base[0] - 1e-12:
+        end = math.floor(lo / lattice) * lattice
+        x = float(base[0])
+        while x > end + 1e-12:
+            x = max(end, x - step)
+            pts.append(x)
+    if np.isfinite(hi) and hi > base[-1] + 1e-12:
+        end = math.ceil(hi / lattice) * lattice
+        x = float(base[-1])
+        while x < end - 1e-12:
+            x = min(end, x + step)
+            pts.append(x)
+    return np.array(sorted({round(v, 6) for v in pts}))
+
+
+def support_grids(sc: Any, ins: list[Instrument], sigma0: np.ndarray, sd_x: np.ndarray) -> dict[str, list[float]]:
+    """Surface grids covering the state support of the model's own scenarios (directive
+    section 4.3: out-of-domain clamping is corrected by expanding the domain, not tolerated).
+
+    The portfolio state is a value-weighted average of per-instrument states, so the
+    per-instrument extremes over every simulated path and session bound it. Volatility is
+    tabulated in logs (extended by factors of 1.4), the volume state in standard deviations
+    (steps of 1) and outstanding limit carry in log units (steps of 1). States beyond even
+    these grids (other path sets) are resolved by the direct estimator in the lifecycle."""
+    mu = np.array([i.vol.mu for i in ins])
+    s_rel = sc.sigma / np.maximum(np.asarray(sigma0), 1e-12)
+    dx = (sc.x - mu) / np.maximum(np.asarray(sd_x), 1e-9)
+    s_lo, s_hi = float(np.nanmin(s_rel)), float(np.nanmax(s_rel))
+    gs = [float(v) for v in S_GRID]
+    while s_lo < gs[0] - 1e-9:
+        gs.insert(0, round(max(gs[0] / 1.4, math.floor(s_lo * 0.98 * 20) / 20), 4))
+        if gs[0] <= 0.05:
+            break
+    while s_hi > gs[-1] + 1e-9:
+        gs.append(round(min(gs[-1] * 1.4, math.ceil(s_hi * 1.02 * 20) / 20), 4))
+    out = {"s": gs,
+           "dx": _extend(DX_GRID, float(np.nanmin(dx)), float(np.nanmax(dx)), 1.0, 0.5).tolist()}
+    if any(i.limit for i in ins) and sc.carry is not None:
+        out["carry"] = _extend(CARRY_GRID, float(np.nanmin(sc.carry)), float(np.nanmax(sc.carry)), 1.0,
+                               0.5).tolist()
+    # Diagnostic only (CRI_GRID_REFINE=1): midpoints between grid points in s and dx, to
+    # measure interpolation error separately from grid-point error. Not used in decisions.
+    if os.environ.get("CRI_GRID_REFINE") == "1":
+        gs_ = np.asarray(out["s"], dtype=float)
+        out["s"] = sorted({*out["s"], *np.sqrt(gs_[:-1] * gs_[1:]).round(4).tolist()})
+        gd_ = np.asarray(out["dx"], dtype=float)
+        out["dx"] = sorted({*out["dx"], *(0.5 * (gd_[:-1] + gd_[1:])).round(4).tolist()})
+    return out
+
+
+# Sale window tried first by the surface estimators (sessions); the full window is used for
+# any block in which an inner path has not sold out within it.
+SHORT_SALE_HORIZON = 30
+
+# Target standard error of a surface grid point's tail estimate (share of value): 1 pp.
+SURFACE_SE_TARGET = float(os.environ.get("CRI_SURFACE_SE_TARGET", "0.01"))
+
+
+def precision_multiplier(s: np.ndarray | float) -> np.ndarray:
+    """Adaptive simulation precision (directive section 5): the noise of a tail expected
+    shortfall grows about in proportion to volatility, so inner paths grow with its square
+    (x1 up to 1.7 times normal volatility, x2, then x4 from about 3.4 times), keeping the
+    estimate's noise roughly level across states. Campaign v0.5.5: at the volatility cap a
+    1,000-path direct estimate deviated by up to 13 pp from 8,000-path references (DANGCEM)."""
+    r = (np.asarray(s, dtype=float) / 1.7) ** 2
+    return np.where(r <= 1.0, 1, np.where(r <= 2.5, 2, 4))
+
+
 def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], settle: int, g_dist: np.ndarray,
                    alpha: float, impact_k: float, seed: int, lam: float, m_in: int = 1000, horizon: int = 120,
-                   process: dict[str, Any] | None = None) -> dict[int, RecoverySurface]:
+                   process: dict[str, Any] | None = None, grids: dict[str, list[float]] | None = None
+                   ) -> dict[int, RecoverySurface]:
     """Recovery surfaces at all ``delays`` on a shared grid (volatility multiplier up to the
     simulator's cap, volume state +/-3 sd, remaining share, suspension, and outstanding limit
     carry for instruments with price limits). Each grid state is one nested simulation used
@@ -337,24 +633,50 @@ def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], se
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
     limited = any(i.limit for i in ins)
-    gc = CARRY_GRID if limited else np.array([0.0])
+    g_s = np.asarray((grids or {}).get("s", S_GRID), dtype=float)
+    g_dx = np.asarray((grids or {}).get("dx", DX_GRID), dtype=float)
+    gc = np.asarray((grids or {}).get("carry", CARRY_GRID), dtype=float) if limited else np.array([0.0])
     sd_x = [float(np.std(i.vol.eta_pool)) / math.sqrt(max(1e-6, 1 - i.vol.rho ** 2)) for i in ins]
     mu = np.array([i.vol.mu for i in ins])
     has_lim = np.array([1.0 if i.limit else 0.0 for i in ins])
     ds = sorted({int(d) for d in delays})
-    tab = np.empty((len(ds), 2, gc.size, S_GRID.size, DX_GRID.size, Q_GRID.size))
+    tab = np.empty((len(ds), 2, gc.size, g_s.size, g_dx.size, Q_GRID.size))
     n = len(ins)
-    vm_rows = np.repeat(S_GRID[:, None], n, axis=1)                       # one block: every s at one dx
+    vm_rows = np.repeat(g_s[:, None], n, axis=1)                          # one block: every s at one dx
     for si, sus in enumerate((False, True)):
         for ci, cv in enumerate(gc):
-            for b, dxs in enumerate(DX_GRID):
-                x0 = np.broadcast_to(mu + dxs * np.array(sd_x), (S_GRID.size, n))
+            for b, dxs in enumerate(g_dx):
+                x0 = np.broadcast_to(mu + dxs * np.array(sd_x), (g_s.size, n))
                 sub = np.random.default_rng(rng.integers(2**62))
-                r = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows, x0, np.full(n, sus), ds, settle,
-                                             g_dist, alpha, m_in, horizon, impact_k, sub, lam, process,
-                                             carry0=cv * has_lim)
-                # r: (s, q, delay) -> tab[delay, sus, carry, s, dx, q]
-                tab[:, si, ci, :, b, :] = np.transpose(r, (2, 0, 1))
+                # Grid points at high volatility get proportionally more inner paths.
+                mult = precision_multiplier(g_s)
+                for mk in np.unique(mult):
+                    sel = np.flatnonzero(mult == mk)
+                    r, se = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows[sel], x0[sel], np.full(n, sus),
+                                                     ds, settle, g_dist, alpha, int(m_in * mk), horizon, impact_k, sub,
+                                                     lam, process, carry0=cv * has_lim, return_se=True)
+                    # Adaptive precision by measured noise: grid rows whose tail estimate is
+                    # noisier than SURFACE_SE_TARGET are recomputed on x4, then x16, the paths
+                    # (diagnosis v0.5.7, AIRTELAFRI: x4 surface paths cut the error 7.0 -> 3.0 pp).
+                    # The tail mean's error falls with the square root of the paths, so the
+                    # factor needed is (measured / target)^2, rounded up to a power of two
+                    # (at most x4); one recomputation instead of stepwise escalation.
+                    # Only where the summary surface carries the decision: for several
+                    # instruments the per-instrument representation does (portfolio_recovery,
+                    # refined there), and this surface is reported for comparison only.
+                    se_row = se.reshape(len(sel), -1).max(axis=1) if len(ins) == 1 else np.zeros(len(sel))
+                    need = np.ceil((se_row / max(SURFACE_SE_TARGET, 1e-9)) ** 2)
+                    fac = np.where(need <= 1, 1, np.minimum(4, 2 ** np.ceil(np.log2(np.maximum(need, 1)))))
+                    for f_ in np.unique(fac[fac > 1]).astype(int):
+                        noisy = fac == f_
+                        rows_ = sel[noisy]
+                        r2, se2 = recoverable_direct_block(ins, qty, list(Q_GRID), vm_rows[rows_], x0[rows_],
+                                                           np.full(n, sus), ds, settle, g_dist, alpha,
+                                                           int(m_in * mk * f_), horizon, impact_k, sub, lam, process,
+                                                           carry0=cv * has_lim, return_se=True)
+                        r[noisy], se[noisy] = r2, se2
+                    # r: (s, q, delay) -> tab[delay, sus, carry, s, dx, q]
+                    tab[:, si, ci, sel, b, :] = np.transpose(r, (2, 0, 1))
     raw = tab.copy()
     for di in range(len(ds)):
         t_ = tab[di]
@@ -371,7 +693,7 @@ def build_surfaces(ins: list[Instrument], qty: np.ndarray, delays: list[int], se
     secs = time.perf_counter() - t0
     out = {}
     for di, d in enumerate(ds):
-        out[d] = RecoverySurface(S_GRID, DX_GRID, Q_GRID, tab[di] if limited else tab[di][:, 0], d, alpha, m_in,
+        out[d] = RecoverySurface(g_s, g_dx, Q_GRID, tab[di] if limited else tab[di][:, 0], d, alpha, m_in,
                                  secs / len(ds), {"sd_x": sd_x, "horizon": horizon, "process": dict(process or {}),
                                                   "shape_adjustment_max": float(np.abs(tab[di] - raw[di]).max()),
                                                   "shared_build_delays": ds, "build_seconds_total": secs,

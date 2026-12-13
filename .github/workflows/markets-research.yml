@@ -1,0 +1,49 @@
+name: Lombard Markets research
+
+# Read-only market research for Lombard Markets (public APIs, no keys): pool depth for real
+# tokenized stocks (sale routes; POOLROUTE lines) and the Token-2022 features of the real Solana
+# mints that decide whether Lombard's Solana vault can hold them (SOLMINT lines).
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["research/markets/pool_routes.py", "research/markets/solana_mints.py", "research/markets/api_check.py",
+            "research/markets/aave_v4_schema.py", "research/markets/aave_v4_rows.py",
+            ".github/workflows/markets-research.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pools:
+    if: github.event_name == 'workflow_dispatch' || contains(join(github.event.commits.*.modified, ','), 'pool_routes')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pool depth for real tokenized stocks
+        run: python3 -I research/markets/pool_routes.py
+
+  solana_mints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real Solana tokenized-stock mints and their Token-2022 features
+        run: python3 -I research/markets/solana_mints.py
+
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: The deployed API, read-only
+        run: python3 -I research/markets/api_check.py
+
+  aave_v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aave V4 API schema
+        run: python3 -I research/markets/aave_v4_rows.py

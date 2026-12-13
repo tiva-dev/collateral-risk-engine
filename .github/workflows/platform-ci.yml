@@ -32,7 +32,7 @@ jobs:
       - name: Create non-owner application role (as in Cloud SQL)
         run: PGPASSWORD=owner psql -h localhost -U cri_owner -d cri -c "CREATE ROLE cri_app LOGIN PASSWORD 'app'"
       - name: Platform tests on Postgres (persistence, RLS, idempotency, audit, webhooks, API)
-        run: python -m pytest -q -rs app/tests/test_platform.py
+        run: python -m pytest -q -rs app/tests/test_platform.py app/tests/test_postgres_concurrency.py
 
   container:
     runs-on: ubuntu-latest

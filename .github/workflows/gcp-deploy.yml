@@ -62,7 +62,9 @@ jobs:
     needs: request
     if: needs.request.outputs.report_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Validation campaigns can hold most runners for hours; CI then queues behind them, and
+    # the full CI suite itself now takes about 2 h 45 min.
+    timeout-minutes: 240
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -70,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           required="quality-gates postgres"
-          for i in $(seq 1 80); do
+          for i in $(seq 1 460); do
             # Query each required check by name: a commit can carry more than 100 check runs
             # (validation matrices), and an unpaginated listing would miss the required ones.
             : > runs.ndjson
@@ -157,6 +159,12 @@ jobs:
           for j in cri-research cri-backtest cri-product cri-challenger; do
             gcloud run jobs update $j --project $P --region $REGION --image "$RESEARCH_IMAGE" --quiet
           done
+          # The live price watcher (when the environment runs one): same image as the job runner.
+          if gcloud run services describe cri-watcher --project $P --region $REGION --format='value(name)' >/dev/null 2>&1; then
+            gcloud run deploy cri-watcher --project $P --region $REGION --image "$RESEARCH_IMAGE" \
+              --command python --args=-m,app.platform.watcher \
+              --update-env-vars CRI_GIT_SHA=${{ steps.cfg.outputs.tag }} --quiet
+          fi
       - name: Deploy new revisions without traffic
         if: needs.request.outputs.report_only != 'true'
         run: |
@@ -213,6 +221,14 @@ jobs:
           KEY=$(gcloud secrets versions access latest --secret cri-sandbox-api-key --project ${{ steps.cfg.outputs.project }})
           ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }})
           python infra/scripts/seed_sandbox.py --url "$URL" --key "$KEY" --admin-key "$ADMIN"
+      - name: Lombard institutions and members (Google sign-in)
+        if: needs.request.outputs.report_only != 'true' && github.event_name == 'push'
+        run: |
+          if [ "$(jq -r '(.lombard_members // []) | length' infra/requests/deploy.json)" = "0" ]; then echo "none requested"; exit 0; fi
+          pip install -q httpx
+          URL=$(gcloud run services describe cri-api --project ${{ steps.cfg.outputs.project }} --region $REGION --format='value(status.url)')
+          ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }})
+          python infra/scripts/lombard_members.py --url "$URL" --admin-key "$ADMIN"
       - name: Run platform jobs (shadow models, pending backtests) on the migrate job image
         if: needs.request.outputs.jobs != '[]' && needs.request.outputs.jobs != ''
         run: |
@@ -245,6 +261,10 @@ jobs:
         if: always() && needs.request.outputs.src1 == 'true'
         run: |
           P=${{ steps.cfg.outputs.project }}
+          gcloud run jobs executions list --job cri-product --project $P --region $REGION --limit 15 \
+            --format='table(name.basename(), createTime, completionTime, succeededCount, failedCount, runningCount)' || true
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-product" AND severity>=ERROR' \
+            --project $P --freshness=2h --limit=6 --format='value(timestamp, textPayload)' || true
           gcloud run jobs executions list --job cri-backtest --project $P --region $REGION --limit 30 \
             --format='table(name.basename(), createTime, completionTime, succeededCount, failedCount, runningCount)' || true
           gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-backtest"' \
@@ -265,3 +285,9 @@ jobs:
             --format='table(timestamp, httpRequest.requestMethod, httpRequest.status, httpRequest.requestUrl, severity, textPayload.slice(0:160))' || true
           gcloud logging read 'resource.type="cloud_scheduler_job"' --project $P --freshness=3h --limit=20 \
             --format='table(timestamp, resource.labels.job_id, severity, jsonPayload.status, jsonPayload.debugInfo.slice(0:120))' || true
+      - name: API errors (tracebacks behind any 5xx in this run)
+        if: always()
+        run: |
+          P=${{ steps.cfg.outputs.project }}
+          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-api" AND severity>=ERROR' \
+            --project $P --freshness=1h --limit=8 --format='value(timestamp, severity, textPayload, jsonPayload.message)' || true

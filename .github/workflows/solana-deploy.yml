@@ -1,0 +1,155 @@
+name: Lombard Markets Solana devnet
+
+# Solana devnet only (no value). keys: generate the deployer, the two program keys and the
+# Ed25519 risk signer straight into Secret Manager (only public keys are printed; existing keys are
+# never replaced). deploy: devnet SOL from the faucet, build both programs for Solana, deploy.
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["infra/requests/solana_deploy.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  devnet:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+          echo "action=$(jq -r .action infra/requests/solana_deploy.json)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Solana CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)" >/dev/null
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Keys (public keys only are printed)
+        if: steps.cfg.outputs.action == 'keys'
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          for name in deployer vault-program market-program risk-signer keeper; do
+            secret="markets-devnet-solana-$name-key"
+            if [ "$(gcloud secrets versions list "$secret" --project "$P" --format='value(name)' | wc -l)" -gt 0 ]; then
+              echo "SOLKEY $name exists (not replaced)"; continue
+            fi
+            k=$(mktemp -u)
+            solana-keygen new --no-bip39-passphrase --silent --force -o "$k" >/dev/null
+            gcloud secrets versions add "$secret" --project "$P" --data-file="$k" >/dev/null
+            echo "SOLKEY $name $(solana-keygen pubkey "$k")"
+            shred -u "$k"
+          done
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.cfg.outputs.action == 'deploy'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.cfg.outputs.action == 'deploy'
+        with:
+          workspaces: solana
+      - name: Deploy both programs to devnet (keys from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'deploy'
+        working-directory: solana
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          K=$(mktemp -d); trap 'find "$K" -type f -exec shred -u {} +' EXIT
+          for n in deployer vault-program market-program; do
+            gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
+          done
+          solana config set --url https://api.devnet.solana.com --keypair "$K/deployer.json" >/dev/null
+          echo "SOLDEPLOY deployer $(solana address)"
+          echo "SOLDEPLOY vault program $(solana-keygen pubkey "$K/vault-program.json")"
+          echo "SOLDEPLOY market program $(solana-keygen pubkey "$K/market-program.json")"
+          for i in 1 2 3 4; do
+            bal=$(solana balance | awk '{print $1}')
+            echo "SOLDEPLOY balance $bal SOL"
+            awk "BEGIN{exit !($bal >= 1)}" && break
+            solana airdrop 2 2>&1 | tail -1 | sed 's/^/SOLDEPLOY airdrop: /' || true
+            sleep 15
+          done
+          cargo build-sbf --manifest-path lombard-vault/Cargo.toml 2>&1 | tail -5
+          cargo build-sbf --manifest-path lombard-market/Cargo.toml 2>&1 | tail -5
+          ls -la target/deploy/*.so | sed 's/^/SOLDEPLOY built /'
+          for prog in market:lombard_market vault:lombard_vault; do
+            name=${prog%%:*}; so=target/deploy/${prog##*:}.so; id=$(solana-keygen pubkey "$K/$name-program.json")
+            if solana program show "$id" >/dev/null 2>&1; then
+              have=$(solana program show "$id" | awk '/Data Length/{print $3}'); need=$(stat -c %s "$so")
+              if [ "$need" -gt "$have" ]; then
+                more=$((need - have + 4096)); [ "$more" -lt 10240 ] && more=10240   # Solana's minimum step
+                solana program extend "$id" "$more" 2>&1 | tail -1 | sed "s/^/SOLDEPLOY $name extend: /"
+              fi
+            fi
+            solana program deploy "$so" --program-id "$K/$name-program.json" 2>&1 | tail -3 | sed "s/^/SOLDEPLOY $name: /"
+          done
+          echo "SOLDEPLOY balance after $(solana balance)"
+      - name: One-time setup (keys from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'init'
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          K=$(mktemp -d); trap 'find "$K" -type f -exec shred -u {} +' EXIT
+          for n in deployer vault-program market-program risk-signer; do
+            gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
+          done
+          python3 -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" install --quiet solders==0.26.0
+          "$RUNNER_TEMP/v/bin/python" -I solana/scripts/init_devnet.py "$K"
+      - name: Test tokens, the deployer's vault and an offer (keys from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'tokens'
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          K=$(mktemp -d); trap 'find "$K" -type f -exec shred -u {} +' EXIT
+          for n in deployer vault-program market-program risk-signer keeper; do
+            gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
+          done
+          python3 -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" install --quiet solders==0.26.0
+          cd solana/scripts && "$RUNNER_TEMP/v/bin/python" devnet_tokens.py "$K"
+      - name: Prices, roles, listings and offer 1 (keys from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'markets'
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          K=$(mktemp -d); trap 'find "$K" -type f -exec shred -u {} +' EXIT
+          for n in deployer vault-program market-program risk-signer keeper; do
+            gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
+          done
+          python3 -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" install --quiet solders==0.26.0
+          cd solana/scripts && "$RUNNER_TEMP/v/bin/python" devnet_markets.py "$K"
+      - name: Solana test loan through Lombard's API (keys from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'loan'
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          umask 077
+          K=$(mktemp -d); trap 'find "$K" -type f -exec shred -u {} +' EXIT
+          for n in deployer vault-program market-program risk-signer keeper; do
+            gcloud secrets versions access latest --secret "markets-devnet-solana-$n-key" --project "$P" > "$K/$n.json"
+          done
+          python3 -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" install --quiet solders==0.26.0 cryptography
+          cd solana/scripts && "$RUNNER_TEMP/v/bin/python" devnet_loan.py "$K" "$(jq -r '.mode // "loan"' ../../infra/requests/solana_deploy.json)"

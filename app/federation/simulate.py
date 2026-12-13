@@ -200,10 +200,20 @@ def run(seed: int = 7, rounds: int = 15, noise_multiplier: float = 0.8, eps_limi
     # 5-6. global improvement and personalisation vs local-only and central
     comparison = compare(envs, tests, np.array(rel["model"]), agents, ref, refsd)
     demo["5_6_comparison"] = comparison
+    # Learned parameters in engine units, for the financial evaluation (F41): the federated
+    # model's mean predicted full-cure probability over the institutions' held-out borrowers.
+    hx_all = np.vstack([tests[n]["margin_call_outcome"][0] for n in tests])
+    demo["learned_parameters"] = {
+        "p_cure_full": float(np.mean(logistic_predict(standardise(hx_all, ref, refsd), np.array(rel["model"])))),
+        "basis": "mean federated cure probability over held-out synthetic borrowers (research)"}
     if not demos:
         return demo
     # federated statistics: exact pooled estimate (secure aggregation only) or record-level DP
     demo["statistics"] = statistics(coord, agents, envs, noise_multiplier, eps_limit if dp else None)
+    st_ = demo["statistics"]
+    # OLS on standardised features: the intercept is the prediction at the mean borrower.
+    demo["learned_parameters"]["slippage_fraction"] = float(np.exp(st_["slippage_ols_v1"]["beta"][0]))
+    demo["learned_parameters"]["recovery_duration_log"] = float(st_["duration_ols_v1"]["beta"][0])
     # 9. withdrawal: the institution leaves; it is no longer scheduled
     leaver = max(agents)
     agents[leaver].consent.withdrawn = True

@@ -1,0 +1,1 @@
+{"action": "loan", "mode": "lender", "network": "solana-devnet", "note": "Lender flow through the deployed API: post an offer, see it listed, take the money back."}

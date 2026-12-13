@@ -66,6 +66,7 @@ Bars = dict[str, list[dict[str, Any]]]
 class LenderPolicy:
     listed_equity_ltv: float = 0.65
     etf_ltv: float = 0.70
+    crypto_ltv: float = 0.20              # institutional maximum on crypto collateral (lender's own policy)
     portfolio_cap: float = 1.0
     max_participation_rate: float = 0.10
     capacity_utilisation: float = 0.925      # RC1's P-class buffer on risk capacity
@@ -81,6 +82,7 @@ class LenderPolicy:
         base = dict(p.base_ltv)
         base[AssetType.LISTED_EQUITY] = self.listed_equity_ltv
         base[AssetType.ETF] = self.etf_ltv
+        base[AssetType.CRYPTO] = self.crypto_ltv
         return replace(p, base_ltv=base, portfolio_ltv_cap=self.portfolio_cap,
                        max_participation_rate=self.max_participation_rate)
 
@@ -94,6 +96,14 @@ class Position:
     priors: dict[str, Any] = field(default_factory=dict)
     currency: str = "USD"
     data_notes: dict[str, Any] = field(default_factory=dict)
+    quotes: dict[str, dict[str, Any]] = field(default_factory=dict)   # live bid/ask by asset (7 Dec)
+    # Multi-market collateral (9 Dec): the exchange whose sessions are the time grid; holdings of
+    # every-day markets are aggregated onto it. None: each holding's own market (one market).
+    grid_market: str | None = None
+    # Cross-currency (9 Dec): conversion cost per holding added to its selling cost, and days
+    # added to settlement for converting the sale proceeds into the loan's currency.
+    fx_costs: dict[str, float] = field(default_factory=dict)
+    fx_settlement_days: int = 0
 
 
 def _hash(x: Any) -> str:

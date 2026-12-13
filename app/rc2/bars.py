@@ -22,13 +22,41 @@ NGX_VOLUME_FROM = date(2025, 8, 1)
 EVIDENCE_SOURCES = ("observed", "observed_no_trade")
 
 
+def adjustment_factor(rows: list[dict[str, Any]], anchor: date | None) -> float:
+    """Point-in-time anchor (F10): the provider's adjusted closes embed corporate actions up
+    to the END of the dataset, so their level at an earlier decision date is not a traded
+    price. Rescaling the adjusted series by actual/adjusted at the decision date keeps every
+    return (corporate actions adjusted) and makes the decision-date level the actual traded
+    close, compatible with unadjusted quantities and volumes."""
+    ref = None
+    for r in rows:
+        if anchor is None or r["date"] <= anchor:
+            ref = r
+        else:
+            break
+    if ref is None:
+        return 1.0
+    adj, close = ref.get("adj_close"), ref.get("close")
+    if not adj or not close:
+        return 1.0
+    return float(close) / float(adj)
+
+
 def engine_bars(market: str, rows: list[dict[str, Any]], assume_sessions: int | None, position_value: float,
-                volume_multiplier: float = 1.0) -> list[dict[str, Any]]:
-    """rows: {"date", "open", "high", "low", "close", "adj_close", "volume", "volume_reported"}."""
+                volume_multiplier: float = 1.0, anchor: date | None = None) -> list[dict[str, Any]]:
+    """rows: {"date", "open", "high", "low", "close", "adj_close", "volume", "volume_reported"}.
+
+    Prices: the corporate-action-adjusted series (returns comparable across actions),
+    anchored so that the level at ``anchor`` (default: the last row) is the ACTUAL traded
+    close (``adjustment_factor``). Open/high/low are adjusted by the same per-row factor as
+    the close. ``close_actual`` keeps the unadjusted traded close of every row."""
     out = []
+    k = adjustment_factor(rows, anchor)
     for r in rows:
         d = r["date"]
-        close = float(r.get("adj_close") or r["close"])
+        raw_close = float(r["close"]) if r.get("close") else float(r.get("adj_close") or 0.0)
+        a = (float(r["adj_close"]) / raw_close) if (r.get("adj_close") and raw_close) else 1.0
+        close = raw_close * a * k
         raw = r.get("volume")
         reported = bool(r.get("volume_reported", raw is not None)) and raw is not None \
             and not (market == "NGX" and d < NGX_VOLUME_FROM)
@@ -40,10 +68,12 @@ def engine_bars(market: str, rows: list[dict[str, Any]], assume_sessions: int | 
             reported, src = True, f"assumption_liq{assume_sessions}d"
         else:
             src = "missing"
-        hi, lo = float(r.get("high") or close), float(r.get("low") or close)
-        out.append({"bar_date": d, "open": float(r.get("open") or close), "high": hi, "low": lo, "close": close,
-                    "volume": vol, "volume_reported": reported, "range_reported": hi > lo > 0,
-                    "volume_source": src})
+        f = a * k
+        hi = float(r["high"]) * f if r.get("high") else close
+        lo = float(r["low"]) * f if r.get("low") else close
+        out.append({"bar_date": d, "open": (float(r["open"]) * f if r.get("open") else close), "high": hi, "low": lo,
+                    "close": close, "close_actual": raw_close, "volume": vol, "volume_reported": reported,
+                    "range_reported": hi > lo > 0, "volume_source": src})
     return out
 
 

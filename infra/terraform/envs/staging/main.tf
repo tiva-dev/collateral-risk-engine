@@ -35,17 +35,22 @@ module "cri" {
   wif_pool_name   = var.wif_pool_name
   alert_emails    = ["gilchrist.e@tivafinance.com"]
 
-  monthly_budget_usd       = 120
-  db_tier                  = "db-g1-small"
-  db_backup_retention_days = 7
-  db_deletion_protection   = true
-  api_max_instances        = 3
-  worker_max_instances     = 2
-  schedules_enabled        = true
+  monthly_budget_usd           = 120
+  live_watcher_enabled         = true # founder, 11 Dec 2026: the live watcher is how Lombard works
+  markets_testnet_keys_enabled = true # founder, 11 Dec 2026: test-network deployer wallet approved
+  db_tier                      = "db-g1-small"
+  db_backup_retention_days     = 7
+  db_deletion_protection       = true
+  api_max_instances            = 3
+  worker_max_instances         = 2
+  schedules_enabled            = true
   # Staging rotation 1: 27 Nov 2026, after hardening Stage 2 (old shared Terraform identity
   # could read these values from state).
   db_credential_rotation = "2026-11-27"
-  analyst_llm_enabled    = true
+  # Zero-downtime rotation (F49): second application login; active login a or b.
+  db_app_b_rotation   = "2026-12-01"
+  active_app_user     = "b"
+  analyst_llm_enabled = true
   # Control Centre Google sign-in (OAuth client "CRI Control Centre (staging)", Internal audience).
   console_google_client_id = "792931274300-uul8sb01lrp9fqoq7fd3gvge834n6ep2.apps.googleusercontent.com"
   console_allowed_emails   = ["gilchrist.e@tivafinance.com"]

@@ -1,0 +1,5 @@
+{"network": "robinhood-testnet-v2", "borrower": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F", "offer_id": 0,
+ "collateral": [{"symbol": "PLTR", "token": "0x1FBE1a0e43594b3455993B5dE5Fd0A7A266298d0"},
+                {"symbol": "NFLX", "token": "0x3b8262A63d25f0477c4DDE23F83cfe22Cb768C93"}],
+ "amount": "100000000",
+ "note": "First vault loan: 100 tUSD against the deployer vault's 2 PLTR + 2 NFLX (Lombard reads the vault)."}

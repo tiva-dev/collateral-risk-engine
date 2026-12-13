@@ -41,16 +41,16 @@ _BORROWER: dict[str, tuple[str, Any]] = {f.name: (("str", 200) if f.name == "lab
                                          for f in fields(lc.Borrower)}
 _ECON: dict[str, tuple[str, Any]] = {
     "funding_rate": ("float", (0.0, 1.0)), "servicing_rate": ("float", (0.0, 0.2)),
-    "recovery_cost_rate": ("float", (0.0, 0.2)), "label": ("str", 200)}
+    "recovery_cost_rate": ("float", (0.0, 0.2)), "capital_ratio": ("float_or_none", (0.0001, 1.0)),
+    "label": ("str", 200)}
 
 
 def _num(v: Any, name: str) -> float:
-    if isinstance(v, bool):
-        raise InputError(f"{name} must be a number, not a boolean")
-    try:
-        x = float(v)
-    except (TypeError, ValueError) as exc:
-        raise InputError(f"{name} must be a number") from exc
+    # Strict types (F46): a boolean, a numeric string or any other coercible value is
+    # rejected rather than reinterpreted.
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise InputError(f"{name} must be a number (got {type(v).__name__})")
+    x = float(v)
     if not math.isfinite(x):
         raise InputError(f"{name} must be finite")
     return x

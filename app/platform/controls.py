@@ -25,7 +25,10 @@ DEFAULTS: dict[str, Any] = {
     "maintenance_mode": False,
     # Kill switch for the recurring RC2 advisory monitoring of product loans (SRC-1 P5).
     "rc2_advisory_monitoring": True,
-    # Kill switch for new RC2 loan evaluations (jobs already running finish).
+    # Kill switch for new RC2 lending: enforced at submission (new evaluations), publication
+    # (an origination result finishing after the switch is not published as lendable) and
+    # execution (booking, drawdowns). Monitoring, warnings, capacity refreshes, settlement
+    # and reconciliation of existing loans continue (F47).
     "rc2_evaluations_enabled": True,
 }
 

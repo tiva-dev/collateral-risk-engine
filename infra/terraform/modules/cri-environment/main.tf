@@ -44,6 +44,8 @@ locals {
     "storage.googleapis.com",
     "billingbudgets.googleapis.com",
     "cloudresourcemanager.googleapis.com",
+    # Verifying the public domain (uselombard.io) for Cloud Run domain mappings (11 Dec 2026).
+    "siteverification.googleapis.com",
   ]
 }
 
@@ -78,7 +80,16 @@ resource "google_service_account" "worker" {
 resource "google_service_account" "jobs" {
   project      = var.project_id
   account_id   = "cri-jobs"
-  display_name = "CRI jobs: migrations, research, backtests (Cloud Run Jobs)"
+  display_name = "CRI analytical jobs: research, backtests, challenger, product pass (Cloud Run Jobs)"
+  depends_on   = [google_project_service.apis]
+}
+
+# F49: administrative authority (schema owner, bootstrap keys) is a separate identity used
+# only by the migration/operations job. Compromising an analytical job does not grant it.
+resource "google_service_account" "migrator" {
+  project      = var.project_id
+  account_id   = "cri-migrator"
+  display_name = "CRI administration: migrations, bootstrap, DR verification (Cloud Run Job)"
   depends_on   = [google_project_service.apis]
 }
 
@@ -121,8 +132,30 @@ resource "google_project_iam_member" "deployer_roles" {
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 
+# Custom domains (uselombard.io): roles/run.developer has no domain-mapping
+# permissions, and roles/run.admin would also grant IAM-policy changes.
+resource "google_project_iam_custom_role" "domain_mapper" {
+  project     = var.project_id
+  role_id     = "criDomainMapper"
+  title       = "CRI domain mapper"
+  description = "Create and read Cloud Run domain mappings for verified domains."
+  permissions = [
+    "run.authorizeddomains.list",
+    "run.domainmappings.create",
+    "run.domainmappings.get",
+    "run.domainmappings.list",
+    "run.domainmappings.delete",
+  ]
+}
+
+resource "google_project_iam_member" "deployer_domain_mapper" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.domain_mapper.name
+  member  = "serviceAccount:${google_service_account.deployer.email}"
+}
+
 resource "google_service_account_iam_member" "deployer_acts_as" {
-  for_each           = { api = google_service_account.api.name, worker = google_service_account.worker.name, jobs = google_service_account.jobs.name }
+  for_each           = { api = google_service_account.api.name, worker = google_service_account.worker.name, jobs = google_service_account.jobs.name, migrator = google_service_account.migrator.name }
   service_account_id = each.value
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.deployer.email}"
@@ -163,6 +196,8 @@ resource "google_project_iam_member" "runtime_roles" {
     "worker-tasks"  = ["roles/cloudtasks.enqueuer", google_service_account.worker.email]
     "jobs-log"      = ["roles/logging.logWriter", google_service_account.jobs.email]
     "jobs-metric"   = ["roles/monitoring.metricWriter", google_service_account.jobs.email]
+    "migr-log"      = ["roles/logging.logWriter", google_service_account.migrator.email]
+    "migr-metric"   = ["roles/monitoring.metricWriter", google_service_account.migrator.email]
   }
   project = var.project_id
   role    = each.value[0]
@@ -246,6 +281,13 @@ resource "random_password" "db_app" {
   keepers = var.db_credential_rotation == "" ? null : { rotation = var.db_credential_rotation }
 }
 
+resource "random_password" "db_app_b" {
+  length  = 32
+  special = false
+  # Zero-downtime rotation (F49): the second application login rotates on its own label.
+  keepers = var.db_app_b_rotation == "" ? null : { rotation = var.db_app_b_rotation }
+}
+
 resource "google_sql_database_instance" "main" {
   project             = var.project_id
   name                = "${local.prefix}-${local.env}-pg"
@@ -324,10 +366,21 @@ resource "google_sql_user" "app" {
   password = random_password.db_app.result
 }
 
+# Second application login with identical privileges (migration 16): the application
+# credential alternates between the two, so rotating the inactive one never interrupts service.
+resource "google_sql_user" "app_b" {
+  project  = var.project_id
+  instance = google_sql_database_instance.main.name
+  name     = "cri_app_b"
+  password = random_password.db_app_b.result
+}
+
 locals {
   db_host      = google_sql_database_instance.main.private_ip_address
   db_url_owner = "postgresql://cri_owner:${random_password.db_owner.result}@${local.db_host}:5432/cri?sslmode=require"
-  db_url_app   = "postgresql://cri_app:${random_password.db_app.result}@${local.db_host}:5432/cri?sslmode=require"
+  db_url_app_a = "postgresql://cri_app:${random_password.db_app.result}@${local.db_host}:5432/cri?sslmode=require"
+  db_url_app_b = "postgresql://cri_app_b:${random_password.db_app_b.result}@${local.db_host}:5432/cri?sslmode=require"
+  db_url_app   = var.active_app_user == "b" ? local.db_url_app_b : local.db_url_app_a
   worker_url   = google_cloud_run_v2_service.worker.uri
   queue_path   = "projects/${var.project_id}/locations/${var.region}/queues/${google_cloud_tasks_queue.webhooks.name}"
   topic_path   = google_pubsub_topic.market_data.id
@@ -420,11 +473,12 @@ resource "google_secret_manager_secret_iam_member" "access" {
     "api-pepper"     = ["cri-api-key-pepper", google_service_account.api.email]
     "worker-db"      = ["cri-database-url-app", google_service_account.worker.email]
     "worker-pepper"  = ["cri-api-key-pepper", google_service_account.worker.email]
-    "jobs-db-owner"  = ["cri-database-url-owner", google_service_account.jobs.email]
     "jobs-db"        = ["cri-database-url-app", google_service_account.jobs.email]
     "jobs-pepper"    = ["cri-api-key-pepper", google_service_account.jobs.email]
-    "jobs-admin"     = ["cri-admin-api-key", google_service_account.jobs.email]
-    "jobs-sandbox"   = ["cri-sandbox-api-key", google_service_account.jobs.email]
+    "migr-db-owner"  = ["cri-database-url-owner", google_service_account.migrator.email]
+    "migr-pepper"    = ["cri-api-key-pepper", google_service_account.migrator.email]
+    "migr-admin"     = ["cri-admin-api-key", google_service_account.migrator.email]
+    "migr-sandbox"   = ["cri-sandbox-api-key", google_service_account.migrator.email]
     "deploy-sandbox" = ["cri-sandbox-api-key", google_service_account.deployer.email]
     "deploy-admin"   = ["cri-admin-api-key", google_service_account.deployer.email]
   }
@@ -447,6 +501,73 @@ resource "google_secret_manager_secret_iam_member" "provider_writer" {
   project   = var.project_id
   secret_id = google_secret_manager_secret.provider[each.value].secret_id
   role      = "roles/secretmanager.secretVersionAdder"
+  member    = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+# ------------------------------------------------------------------- Lombard Markets test-network keys
+# Containers only. The markets-keys workflow generates each key into its secret (never printed,
+# never in Terraform state). Test networks only: these keys must never hold real funds.
+locals {
+  markets_keys = var.markets_testnet_keys_enabled ? {
+    "markets-testnet-deployer-key"    = [google_service_account.deployer.email]
+    "markets-testnet-risk-signer-key" = [google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
+    "markets-testnet-keeper-key"      = [google_service_account.jobs.email]
+    # Solana devnet (11 Dec 2026): deployer, the two program keys (upgrades keep their
+    # addresses) and Lombard's Ed25519 risk signer for Solana terms.
+    "markets-devnet-solana-deployer-key"       = [google_service_account.deployer.email]
+    "markets-devnet-solana-vault-program-key"  = [google_service_account.deployer.email]
+    "markets-devnet-solana-market-program-key" = [google_service_account.deployer.email]
+    "markets-devnet-solana-risk-signer-key"    = [google_service_account.deployer.email, google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
+    "markets-devnet-solana-keeper-key"         = [google_service_account.deployer.email, google_service_account.jobs.email]
+  } : {}
+  markets_key_readers = merge([for k, v in local.markets_keys : { for e in v : "${k}|${e}" => [k, e] }]...)
+
+  # Lombard Markets (11 Dec 2026): the risk signer signs on-chain loan terms (test networks).
+  markets_signer_env = var.markets_testnet_keys_enabled ? {
+    CRI_MARKETS_RISK_SIGNER_KEY        = ["markets", "markets-testnet-risk-signer-key"]
+    CRI_MARKETS_SOLANA_RISK_SIGNER_KEY = ["markets", "markets-devnet-solana-risk-signer-key"]
+  } : {}
+  # The live watcher runs the Markets keeper: price pushes and margin calls (test networks).
+  markets_keeper_env = var.markets_testnet_keys_enabled ? {
+    CRI_MARKETS_KEEPER_KEY        = ["markets", "markets-testnet-keeper-key"]
+    CRI_MARKETS_SOLANA_KEEPER_KEY = ["markets", "markets-devnet-solana-keeper-key"]
+  } : {}
+}
+
+resource "google_secret_manager_secret" "markets_key" {
+  for_each  = local.markets_keys
+  project   = var.project_id
+  secret_id = each.key
+  labels    = merge(local.labels, { purpose = "markets-testnet" })
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_iam_member" "markets_key_reader" {
+  for_each  = local.markets_key_readers
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.markets_key[each.value[0]].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${each.value[1]}"
+}
+
+# The workflow adds the first version; the deployer can add, not read, the signer and keeper keys.
+resource "google_secret_manager_secret_iam_member" "markets_key_writer" {
+  for_each  = local.markets_keys
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.markets_key[each.key].secret_id
+  role      = "roles/secretmanager.secretVersionAdder"
+  member    = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+# Listing versions (to refuse to overwrite a key) needs secretmanager.versions.list.
+resource "google_secret_manager_secret_iam_member" "markets_key_viewer" {
+  for_each  = local.markets_keys
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.markets_key[each.key].secret_id
+  role      = "roles/secretmanager.viewer"
   member    = "serviceAccount:${google_service_account.deployer.email}"
 }
 
@@ -713,6 +834,22 @@ resource "google_cloud_run_v2_service" "worker" {
         }
       }
       dynamic "env" {
+        # Lombard Markets: the worker sweep also runs markets_terms jobs (test networks).
+        for_each = var.markets_testnet_keys_enabled ? {
+          CRI_MARKETS_RISK_SIGNER_KEY        = "markets-testnet-risk-signer-key"
+          CRI_MARKETS_SOLANA_RISK_SIGNER_KEY = "markets-devnet-solana-risk-signer-key"
+        } : {}
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.markets_key[env.value].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+      dynamic "env" {
         for_each = {
           ALPACA_API_KEY        = "alpaca-api-key"
           ALPACA_SECRET_KEY     = "alpaca-secret-key"
@@ -872,6 +1009,7 @@ resource "google_cloud_run_v2_service" "api" {
 locals {
   jobs = {
     "cri-migrate" = {
+      sa      = "migrator"
       args    = ["python", "-m", "app.platform.cli", "bootstrap"]
       timeout = "600s"
       memory  = "512Mi"
@@ -884,6 +1022,7 @@ locals {
       }
     }
     "cri-research" = {
+      sa      = "jobs"
       args    = ["python", "-m", "research.methodology_lab.run_experiments"]
       timeout = "21600s"
       memory  = "8Gi"
@@ -896,6 +1035,7 @@ locals {
       }
     }
     "cri-backtest" = {
+      sa      = "jobs"
       args    = ["python", "-m", "app.platform.cli", "backtest"]
       timeout = "3600s"
       memory  = "4Gi"
@@ -909,6 +1049,7 @@ locals {
     # intelligence tick needs only run.invoker. Create-only records in the research bucket;
     # the GitHub schedule (challenger-shadow.yml) remains a second trigger.
     "cri-challenger" = {
+      sa      = "jobs"
       args    = ["python", "-m", "app.intelligence.challenger", "forecast", "--out", "gs://${var.project_id}-research"]
       timeout = "1800s"
       memory  = "2Gi"
@@ -922,15 +1063,103 @@ locals {
     # product jobs (evaluations, recovery plans). Fixed arguments, so callers need only
     # run.invoker (no argument overrides).
     "cri-product" = {
+      sa      = "jobs"
       args    = ["python", "-m", "app.platform.cli", "product-pass"]
       timeout = "3600s"
       memory  = "4Gi"
       cpu     = "2"
-      secrets = {
+      secrets = merge({
         CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
         CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
+        # Prices on demand (10 Dec 2026): an evaluation fetches recent bars for a stock nobody
+        # has pledged yet before it computes (read-only market data keys).
+        ALPACA_API_KEY    = ["provider", "alpaca-api-key"]
+        ALPACA_SECRET_KEY = ["provider", "alpaca-secret-key"]
+        NGNMARKET_API_KEY = ["provider", "ngnmarket-api-key"]
+      }, local.markets_signer_env)
+    }
+  }
+}
+
+# Live price watcher (founder, 11 Dec 2026): holds the markets' WebSocket streams for every
+# pledged asset and re-checks a loan the moment its live collateral value passes its current
+# warning or margin-call level. Always on (one instance, CPU always allocated); no public
+# traffic: the HTTP port only answers Cloud Run's health checks.
+resource "google_cloud_run_v2_service" "watcher" {
+  count               = var.live_watcher_enabled ? 1 : 0
+  project             = var.project_id
+  name                = "cri-watcher"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = false
+  labels              = local.labels
+
+  template {
+    service_account = google_service_account.jobs.email
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 1
+    }
+    vpc_access {
+      network_interfaces {
+        network    = google_compute_network.vpc.id
+        subnetwork = google_compute_subnetwork.run.id
+        tags       = ["cri-run"]
+      }
+      egress = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      # The placeholder image runs until the first deploy, which sets the image and the command
+      # (python -m app.platform.watcher); both are then left to deploys.
+      image = var.placeholder_image
+      resources {
+        cpu_idle = false
+        limits = {
+          cpu    = "1"
+          memory = "1Gi"
+        }
+      }
+      dynamic "env" {
+        for_each = merge(local.common_env, {
+          CRI_SERVICE_ROLE         = "job"
+          CRI_RESEARCH_DATA_BUCKET = google_storage_bucket.research_data.name
+        })
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = merge({
+          CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
+          CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
+          ALPACA_API_KEY     = ["provider", "alpaca-api-key"]
+          ALPACA_SECRET_KEY  = ["provider", "alpaca-secret-key"]
+          NGNMARKET_API_KEY  = ["provider", "ngnmarket-api-key"]
+        }, local.markets_keeper_env)
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : env.value[0] == "markets" ? google_secret_manager_secret.markets_key[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
+              version = "latest"
+            }
+          }
+        }
       }
     }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      template[0].containers[0].command,
+      template[0].containers[0].args,
+      template[0].labels,
+      template[0].revision,
+      client,
+      client_version,
+    ]
   }
 }
 
@@ -945,7 +1174,7 @@ resource "google_cloud_run_v2_job" "jobs" {
   template {
     task_count = 1
     template {
-      service_account = google_service_account.jobs.email
+      service_account = each.value.sa == "migrator" ? google_service_account.migrator.email : google_service_account.jobs.email
       timeout         = each.value.timeout
       max_retries     = each.key == "cri-migrate" ? 0 : 1
       vpc_access {
@@ -985,7 +1214,7 @@ resource "google_cloud_run_v2_job" "jobs" {
             name = env.key
             value_source {
               secret_key_ref {
-                secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
+                secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : env.value[0] == "markets" ? google_secret_manager_secret.markets_key[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
                 version = "latest"
               }
             }
@@ -1016,9 +1245,11 @@ resource "google_cloud_run_v2_job" "jobs" {
 
 locals {
   schedules = var.schedules_enabled ? {
-    # NGX trades 10:00–14:30 WAT; US 15:30–22:00 WAT (14:30–21:00 in US winter time).
+    # NGX trades 10:00–14:30 WAT; US 15:30–22:00 WAT (14:30–21:00 in US winter time). Crypto trades
+    # every day: live prices and bid/ask every 5 minutes, daily bars from Alpha Vantage once a day.
     "cri-ingest-market-data" = { schedule = "*/15 9-22 * * 1-5", path = "/internal/market-data/ingest", deadline = "600s" }
-    "cri-monitoring-tick"    = { schedule = "*/5 * * * *", path = "/internal/monitoring/tick-all", deadline = "300s" }
+    "cri-ingest-crypto"      = { schedule = "*/5 * * * *", path = "/internal/market-data/ingest?markets=CRYPTO", deadline = "600s" }
+    "cri-monitoring-tick"    = { schedule = var.monitoring_tick_schedule, path = "/internal/monitoring/tick-all", deadline = "300s" }
     "cri-webhook-sweep"      = { schedule = "* * * * *", path = "/internal/webhooks/dispatch", deadline = "120s" }
     "cri-shadow-models"      = { schedule = "7,37 * * * *", path = "/internal/shadow/run-all", deadline = "900s" }
   } : {}

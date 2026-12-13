@@ -262,17 +262,21 @@ def test_refinancing_not_allowed_means_no_refinancing_at_maturity() -> None:
 
 
 def test_independent_cash_flow_case_prepaid_fee_financed() -> None:
-    # 1-year prepaid at 10%, 2% fee financed: disbursed = B - fee - prepaid; repaid at maturity.
+    # 1-year prepaid at 10%, 2% fee financed. The fee rate applies to the cash principal
+    # (directive section 7: one accounting model): obligation 40 = principal 39.22 x 1.02
+    # (fee 0.78, rounded to the cent); prepaid interest 10% of the obligation = 4.00;
+    # disbursed = principal - prepaid. (The earlier convention charged 2% of the obligation,
+    # i.e. a fee on the fee.)
     c = ContractTerms(annual_rate=0.10, tenor_days=365, interest_treatment="prepaid", upfront_fee_rate=0.02,
                       fee_financed=True, settlement_days=1)
     b = lc.Borrower(p_miss_payment=0.0, p_repay_maturity=1.0)
     r = lc.run(_sc([[1.0]], horizon=300), [_ins()], np.array([100.0]), 0.0, 40.0, c, b,
                lc.Policy(monitoring="none"), lc.Economics(), 1, 0.0, {}, np.array([1e-6]),
                {"pay": np.ones((1, 130)), "call": np.ones((1, 64)), "mat": np.zeros(1)})
-    assert r.cash_disbursed == pytest.approx(40.0 - 0.8 - 4.0)
+    assert r.cash_disbursed == pytest.approx(39.22 - 4.0)
     assert r.loss[0] == 0.0 and r.maturity_outcome[0] == 0
-    assert r.fees_received[0] == pytest.approx(0.8 + 4.0, rel=1e-9)   # fee repaid with principal + prepaid interest
-    assert r.principal_received[0] == pytest.approx(40.0 - 0.8, rel=1e-9)
+    assert r.fees_received[0] == pytest.approx(0.78 + 4.0, rel=1e-9)   # fee repaid with principal + prepaid interest
+    assert r.principal_received[0] == pytest.approx(39.22, rel=1e-9)
 
 
 def test_point_in_time_settlement_is_not_the_static_profile() -> None:
@@ -588,3 +592,85 @@ def test_approved_exposure_is_verified_not_assumed_feasible(monkeypatch: pytest.
     ap = E.approve(_ApModel(60.0), 80.0, E.Appetite(expected_loss_lifetime=0.01, p_first_call_5_sessions=None),
                    lc.Borrower(), lc.Policy(), lc.Economics(), rounding=1.0)
     assert ap["resolution"] is not None and ap["approved_amount"] <= 55.0 + 1e-9
+
+
+def test_one_accounting_model_for_the_same_verified_obligation() -> None:
+    """Directive §7: the contract helper, the lifecycle simulator and product booking use one
+    drawdown model; the debt never exceeds the verified obligation."""
+    from decimal import Decimal
+
+    from app.rc2.accounting import drawdown
+    from app.rc2.contract import ContractTerms, disbursement
+    fin = ContractTerms(upfront_fee_rate=0.02, fee_financed=True)
+    d = drawdown(fin, 102_000_000)
+    assert d.obligation == Decimal("102000000.00")                   # the debt is the verified obligation
+    assert d.cash_principal == Decimal("100000000.00") and d.financed_fee == Decimal("2000000.00")
+    assert d.cash_disbursed == Decimal("100000000.00") and d.cash_fee == 0
+    assert disbursement(fin, 102_000_000) == d.as_dict()             # the contract helper is the same model
+    cash = drawdown(ContractTerms(upfront_fee_rate=0.02), 100_000_000)
+    assert cash.obligation == cash.cash_principal == Decimal("100000000.00") and cash.cash_fee == Decimal("2000000.00")
+    pre = drawdown(ContractTerms(interest_treatment="prepaid", tenor_days=365, annual_rate=0.2), 100_000_000)
+    assert pre.prepaid_interest == Decimal("20000000.00") and pre.cash_disbursed == Decimal("80000000.00")
+    assert abs(pre.funded_share - 0.8) < 1e-12
+    odd = drawdown(fin, 1_000_000.005)                                # cent rounding, half-even
+    assert odd.obligation == Decimal("1000000.00") and odd.cash_principal + odd.financed_fee == odd.obligation
+
+
+def test_lifecycle_and_booking_share_the_drawdown_model() -> None:
+    import inspect
+
+    from app.product import service
+    from app.rc2.v3 import lifecycle
+    assert "drawdown(c, B)" in inspect.getsource(lifecycle.run)
+    src = inspect.getsource(service.book_loan)
+    assert "drawdown(c, amount)" in src and '"principal": amt,' in src and "amt + (fee" not in src
+
+
+def test_net_economic_cash_flow_counts_cash_actually_advanced_f16_f32() -> None:
+    # F15/F16: verified obligation 100 with a 10% financed fee: cash advanced 90.91, fee 9.09.
+    # Repaid in full at maturity with no interest: the lender's net cash is +9.09 (the fee),
+    # not 0 (v0.4.0 subtracted the obligation instead of the cash advanced).
+    c = ContractTerms(annual_rate=0.0, tenor_days=91, upfront_fee_rate=0.10, fee_financed=True, settlement_days=1)
+    b = lc.Borrower(p_miss_payment=0.0, p_repay_maturity=1.0)
+    r = lc.run(_sc([[1.0]], horizon=200), [_ins()], np.array([1000.0]), 0.0, 100.0, c, b,
+               lc.Policy(monitoring="none"), lc.Economics(servicing_rate=0.0), 1, 0.0, {}, np.array([1e-6]),
+               {"pay": np.ones((1, 130)), "call": np.ones((1, 64)), "mat": np.zeros(1)})
+    s = r.summary()
+    assert r.cash_disbursed == pytest.approx(90.91)
+    assert s["net_economic_cash_flow"] == pytest.approx(9.09, abs=1e-6)
+    assert s["return_on_assets_annualised"] == pytest.approx(9.09 / 90.91 / (r.term_sessions / 252.0), rel=1e-6)
+    # F32: no return on capital without an institution-defined capital basis.
+    assert s["return_on_capital_annualised"] is None
+    r2 = lc.run(_sc([[1.0]], horizon=200), [_ins()], np.array([1000.0]), 0.0, 100.0, c, b,
+                lc.Policy(monitoring="none"), lc.Economics(servicing_rate=0.0, capital_ratio=0.1), 1, 0.0, {},
+                np.array([1e-6]), {"pay": np.ones((1, 130)), "call": np.ones((1, 64)), "mat": np.zeros(1)})
+    s2 = r2.summary()
+    assert s2["return_on_capital_annualised"] == pytest.approx(s2["return_on_assets_annualised"] / 0.1, rel=1e-6)
+
+
+def test_valuation_uses_the_actual_close_and_returns_the_adjusted_series_f10() -> None:
+    # A 2-for-1 split after the decision date: the provider's adjusted closes before it are
+    # halved. At the decision date the bar level must be the ACTUAL traded close (compatible
+    # with the actual share quantity) and returns must stay those of the adjusted series.
+    from app.rc2.bars import engine_bars
+    rows = []
+    for i, (c, adj) in enumerate([(100.0, 50.0), (102.0, 51.0), (104.0, 52.0), (53.0, 53.0), (54.0, 54.0)]):
+        rows.append({"date": date(2026, 7, 1 + i), "open": c, "high": c, "low": c, "close": c, "adj_close": adj,
+                     "volume": 1000.0, "volume_reported": True})
+    b = engine_bars("US", rows[:3], None, 1e6)                       # decision date 3 Jul (before the split)
+    assert b[-1]["close"] == pytest.approx(104.0) and b[-1]["close_actual"] == 104.0
+    assert b[1]["close"] / b[0]["close"] == pytest.approx(51.0 / 50.0)
+    full = engine_bars("US", rows, None, 1e6, anchor=date(2026, 7, 3))
+    assert full[2]["close"] == pytest.approx(104.0)
+    assert full[3]["close"] / full[2]["close"] == pytest.approx(53.0 / 52.0)   # the split is not a 49% loss
+
+
+def test_outbound_text_redacts_confidential_patterns_f39() -> None:
+    from app.analyst import gateway as G
+    t = "Call 08031234567 or +234 803 123 4567, mail ada.obi@bank.ng, account 0123456789; LTV 0.65 on 2,000,000"
+    out = G._EMAIL.sub("[redacted e-mail]", t)
+    out = G._LONG_DIGITS.sub("[redacted number]", out)
+    out = G._PHONE.sub("[redacted phone]", out)
+    assert "ada.obi@bank.ng" not in out and "0123456789" not in out and "08031234567" not in out
+    assert "803 123 4567" not in out
+    assert "0.65" in out and "2,000,000" in out            # financial figures are not identifiers

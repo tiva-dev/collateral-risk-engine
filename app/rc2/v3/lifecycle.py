@@ -75,8 +75,9 @@ from typing import Any
 import numpy as np
 
 from app.liquidation.planning import calendar_days
+from app.rc2.accounting import drawdown
 from app.rc2.contract import ContractTerms
-from app.rc2.v3.recovery import RecoverySurface, stack_eval
+from app.rc2.v3.recovery import DirectFallback, RecoverySurface, stack_eval
 from app.rc2.v3.scenarios import Instrument, Scenarios
 
 SELECTIVE_TARGET_SESSIONS = 10      # PR #65: only what sells within 10 sessions counts towards the need
@@ -169,6 +170,9 @@ class Economics:
     funding_rate: float = 0.0
     servicing_rate: float = 0.0025     # annual, on outstanding principal
     recovery_cost_rate: float = 0.005  # on recovery proceeds applied to the lender's claim
+    # Institution's internal capital charge (share of the funded amount held as capital),
+    # when it supplies one. CRI does not compute regulatory capital (F32).
+    capital_ratio: float | None = None
     label: str = "illustrative (not approved)"
 
 
@@ -305,11 +309,18 @@ class LifecycleResult:
         k = max(1, int(np.ceil((1 - alpha) * ls.size)))
         es = float(np.sort(ls)[-k:].mean())
         years = self.term_sessions / 252.0
-        income = self.interest_received + self.fees_received
-        profit = income - self.loss - self.funding_cost - self.servicing_cost - self.recovery_cost \
-            + (self.principal_received + self.loss - b)
+        # Net economic cash flow (F16): every cash amount received (interest, fees, principal,
+        # recoveries applied) less the cash actually advanced and the costs. Prepaid interest
+        # was deducted from the advance, so it is not received a second time; a financed fee
+        # is income only when the borrower repays it.
+        prepaid = float((self.details.get("drawdown") or {}).get("prepaid_interest", 0.0))
+        profit = (self.interest_received + self.fees_received - prepaid + self.principal_received
+                  - self.cash_disbursed - self.funding_cost - self.servicing_cost - self.recovery_cost)
         el = float(ls.mean())
         ec = max(es - el, 0.0) * b
+        econ = self.details.get("economics") or {}
+        cap_ratio = econ.get("capital_ratio")
+        years_ = max(years, 1e-9)
         lossy = self.loss > 1e-9
         inc = self.incidence()
         out = {
@@ -323,11 +334,20 @@ class LifecycleResult:
             "loss_severity_given_loss": float(ls[lossy].mean()) if lossy.any() else None,
             "loss_es": es, "loss_es_alpha": alpha, "p_loss": float(lossy.mean()),
             "unexpected_loss_capital": ec,
+            "unexpected_loss_capital_definition": ("ES99 - EL of the lifetime loss share times the obligation: a "
+                                                   "Monte Carlo risk measure, not regulatory or economic capital"),
             "interest_income": float(self.interest_received.mean()), "fee_income": float(self.fees_received.mean()),
             "funding_cost": float(self.funding_cost.mean()), "servicing_cost": float(self.servicing_cost.mean()),
             "recovery_cost": float(self.recovery_cost.mean()), "expected_credit_loss": float(self.loss.mean()),
             "net_income": float(profit.mean()),
-            "return_on_capital_annualised": (float(profit.mean()) / ec / max(years, 1e-9)) if ec > 0 else None,
+            "net_economic_cash_flow": float(profit.mean()),
+            "return_on_assets_annualised": float(profit.mean()) / max(self.cash_disbursed, 1e-12) / years_,
+            # Return on capital only against a capital amount the institution defines (F32): a
+            # near-zero tail-risk denominator produced returns above 600,000% in v0.4.0.
+            "return_on_capital_annualised": (float(profit.mean()) / (cap_ratio * self.cash_disbursed) / years_
+                                             if cap_ratio else None),
+            "return_on_capital_basis": (f"institution capital ratio {cap_ratio} of the cash advanced" if cap_ratio
+                                        else "not reported: no institutional capital ratio supplied"),
             "p_margin_call": inc["formal_call"]["ever"], "p_first_call_5_sessions": inc["formal_call"]["5_sessions"],
             "p_first_sale_5_sessions": inc["first_sale"]["5_sessions"],
             "p_warning": inc["warning"]["ever"], "p_escalation": inc["escalation"]["ever"],
@@ -362,6 +382,8 @@ class LifecycleResult:
             out["executable_sessions_lost_to_replanning"] = int(np.asarray(le).sum())
             out["quantity_cancelled_as_not_needed_mean"] = float(np.asarray(self.details["cancelled_quantity"]).mean())
             out["surface_out_of_domain_share"] = self.details.get("surface_out_of_domain_share")
+            out["surface_beyond_grid_share"] = self.details.get("surface_beyond_grid_share")
+            out["direct_fallback"] = self.details.get("direct_fallback")
         lb = self.details.get("loss_by_cause")
         if lb is not None:
             tot = max(float(lb.sum()), 1e-12)
@@ -409,6 +431,13 @@ class _State:
         self.last_qmin = np.where(np.isfinite(self.last_qmin), self.last_qmin, qs)
         self.last_carry = ((w * sc.carry[rows, t]).sum(axis=1) if sc.carry is not None
                            else np.zeros(np.shape(V)))
+        from app.rc2.v3.recovery import summary_faithful
+        vm_i = sc.sigma[rows, t] / self.sigma0
+        xs_i = (sc.x[rows, t] - self.mu) / self.sdx
+        car_i = sc.carry[rows, t] if sc.carry is not None else None
+        self.last_faithful = summary_faithful(w, vm_i, xs_i, car_i)
+        # Per-instrument state, for the per-instrument representation (v0.5.3).
+        self.last_instr = (w, vm_i, xs_i, np.broadcast_to(q / self.qty0, w.shape), sc.susp[rows, t], car_i)
         return V, s, dx, sus, qs
 
 
@@ -416,9 +445,25 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         borrower: Borrower, policy: Policy, econ: Economics, settle: int, impact_k: float,
         surfaces: dict[int, RecoverySurface] | None, sigma0: np.ndarray, draws: dict[str, np.ndarray],
         max_sale_sessions: int = 120, trace_paths: list[int] | None = None,
-        censor_at_horizon: bool = False, open_call_age: int | None = None) -> LifecycleResult:
+        censor_at_horizon: bool = False, open_call_age: int | None = None,
+        fallback: DirectFallback | None = None, initial_state: dict[str, Any] | None = None,
+        session_days: np.ndarray | None = None, portfolio: Any = None) -> LifecycleResult:
     """``censor_at_horizon``: loans still open when the paths end are censored (historical
     replay with history ending before the loan resolved) rather than written off.
+    ``initial_state`` (F19): an existing loan's exact financial state, so a conditional
+    assessment continues the contract rather than restarting it: ``principal``, ``accrued``
+    (unpaid current-period interest) and ``arrears`` (capitalised or missed) replace the
+    opening balance; ``days_elapsed`` keeps the contractual period boundaries (capitalisation
+    and payment dates) where they are; ``pending`` lists unsettled sale proceeds as
+    [sessions until settlement, amount]; ``open_order`` continues an outstanding recovery
+    order ({"live": per-instrument quantity executable now, "scheduled": [[sessions ahead,
+    per-instrument quantity], ...], "mode": 1 restore | 2 repay in full | 3 sell all}).
+    Drawdown cash flows and upfront fees are history, not repeated: the economics are from
+    now.
+    ``session_days`` (F13): calendar days from the start to each exchange session (index 0 =
+    start), from the market's authoritative calendar: interest accrues on actual calendar
+    days and maturity falls on the first session on or after the contractual maturity date.
+    Without it, the 5-sessions-per-7-days approximation is used.
     ``open_call_age``: the loan starts with a formal call already open for this many sessions
     (monitoring of an existing call: its remaining grace and the borrower's response are
     modelled from now)."""
@@ -431,7 +476,21 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     H = hp1 - 1
     # A replayed history shorter than the term must not bring maturity forward: loans still
     # open when it ends are censored.
-    T = c.tenor_sessions if censor_at_horizon else min(c.tenor_sessions, H)
+    sdays = None if session_days is None else np.asarray(session_days, dtype=float)
+    T_c = c.tenor_sessions
+    if sdays is not None:
+        hit = np.flatnonzero(sdays >= float(c.tenor_days) - 1e-9)
+        T_c = int(hit[0]) if hit.size else c.tenor_sessions
+
+    def cal_days(t: int) -> float:
+        if sdays is None:
+            return float(calendar_days(t))
+        if t <= 0:
+            return 0.0
+        if t < sdays.size:
+            return float(sdays[t])
+        return float(sdays[-1]) + float(calendar_days(t - (sdays.size - 1)))
+    T = T_c if censor_at_horizon else min(T_c, H)
     price0 = np.array([i.price for i in ins])
     extra = np.array([i.extra_cost for i in ins])
     part = np.array([i.participation for i in ins])
@@ -443,17 +502,25 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     st = _State(sc, ins, qty, sigma0, sdx)
     v0 = float(qty @ price0) + cash0
     B = float(obligation)
-    fee = c.upfront_fee_rate * B
-    prepaid = c.annual_rate * c.tenor_days / 365.0 * B if c.interest_treatment == "prepaid" else 0.0
+    # One accounting model for the drawdown (app/rc2/accounting.py): the verified obligation
+    # is the debt; financed fees are inside it, cash fees and prepaid interest are not funded.
+    dd = drawdown(c, B)
+    prepaid = float(dd.prepaid_interest)
     principal0 = B
-    disbursed = B - (fee if c.fee_financed else 0.0) - prepaid
+    disbursed = float(dd.cash_disbursed)
+    funded_share = dd.funded_share
     rate = c.annual_rate + c.periodic_fee_rate
     L = int(c.liquidation_delay_sessions)
     g = int(c.margin_call_grace_sessions)
     dl = policy.delays(c)
+    ist = dict(initial_state or {})
+    if ist:
+        principal0 = float(ist.get("principal", B))
+        disbursed = 0.0
     P = np.full(m, principal0)
-    A = np.zeros(m)
-    C = np.zeros(m)
+    A = np.full(m, float(ist.get("accrued", 0.0)))
+    C = np.full(m, float(ist.get("arrears", 0.0)))
+    day0 = float(ist.get("days_elapsed", 0.0))
     q = np.broadcast_to(qty.astype(float), (m, n)).copy()
     cash = np.full(m, float(cash0))
     # status: 0 performing (advisory stages tracked separately), 3 call open, 4 restoration
@@ -475,7 +542,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     last_sale = np.full(m, -10**6)
     pend = np.zeros((m, H + settle + 3))
     interest_rcv = np.zeros(m)
-    fees_rcv = np.full(m, 0.0 if c.fee_financed else fee) + prepaid
+    fees_rcv = np.zeros(m) if ist else np.full(m, float(dd.cash_fee)) + prepaid
     principal_rcv = np.zeros(m)
     interest_accrued = np.zeros(m)
     interest_wo = np.zeros(m)
@@ -506,11 +573,14 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
     rec_dur = np.full(m, -1)
     first = {e: np.full(m, -1) for e in EVENTS}
     ood = [0, 0]                                     # out-of-domain surface evaluations / all (full-row)
+    beyond = [0]                                     # of which beyond the tabulated grid (resolved directly)
+    if fallback is not None:
+        fallback.reset_run()
     u_pay, u_call, u_mat = draws["pay"], draws["call"], draws["mat"]
     period = float(c.accrual_period_days)
     n_periods = max(1, int(np.ceil(c.tenor_days / period)))
     amort = principal0 / n_periods if c.amortisation == "linear" else 0.0
-    fee_share = fee / max(principal0, 1e-12) if c.fee_financed else 0.0
+    fee_share = dd.fee_share
     rows = np.arange(m)
     trace: dict[int, list[dict[str, Any]]] = {int(i): [] for i in (trace_paths or [])}
 
@@ -538,25 +608,83 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         fees_rcv[:] += x * fee_share
         return amt - x
 
-    def R(delay: int, t: int, qm: np.ndarray, cm: np.ndarray, rr: np.ndarray | slice = slice(None)) -> np.ndarray:
-        """Recoverable obligation if a full recovery of holdings ``qm`` started after ``delay``."""
-        V, s, dx, sus, qs = st(t, qm, rr)
-        sf = surfaces[delay]
-        car = st.last_carry
-        return cm + V * sf(s, dx, qs, sus, car)
+    def shares(ds: list[int], t: int, qm: np.ndarray, cm: np.ndarray, rr: np.ndarray | slice,
+               Ob: np.ndarray | list[np.ndarray] | None, count: bool) -> tuple[np.ndarray, np.ndarray]:
+        """Recoverable shares of current value at delays ``ds`` (len(ds), rows) and the value.
 
-    def Rmany(delays: list[int], t: int, qm: np.ndarray, cm: np.ndarray) -> dict[int, np.ndarray]:
+        Where the surface's summary state represents the portfolio, the surface; every other
+        live state (beyond the grid, heterogeneous residual legs, a partial suspension, or
+        instruments' states dispersed around their summaries) is computed directly from its
+        exact per-instrument state, within the fallback's budget (states left unresolved are
+        counted). ``Ob`` is kept for the callers' interface; no comparison shortcut is taken."""
+        V, s, dx, sus, qs = st(t, qm, rr)
+        if portfolio is not None:
+            # Several instruments: each keeps its own state (v0.5.3); no summary, no fallback.
+            w_, vm_, xs_, q_, su_, c_i = st.last_instr
+            live_ = V > 1e-12
+            if count:
+                ood[1] += int(live_.sum())
+                # Instruments beyond their own grid are clamped here; the recovery validation
+                # measures that error on beyond-grid states (reported, not hidden).
+                nb = int((live_ & portfolio.beyond(vm_, xs_, c_i, w_)).sum())
+                ood[0] += nb
+                beyond[0] += nb
+            return portfolio.shares(ds, w_, vm_, xs_, q_, np.asarray(su_, dtype=float), c_i), V
+        car = st.last_carry
+        qmin = st.last_qmin
+        sfs = [surfaces[x] for x in ds]
+        vals = stack_eval(sfs, s, dx, qs, sus, car)
+        live = V > 1e-12
+        sf0 = sfs[0]
+        dom = sf0.in_domain(s, dx, qs, qmin, sus, car)
+        if count:
+            ood[0] += int((~dom & live).sum())
+            ood[1] += int(live.sum())
+        c_ = np.zeros_like(s) if car is None else car
+        gc = sf0.grid_c
+        up_open = (s < sf0.grid_s[0] - 1e-9) | (dx > sf0.grid_dx[-1] + 1e-9) | (
+            (c_ > gc[-1] + 1e-9) if gc is not None else (c_ > 1e-9))
+        dn_open = (s > sf0.grid_s[-1] + 1e-9) | (dx < sf0.grid_dx[0] - 1e-9) | (
+            (c_ < gc[0] - 1e-9) if gc is not None else (c_ < -1e-9))
+        # The surface is used only where its summary state represents the portfolio: inside
+        # the grid, residual legs proportional, suspension all-or-nothing, and instruments'
+        # own states close to their summaries. Every other live state is computed directly
+        # from its exact per-instrument state (directive section 4.3). The monotone bracket
+        # formerly used to skip such states is not a valid bound: the surface's clamped edge
+        # value carries its own approximation error (campaign 46668720586: AIRTELAFRI's direct
+        # values fell below the edge value in 32 of 32 beyond-grid states).
+        faithful = st.last_faithful
+        # Outstanding limit carry beyond the base carry grid is tabulated only coarsely (steps
+        # of one log unit), where recovery changes fastest (campaign v0.5.3: DANGCEM locked
+        # limit-up states underestimated by 22 pp): computed directly.
+        from app.rc2.v3.recovery import CARRY_GRID
+        coarse = (car > CARRY_GRID[-1] + 1e-9) | (car < CARRY_GRID[0] - 1e-9)
+        need = live & (up_open | dn_open | ~dom | ~faithful | coarse)
+        if count:
+            beyond[0] += int((live & (up_open | dn_open)).sum())
+        if fallback is None or not need.any():
+            return vals, V
+        fallback.stats["ambiguous"] += int(need.sum())
+        ridx = np.arange(m)[rr]
+        qq = np.broadcast_to(qm, (ridx.size, n))
+        j = np.flatnonzero(need)
+        dv, ok = fallback.shares(sc, ridx[j], t, np.asarray(qq[j]), ds, sigma0)
+        jj = j[ok]
+        vals[:, jj] = dv[ok].T
+        return vals, V
+
+    def R(delay: int, t: int, qm: np.ndarray, cm: np.ndarray, rr: np.ndarray | slice = slice(None)) -> np.ndarray:
+        """Recoverable obligation if a full recovery of holdings ``qm`` started after ``delay``
+        (an amount: states outside the surface domain are computed directly)."""
+        vals, V = shares([delay], t, qm, cm, rr, None, False)
+        return cm + V * vals[0]
+
+    def Rmany(delays: list[int], t: int, qm: np.ndarray, cm: np.ndarray,
+              Ob: np.ndarray | list[np.ndarray] | None = None) -> dict[int, np.ndarray]:
         """``R`` at several delays for all paths with one shared interpolation (the decision
         state); also records how often the state lies outside the surface domain."""
-        V, s, dx, sus, qs = st(t, qm, slice(None))
-        car = st.last_carry
         ds = sorted(set(delays))
-        sfs = [surfaces[x] for x in ds]
-        live = V > 1e-12                              # paths still holding collateral
-        dom = sfs[0].in_domain(s, dx, qs, st.last_qmin, sus, car)
-        ood[0] += int((~dom & live).sum())
-        ood[1] += int(live.sum())
-        vals = stack_eval(sfs, s, dx, qs, sus, car)
+        vals, V = shares(ds, t, qm, cm, slice(None), Ob, True)
         return {x: cm + V * vals[i] for i, x in enumerate(ds)}
 
     def restore_level(t: int, qm: np.ndarray, cm: np.ndarray, rr: np.ndarray | slice = slice(None)) -> np.ndarray:
@@ -576,6 +704,16 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         if policy.monitoring == "cri_fixed_grace":
             return R(dl["call_and_grace"], t, qm, cm, rr)
         return R(dl["next_observation"], t, qm, cm, rr)
+
+    def on(fn: Any, t: int, mask: np.ndarray) -> np.ndarray:
+        """A level function evaluated only on the rows where it is used (+inf elsewhere):
+        recoverable amounts outside the surface grid are computed directly, so they are not
+        computed for rows that do not need them."""
+        out = np.full(m, np.inf)
+        idx = np.flatnonzero(mask)
+        if idx.size:
+            out[idx] = fn(t, q[idx], cash[idx], idx)
+        return out
 
     def expected_volume(t: int, rr: np.ndarray) -> np.ndarray:
         """Mean executable volume over the next SELECTIVE_TARGET_SESSIONS sessions from the
@@ -761,11 +899,24 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         call_t[:] = -int(open_call_age)
         calls[:] = 1
         first["formal_call"][:] = 0
+    for k_, amt_ in ist.get("pending") or []:
+        pend[:, min(max(1, int(k_)), pend.shape[1] - 1)] += float(amt_)
+    oo = ist.get("open_order")
+    if oo:
+        lv = np.minimum(np.asarray(oo.get("live", np.zeros(n)), dtype=float), q)
+        live[:] = lv
+        for k_, qq_ in oo.get("scheduled") or []:
+            sched[:, min(max(1, int(k_)), sched.shape[1] - 1)] += np.asarray(qq_, dtype=float)
+        mode_ = int(oo.get("mode", 1))
+        order_mode[:] = mode_
+        status[:] = 5 if mode_ >= 2 else 4
+        orders_n[:] = 1
+        rec_start[:] = 0
     R0_next = float(R(dl["next_observation"], 0, q[:1], cash[:1])[0]) if (
         policy.monitoring == "cri" and policy.origination_capacity is not None) else 1.0
     for t in range(1, H + 1):
         open_ = status != 9
-        d0, d1 = calendar_days(t - 1), calendar_days(t)
+        d0, d1 = day0 + cal_days(t - 1), day0 + cal_days(t)
         dt = d1 - d0
         in_term = t <= T
         covered = c.interest_treatment == "prepaid" and in_term
@@ -773,7 +924,8 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         acc = np.where(open_, (P + C) * r_eff * dt / 365.0, 0.0)
         A += acc
         interest_accrued += acc
-        funding += np.where(open_, P * econ.funding_rate * dt / 365.0, 0.0)
+        # Funding cost on the balance the lender actually funded (not financed fees or prepaid interest).
+        funding += np.where(open_, P * funded_share * econ.funding_rate * dt / 365.0, 0.0)
         servicing += np.where(open_ & in_term, P * econ.servicing_rate * dt / 365.0, 0.0)
         if in_term and int(d1 // period) > int(d0 // period):
             k = min(int(d1 // period) - 1, u_pay.shape[1] - 1)
@@ -841,7 +993,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         if t >= T:
             at = open_ & (status == 0) & (mat == 9)
             if at.any():
-                breach = Ob > (call_level(t, q, cash) if policy.monitoring != "none"
+                breach = Ob > (on(call_level, t, at) if policy.monitoring != "none"
                                else np.full(m, np.inf))
                 refi_ok = bool(c.refinancing_allowed)
                 um = u_mat
@@ -871,11 +1023,12 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         # Monitoring: advisory stages, formal calls, open calls (approved CRI policy and comparators).
         if in_term and observe and open_.any():
             perf = open_ & (status == 0)
-            callv = call_level(t, q, cash)
             if policy.monitoring == "cri":
                 Rd = Rmany([dl["urgent"], dl["call_and_grace"], dl["next_observation"], dl["escalation"], dl["warning"],
                             *[dl[f"wait_{w}"] for w in policy.wait_grid if w < max(1, policy.monitor_every)],
-                            *[dl["urgent"] + k for k in range(g + 1)]], t, q, cash)
+                            *[dl["urgent"] + k for k in range(g + 1)]], t, q, cash,
+                           [Ob] if policy.origination_capacity is None else
+                           [Ob, Ob * max(R0_next, 1e-12) / max(policy.origination_capacity, 1e-12)])
                 if policy.origination_capacity is not None:
                     Rw = policy.origination_capacity * Rd[dl["next_observation"]] / max(R0_next, 1e-12)
                 else:
@@ -892,7 +1045,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                 open_call = (status == 3)
                 dec = cri_decision(Ob, Rd, dl, open_call, np.where(call_t >= 0, t - call_t, 0), g,
                                    bool(policy.immediate_threshold and c.immediate_recovery_allowed),
-                                   restore_level(t, q, cash), Rw)
+                                   on(restore_level, t, status == 3), Rw)
                 new_call = perf & dec["new_call"]
                 calls += new_call
                 call_t[:] = np.where(new_call, t, call_t)
@@ -901,7 +1054,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                 status[:] = np.where(open_call & dec["cancel"], 0, status)
                 start_restore((status == 3) & dec["urgent"], t, 2)
             else:
-                new_call = perf & (Ob > callv)
+                new_call = perf & (Ob > on(call_level, t, perf))
                 calls += new_call
                 call_t[:] = np.where(new_call, t, call_t)
                 status[:] = np.where(new_call, 3, status)
@@ -918,7 +1071,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             kk = np.minimum(k_call, u_call.shape[1] - 1)
             uc = u_call[rows, kk]
             k_call += due_c
-            tgt = restore_level(t, q, cash)
+            tgt = on(restore_level, t, due_c)
             need_ext = np.maximum(0.0, Ob - tgt)
             full = due_c & (uc < borrower.p_cure_full)
             partial = due_c & ~full & (uc < borrower.p_cure_full + borrower.p_cure_partial)
@@ -927,7 +1080,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
             cures_f += full
             cures_p += partial
             Ob = debt()
-            still = due_c & (Ob > call_level(t, q, cash) + 1e-9)
+            still = due_c & (Ob > on(call_level, t, due_c) + 1e-9)
             status[:] = np.where(due_c & ~still, 0, status)
             start_restore(still, t, 1)
         # End-of-day re-planning of working restorations on the current residual, with pending
@@ -961,7 +1114,7 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
         idle = (open_qty().sum(axis=1) <= 1e-12) | (q.sum(axis=1) <= 1e-12)
         done4 = (status == 4) & settled & (idle | window_over)
         if done4.any():
-            ok = done4 & ((debt() <= restore_level(t, q, cash) + 1e-9) | policy.legacy_v03_restoration)
+            ok = done4 & ((debt() <= on(restore_level, t, done4) + 1e-9) | policy.legacy_v03_restoration)
             status[:] = np.where(ok, 0, status)
             cancel_all(ok)
             rec_dur[:] = np.where(ok & (rec_dur < 0), t - rec_start, rec_dur)
@@ -1010,10 +1163,13 @@ def run(sc: Scenarios, ins: list[Instrument], qty: np.ndarray, cash0: float, obl
                            sold_n, excess, restricted, returned, unsold, mat, missed, unresolved, first, rec_dur,
                            restore_failed, recon, disbursed,
                            {"policy": asdict(policy), "borrower": asdict(borrower), "economics": asdict(econ),
+                            "drawdown": dd.as_dict(),
                             "delays": policy.delays(c), "loss_by_cause": loss_by, "sale_window_capped": capped,
                             "trace": trace, "censored": still if censor_at_horizon else np.zeros(m, dtype=bool),
                             "lost_executable_sessions": lost_exec, "cancelled_quantity": cancelled_q,
                             "surface_out_of_domain_share": ood[0] / max(1, ood[1]),
+                            "surface_beyond_grid_share": beyond[0] / max(1, ood[1]),
+                            "direct_fallback": (dict(fallback.stats) if fallback is not None else None),
                             "open_at_end": still.copy(),
                             "observed_sessions": (H if censor_at_horizon else None)})
 
