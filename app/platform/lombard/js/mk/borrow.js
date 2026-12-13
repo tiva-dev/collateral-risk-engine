@@ -406,7 +406,7 @@ function offerDrawer(o, { preselect = null, onClose = null, step = null } = {}) 
   const toggles = hs.length ? h("div", { class: "mk-toggles" }, hs.map((x) => {
     const ok = fits(o, x);
     const why = ok ? "" : !o.accepts.includes(x.symbol) ? "Not accepted by this offer"
-      : x.family === o.family ? `In your vault on ${EVM.label}; this offer lends on ${o.chain}. Your vault has the same address there: move the asset across to use it.`
+      : x.family === o.family ? `In your vault on ${EVM.label}; this offer lends on ${o.chain}. Move the asset to your vault on ${o.chain} to use it.`
         : `In your vault on ${x.family === "evm" ? EVM.label : SOL.label}; this offer lends on ${o.chain}.`;
     const box = h("input", { type: "checkbox", checked: ok && chosen.has(key(x)), disabled: !ok });
     box.addEventListener("change", () => { if (box.checked) chosen.add(key(x)); else chosen.delete(key(x)); paintEst(); });
@@ -540,7 +540,7 @@ function depositDrawer() {
       fromWallet,
       h("h4", { class: "mk-h4", style: "margin-top:26px" }, "Send from another wallet or an exchange"),
       addressBlock(fam === "evm" ? "Your vault's EVM address" : "Your vault's Solana address", v?.vault || "…",
-        fam === "evm" ? `Send on ${EVM.label} only for now. The same address is your vault on every EVM network Lombard adds; tokens sent on a network Lombard isn't on yet won't count.`
+        fam === "evm" ? `Send on ${EVM.label} only for now; tokens sent on a network Lombard isn't on yet won't count.`
           : `Send on ${SOL.label} only. Wallets create the vault's token accounts as they send.`),
       fam === "evm" && v && !v.exists ? h("div", { class: "mk-block mt8" }, "You can send to this address before the vault exists. Create it to borrow.",
         h("div", { class: "mt8" }, button("Create vault", "primary", async () => { await send(v.create_tx); await load(redraw); paint(); }))) : null,
