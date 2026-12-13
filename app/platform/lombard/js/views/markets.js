@@ -2,8 +2,8 @@
 // the borrow requests waiting on them, your loans, your liquidity vault, and DeFi borrowers. Every
 // action is a ready-made transaction from the API (/markets/v1/tx); your wallet signs and sends.
 // Funding: automatic (pre-funded, lends at once) or approval (you pay as you approve each loan).
-import { h, money, pct, chip, modal, toast, stagger, segmented } from "../ui.js";
-import { pageHead, panelHead, btn } from "./common.js";
+import { h, money, pct, chip, modal, toast, stagger, segmented, drawer, icon } from "../ui.js";
+import { pageHead, panelHead, btn, stat } from "./common.js";
 
 const NETWORK = "robinhood-testnet-v2";
 const CHAIN = {
@@ -71,6 +71,32 @@ async function refresh(redraw) {
 }
 
 const sym = (a) => W.assets[a]?.symbol || short(a);
+
+// Official marks (served by Lombard from an allow-list), with the name's initial if one is missing.
+function mark(src, label, size = 18) {
+  const fb = h("span", { class: "mk-mark fb", style: { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.48)}px` } }, (label || "?").slice(0, 1));
+  const img = h("img", { class: "mk-mark", src, alt: "", width: size, height: size, loading: "lazy" });
+  img.onerror = () => img.replaceWith(fb);
+  return img;
+}
+const CHAINS = { 1: "ethereum", 8453: "base", 42161: "arbitrum", 10: "optimism", 137: "polygon", 56: "bsc", 130: "unichain" };
+
+// Where your lending stands, in one line of figures.
+function summary() {
+  const v = W.view;
+  if (!v) return null;
+  const open = v.loans.filter((l) => l.open);
+  const lent = open.reduce((a, l) => a + (l.debt || 0), 0);
+  const committed = v.offers.filter((o) => o.open).reduce((a, o) => a + (o.available || 0), 0);
+  const waiting = v.requests.filter((r) => r.live);
+  const calls = open.filter((l) => l.call_deadline).length;
+  const lv = v.liquidity_vault?.exists ? v.liquidity_vault : null;
+  return h("div", { class: "panel mt24" }, h("div", { class: "stats", style: "grid-template-columns:repeat(4,1fr)" },
+    stat("Lent out", usd(lent), `${open.length} open loan${open.length === 1 ? "" : "s"}${calls ? ` · ${calls} on margin call` : ""}`),
+    stat("Ready to lend", usd(committed), `${v.offers.filter((o) => o.open).length} open offers`),
+    stat("Waiting for you", String(waiting.length), waiting.length ? "borrow requests to approve" : "no requests"),
+    stat("Liquidity vault", lv ? usd((lv.idle || 0) + (lv.in_defi || 0)) : "—", lv ? `${usd(lv.in_defi || 0)} earning in DeFi` : "not created")));
+}
 
 function needWallet(redraw) {
   return h("div", { class: "panel mt24" }, panelHead("Connect your lending wallet"),
@@ -146,21 +172,17 @@ function offers(redraw) {
   const v = W.view;
   if (!v) return needWallet(redraw);
   const lvVault = v.liquidity_vault?.vault?.toLowerCase();
-  const cards = v.offers.map((o) => {
+  const offerRows = v.offers.map((o) => {
     const fromVault = o.lender.toLowerCase() === lvVault;
-    const amount = h("input", { type: "number", min: 0, step: "any", placeholder: "Amount" });
-    const val = () => { const a = Number(amount.value); if (!(a > 0)) throw new Error("Enter an amount"); return a; };
-    return h("div", { class: "panel" }, panelHead(`Offer ${o.offer_id}`, chip(o.open ? (o.automatic ? "ok" : "notice") : "info", o.open ? (o.automatic ? "Automatic" : "Approval") : "Closed")),
-      h("div", { class: "stats mt16", style: "grid-template-columns:repeat(4,1fr)" },
-        ...[["Max LTV", o.max_ltv_bps ? bps(o.max_ltv_bps) : "Lombard's"], ["Rate", pct(o.rate_bps / 10_000, 1)], ["Term", `${o.term_days} d`], ["Cure", `${o.cure_hours} h`]]
-          .map(([a, b]) => h("div", null, h("div", { class: "overline" }, a), h("div", { class: "num", style: "font-size:20px" }, b)))),
-      h("div", { class: "divider" }),
-      h("div", { class: "small muted" }, `${o.available.toLocaleString("en-US")} ${o.currency} ${o.automatic ? "available" : "committed"} · ${o.all_assets ? "all markets" : "chosen assets"}${fromVault ? " · from your liquidity vault" : ""}`),
-      o.open && !fromVault ? h("div", { class: "row mt12", style: "gap:8px" }, h("div", { class: "input", style: "flex:1" }, amount),
-        btn("Add", { onclick: (e) => run(e.currentTarget, async () => { await act("fund_offer", { offer_id: o.offer_id, amount: val() }); await refresh(redraw); }) }),
-        btn("Take back", { onclick: (e) => run(e.currentTarget, async () => { await act("withdraw_offer", { offer_id: o.offer_id, amount: val() }); await refresh(redraw); }) }),
-        btn("Close", { onclick: (e) => run(e.currentTarget, async () => { await act("close_offer", { offer_id: o.offer_id }); await refresh(redraw); }) })) : null,
-      fromVault ? h("div", { class: "xs muted mt8" }, "Lombard's allocator keeps this offer topped up from your vault's idle money; manage it from the Liquidity vault tab.") : null);
+    return h("tr", { class: o.open ? "click" : "", onclick: o.open ? () => offerPanel(o, fromVault, redraw) : null },
+      h("td", null, h("div", null, `Offer ${o.offer_id}`), h("div", { class: "sub" }, fromVault ? "From your liquidity vault" : "From your wallet")),
+      h("td", null, o.all_assets ? "Any listed share" : "Chosen shares"),
+      h("td", { class: "r num" }, pct(o.rate_bps / 10_000, 2)),
+      h("td", { class: "r num" }, `${o.term_days} days`),
+      h("td", { class: "r num" }, o.max_ltv_bps ? bps(o.max_ltv_bps) : "Lombard's limit"),
+      h("td", { class: "r num" }, `${o.available.toLocaleString("en-US")} ${o.currency}`),
+      h("td", null, chip(o.open ? (o.automatic ? "ok" : "notice") : "info", o.open ? (o.automatic ? "Lends at once" : "You approve") : "Closed")),
+      h("td", { class: "r" }, o.open ? h("span", { class: "rowgo" }, icon("arrow", 14)) : null));
   });
   const loanRows = v.loans.filter((l) => l.open).map((l) => h("tr", null,
     h("td", null, `Loan ${l.loan_id}`, h("div", { class: "xs" }, `Offer ${l.offer_id} · vault ${short(l.vault)}`)),
@@ -169,13 +191,38 @@ function offers(redraw) {
     h("td", null, l.call_deadline ? chip("sale", `Margin call to ${when(l.call_deadline)}`) : chip("ok", "Healthy"))));
   return h("div", null,
     h("div", { class: "small mt24" }, `Wallet ${short(v.lender)} · ${v.wallet_balance.toLocaleString("en-US")} ${v.currency}`),
-    cards.length ? h("div", { class: "grid mt16", style: "grid-template-columns:repeat(auto-fill,minmax(340px,1fr))" }, cards)
-      : h("div", { class: "panel mt16 muted small" }, "No offers yet. Post one with New offer."),
+    h("div", { class: "panel mt16" }, panelHead("Your offers", chip("info", `${v.offers.filter((o) => o.open).length} open`)),
+      offerRows.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ...["Offer", "Accepts", "Rate", "Term", "Max LTV", "Available", "Funding", ""]
+        .map((t, i) => h("th", { class: i >= 2 && i <= 5 ? "r" : "" }, t)))), h("tbody", null, offerRows))
+        : h("div", { class: "muted small mt12" }, "No offers yet. Post one with New offer.")),
     h("div", { class: "panel mt24" }, panelHead("Your loans", chip("info", `${loanRows.length} open`)),
       loanRows.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ...["Loan", "Owed", "LTV", "Margin call", ""].map((t, i) => h("th", { class: i && i < 4 ? "r" : "" }, t)))), h("tbody", null, loanRows))
         : h("div", { class: "muted small mt12" }, "No open loans on your offers."),
       h("div", { class: "xs muted mt12" }, "Lombard watches every loan: it moves the levels as the market moves, sends margin calls and sells collateral past the sale level; the proceeds come straight to you.")),
     screeningPanel(redraw));
+}
+
+// One offer's actions in a side panel: add money, take some back, or close it.
+function offerPanel(o, fromVault, redraw) {
+  const amount = h("input", { type: "number", min: 0, step: "any", placeholder: "0" });
+  const val = () => { const a = Number(amount.value); if (!(a > 0)) throw new Error("Enter an amount"); return a; };
+  const done = async () => { d.close(); await refresh(redraw); };
+  const d = drawer(h("div", { class: "mk-drawer" },
+    h("div", { class: "dhead" }, h("h3", null, `Offer ${o.offer_id}`), h("div", { class: "sub" }, fromVault ? "Funded from your liquidity vault" : "Funded from your wallet")),
+    h("div", { class: "facts" },
+      h("div", null, h("span", null, "Rate"), h("strong", null, pct(o.rate_bps / 10_000, 2))),
+      h("div", null, h("span", null, "Term"), h("strong", null, `${o.term_days} days`)),
+      h("div", null, h("span", null, o.automatic ? "Available" : "Committed"), h("strong", null, `${o.available.toLocaleString("en-US")} ${o.currency}`)),
+      h("div", null, h("span", null, "Margin-call cure"), h("strong", null, `${o.cure_hours} hours`))),
+    fromVault ? h("p", { class: "small muted" }, "Lombard's allocator keeps this offer topped up from your vault's idle money. Change how much it holds from the Liquidity vault tab.")
+      : h("div", null,
+        h("label", { class: "mk-label" }, "Amount"), h("div", { class: "input big" }, amount, h("span", { class: "unit" }, o.currency)),
+        h("div", { class: "row mt16", style: "gap:8px" },
+          btn("Add to offer", { kind: "primary", onclick: (e) => run(e.currentTarget, async () => { await act("fund_offer", { offer_id: o.offer_id, amount: val() }); await done(); }) }),
+          btn("Take back", { onclick: (e) => run(e.currentTarget, async () => { await act("withdraw_offer", { offer_id: o.offer_id, amount: val() }); await done(); }) }))),
+    h("div", { class: "mk-split" }, h("h4", null, "Close this offer"),
+      h("p", { class: "small muted" }, "No new loans. Loans already open keep running, and what's left comes back to you."),
+      btn("Close offer", { onclick: (e) => run(e.currentTarget, async () => { await act("close_offer", { offer_id: o.offer_id }); await done(); }) }))));
 }
 
 function offerModal(redraw) {
@@ -308,13 +355,15 @@ function defiBorrowers() {
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Request failed (${r.status})`))))
     .then((d) => {
       const rows = (d.requests || []).map((q) => h("tr", null,
-        h("td", null, h("div", null, "DeFi borrower"), h("div", { class: "xs" }, `${q.protocol} · ${q.chain}`)),
+        h("td", null, h("div", { class: "row", style: "gap:10px;align-items:center" }, mark("/markets/v1/icons/protocol/morpho", "Morpho", 26),
+          h("div", null, h("div", null, "DeFi borrower"), h("div", { class: "sub row", style: "gap:5px;align-items:center" },
+            CHAINS[q.chain_id] ? mark(`/markets/v1/icons/chain/${CHAINS[q.chain_id]}`, q.chain, 13) : null, `${q.protocol} on ${q.chain}`)))),
         h("td", null, (q.collaterals || []).map(short).join(", ") || "—"),
         h("td", null, short(q.loan_token)),
         h("td", null, q.maturity ? new Date(Number(q.maturity) * 1000).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "—"),
         h("td", { class: "xs" }, terms(q.offer)),
         h("td", { class: "xs" }, "Lombard's view: not assessed yet")));
-      box.replaceChildren(panelHead("DeFi borrowers", chip("info", "Live · Morpho Midnight")),
+      box.replaceChildren(panelHead("DeFi borrowers", h("span", { class: "row", style: "gap:8px;align-items:center" }, mark("/markets/v1/icons/protocol/morpho", "Morpho", 18), chip("info", "Live from Morpho Midnight"))),
         rows.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ...["Borrower", "Collateral", "Loan token", "Maturity", "Their terms", ""].map((t) => h("th", null, t)))), h("tbody", null, rows))
           : h("div", { class: "muted small mt12" }, d.error ? `Couldn't read Morpho right now: ${d.error}` : "No open DeFi borrow requests right now."),
         h("div", { class: "xs muted mt12" }, "Borrowers' open requests on Morpho Midnight (fixed rate, fixed maturity). Filling one from your liquidity vault comes next; Lombard prices these assets as its coverage grows."));
@@ -334,7 +383,7 @@ export async function mount(root, params, ctx) {
   if (wm && !wm.querySelector(".mk")) { const mk = h("sup", { class: "mk" }, "MARKETS"); wm.append(mk); ctx.onLeave(() => mk.remove()); }
   let tab = ["offers", "defi", "vault", "solana"].includes(params[0]) ? params[0] : "requests";
   const body = h("div");
-  const draw = () => body.replaceChildren(tab === "requests" ? requests(draw) : tab === "defi" ? defiBorrowers() : tab === "vault" ? liquidity(draw)
+  const draw = () => body.replaceChildren(summary() || "", tab === "requests" ? requests(draw) : tab === "defi" ? defiBorrowers() : tab === "vault" ? liquidity(draw)
     : tab === "solana" ? solana(draw) : offers(draw));
   const seg = segmented([{ value: "requests", label: "Borrow requests" }, { value: "offers", label: "Your offers" }, { value: "vault", label: "Liquidity vault" },
     { value: "defi", label: "DeFi borrowers" }, { value: "solana", label: "Solana" }], tab, (v) => { tab = v; draw(); });
