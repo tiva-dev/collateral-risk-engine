@@ -1,8 +1,37 @@
 {
- "action": "bridge",
+ "action": "deploy-network",
  "network": "all",
- "amounts": {
-  "base-sepolia": "0.005"
+ "networks": [
+  "base-sepolia",
+  "arbitrum-sepolia",
+  "optimism-sepolia",
+  "unichain-sepolia",
+  "ink-sepolia",
+  "ethereum-sepolia",
+  "polygon-amoy",
+  "avalanche-fuji",
+  "bnb-testnet",
+  "monad-testnet",
+  "plasma-testnet",
+  "xlayer-testnet",
+  "arc-testnet",
+  "stable-testnet"
+ ],
+ "assets": {
+  "TSLA": "",
+  "NVDA": "",
+  "AAPL": "",
+  "AMZN": "",
+  "MSFT": "",
+  "PLTR": "",
+  "NFLX": "",
+  "AMD": ""
  },
- "note": "15 Dec 2026: Base Sepolia (its bridge is not in the Superchain Registry's list)."
+ "demo": {
+  "TSLA": "2000000000000000000",
+  "NVDA": "2000000000000000000",
+  "PLTR": "2000000000000000000",
+  "BTC": "5000000"
+ },
+ "note": "15 Dec 2026: deploy Base, Arbitrum, OP, Unichain and Ink Sepolia (bridged test ETH) with the same vault factory address as Robinhood Chain testnet v3; others skipped until funded."
 }
