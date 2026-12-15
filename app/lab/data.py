@@ -211,6 +211,20 @@ class LabDataError(ValueError):
     pass
 
 
+class LabDataUnavailable(LabDataError):
+    """The examined dataset is not in this environment's research-data bucket (or the service
+    cannot read it). A deployment state, not a bad request: the API answers 503 with this text."""
+
+
+def _missing(market: str, exc: Exception) -> LabDataUnavailable:
+    return LabDataUnavailable(f"the {market} market data ({DATASETS[market]}) is not loaded in this environment")
+
+
+def _absent(exc: Exception) -> bool:
+    import urllib.error
+    return isinstance(exc, urllib.error.HTTPError) and exc.code in (403, 404)
+
+
 def _dataset_dir(market: str) -> Path:
     local = os.environ.get("CRI_LAB_DATASET_DIR")
     if local:
@@ -229,7 +243,12 @@ def _dataset_dir(market: str) -> Path:
         root.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix=f"{market}-", dir=root))
         try:
-            _gcs_download(f"gs://{bucket}/{DATASETS[market]}", tmp, names)
+            try:
+                _gcs_download(f"gs://{bucket}/{DATASETS[market]}", tmp, names)
+            except Exception as exc:
+                if _absent(exc):
+                    raise _missing(market, exc) from exc
+                raise
             if dest.exists():
                 shutil.rmtree(dest, ignore_errors=True)
             tmp.rename(dest)
@@ -267,7 +286,13 @@ def _shard_fetcher(market: str) -> Any:
     def fetch(name: str, dest: Path) -> None:
         from app.intelligence.benchmark import _gcs_get
         tmp = dest.with_suffix(dest.suffix + ".part")
-        tmp.write_bytes(_gcs_get(f"gs://{bucket}/{DATASETS[market]}", name))
+        try:
+            data = _gcs_get(f"gs://{bucket}/{DATASETS[market]}", name)
+        except Exception as exc:
+            if _absent(exc):
+                raise _missing(market, exc) from exc
+            raise
+        tmp.write_bytes(data)
         tmp.replace(dest)
     return fetch
 

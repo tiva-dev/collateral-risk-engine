@@ -92,6 +92,12 @@ def public_home(host: str) -> str | None:
         return f"https://{PUBLIC_DOMAIN}/lombard/"
     if h == f"markets.{PUBLIC_DOMAIN}":
         return "/lombard/markets.html"
+    # Demo preview (founder, 15 Dec 2026): staging keeps serving Lombard and Lombard Markets with
+    # sample data at demo. and demo-markets. after the public domain moves to production.
+    if h == f"demo.{PUBLIC_DOMAIN}":
+        return "/lombard/"
+    if h == f"demo-markets.{PUBLIC_DOMAIN}":
+        return "/lombard/markets.html"
     return None
 
 
@@ -895,10 +901,12 @@ def build_router(p: Platform) -> APIRouter:
     # run is recorded in the operator audit chain with its reproducibility details.
 
     def _lab(fn: Any, body: Any, action: str) -> dict[str, Any]:
-        from app.lab.data import LabDataError
+        from app.lab.data import LabDataError, LabDataUnavailable
 
         try:
             out = fn(body) if body is not None else fn()
+        except LabDataUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
         except LabDataError as exc:
             raise HTTPException(422, str(exc)) from exc
         if body is not None:
