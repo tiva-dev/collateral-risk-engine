@@ -255,6 +255,8 @@ jobs:
                 cid=$(jq -r --arg n "$n" '.[$n].chain_id' infra/markets/testnets.json)
                 br=$( (curl -sS https://raw.githubusercontent.com/ethereum-optimism/superchain-registry/main/superchain/extra/addresses/addresses.json \
                   | jq -r --arg c "$cid" '.[$c].L1StandardBridgeProxy // empty') || true)
+                # Base is not in the Superchain Registry's list: its Sepolia bridge per viem's chain definition and Base's docs
+                [ -z "$br" ] && [ "$n" = "base-sepolia" ] && br=0xfd0Bf71F60660E2f608ed56e1659C450eB113120
                 if [ -z "$br" ]; then echo "MARKETSDEPLOY no registry bridge address for $n"; continue; fi
                 echo "MARKETSDEPLOY $n bridge $br (Superchain Registry, chain $cid)"
                 cast send "$br" --value "${v}ether" --rpc-url "$L1" --private-key "$PRIVATE_KEY" >/dev/null \
