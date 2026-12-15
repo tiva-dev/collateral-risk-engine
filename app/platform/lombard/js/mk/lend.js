@@ -4,27 +4,29 @@
 // action is a ready-made transaction your wallet signs (/markets/v1/tx).
 import { h, icon, pct, chip, toast, segmented, drawer } from "../ui.js";
 import {
-  W, EVM, SOL, DOLLARS, UNIVERSE, api, sendAll, solSend, button, short, usd, compact, bps, amt, norm, chainMark, sourceMark, lombardMark,
+  W, EVM, EVM_NETS, SOL, DOLLARS, UNIVERSE, api, sendAll, solSend, button, short, usd, compact, bps, amt, norm, chainMark, sourceMark, lombardMark,
   connectEvm, connectSol, startDemo, labelled, readOnly, eth,
 } from "./core.js";
 
-const L = { view: null, solOffers: [], allEvm: [], allSol: [], assets: [], defi: null, screen: {}, tab: "offers", loading: true };
+const L = { view: null, solOffers: [], allEvm: [], allSol: [], assets: [], defi: null, screen: {}, tab: "offers", loading: true, net: null };
+const NET = () => L.net || EVM_NETS[0];
 let redraw = () => {};
 const when = (t) => (t ? new Date(t * 1000).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 
 export async function load(r) {
   redraw = r;
   L.loading = true; redraw();
+  const n = NET();
   const [oe, os, as, lv] = await Promise.all([
-    api("GET", `/offers/${EVM.key}`).then((x) => x.offers).catch(() => []),
+    Promise.all(EVM_NETS.map((x) => api("GET", `/offers/${x.key}`).then((y) => y.offers.map((o) => ({ ...o, _net: x }))).catch(() => []))).then((xs) => xs.flat()),
     api("GET", `/offers/${SOL.key}`).then((x) => x.offers).catch(() => []),
-    api("GET", `/assets/${EVM.key}`).then((x) => x.assets).catch(() => []),
-    W.evm ? api("GET", `/lenders/${EVM.key}/${W.evm}`).catch((e) => { toast(e.message, "sale"); return null; }) : null]);
+    api("GET", `/assets/${n.key}`).then((x) => x.assets).catch(() => []),
+    W.evm ? api("GET", `/lenders/${n.key}/${W.evm}`).catch((e) => { toast(e.message, "sale"); return null; }) : null]);
   L.allEvm = oe; L.allSol = os; L.assets = as; L.view = lv;
   L.solOffers = W.sol ? os.filter((o) => o.lender === W.sol) : [];
   if (lv) {
     const who = [lv.lender, lv.liquidity_vault?.exists ? lv.liquidity_vault.vault : null].filter(Boolean);
-    L.screen = Object.fromEntries(await Promise.all(who.map(async (a) => [a.toLowerCase(), await api("GET", `/lenders/${EVM.key}/${a}/settings`).catch(() => null)])));
+    L.screen = Object.fromEntries(await Promise.all(who.map(async (a) => [a.toLowerCase(), await api("GET", `/lenders/${n.key}/${a}/settings`).catch(() => null)])));
   }
   L.loading = false; redraw();
   if (!L.defi) {
@@ -35,8 +37,8 @@ export async function load(r) {
 
 async function act(action, params) {
   readOnly();
-  const r = await api("POST", `/tx/${EVM.key}`, { action, params });
-  await sendAll(r.transactions);
+  const r = await api("POST", `/tx/${NET().key}`, { action, params });
+  await sendAll(r.transactions, NET());
 }
 
 // ---------------------------------------------------------------- page
@@ -101,6 +103,8 @@ function desk() {
   const waiting = (v?.requests || []).filter((r) => r.live);
   const lv = v?.liquidity_vault?.exists ? v.liquidity_vault : null;
   const stat = (k, val, sub) => h("div", { class: "dk-stat" }, h("div", { class: "pos-label" }, k), h("div", { class: "pos-figure num" }, val), h("div", { class: "sub" }, sub));
+  const netPick = h("div", { class: "input sm" }, h("select", { "aria-label": "Network", onchange: (e) => { L.net = EVM_NETS.find((x) => x.key === e.target.value); load(redraw); } },
+    EVM_NETS.map((x) => h("option", { value: x.key, selected: x === NET() }, x.label))));
   const tabs = segmented([{ value: "offers", label: "Your offers" }, { value: "requests", label: `Requests${waiting.length ? ` (${waiting.length})` : ""}` },
     { value: "loans", label: "Loans" }, { value: "vault", label: "Liquidity vault" }, { value: "settings", label: "Screening" }], L.tab, (x) => { L.tab = x; redraw(); });
   const body = L.tab === "requests" ? requests() : L.tab === "loans" ? loans() : L.tab === "vault" ? liquidity() : L.tab === "settings" ? screening() : offers();
@@ -113,7 +117,7 @@ function desk() {
       stat("Ready to lend", `${amt(ready, 0)} tUSD`, `${(v?.offers || []).filter((o) => o.open).length + L.solOffers.length} open offers`),
       stat("Waiting for you", String(waiting.length), waiting.length ? "requests to approve" : "no requests"),
       stat("Liquidity vault", lv ? usd((lv.idle || 0) + (lv.in_defi || 0)) : "—", lv ? `${usd(lv.in_defi || 0)} earning in DeFi` : "not created")),
-    h("div", { class: "mt16" }, tabs), h("div", { class: "mt16" }, body));
+    h("div", { class: "row mt16", style: "gap:10px;flex-wrap:wrap;align-items:center" }, EVM_NETS.length > 1 ? netPick : null, tabs), h("div", { class: "mt16" }, body));
 }
 
 const needEvm = (what) => h("div", { class: "mk-empty" }, `${what} need an EVM wallet. `,
@@ -127,8 +131,8 @@ function offers() {
   return labelled(h("table", { class: "table mk-table" },
     h("thead", null, h("tr", null, ...["Offer", "Accepts", "Rate", "Term", "Available", "Funding", ""].map((t, i) => h("th", { class: i >= 2 && i <= 4 ? "r" : "" }, t)))),
     h("tbody", null, rows.map(({ o, fam, fromVault }) => h("tr", { class: o.open ? "click" : "", onclick: o.open ? () => offerPanel(o, fam, fromVault) : null },
-      h("td", null, h("div", { class: "who" }, chainMark(fam === "evm" ? "robinhood" : "solana", 22),
-        h("div", null, h("div", null, fam === "evm" ? `Offer ${o.offer_id}` : `Offer ${short(o.offer)}`), h("div", { class: "sub" }, fromVault ? "From your liquidity vault" : fam === "evm" ? EVM.label : SOL.label)))),
+      h("td", null, h("div", { class: "who" }, chainMark(fam === "evm" ? NET().mark : "solana", 22),
+        h("div", null, h("div", null, fam === "evm" ? `Offer ${o.offer_id}` : `Offer ${short(o.offer)}`), h("div", { class: "sub" }, fromVault ? "From your liquidity vault" : fam === "evm" ? NET().label : SOL.label)))),
       h("td", null, o.all_assets ? "Any listed asset" : (o.accepts || []).join(", ") || "Chosen assets"),
       h("td", { class: "r num strong" }, pct(o.rate_bps / 10_000, 2)),
       h("td", { class: "r num" }, `${o.term_days} days`),
@@ -144,7 +148,7 @@ function offerPanel(o, fam, fromVault) {
   const solAct = async (action, params) => { readOnly(); const r = await api("POST", `/tx/${SOL.key}`, { action, params: { lender: W.sol, ...params } }); await solSend(r.transaction, "Offer"); };
   const d = drawer(h("div", { class: "mk-drawer" },
     h("div", { class: "dhead" }, h("h3", null, fam === "evm" ? `Offer ${o.offer_id}` : `Offer ${short(o.offer)}`),
-      h("div", { class: "sub" }, fromVault ? "Funded from your liquidity vault" : `Funded from your wallet on ${fam === "evm" ? EVM.label : SOL.label}`)),
+      h("div", { class: "sub" }, fromVault ? "Funded from your liquidity vault" : `Funded from your wallet on ${fam === "evm" ? NET().label : SOL.label}`)),
     h("div", { class: "facts" },
       h("div", null, h("span", null, "Rate"), h("strong", null, pct(o.rate_bps / 10_000, 2))),
       h("div", null, h("span", null, "Term"), h("strong", null, `${o.term_days} days`)),
@@ -184,7 +188,7 @@ function offerForm() {
     segmented([{ value: "automatic", label: "Fund now" }, { value: "approval", label: "Approve each loan" },
       ...(lv?.exists ? [{ value: "vault", label: "Liquidity vault" }] : [])], mode, (x) => { mode = x; }),
     h("div", { class: "hint" }, "Fund now: your wallet pre-funds the offer and it lends at once. Approve each loan: you keep the cash and pay as you approve. Liquidity vault: lends at once from it."));
-  const famSeg = segmented([{ value: "evm", label: h("span", { class: "asset" }, chainMark("robinhood", 14), EVM.label) },
+  const famSeg = segmented([{ value: "evm", label: h("span", { class: "asset" }, chainMark(NET().mark, 14), NET().label) },
     { value: "sol", label: h("span", { class: "asset" }, chainMark("solana", 14), SOL.label) }], fam, (x) => { fam = x; evmOnly.style.display = x === "evm" ? "" : "none"; });
   drawer(h("div", { class: "mk-drawer" }, h("div", { class: "dhead" }, h("h3", null, "New offer"),
     h("div", { class: "sub" }, L.defi && e.med != null ? `For reference: dollar borrowers pay about ${pct(e.med, 1)} on Aave and Morpho against these assets, at a variable rate.` : "")),
@@ -282,10 +286,10 @@ function liquidity() {
 async function setScreening(lender, on) {
   readOnly();
   const t = Math.floor(Date.now() / 1000);
-  const msg = `Lombard Markets lender settings\nNetwork: ${EVM.key}\nLender: ${lender.toLowerCase()}\nSanctions screening: ${on ? "on" : "off"}\nIssued at: ${t}`;
+  const msg = `Lombard Markets lender settings\nNetwork: ${NET().key}\nLender: ${lender.toLowerCase()}\nSanctions screening: ${on ? "on" : "off"}\nIssued at: ${t}`;
   const hex = "0x" + Array.from(new TextEncoder().encode(msg), (b) => b.toString(16).padStart(2, "0")).join("");
   const signature = await eth().request({ method: "personal_sign", params: [hex, W.evm] });
-  await api("POST", `/lenders/${EVM.key}/${lender}/settings`, { sanctions_screening: on, issued_at: t, signature });
+  await api("POST", `/lenders/${NET().key}/${lender}/settings`, { sanctions_screening: on, issued_at: t, signature });
   toast(`Sanctions screening ${on ? "on" : "off"}`, "ok");
   await load(redraw);
 }
@@ -306,16 +310,16 @@ function screening() {
 // ---------------------------------------------------------------- every open offer on Lombard
 
 function marketOffers() {
-  const rows = [...L.allEvm.map((o) => ({ o, fam: "evm" })), ...L.allSol.map((o) => ({ o, fam: "sol" }))].sort((a, b) => a.o.rate_bps - b.o.rate_bps);
+  const rows = [...L.allEvm.map((o) => ({ o, fam: "evm", net: o._net })), ...L.allSol.map((o) => ({ o, fam: "sol", net: SOL }))].sort((a, b) => a.o.rate_bps - b.o.rate_bps);
   return h("section", { class: "mk-section" },
     h("div", { class: "mk-sechead" }, h("div", null, h("h2", null, "Open offers on Lombard"),
       h("p", { class: "muted small" }, "Every lender's open offer, as borrowers see it."))),
     rows.length ? labelled(h("table", { class: "table mk-table" },
       h("thead", null, h("tr", null, ...["Lender", "Accepts", "Rate", "Term", "Available", "Funding"].map((t, i) => h("th", { class: i >= 2 && i <= 4 ? "r" : "" }, t)))),
-      h("tbody", null, rows.map(({ o, fam }) => h("tr", null,
+      h("tbody", null, rows.map(({ o, net }) => h("tr", null,
         h("td", null, h("div", { class: "who" }, lombardMark(26), h("div", null, h("div", null, o.lender_profile?.name || short(o.lender),
           o.lender_profile?.verified ? h("span", { class: "verified", title: `Verified by Lombard on ${o.lender_profile.verified}` }, icon("check", 12)) : null),
-        h("div", { class: "sub" }, h("span", { class: "asset" }, chainMark(fam === "evm" ? "robinhood" : "solana", 12), fam === "evm" ? EVM.label : SOL.label))))),
+        h("div", { class: "sub" }, h("span", { class: "asset" }, chainMark(net.mark, 12), net.label))))),
         h("td", null, o.all_assets ? "Any listed asset" : (o.accepts || []).join(", ")),
         h("td", { class: "r num strong" }, pct(o.rate_bps / 10_000, 2)), h("td", { class: "r num" }, `${o.term_days} days`),
         h("td", { class: "r num" }, `${amt(o.available, 0)} ${o.currency}`),

@@ -81,6 +81,41 @@ DEPLOYMENTS["solana-devnet"] = {
     "borrowers": ["HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf"],
 }
 
+# Further EVM test networks (15 Dec 2026, founder: every network): one JSON record per network in
+# app/onchain/networks/, written from the one-run deploy (DeployNetworkTestnet.s.sol). Every one has
+# the vault factory at the same CREATE2 address, so a borrower's vault has one address on all of them.
+NETWORK_LABELS: dict[str, dict[str, Any]] = {
+    "robinhood-testnet-v2": {"label": "Robinhood Chain testnet", "mark": "robinhood", "gas": "ETH",
+                             "explorer": "https://explorer.testnet.chain.robinhood.com", "order": 0},
+    "solana-devnet": {"label": "Solana devnet", "mark": "solana", "gas": "SOL", "order": 99},
+}
+
+
+def _load_network_records() -> None:
+    import json
+    from pathlib import Path
+    for f in sorted((Path(__file__).parent / "networks").glob("*.json")):
+        rec = json.loads(f.read_text())
+        key = rec["key"]
+        tokens = {a["token"]: {"symbol": a["symbol"], "market": "CRYPTO" if a["symbol"] in ("BTC", "ETH") else "US",
+                               "decimals": int(a["decimals"])} for a in rec["assets"]}
+        DEPLOYMENTS[key] = {
+            "chain_id": int(rec["chain_id"]), "test_network": True, "rpc": rec["rpc"], "version": 2,
+            "market": rec["market"], "factory": rec["factory"],
+            "loan_tokens": {rec["tusd"]: {"symbol": "tUSD", "decimals": 6, "currency": "USD"}},
+            "assets": tokens, "oracles": {a["token"]: a["oracle"] for a in rec["assets"]},
+            "max_slippage_bps": 500,
+            "sale": {"quote": {"adapter": rec["quote_adapter"], "test_maker": True}},
+            "borrowers": list(DEPLOYMENTS["robinhood-testnet"]["borrowers"]),
+            "liquidity_factory": rec.get("liquidity_factory"), "liquidity_vaults": [],
+        }
+        NETWORK_LABELS[key] = {"label": rec["label"], "mark": rec.get("mark", key.split("-")[0]), "gas": rec.get("gas", "ETH"),
+                               "explorer": rec.get("explorer"), "order": int(rec.get("order", 50))}
+
+
+_load_network_records()
+
+
 # Lombard's own terms for a Markets loan (the lender's offer may only be stricter).
 MARKETS_POLICY: dict[str, Any] = {
     "label": "Lombard Markets (on-chain loans)",

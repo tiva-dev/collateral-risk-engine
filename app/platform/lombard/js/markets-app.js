@@ -3,7 +3,7 @@
 // Lombard's demo desk read-only. One EVM wallet covers every EVM network; Solana has its own.
 import { h } from "./ui.js";
 import { marketsLockup } from "./views/markets.js";
-import { header, quietConnect } from "./mk/core.js";
+import { header, quietConnect, loadNetworks } from "./mk/core.js";
 import * as borrow from "./mk/borrow.js";
 import * as lend from "./mk/lend.js";
 
@@ -19,4 +19,4 @@ function draw() {
 }
 
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); mod().load(draw); });
-quietConnect().finally(() => mod().load(draw));
+Promise.all([quietConnect().catch(() => {}), loadNetworks()]).finally(() => mod().load(draw));

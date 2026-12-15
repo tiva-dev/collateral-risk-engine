@@ -3,15 +3,25 @@
 // ready-made transactions the wallet signs. Lombard never holds anyone's keys.
 import { h, icon, money, pct, toast } from "../ui.js";
 
-// Where Lombard's contracts run today (test networks). One EVM address works on every EVM network
-// Lombard is deployed to; Solana has its own address.
-export const EVM_NETS = [
-  { key: "robinhood-testnet-v2", label: "Robinhood Chain testnet", mark: "robinhood", chainIdNum: 46630, live: true,
-    chain: { chainId: "0xb626", chainName: "Robinhood Chain Testnet", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-      rpcUrls: ["https://rpc.testnet.chain.robinhood.com"], blockExplorerUrls: ["https://explorer.testnet.chain.robinhood.com"] } },
-];
-export const EVM = EVM_NETS[0];
-export const SOL = { key: "solana-devnet", label: "Solana devnet", mark: "solana" };
+// Where Lombard's contracts run today (test networks), from /markets/v1/networks. One EVM address
+// works on every EVM network Lombard is deployed to (the same vault factory address everywhere);
+// Solana has its own address.
+const evmNet = (n) => ({ ...n, chainIdNum: n.chain_id, live: true,
+  chain: { chainId: `0x${Number(n.chain_id).toString(16)}`, chainName: n.label,
+    nativeCurrency: { name: n.gas || "ETH", symbol: n.gas || "ETH", decimals: 18 }, rpcUrls: [n.rpc], blockExplorerUrls: n.explorer ? [n.explorer] : [] } });
+export const EVM_NETS = [evmNet({ key: "robinhood-testnet-v2", label: "Robinhood Chain testnet", mark: "robinhood", chain_id: 46630, gas: "ETH",
+  rpc: "https://rpc.testnet.chain.robinhood.com", explorer: "https://explorer.testnet.chain.robinhood.com" })];
+export let EVM = EVM_NETS[0];
+export async function loadNetworks() {
+  try {
+    const r = await api("GET", "/networks");
+    const evm = (r.networks || []).filter((n) => n.family === "evm").map(evmNet);
+    if (evm.length) { EVM_NETS.splice(0, EVM_NETS.length, ...evm); EVM = EVM_NETS[0]; }
+  } catch { /* keep the default */ }
+}
+export const netByKey = (k) => (k === SOL.key ? SOL : EVM_NETS.find((n) => n.key === k));
+export const netByChain = (id) => EVM_NETS.find((n) => n.chainIdNum === id);
+export const SOL = { key: "solana-devnet", label: "Solana devnet", mark: "solana", family: "sol" };
 // Read-only walkthrough: Lombard's own test desk, which holds a vault on each network.
 export const DEMO = { evm: "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F", sol: "HjkMcxJk5DxZzKBpJmP6Br9WX431fsT5ZnjbFhtu5mtf" };
 // Dollar loans only: what the totals and offers count.
@@ -79,7 +89,8 @@ export async function poll(path, done = (r) => r.status === "succeeded" || r.sta
   throw new Error("Lombard is taking longer than usual. Try again in a minute.");
 }
 
-export async function onChain(net = EVM) {
+export async function onChain(net) {
+  net = net || EVM;
   const c = net.chain;
   try { await eth().request({ method: "wallet_switchEthereumChain", params: [{ chainId: c.chainId }] }); }
   catch (e) {
@@ -92,8 +103,9 @@ export function readOnly() {
   if (W.demo) throw new Error("This is Lombard's demo vault: look around freely. Connect your own wallet to act.");
 }
 
-export async function send(tx, net = EVM) {
+export async function send(tx, net) {
   readOnly();
+  net = net || EVM;
   await onChain(net);
   const hash = await eth().request({ method: "eth_sendTransaction", params: [{ from: W.evm, to: tx.to, data: tx.data, value: tx.value || "0x0" }] });
   toast(`${tx.label}: sent`, "info", short(hash));
@@ -109,7 +121,7 @@ export async function send(tx, net = EVM) {
   throw new Error(`${tx.label} is not confirmed yet. Check ${net.chain.blockExplorerUrls[0]}/tx/${hash}`);
 }
 
-export async function sendAll(txs, net = EVM) { for (const tx of txs) await send(tx, net); }
+export async function sendAll(txs, net) { for (const tx of txs) await send(tx, net); }
 
 export async function solSend(tx, label) {
   readOnly();

@@ -113,6 +113,23 @@ def build_markets_router(platform: Any) -> APIRouter:
         return {"deployments": {k: {x: v[x] for x in keep if x in v} for k, v in DEPLOYMENTS.items()},
                 "test_networks_only": True}
 
+    @r.get("/networks")
+    def networks() -> dict[str, Any]:
+        """Where a borrower's vault lives: every EVM test network with Lombard's vault contracts (one
+        vault address on all of them) and Solana, with what a wallet needs to add the network."""
+        from app.onchain.deployments import NETWORK_LABELS
+        out = []
+        for k, d in DEPLOYMENTS.items():
+            if not (d.get("factory") or d.get("chain") == "solana"):
+                continue
+            lab = NETWORK_LABELS.get(k, {})
+            out.append({"key": k, "family": "solana" if d.get("chain") == "solana" else "evm", "chain_id": d.get("chain_id"),
+                        "label": lab.get("label", k), "mark": lab.get("mark", k.split("-")[0]), "gas": lab.get("gas"),
+                        "rpc": d.get("rpc") if d.get("chain") != "solana" else None, "explorer": lab.get("explorer"),
+                        "factory": d.get("factory"), "order": lab.get("order", 50)})
+        out.sort(key=lambda x: (x["family"] == "solana", x["order"], x["label"]))
+        return {"networks": out, "test_networks_only": True}
+
     def _queue(kind: str, network: str, req: dict[str, Any], poll: str) -> dict[str, Any]:
         from app.product import service as S
         _tenant()
