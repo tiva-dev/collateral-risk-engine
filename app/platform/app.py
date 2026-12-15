@@ -895,10 +895,12 @@ def build_router(p: Platform) -> APIRouter:
     # run is recorded in the operator audit chain with its reproducibility details.
 
     def _lab(fn: Any, body: Any, action: str) -> dict[str, Any]:
-        from app.lab.data import LabDataError
+        from app.lab.data import LabDataError, LabDataUnavailable
 
         try:
             out = fn(body) if body is not None else fn()
+        except LabDataUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
         except LabDataError as exc:
             raise HTTPException(422, str(exc)) from exc
         if body is not None:

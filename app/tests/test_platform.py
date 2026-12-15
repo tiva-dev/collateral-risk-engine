@@ -413,6 +413,19 @@ class ApiTests(_DbCase):
             self.assertEqual(bad.status_code, 422)
             log = self.client.get("/admin/audit", headers=self.h(self.admin)).json()
             self.assertIn("lab_evaluation", json.dumps(log))
+            # A dataset missing from this environment's bucket is 503 with a plain reason, not 500.
+            labdata._CACHE.clear()
+            orig = labdata._dataset_dir
+
+            def _gone(market: str) -> Path:
+                raise labdata.LabDataUnavailable(f"the {market} market data is not loaded in this environment")
+            labdata._dataset_dir = _gone
+            try:
+                r = self.client.post("/admin/lab/evaluate", json=body, headers=self.h(self.admin, "lab3"))
+                self.assertEqual(r.status_code, 503, r.text)
+                self.assertIn("not loaded in this environment", r.text)
+            finally:
+                labdata._dataset_dir = orig
         finally:
             os.environ.pop("CRI_LAB_DATASET_DIR", None)
             labdata._CACHE.clear()
