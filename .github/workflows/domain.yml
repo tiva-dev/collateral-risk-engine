@@ -45,6 +45,7 @@ jobs:
           echo "action=$(jq -r .action infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
           echo "domain=$(jq -r .domain infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
           echo "hosts=$(jq -r '.hosts | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
+          echo "all=$(jq -r '(.hosts + (.demo_hosts // [])) | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
       - id: auth
         uses: google-github-actions/auth@v2
         with:
@@ -84,7 +85,7 @@ jobs:
       - name: Mappings and the DNS records they expect
         if: always()
         env:
-          HOSTS: ${{ steps.cfg.outputs.hosts }}
+          HOSTS: ${{ steps.cfg.outputs.all }}
         run: |
           for h in $HOSTS; do
             echo "== $h"
@@ -94,7 +95,7 @@ jobs:
       - name: What each host serves
         if: always()
         env:
-          HOSTS: ${{ steps.cfg.outputs.hosts }}
+          HOSTS: ${{ steps.cfg.outputs.all }}
         run: |
           for h in $HOSTS; do
             for path in / /lombard/ /lombard/markets.html; do
@@ -119,6 +120,7 @@ jobs:
           echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
           echo "domain=$(jq -r .domain infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
           echo "hosts=$(jq -r '.hosts | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
+          echo "demo=$(jq -r '(.demo_hosts // []) | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
       - id: auth
         uses: google-github-actions/auth@v2
         with:
@@ -147,6 +149,16 @@ jobs:
         run: |
           for h in $HOSTS; do
             gcloud beta run domain-mappings delete --domain "$h" --project $P --region $REGION --quiet 2>&1 || echo "no staging mapping for $h"
+          done
+      - name: Keep the sample-data preview on the demo hosts (staging)
+        env:
+          DEMO: ${{ steps.cfg.outputs.demo }}
+        run: |
+          for h in $DEMO; do
+            gcloud beta run domain-mappings describe --domain "$h" --project $P --region $REGION >/dev/null 2>&1 \
+              || gcloud beta run domain-mappings create --service cri-api --domain "$h" --project $P --region $REGION --quiet
+            gcloud beta run domain-mappings describe --domain "$h" --project $P --region $REGION \
+              --format='json(status.conditions,status.resourceRecords)' | head -40
           done
 
   # Step 2 (production identity): create the mappings in production and report their status.

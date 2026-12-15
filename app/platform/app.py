@@ -92,6 +92,12 @@ def public_home(host: str) -> str | None:
         return f"https://{PUBLIC_DOMAIN}/lombard/"
     if h == f"markets.{PUBLIC_DOMAIN}":
         return "/lombard/markets.html"
+    # Demo preview (founder, 15 Dec 2026): staging keeps serving Lombard and Lombard Markets with
+    # sample data at demo. and demo-markets. after the public domain moves to production.
+    if h == f"demo.{PUBLIC_DOMAIN}":
+        return "/lombard/"
+    if h == f"demo-markets.{PUBLIC_DOMAIN}":
+        return "/lombard/markets.html"
     return None
 
 
