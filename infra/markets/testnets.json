@@ -20,8 +20,8 @@
     "explorer": "https://sepolia.etherscan.io",
     "mark": "ethereum",
     "order": 1,
-    "min_wei": "60000000000000000",
-    "keeper_gas": "0.02"
+    "min_wei": "40000000000000000",
+    "keeper_gas": "0.005"
   },
   "base-sepolia": {
     "label": "Base Sepolia",
@@ -31,7 +31,9 @@
     "mainnet": "Base",
     "explorer": "https://sepolia.basescan.org",
     "mark": "base",
-    "order": 2
+    "order": 2,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "arbitrum-sepolia": {
     "label": "Arbitrum Sepolia",
@@ -41,7 +43,9 @@
     "mainnet": "Arbitrum One",
     "explorer": "https://sepolia.arbiscan.io",
     "mark": "arbitrum",
-    "order": 3
+    "order": 3,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "optimism-sepolia": {
     "label": "OP Sepolia",
@@ -51,7 +55,9 @@
     "mainnet": "OP Mainnet",
     "explorer": "https://sepolia-optimism.etherscan.io",
     "mark": "optimism",
-    "order": 4
+    "order": 4,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "unichain-sepolia": {
     "label": "Unichain Sepolia",
@@ -61,7 +67,9 @@
     "mainnet": "Unichain",
     "explorer": "https://sepolia.uniscan.xyz",
     "mark": "unichain",
-    "order": 5
+    "order": 5,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "ink-sepolia": {
     "label": "Ink Sepolia",
@@ -71,7 +79,9 @@
     "mainnet": "Ink",
     "explorer": "https://explorer-sepolia.inkonchain.com",
     "mark": "ink",
-    "order": 6
+    "order": 6,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "polygon-amoy": {
     "label": "Polygon Amoy",
@@ -81,7 +91,9 @@
     "mainnet": "Polygon",
     "explorer": "https://amoy.polygonscan.com",
     "mark": "polygon",
-    "order": 7
+    "order": 7,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "avalanche-fuji": {
     "label": "Avalanche Fuji",
@@ -91,7 +103,9 @@
     "mainnet": "Avalanche",
     "explorer": "https://testnet.snowtrace.io",
     "mark": "avalanche",
-    "order": 8
+    "order": 8,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "bnb-testnet": {
     "label": "BNB Chain testnet",
@@ -101,7 +115,9 @@
     "mainnet": "BNB",
     "explorer": "https://testnet.bscscan.com",
     "mark": "bsc",
-    "order": 9
+    "order": 9,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "monad-testnet": {
     "label": "Monad testnet",
@@ -111,7 +127,9 @@
     "mainnet": "Monad",
     "explorer": "https://testnet.monadexplorer.com",
     "mark": "monad",
-    "order": 10
+    "order": 10,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "plasma-testnet": {
     "label": "Plasma testnet",
@@ -121,7 +139,9 @@
     "mainnet": "Plasma",
     "explorer": "https://testnet.plasmascan.to",
     "mark": "plasma",
-    "order": 11
+    "order": 11,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "xlayer-testnet": {
     "label": "X Layer testnet",
@@ -131,7 +151,9 @@
     "mainnet": "X Layer",
     "explorer": "https://www.oklink.com/xlayer-test",
     "mark": "xlayer",
-    "order": 12
+    "order": 12,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "arc-testnet": {
     "label": "Arc testnet",
@@ -141,7 +163,9 @@
     "mainnet": "Arc",
     "explorer": "https://testnet.arcscan.app",
     "mark": "arc",
-    "order": 13
+    "order": 13,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   },
   "stable-testnet": {
     "label": "Stable testnet",
@@ -151,6 +175,8 @@
     "mainnet": "Stable",
     "explorer": "https://testnet.stablescan.xyz",
     "mark": "stable",
-    "order": 14
+    "order": 14,
+    "min_wei": "4000000000000000",
+    "keeper_gas": "0.001"
   }
 }
