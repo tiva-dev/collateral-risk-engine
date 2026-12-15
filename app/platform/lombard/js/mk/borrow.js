@@ -5,11 +5,11 @@
 // Lombard's demo vault read-only). Nothing moves until your wallet signs.
 import { h, icon, pct, chip, toast, segmented, drawer } from "../ui.js";
 import {
-  W, EVM, SOL, DOLLARS, UNIVERSE, api, poll, send, solSend, button, guard, short, usd, compact, bps, amt, norm,
+  W, EVM, EVM_NETS, SOL, netByKey, netByChain, DOLLARS, UNIVERSE, api, poll, send, solSend, button, guard, short, usd, compact, bps, amt, norm,
   mark, chainMark, tokenMark, sourceMark, lombardMark, connectEvm, connectSol, startDemo, addressBlock, labelled, readOnly,
 } from "./core.js";
 
-const B = { assets: { evm: [], sol: [] }, vaults: { evm: null, sol: null }, lombard: [], defiRows: null, defiError: null,
+const B = { assets: {}, vaults: {}, lombard: [], defiRows: null, defiError: null,
   plan: null, asset: "all", source: "all", sort: "fit", shown: 20, loading: true };
 let redraw = () => {};
 
@@ -19,15 +19,18 @@ export async function load(r) {
   redraw = r;
   B.loading = true; redraw();
   const vault = (net, who) => (who ? api("GET", `/vaults/${net}/${who}`).catch((e) => { toast(e.message, "sale"); return null; }) : null);
-  const [ae, as, oe, os, ve, vs] = await Promise.all([
-    api("GET", `/assets/${EVM.key}`).then((x) => x.assets).catch(() => []),
-    api("GET", `/assets/${SOL.key}`).then((x) => x.assets).catch(() => []),
-    api("GET", `/offers/${EVM.key}`).then((x) => x.offers).catch(() => []),
-    api("GET", `/offers/${SOL.key}`).then((x) => x.offers).catch(() => []),
-    vault(EVM.key, W.evm), vault(SOL.key, W.sol)]);
-  B.assets = { evm: ae, sol: as };
-  B.vaults = { evm: ve, sol: vs };
-  B.lombard = [...oe.map((o) => lombardOffer(o, "evm")), ...os.map((o) => lombardOffer(o, "sol"))];
+  const nets = [...EVM_NETS, SOL];
+  const per = await Promise.all(nets.map(async (n) => {
+    const who = n === SOL ? W.sol : W.evm;
+    const [a, o, v] = await Promise.all([
+      api("GET", `/assets/${n.key}`).then((x) => x.assets).catch(() => []),
+      api("GET", `/offers/${n.key}`).then((x) => x.offers).catch(() => []),
+      vault(n.key, who)]);
+    return { n, a, o, v };
+  }));
+  B.assets = Object.fromEntries(per.map((x) => [x.n.key, x.a]));
+  B.vaults = Object.fromEntries(per.map((x) => [x.n.key, x.v]));
+  B.lombard = per.flatMap((x) => x.o.map((o) => lombardOffer(o, x.n)));
   B.loading = false;
   redraw();
   if (!B.defiRows) {
@@ -38,11 +41,15 @@ export async function load(r) {
   }
 }
 
-function lombardOffer(o, family) {
-  const listed = (family === "evm" ? B.assets.evm : B.assets.sol).map((a) => a.symbol);
+const evmVaults = () => EVM_NETS.map((n) => [n, B.vaults[n.key]]).filter(([, v]) => v);
+const solVault = () => B.vaults[SOL.key];
+
+function lombardOffer(o, net) {
+  const family = net === SOL ? "sol" : "evm";
+  const listed = (B.assets[net.key] || []).map((a) => a.symbol);
   const p = o.lender_profile || {};
-  return { id: `L-${family}-${o.offer_id ?? o.offer}`, source: "lombard", family, net: family === "evm" ? EVM : SOL,
-    chain: family === "evm" ? EVM.label : SOL.label, chainKey: family === "evm" ? "robinhood" : "solana",
+  return { id: `L-${net.key}-${o.offer_id ?? o.offer}`, source: "lombard", family, net, chainId: net === SOL ? "solana" : net.chainIdNum,
+    chain: net.label, chainKey: net.mark,
     lender: p.name || short(o.lender), verified: p.verified, accepts: (o.accepts || listed).map(norm), anyListed: o.all_assets,
     rate: o.rate_bps / 10_000, fixed: true, term: o.term_days, available: o.available, availableUsd: o.available, currency: o.currency,
     automatic: o.automatic, test: true, raw: o };
@@ -76,15 +83,17 @@ const allOffers = () => [...B.lombard, ...defiOffers()];
 function holdings() {
   if (B.plan && !W.evm && !W.sol) return B.plan.map((p) => ({ symbol: p.symbol, label: p.symbol, family: "any", value: p.usd, plan: true }));
   const out = [];
-  for (const x of B.vaults.evm?.holdings || []) if (x.amount > 0) out.push({ symbol: norm(x.symbol), label: x.symbol, family: "evm", value: x.value || 0, amount: x.amount, token: x.token, decimals: x.decimals });
-  for (const x of B.vaults.sol?.holdings || []) if (x.amount > 0 && x.listed) out.push({ symbol: norm(x.symbol), label: x.symbol, family: "sol", value: x.value || 0, amount: x.amount, mint: x.mint, decimals: x.decimals });
+  for (const [n, v] of evmVaults()) {
+    for (const x of v.holdings || []) if (x.amount > 0) out.push({ symbol: norm(x.symbol), label: x.symbol, family: "evm", net: n, chainId: n.chainIdNum, value: x.value || 0, amount: x.amount, token: x.token, decimals: x.decimals });
+  }
+  for (const x of solVault()?.holdings || []) if (x.amount > 0 && x.listed) out.push({ symbol: norm(x.symbol), label: x.symbol, family: "sol", net: SOL, chainId: "solana", value: x.value || 0, amount: x.amount, mint: x.mint, decimals: x.decimals });
   return out;
 }
 
 // An asset fits an offer when the offer takes it and it sits on the offer's network (a plan has no
 // network yet). "Elsewhere" means the offer takes it but on another network: move it there first.
-const chainOfHolding = (x) => (x.family === "evm" ? EVM.chainIdNum : "solana");
-const chainOfOffer = (o) => (o.source === "lombard" ? (o.family === "evm" ? EVM.chainIdNum : "solana") : o.chainId);
+const chainOfHolding = (x) => x.chainId;
+const chainOfOffer = (o) => o.chainId;
 const fits = (o, x) => o.accepts.includes(x.symbol) && (x.family === "any" || chainOfHolding(x) === chainOfOffer(o));
 function fitOf(o, hs = holdings()) {
   const inn = hs.filter((x) => fits(o, x));
@@ -97,7 +106,7 @@ function fitOf(o, hs = holdings()) {
 // Whether an offer can be taken from here now, and if not, why.
 function liveness(o) {
   if (o.source === "lombard") return { ok: true };
-  if (o.chainId === EVM.chainIdNum) return { ok: true };
+  if (netByChain(o.chainId)) return { ok: true };
   return { ok: false, why: `Taking this offer from your Lombard vault needs the vault on ${o.chain}. Lombard's contracts run on test networks until the security audit and the legal review are done; on main networks this offer opens then.` };
 }
 
@@ -137,9 +146,9 @@ function hero() {
 
 function steps(hs) {
   const connected = !!(W.evm || W.sol);
-  const created = !!(B.vaults.evm?.exists || B.vaults.sol);
+  const created = evmVaults().some(([, v]) => v.exists) || !!solVault();
   const funded = hs.some((x) => !x.plan);
-  const borrowing = !!(B.vaults.evm?.loan || B.vaults.sol?.loan);
+  const borrowing = evmVaults().some(([, v]) => v.loan) || !!solVault()?.loan;
   const items = [["Connect a wallet", connected], ["Create your vault", created], ["Add assets", funded], ["Pick an offer", borrowing]];
   const cur = items.findIndex(([, d]) => !d);
   return h("ol", { class: "mk-steps" }, items.map(([t, d], i) => h("li", { class: d ? "done" : i === cur ? "now" : "" },
@@ -200,12 +209,14 @@ function planPanel() {
 }
 
 function vaultCard(hs) {
-  const ve = B.vaults.evm, vs = B.vaults.sol;
+  const ev = evmVaults(), vs = solVault();
+  const evAddr = ev.find(([, v]) => v.vault)?.[1]?.vault;
   const total = hs.reduce((s, x) => s + (x.value || 0), 0);
-  const createBtn = ve && !ve.exists ? button("Create vault", "primary", async () => { await send(ve.create_tx); await load(redraw); }) : null;
-  const evmRow = W.evm ? addrRow(chainMark("ethereum", 18), "EVM networks", ve?.vault, "Loading…",
-    h("div", { class: "row", style: "gap:8px;align-items:center;flex-wrap:wrap" },
-      h("span", { class: "netchip" }, chainMark("robinhood", 13), EVM.label, ve ? chip(ve.exists ? "ok" : "notice", ve.exists ? "Created" : "Not created yet") : null), createBtn))
+  // Every EVM network: the same address, created or not on each (creating is one transaction there).
+  const netList = h("div", { class: "mk-netlist" }, ev.map(([n, v]) => h("div", { class: "nl-row" },
+    h("span", { class: "netchip" }, chainMark(n.mark, 13), n.label),
+    v.exists ? chip("ok", "Created") : button("Create", "", async () => { await send(v.create_tx, n); await load(redraw); }))));
+  const evmRow = W.evm ? addrRow(chainMark("ethereum", 18), "EVM networks", evAddr, "Loading…", netList)
     : addrRow(chainMark("ethereum", 18), "EVM networks", null, "", button("Connect EVM wallet", "", () => connectEvm(() => load(redraw))));
   const solRow = W.sol ? addrRow(chainMark("solana", 18), "Solana", vs?.vault, "Loading…",
     h("span", { class: "netchip" }, chainMark("solana", 13), SOL.label, chip("ok", "Ready")))
@@ -213,16 +224,16 @@ function vaultCard(hs) {
   const table = hs.length ? labelled(h("table", { class: "table mk-table mk-hold" },
     h("thead", null, h("tr", null, ...["Asset", "Network", "Amount", "Value", "In a loan"].map((t, i) => h("th", { class: i >= 2 && i <= 3 ? "r" : "" }, t)))),
     h("tbody", null, hs.map((x) => {
-      const loan = x.family === "evm" ? ve?.loan : vs?.loan;
+      const loan = B.vaults[x.net.key]?.loan;
       return h("tr", null,
-        h("td", null, h("span", { class: "asset" }, tokenMark(x.label, x.family === "evm" ? EVM.chainIdNum : null, x.token, 18), x.label)),
-        h("td", null, h("span", { class: "asset" }, chainMark(x.family === "evm" ? "robinhood" : "solana", 14), x.family === "evm" ? EVM.label : SOL.label)),
+        h("td", null, h("span", { class: "asset" }, tokenMark(x.label, x.family === "evm" ? x.chainId : null, x.token, 18), x.label)),
+        h("td", null, h("span", { class: "asset" }, chainMark(x.net.mark, 14), x.net.label)),
         h("td", { class: "r num" }, amt(x.amount, 6)),
         h("td", { class: "r num" }, x.value ? usd(x.value) : "—"),
         h("td", null, loan ? chip("info", "Pledged") : h("span", { class: "muted" }, "Free")));
     }))))
-    : h("div", { class: "mk-empty small" }, ve && !ve.exists ? "Create your EVM vault, then add assets. You can send assets to its address even before you create it." : "Nothing in your vault yet. Add assets to borrow against them.");
-  const loans = [["evm", ve?.loan], ["sol", vs?.loan]].filter(([, l]) => l).map(([f, l]) => loanBlock(f, l, f === "evm" ? ve : vs));
+    : h("div", { class: "mk-empty small" }, ev.length && !ev.some(([, v]) => v.exists) ? "Create your vault on a network, then add assets. You can send assets to its address even before you create it." : "Nothing in your vault yet. Add assets to borrow against them.");
+  const loans = [...ev.map(([n, v]) => [n, v]), [SOL, vs]].filter(([, v]) => v?.loan).map(([n, v]) => loanBlock(n, v.loan, v));
   return h("div", { class: "mk-vault" },
     h("div", { class: "mk-vgrid" },
       h("div", { class: "mk-vaddr" }, evmRow, solRow),
@@ -249,18 +260,18 @@ function meter(ltvBps, lv, { preview = false } = {}) {
     h("div", { class: "now", style: { left: at(ltvBps) } }, bps(ltvBps)));
 }
 
-function loanBlock(family, l, v) {
+function loanBlock(net, l, v) {
   const lv = l.levels || {};
   const value = v?.value || 0;
   const ltv = l.ltv_bps ?? (value ? Math.round((l.debt / value) * 10_000) : 0);
   return h("div", { class: `mk-loan ${l.margin_call_deadline ? "alert" : ""}` },
-    h("div", { class: "pos-block" }, h("div", { class: "pos-label" }, h("span", { class: "asset" }, chainMark(family === "evm" ? "robinhood" : "solana", 14), `Loan on ${family === "evm" ? EVM.label : SOL.label}`)),
+    h("div", { class: "pos-block" }, h("div", { class: "pos-label" }, h("span", { class: "asset" }, chainMark(net.mark, 14), `Loan on ${net.label}`)),
       h("div", { class: "pos-figure num" }, usd(l.debt)), l.margin_call_deadline ? chip("sale", "Margin call") : chip("ok", "Healthy")),
     h("div", { class: "pos-block grow" }, h("div", { class: "pos-label" }, "Loan-to-value"), meter(ltv, lv),
       l.margin_call_deadline
         ? h("div", { class: "pos-warn" }, `Add assets or repay part of the loan by ${new Date(l.margin_call_deadline * 1000).toLocaleString()}.`)
         : h("div", { class: "muted small" }, `If it passes the sale level, Lombard sells only enough to bring it back to ${bps(lv.target_bps)}. The levels move with the market.`)),
-    h("div", { class: "mk-actions" }, button("Repay", "primary", () => repayDrawer(family, l))));
+    h("div", { class: "mk-actions" }, button("Repay", "primary", () => repayDrawer(net, l))));
 }
 
 // ---------------------------------------------------------------- covering the whole vault
@@ -271,8 +282,8 @@ function loanBlock(family, l, v) {
 function coverPlan(hs) {
   let left = hs.filter((x) => (x.value || 0) > 0);
   const lines = [];
-  for (const fam of ["evm", "sol"]) {
-    const cands = B.lombard.filter((o) => o.family === fam && o.available > 0)
+  for (const net of [...EVM_NETS, SOL]) {
+    const cands = B.lombard.filter((o) => o.net === net && o.available > 0)
       .map((o) => ({ o, f: fitOf(o, left) })).filter((c) => c.f.n).sort((a, b) => b.f.value - a.f.value || a.o.rate - b.o.rate);
     if (cands.length) { lines.push({ o: cands[0].o, assets: cands[0].f.inn }); left = left.filter((x) => !cands[0].f.inn.includes(x)); }
   }
@@ -328,7 +339,7 @@ function coverSection(hs) {
 
 function offersSection(hs) {
   let list = allOffers();
-  const assetsHere = [...new Set(list.flatMap((o) => o.accepts))].filter((s) => UNIVERSE.includes(s) || B.assets.evm.some((a) => norm(a.symbol) === s));
+  const assetsHere = [...new Set(list.flatMap((o) => o.accepts))].filter((s) => UNIVERSE.includes(s) || Object.values(B.assets).flat().some((a) => norm(a.symbol) === s));
   if (B.asset !== "all") list = list.filter((o) => o.accepts.includes(B.asset));
   if (B.source !== "all") list = list.filter((o) => o.source === B.source);
   const f = new Map(list.map((o) => [o.id, fitOf(o, hs)]));
@@ -388,7 +399,7 @@ function offerRow(o, f, hs) {
 function offerDrawer(o, { preselect = null, onClose = null, step = null } = {}) {
   const hs = holdings();
   const live = liveness(o);
-  const key = (x) => `${x.family}:${x.symbol}`;
+  const key = (x) => `${x.net?.key || x.family}:${x.symbol}`;
   const chosen = new Set((preselect || hs.filter((x) => fits(o, x))).map(key));
   const est = h("div");
   const paintEst = () => {
@@ -406,11 +417,11 @@ function offerDrawer(o, { preselect = null, onClose = null, step = null } = {}) 
   const toggles = hs.length ? h("div", { class: "mk-toggles" }, hs.map((x) => {
     const ok = fits(o, x);
     const why = ok ? "" : !o.accepts.includes(x.symbol) ? "Not accepted by this offer"
-      : x.family === o.family ? `In your vault on ${EVM.label}; this offer lends on ${o.chain}. Move the asset to your vault on ${o.chain} to use it.`
-        : `In your vault on ${x.family === "evm" ? EVM.label : SOL.label}; this offer lends on ${o.chain}.`;
+      : x.family === o.family ? `In your vault on ${x.net.label}; this offer lends on ${o.chain}. Your vault has the same address there: move the asset across to use it.`
+        : `In your vault on ${x.net?.label || ""}; this offer lends on ${o.chain}.`;
     const box = h("input", { type: "checkbox", checked: ok && chosen.has(key(x)), disabled: !ok });
     box.addEventListener("change", () => { if (box.checked) chosen.add(key(x)); else chosen.delete(key(x)); paintEst(); });
-    return h("label", { class: `tg ${ok ? "" : "off"}` }, box, h("span", { class: "asset" }, tokenMark(x.label, x.family === "evm" ? EVM.chainIdNum : null, x.token, 18), x.label),
+    return h("label", { class: `tg ${ok ? "" : "off"}` }, box, h("span", { class: "asset" }, tokenMark(x.label, x.family === "evm" ? x.chainId : null, x.token, 18), x.label),
       h("span", { class: "num" }, x.value ? usd(x.value) : ""), why ? h("span", { class: "why" }, why) : null);
   })) : h("div", { class: "muted small" }, "Connect a wallet, explore the demo vault or plan a vault to choose what goes in.");
   paintEst();
@@ -439,11 +450,11 @@ function offerDrawer(o, { preselect = null, onClose = null, step = null } = {}) 
 
 function lombardAction(o, hs, chosen, d) {
   const isMine = (o.family === "evm" ? W.evm : W.sol) && !W.demo;
-  const v = B.vaults[o.family];
+  const v = B.vaults[o.net.key];
   const blocked = W.demo ? "This is the demo vault. Connect your own wallet to borrow."
     : !isMine ? `Connect your ${o.family === "evm" ? "EVM" : "Solana"} wallet to borrow from this offer.`
-      : o.family === "evm" && !v?.exists ? "Create your vault first (Your vault, Create vault)."
-        : !hs.some((x) => x.family === o.family && !x.plan) ? "Add assets to your vault first." : v?.loan ? "Your vault already has a loan on this network." : "";
+      : o.family === "evm" && !v?.exists ? `Create your vault on ${o.chain} first (Your vault, Create).`
+        : !hs.some((x) => x.net === o.net && !x.plan) ? `Add assets to your vault on ${o.chain} first.` : v?.loan ? "Your vault already has a loan on this network." : "";
   const input = h("input", { type: "number", min: 0, step: "any", placeholder: "0", inputmode: "decimal" });
   const to = h("input", { type: "text", placeholder: W.evm || "", spellcheck: false });
   const result = h("div");
@@ -451,12 +462,12 @@ function lombardAction(o, hs, chosen, d) {
     readOnly();
     const a = Number(input.value);
     if (!(a > 0)) throw new Error("Enter how much you want to borrow");
-    const pick = hs.filter((x) => chosen.has(`${x.family}:${x.symbol}`) && x.family === o.family);
+    const pick = hs.filter((x) => chosen.has(`${x.net?.key || x.family}:${x.symbol}`) && x.net === o.net);
     if (!pick.length) throw new Error("Choose at least one asset");
     result.replaceChildren(h("div", { class: "mk-pending" }, "Lombard is pricing what you chose…"));
     let r;
     if (o.family === "evm") {
-      const q = await api("POST", `/terms/${EVM.key}`, { borrower: W.evm, offer_id: o.raw.offer_id, assets: pick.map((x) => x.token), amount: String(Math.round(a * 1e6)) });
+      const q = await api("POST", `/terms/${o.net.key}`, { borrower: W.evm, offer_id: o.raw.offer_id, assets: pick.map((x) => x.token), amount: String(Math.round(a * 1e6)) });
       r = await poll(`${q.poll}?receiver=${encodeURIComponent(to.value.trim() || W.evm)}`);
     } else {
       const q = await api("POST", `/terms/${SOL.key}`, { borrower: W.sol, offer: o.raw.offer, assets: pick.map((x) => x.mint), amount: String(Math.round(a * 1e6)) });
@@ -469,7 +480,7 @@ function lombardAction(o, hs, chosen, d) {
     const tx = o.family === "evm" ? r.borrow_tx : r.transaction;
     const value = pick.reduce((s, x) => s + (x.value || 0), 0);
     const go = signed && tx ? button(o.automatic ? `Borrow ${amt(a)} ${o.currency}` : `Send request for ${amt(a)} ${o.currency}`, "primary", async () => {
-      if (o.family === "evm") await send(tx); else await solSend(tx, "Borrow");
+      if (o.family === "evm") await send(tx, o.net); else await solSend(tx, "Borrow");
       d.close(); await load(redraw);
     }) : null;
     result.replaceChildren(h("div", { class: `mk-terms ${signed ? "ok" : "no"}` },
@@ -502,11 +513,12 @@ function defiAction(o, hs, chosen, live, d) {
   }
   // Test network: the vault borrows on Aave or Morpho directly.
   const r = o.rows[0];
-  const held = (B.vaults.evm?.holdings || []).find((x) => x.token.toLowerCase() === String(r.collateral_address).toLowerCase());
+  const net = netByChain(o.chainId);
+  const held = (B.vaults[net.key]?.holdings || []).find((x) => x.token.toLowerCase() === String(r.collateral_address).toLowerCase());
   const coll = h("input", { type: "number", min: 0, step: "any", placeholder: "0" });
   const borrowAmt = h("input", { type: "number", min: 0, step: "any", placeholder: "0" });
   const raw = (q, dec) => (BigInt(Math.round(q * 1e6)) * 10n ** BigInt(Math.max(0, dec - 6)) / 10n ** BigInt(Math.max(0, 6 - dec))).toString();
-  const call = async (action, params) => { readOnly(); const x = await api("POST", `/vaults/${EVM.key}/${W.evm}/defi`, { action, params }); for (const tx of x.transactions) await send(tx); };
+  const call = async (action, params) => { readOnly(); const x = await api("POST", `/vaults/${net.key}/${W.evm}/defi`, { action, params }); for (const tx of x.transactions) await send(tx, net); };
   const base = r.morpho ? { morpho: r.morpho, params: r.params } : { pool: r.pool };
   return h("div", null,
     h("label", { class: "mk-label" }, `Put in (${r.collateral})`), h("div", { class: "input big" }, coll, h("span", { class: "unit" }, r.collateral)),
@@ -524,55 +536,57 @@ function defiAction(o, hs, chosen, live, d) {
 // ---------------------------------------------------------------- add assets, take back, repay
 
 function depositDrawer() {
-  let fam = W.evm ? "evm" : "sol";
+  let net = W.evm ? EVM_NETS[0] : SOL;
   const body = h("div");
   const paint = () => {
-    const v = B.vaults[fam];
-    const who = fam === "evm" ? W.evm : W.sol;
+    const v = B.vaults[net.key];
+    const evm = net !== SOL;
+    const who = evm ? W.evm : W.sol;
     if (!who) {
-      body.replaceChildren(h("div", { class: "mk-block" }, `Connect your ${fam === "evm" ? "EVM" : "Solana"} wallet to see this address.`));
+      body.replaceChildren(h("div", { class: "mk-block" }, `Connect your ${evm ? "EVM" : "Solana"} wallet to see this address.`));
       return;
     }
     const fromWallet = h("div", null, h("div", { class: "muted small" }, "Looking at your wallet…"));
     body.replaceChildren(h("div", null,
       h("h4", { class: "mk-h4" }, "Move from your connected wallet"),
-      h("p", { class: "small muted" }, `Assets Lombard lists that your wallet ${short(who)} holds. One signature each.`),
+      h("p", { class: "small muted" }, `Assets Lombard lists on ${net.label} that your wallet ${short(who)} holds. One signature each.`),
       fromWallet,
       h("h4", { class: "mk-h4", style: "margin-top:26px" }, "Send from another wallet or an exchange"),
-      addressBlock(fam === "evm" ? "Your vault's EVM address" : "Your vault's Solana address", v?.vault || "…",
-        fam === "evm" ? `Send on ${EVM.label} only for now; tokens sent on a network Lombard isn't on yet won't count.`
+      addressBlock(evm ? "Your vault's EVM address" : "Your vault's Solana address", v?.vault || "…",
+        evm ? `The same address on every EVM network Lombard runs on. Send on ${net.label} to use it there; tokens sent on a network Lombard isn't on won't count.`
           : `Send on ${SOL.label} only. Wallets create the vault's token accounts as they send.`),
-      fam === "evm" && v && !v.exists ? h("div", { class: "mk-block mt8" }, "You can send to this address before the vault exists. Create it to borrow.",
-        h("div", { class: "mt8" }, button("Create vault", "primary", async () => { await send(v.create_tx); await load(redraw); paint(); }))) : null,
-      h("div", { class: "small muted mt16" }, "Listed here: ", (fam === "evm" ? B.assets.evm : B.assets.sol).map((a) => a.symbol).join(", "), ".")));
-    api("GET", `/wallet/${fam === "evm" ? EVM.key : SOL.key}/${who}`).then((r) => {
+      evm && v && !v.exists ? h("div", { class: "mk-block mt8" }, `You can send to this address before the vault exists on ${net.label}. Create it there to borrow.`,
+        h("div", { class: "mt8" }, button(`Create vault on ${net.label}`, "primary", async () => { await send(v.create_tx, net); await load(redraw); paint(); }))) : null,
+      h("div", { class: "small muted mt16" }, "Listed here: ", (B.assets[net.key] || []).map((a) => a.symbol).join(", "), ".")));
+    api("GET", `/wallet/${net.key}/${who}`).then((r) => {
       const rows = (r.holdings || []).map((x) => {
         const q = h("input", { type: "number", min: 0, step: "any", value: x.amount, "aria-label": `${x.symbol} amount` });
-        return h("div", { class: "mv-row" }, h("span", { class: "asset" }, tokenMark(x.symbol, fam === "evm" ? EVM.chainIdNum : null, x.token, 18), x.symbol),
+        return h("div", { class: "mv-row" }, h("span", { class: "asset" }, tokenMark(x.symbol, evm ? net.chainIdNum : null, x.token, 18), x.symbol),
           h("span", { class: "sub num" }, `${amt(x.amount, 6)} in wallet`), h("div", { class: "input sm" }, q),
           button("Move", "", async () => {
             const n = Number(q.value);
             if (!(n > 0) || n > x.amount) throw new Error(`Enter up to ${amt(x.amount, 6)}`);
             const rawAmt = (BigInt(Math.round(n * 1e6)) * 10n ** BigInt(Math.max(0, x.decimals - 6)) / 10n ** BigInt(Math.max(0, 6 - x.decimals))).toString();
-            const m = await api("POST", `/move/${fam === "evm" ? EVM.key : SOL.key}`, { owner: who, asset: x.token || x.mint, amount_raw: rawAmt });
-            if (fam === "evm") await send(m.transaction); else await solSend(m.transaction, `Move ${x.symbol}`);
+            const m = await api("POST", `/move/${net.key}`, { owner: who, asset: x.token || x.mint, amount_raw: rawAmt });
+            if (evm) await send(m.transaction, net); else await solSend(m.transaction, `Move ${x.symbol}`);
             await load(redraw); paint();
           }));
       });
       fromWallet.replaceChildren(rows.length ? h("div", { class: "mv-list" }, rows)
-        : h("div", { class: "muted small" }, `Your wallet holds none of the assets Lombard lists on ${fam === "evm" ? EVM.label : SOL.label}.`));
+        : h("div", { class: "muted small" }, `Your wallet holds none of the assets Lombard lists on ${net.label}.`));
     }).catch((e) => fromWallet.replaceChildren(h("div", { class: "muted small" }, e.message)));
   };
-  const seg = segmented([{ value: "evm", label: h("span", { class: "asset" }, chainMark("ethereum", 14), "EVM networks") },
-    { value: "sol", label: h("span", { class: "asset" }, chainMark("solana", 14), "Solana") }], fam, (x) => { fam = x; paint(); });
+  const pick = h("select", { "aria-label": "Network", onchange: (e) => { net = [...EVM_NETS, SOL].find((n) => n.key === e.target.value); paint(); } },
+    [...EVM_NETS, SOL].map((n) => h("option", { value: n.key, selected: n === net }, n.label)));
   drawer(h("div", { class: "mk-drawer" }, h("div", { class: "dhead" }, h("h3", null, "Add assets to your vault"),
-    h("div", { class: "sub" }, "They stay yours. Lombard's keys can't move them, except to sell past a loan's sale level.")), seg, h("div", { class: "mt16" }, body)));
+    h("div", { class: "sub" }, "They stay yours. Lombard's keys can't move them, except to sell past a loan's sale level.")),
+    h("label", { class: "mk-label" }, "Network"), h("div", { class: "input" }, pick), h("div", { class: "mt16" }, body)));
   paint();
 }
 
 function takeBackDrawer() {
   const hs = holdings().filter((x) => !x.plan);
-  const sel = h("select", null, hs.map((x, i) => h("option", { value: String(i) }, `${x.label} on ${x.family === "evm" ? EVM.label : SOL.label} (${amt(x.amount, 6)})`)));
+  const sel = h("select", null, hs.map((x, i) => h("option", { value: String(i) }, `${x.label} on ${x.net.label} (${amt(x.amount, 6)})`)));
   const qty = h("input", { type: "number", min: 0, step: "any", placeholder: "0" });
   const to = h("input", { type: "text", placeholder: W.evm || W.sol || "", spellcheck: false });
   const out = h("div");
@@ -590,10 +604,10 @@ function takeBackDrawer() {
       out.replaceChildren(h("div", { class: "mk-pending" }, "Lombard is checking what would remain…"));
       let r;
       if (x.family === "evm") {
-        const l = B.vaults.evm.loan;
+        const l = B.vaults[x.net.key]?.loan;
         if (!l) throw new Error("No loan is open: move it out from your vault's page in your wallet, or repay first.");
         const rawAmt = BigInt(Math.round(q * 1e6)) * 10n ** BigInt(Math.max(0, x.decimals - 6));
-        const job = await api("POST", `/withdrawals/${EVM.key}`, { loan_id: l.loan_id, asset: x.token, amount: rawAmt.toString() });
+        const job = await api("POST", `/withdrawals/${x.net.key}`, { loan_id: l.loan_id, asset: x.token, amount: rawAmt.toString() });
         r = await poll(`${job.poll}?to=${encodeURIComponent(to.value.trim() || W.evm)}`);
       } else {
         const job = await api("POST", `/withdrawals/${SOL.key}`, { owner: W.sol, asset: x.mint, amount: String(Math.round(q * 10 ** x.decimals)) });
@@ -606,13 +620,13 @@ function takeBackDrawer() {
         h("strong", null, ok ? `Approved: loan-to-value after ${pct(res.ltv_after || 0, 1)}` : "Not approved"),
         h("p", { class: "small" }, ok ? `Lombard's limit is ${bps(res.max_ltv_bps || 0)}.` : (res.reason || r.error || "")),
         ok && tx ? button(`Take back ${amt(q, 6)} ${x.label}`, "primary", async () => {
-          if (x.family === "evm") await send(tx); else await solSend(tx, "Take back");
+          if (x.family === "evm") await send(tx, x.net); else await solSend(tx, "Take back");
           d.close(); await load(redraw);
         }) : null));
     })), out));
 }
 
-function repayDrawer(family, l) {
+function repayDrawer(net, l) {
   const input = h("input", { type: "number", min: 0, step: "any", value: Math.ceil(l.debt * 100) / 100 });
   const d = drawer(h("div", { class: "mk-drawer" }, h("div", { class: "dhead" }, h("h3", null, "Repay")),
     h("div", { class: "facts" }, h("div", null, h("span", null, "You owe"), h("strong", null, usd(l.debt))),
@@ -623,9 +637,9 @@ function repayDrawer(family, l) {
       readOnly();
       const a = Number(input.value);
       if (!(a > 0)) throw new Error("Enter an amount");
-      if (family === "evm") {
-        const r = await api("POST", `/repay/${EVM.key}`, { loan_id: l.loan_id, amount: a });
-        for (const tx of r.transactions) await send(tx);
+      if (net !== SOL) {
+        const r = await api("POST", `/repay/${net.key}`, { loan_id: l.loan_id, amount: a });
+        for (const tx of r.transactions) await send(tx, net);
       } else {
         const r = await api("POST", `/solana/repay/${SOL.key}`, { owner: W.sol, amount: a });
         await solSend(r.transaction, "Repay");

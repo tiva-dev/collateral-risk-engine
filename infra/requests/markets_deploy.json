@@ -1,1 +1,10 @@
-{"action": "list-asset", "network": "robinhood-testnet", "market": "0x4CB529b2392B4175d0C17Ff1Bc1080c6f87570c4", "tusd": "0x76E37Ed1bB59561f1ED9C73c8Aff6D55cA90b52C", "name": "Lombard Test Wrapped BTC", "symbol": "tWBTC", "decimals": 8, "price_symbol": "BTC", "send_to": "0xF04f23B8600d9C39928596f052A024a06dC01301", "send_amount": "5000000", "note": "Wrapped bitcoin as vault collateral on the test network: a test token with wBTC's 8 decimals priced at BTC (keeper pushes Coinbase/live BTC), 0.05 sent to the deployer's demo vault."}
+{
+ "action": "fund-keeper",
+ "network": "all",
+ "networks": [
+  "optimism-sepolia",
+  "ink-sepolia",
+  "base-sepolia"
+ ],
+ "note": "15 Dec 2026: retry the keeper top-up on OP and Ink Sepolia (legacy gas pricing), and check the factory is really there."
+}

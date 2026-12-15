@@ -1,0 +1,49 @@
+"""Write app/onchain/networks/<network>.json from a markets-deploy run's log (the MARKETSDEPLOY lines of
+the one-run network deploy). Usage: python3 infra/markets/record_network.py <run id>"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+REG = json.loads((ROOT / "infra/markets/testnets.json").read_text())
+KEYS = {"robinhood-testnet": "robinhood-testnet-v3"}   # v2 there predates today's vault code
+
+
+def main() -> None:
+    log = subprocess.run(["gh", "run", "view", sys.argv[1], "--log"], capture_output=True, text=True, check=True).stdout
+    nets: dict = defaultdict(lambda: {"assets": {}})
+    for line in log.splitlines():
+        m = re.search(r"\[([a-z0-9-]+)\]\s+MARKETSDEPLOY (.+?)\s+(0x[0-9a-fA-F]{40})\s*$", line)
+        if not m:
+            continue
+        n, what, addr = m.groups()
+        rec = nets[n]
+        parts = what.split()
+        if parts[0] == "asset":
+            rec["assets"].setdefault(parts[1], {})
+            rec["assets"][parts[1]].update({"symbol": parts[1], "decimals": int(parts[2]), "token": addr})
+        elif parts[0] == "oracle":
+            rec["assets"].setdefault(parts[1], {})["oracle"] = addr
+        elif parts[0] in ("tusd", "factory", "market", "vault", "quote_adapter", "liquidity_factory"):
+            rec[parts[0]] = addr
+    for n, rec in nets.items():
+        if not all(k in rec for k in ("tusd", "factory", "market", "quote_adapter")):
+            print(f"{n}: incomplete, not recorded ({sorted(rec)})")
+            continue
+        r = REG[n]
+        out = {"key": KEYS.get(n, n), "label": r["label"], "chain_id": r["chain_id"], "rpc": r["rpc"], "gas": r["gas"],
+               "explorer": r.get("explorer"), "mark": r.get("mark"), "order": r.get("order", 50),
+               "deployed_run": sys.argv[1], **{k: rec[k] for k in ("tusd", "factory", "market", "vault", "quote_adapter", "liquidity_factory") if k in rec},
+               "assets": sorted(rec["assets"].values(), key=lambda a: a["symbol"])}
+        p = ROOT / "app/onchain/networks" / f"{out['key']}.json"
+        p.write_text(json.dumps(out, indent=2) + "\n")
+        print(f"recorded {p.relative_to(ROOT)}: factory {rec['factory']}, {len(out['assets'])} assets")
+
+
+if __name__ == "__main__":
+    main()

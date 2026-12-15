@@ -5,7 +5,7 @@
 import { h, money, pct, chip, modal, toast, stagger, segmented, drawer, icon } from "../ui.js";
 import { pageHead, panelHead, btn, stat } from "./common.js";
 
-const NETWORK = "robinhood-testnet-v2";
+const NETWORK = "robinhood-testnet-v3";
 const CHAIN = {
   chainId: "0xb626", chainName: "Robinhood Chain Testnet", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: ["https://rpc.testnet.chain.robinhood.com"], blockExplorerUrls: ["https://explorer.testnet.chain.robinhood.com"],

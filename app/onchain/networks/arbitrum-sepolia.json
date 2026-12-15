@@ -1,0 +1,79 @@
+{
+  "key": "arbitrum-sepolia",
+  "label": "Arbitrum Sepolia",
+  "chain_id": 421614,
+  "rpc": "https://sepolia-rollup.arbitrum.io/rpc",
+  "gas": "ETH",
+  "explorer": "https://sepolia.arbiscan.io",
+  "mark": "arbitrum",
+  "order": 3,
+  "deployed_run": "49531072829",
+  "tusd": "0x1F2047A0ae7909900a372F97AEaa6129d4b09EB1",
+  "factory": "0x5D0c44E14BD67d04B65480d9BF7d4AE27cF1a40E",
+  "market": "0xDF3E197B05c559D6c3E2274AE909084517CE8765",
+  "vault": "0xFE901E1D19c4f1509959B857827846a59db9d5A7",
+  "quote_adapter": "0x48d98D65C411f793375bd2AAF5A04B35Fd289435",
+  "liquidity_factory": "0x66B9b0918282C1C8cb0464fb7858Ef96b2B59210",
+  "assets": [
+    {
+      "symbol": "AAPL",
+      "decimals": 18,
+      "token": "0xb5BFbc032ab0179301065eae0111343Fe173Bc5F",
+      "oracle": "0x461945092e5c73398446c9Bf8280611D9a992c63"
+    },
+    {
+      "symbol": "AMD",
+      "decimals": 18,
+      "token": "0x08Cc40aad2fc85aA3A5fCA19A1D4c1f0f6DFFc33",
+      "oracle": "0xfEF24176051B5007a4b082d21BCb96a387386fb1"
+    },
+    {
+      "symbol": "AMZN",
+      "decimals": 18,
+      "token": "0x0B07160ad5c353D804671255cF528ACe3b702c45",
+      "oracle": "0x4CB529b2392B4175d0C17Ff1Bc1080c6f87570c4"
+    },
+    {
+      "symbol": "BTC",
+      "decimals": 8,
+      "token": "0x88d88f27f6d30937c2bCFa1F84E2F92B26817f3a",
+      "oracle": "0x6fc7B1835E11C4396D7b56B90C1842E9cAF5a18F"
+    },
+    {
+      "symbol": "ETH",
+      "decimals": 18,
+      "token": "0xC353cb3f9cd866854C9B37FD066B971aA0ea06B6",
+      "oracle": "0xEf25942EA944191F28d9225feD9db55Fb0C45bBb"
+    },
+    {
+      "symbol": "MSFT",
+      "decimals": 18,
+      "token": "0xD4f6F6aF37E5f5479173956E46EC0ED18AB6c63f",
+      "oracle": "0xD2E12BE3a16cea55afC535c63BEc5054728f2194"
+    },
+    {
+      "symbol": "NFLX",
+      "decimals": 18,
+      "token": "0x53810Fa22e910Da81672009e3A9249Bd90005a4B",
+      "oracle": "0x2027D3F1b335b8D4ABcf6Df8884185dB14FC9f6E"
+    },
+    {
+      "symbol": "NVDA",
+      "decimals": 18,
+      "token": "0x78cE794BB8D73B32D1C7c68E9D548d8E2cD2AcA0",
+      "oracle": "0x9A8df2c729cfB0Fd6FEDb720B2e5115168ef3afC"
+    },
+    {
+      "symbol": "PLTR",
+      "decimals": 18,
+      "token": "0xBFe15d1D7AfD3F146fc9f6e7dD893a9cDe0B01Bf",
+      "oracle": "0x98bE24e85329F4224Bc1f1CE64469d592206E3cC"
+    },
+    {
+      "symbol": "TSLA",
+      "decimals": 18,
+      "token": "0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D",
+      "oracle": "0xC015611a50C6C68C54dD1F2b422B5A7b9F464d52"
+    }
+  ]
+}

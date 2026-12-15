@@ -1161,6 +1161,8 @@ resource "google_cloud_run_v2_service" "watcher" {
       client_version,
     ]
   }
+  # first-time creation: the runtime identity must already read its secrets (production, 15 Dec 2026)
+  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access]
 }
 
 resource "google_cloud_run_v2_job" "jobs" {
