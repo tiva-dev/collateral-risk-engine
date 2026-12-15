@@ -18,7 +18,7 @@ def main() -> None:
     log = subprocess.run(["gh", "run", "view", sys.argv[1], "--log"], capture_output=True, text=True, check=True).stdout
     nets: dict = defaultdict(lambda: {"assets": {}})
     for line in log.splitlines():
-        m = re.search(r"\[([a-z0-9-]+)\] MARKETSDEPLOY (.+?)\s+(0x[0-9a-fA-F]{40})\s*$", line)
+        m = re.search(r"\[([a-z0-9-]+)\]\s+MARKETSDEPLOY (.+?)\s+(0x[0-9a-fA-F]{40})\s*$", line)
         if not m:
             continue
         n, what, addr = m.groups()

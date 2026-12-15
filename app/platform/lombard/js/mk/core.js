@@ -9,7 +9,7 @@ import { h, icon, money, pct, toast } from "../ui.js";
 const evmNet = (n) => ({ ...n, chainIdNum: n.chain_id, live: true,
   chain: { chainId: `0x${Number(n.chain_id).toString(16)}`, chainName: n.label,
     nativeCurrency: { name: n.gas || "ETH", symbol: n.gas || "ETH", decimals: 18 }, rpcUrls: [n.rpc], blockExplorerUrls: n.explorer ? [n.explorer] : [] } });
-export const EVM_NETS = [evmNet({ key: "robinhood-testnet-v2", label: "Robinhood Chain testnet", mark: "robinhood", chain_id: 46630, gas: "ETH",
+export const EVM_NETS = [evmNet({ key: "robinhood-testnet-v3", label: "Robinhood Chain testnet", mark: "robinhood", chain_id: 46630, gas: "ETH",
   rpc: "https://rpc.testnet.chain.robinhood.com", explorer: "https://explorer.testnet.chain.robinhood.com" })];
 export let EVM = EVM_NETS[0];
 export async function loadNetworks() {

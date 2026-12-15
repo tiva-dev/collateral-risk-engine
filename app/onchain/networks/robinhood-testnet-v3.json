@@ -1,0 +1,79 @@
+{
+  "key": "robinhood-testnet-v3",
+  "label": "Robinhood Chain testnet",
+  "chain_id": 46630,
+  "rpc": "https://rpc.testnet.chain.robinhood.com",
+  "gas": "ETH",
+  "explorer": "https://explorer.testnet.chain.robinhood.com",
+  "mark": "robinhood",
+  "order": 0,
+  "deployed_run": "49483047528",
+  "tusd": "0x70F19E5e4628cB7C2c70BDC572E8b1b241396306",
+  "factory": "0x5D0c44E14BD67d04B65480d9BF7d4AE27cF1a40E",
+  "market": "0x5EE261E93857a02c45B65947EC1112726C4D768B",
+  "vault": "0xFE901E1D19c4f1509959B857827846a59db9d5A7",
+  "quote_adapter": "0x3F82a9229d2137EeFc85c8cB8873f884c1f357FB",
+  "liquidity_factory": "0xb31Ee61aB0295B461E2c74fCF2018FF5D3DF453E",
+  "assets": [
+    {
+      "symbol": "AAPL",
+      "decimals": 18,
+      "token": "0x801488412ee5Da4955B3850b5e31D2b15BA31FC6",
+      "oracle": "0x4246F92Ae984553B6D9dDF5Ad151015F18337DF1"
+    },
+    {
+      "symbol": "AMD",
+      "decimals": 18,
+      "token": "0xC11d544d5EF1fce78DcADaBb3fc49ca271eb9992",
+      "oracle": "0x6a21299cAf97E47442B1A53fa60855D2D45779d6"
+    },
+    {
+      "symbol": "AMZN",
+      "decimals": 18,
+      "token": "0x53Ea23035e79DCE4596CA19f0afD401a4778aA81",
+      "oracle": "0x67B0092CD60D32e7BCA8eB45331e241a3ABD0481"
+    },
+    {
+      "symbol": "BTC",
+      "decimals": 8,
+      "token": "0x2A59bA95D3568Dc9a1EA7b5D56409FdDC442430B",
+      "oracle": "0x4874CC6a45EB653860213A5CE5AdF2021A2Ef00e"
+    },
+    {
+      "symbol": "ETH",
+      "decimals": 18,
+      "token": "0xc14fa97e9509FD62eDe7dE262865B5B449bDb247",
+      "oracle": "0x766FDA81311895751Ee3A2f59e0f7eC5b95c8b55"
+    },
+    {
+      "symbol": "MSFT",
+      "decimals": 18,
+      "token": "0x1d7B498c61D5B98E3946C51691bCdA82D4634411",
+      "oracle": "0x04C010fa44FE34C7B1e5DF958459F609c3C87D18"
+    },
+    {
+      "symbol": "NFLX",
+      "decimals": 18,
+      "token": "0xA57327F854F2E6254B7569EEDc876D5C4bEB4346",
+      "oracle": "0xb29B8d2Be314E79A176cF05BB5A897bcc24b2ecB"
+    },
+    {
+      "symbol": "NVDA",
+      "decimals": 18,
+      "token": "0xf05c4271E7A3f1e34fdD110dF3A022Dfb4fc1a27",
+      "oracle": "0x44b3Ff5a4f032702B03e69847BC1AB6BaCe889c6"
+    },
+    {
+      "symbol": "PLTR",
+      "decimals": 18,
+      "token": "0xfa09056e4F2e12532726aFfF978871F3461023A3",
+      "oracle": "0xFc0A0FC5C43CD5248379be61c9C1f2B85796bC8f"
+    },
+    {
+      "symbol": "TSLA",
+      "decimals": 18,
+      "token": "0xE58EcfC93c70a2d708B21C4f333606385dF01e83",
+      "oracle": "0x08D8155e7BD4809C60387BEFf29A654AA82Ef841"
+    }
+  ]
+}

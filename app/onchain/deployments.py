@@ -85,8 +85,10 @@ DEPLOYMENTS["solana-devnet"] = {
 # app/onchain/networks/, written from the one-run deploy (DeployNetworkTestnet.s.sol). Every one has
 # the vault factory at the same CREATE2 address, so a borrower's vault has one address on all of them.
 NETWORK_LABELS: dict[str, dict[str, Any]] = {
-    "robinhood-testnet-v2": {"label": "Robinhood Chain testnet", "mark": "robinhood", "gas": "ETH",
-                             "explorer": "https://explorer.testnet.chain.robinhood.com", "order": 0},
+    # Superseded on 15 Dec by robinhood-testnet-v3 (today's vault code, the shared vault address);
+    # kept for its open test positions and liquidity vault, not offered to new borrowers.
+    "robinhood-testnet-v2": {"label": "Robinhood Chain testnet (Dec 11 contracts)", "mark": "robinhood", "gas": "ETH",
+                             "explorer": "https://explorer.testnet.chain.robinhood.com", "order": 0, "superseded": True},
     "solana-devnet": {"label": "Solana devnet", "mark": "solana", "gas": "SOL", "order": 99},
 }
 

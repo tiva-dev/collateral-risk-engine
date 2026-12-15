@@ -123,6 +123,8 @@ def build_markets_router(platform: Any) -> APIRouter:
             if not (d.get("factory") or d.get("chain") == "solana"):
                 continue
             lab = NETWORK_LABELS.get(k, {})
+            if lab.get("superseded"):
+                continue
             out.append({"key": k, "family": "solana" if d.get("chain") == "solana" else "evm", "chain_id": d.get("chain_id"),
                         "label": lab.get("label", k), "mark": lab.get("mark", k.split("-")[0]), "gas": lab.get("gas"),
                         "rpc": d.get("rpc") if d.get("chain") != "solana" else None, "explorer": lab.get("explorer"),
