@@ -28,14 +28,14 @@ jobs:
           echo "symbols=$(jq -r '.assets | keys_unsorted | join(",")' $R)" >> "$GITHUB_OUTPUT"
           # test networks only: the registry lists nothing else, and the chain id is checked below
           N=$(jq -r .network $R)
-          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge) SKIP=1;; *) SKIP=0;; esac
+          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper) SKIP=1;; *) SKIP=0;; esac
           if [ "$SKIP" = 0 ]; then
             jq -e --arg n "$N" '.[$n]' infra/markets/testnets.json >/dev/null || { echo "::error::not a test network"; exit 1; }
             echo "rpc=$(jq -r --arg n "$N" '.[$n].rpc' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
             echo "chain=$(jq -r --arg n "$N" '.[$n].chain_id' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
           fi
       - name: Network reachable and really a test network
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper'
         run: |
           id=$(curl -sS -X POST -H 'content-type: application/json' \
             --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "${{ steps.cfg.outputs.rpc }}" | jq -r .result)
@@ -68,14 +68,14 @@ jobs:
             echo "MARKETSDEPLOY net $n chain_id=$id expected=$want deployer=$bal $gas keeper=$kb create2=${code}"
           done
       - name: Dependencies (pinned) and tests
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper'
         working-directory: contracts
         run: |
           forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
           forge install foundry-rs/forge-std@v1.9.4 --no-git
           forge test
       - name: First prices (Alpaca, last trade)
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper'
         id: px
         env:
           K: ${{ secrets.ALPACA_API_KEY }}
@@ -265,3 +265,16 @@ jobs:
             esac
           done
           echo "MARKETSDEPLOY Sepolia balance after $(cast balance $A --ether --rpc-url $L1)"
+      - name: Fund the price keeper on deployed test networks (key from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'fund-keeper'
+        run: |
+          set -uo pipefail
+          R=infra/requests/markets_deploy.json; T=infra/markets/testnets.json
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"
+          K=0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a
+          for n in $(jq -r '.networks[]' $R); do
+            rpc=$(jq -r --arg n "$n" '.[$n].rpc' $T); v=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.001"' $T)
+            out=$(cast send "$K" --value "${v}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" 2>&1 | tail -3 | sed "s/$PRIVATE_KEY//g" || true)
+            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc) after: $(echo "$out" | grep -E 'status|Error' | head -2 | tr '\n' ' ')"
+          done

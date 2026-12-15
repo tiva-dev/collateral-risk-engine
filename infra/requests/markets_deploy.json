@@ -1,37 +1,10 @@
 {
- "action": "deploy-network",
+ "action": "fund-keeper",
  "network": "all",
  "networks": [
-  "base-sepolia",
-  "arbitrum-sepolia",
   "optimism-sepolia",
   "unichain-sepolia",
-  "ink-sepolia",
-  "ethereum-sepolia",
-  "polygon-amoy",
-  "avalanche-fuji",
-  "bnb-testnet",
-  "monad-testnet",
-  "plasma-testnet",
-  "xlayer-testnet",
-  "arc-testnet",
-  "stable-testnet"
+  "ink-sepolia"
  ],
- "assets": {
-  "TSLA": "",
-  "NVDA": "",
-  "AAPL": "",
-  "AMZN": "",
-  "MSFT": "",
-  "PLTR": "",
-  "NFLX": "",
-  "AMD": ""
- },
- "demo": {
-  "TSLA": "2000000000000000000",
-  "NVDA": "2000000000000000000",
-  "PLTR": "2000000000000000000",
-  "BTC": "5000000"
- },
- "note": "15 Dec 2026: deploy Base, Arbitrum, OP, Unichain and Ink Sepolia (bridged test ETH) with the same vault factory address as Robinhood Chain testnet v3; others skipped until funded."
+ "note": "15 Dec 2026: the keeper top-up after the deploy didn't go through on OP, Unichain and Ink Sepolia; retry and show why."
 }
