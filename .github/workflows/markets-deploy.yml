@@ -275,6 +275,8 @@ jobs:
           K=0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a
           for n in $(jq -r '.networks[]' $R); do
             rpc=$(jq -r --arg n "$n" '.[$n].rpc' $T); v=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.001"' $T)
-            out=$(cast send "$K" --value "${v}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" 2>&1 | tail -3 | sed "s/$PRIVATE_KEY//g" || true)
-            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc) after: $(echo "$out" | grep -E 'status|Error' | head -2 | tr '\n' ' ')"
+            out=$(cast send "$K" --value "${v}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" --legacy 2>&1 || true)
+            echo "MARKETSDEPLOY [$n] send: $(echo "$out" | grep -E '^(status|transactionHash|Error)|error' | head -3 | tr '\n' ' ' | cut -c1-300)"
+            sleep 5
+            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc); factory code bytes $(cast code 0x5D0c44E14BD67d04B65480d9BF7d4AE27cF1a40E --rpc-url $rpc | wc -c); deployer nonce $(cast nonce $(cast wallet address --private-key "$PRIVATE_KEY") --rpc-url $rpc)"
           done
