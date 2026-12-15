@@ -1,38 +1,12 @@
 {
- "action": "deploy-network",
+ "action": "bridge",
  "network": "all",
- "networks": [
-  "robinhood-testnet",
-  "ethereum-sepolia",
-  "base-sepolia",
-  "arbitrum-sepolia",
-  "optimism-sepolia",
-  "unichain-sepolia",
-  "ink-sepolia",
-  "polygon-amoy",
-  "avalanche-fuji",
-  "bnb-testnet",
-  "monad-testnet",
-  "plasma-testnet",
-  "xlayer-testnet",
-  "arc-testnet",
-  "stable-testnet"
- ],
- "assets": {
-  "TSLA": "",
-  "NVDA": "",
-  "AAPL": "",
-  "AMZN": "",
-  "MSFT": "",
-  "PLTR": "",
-  "NFLX": "",
-  "AMD": ""
+ "amounts": {
+  "base-sepolia": "0.005",
+  "optimism-sepolia": "0.005",
+  "unichain-sepolia": "0.005",
+  "ink-sepolia": "0.005",
+  "arbitrum-sepolia": "0.005"
  },
- "demo": {
-  "TSLA": "2000000000000000000",
-  "NVDA": "2000000000000000000",
-  "PLTR": "2000000000000000000",
-  "BTC": "5000000"
- },
- "note": "15 Dec 2026 (founder: every network): one-run deploy on each funded EVM test network with today's vault code, so the vault factory, and every borrower's vault, has one address on all of them. Unfunded networks are skipped and picked up on the next run."
+ "note": "15 Dec 2026: from the Google Cloud faucet's 0.05 Sepolia ETH, 0.005 each to Base, OP, Unichain, Ink and Arbitrum Sepolia through their canonical bridges; the rest stays on Sepolia."
 }
