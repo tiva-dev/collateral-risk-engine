@@ -1,1 +1,38 @@
-{"action": "test", "network": "all", "note": "15 Dec 2026: run the contract tests, including the one-run network deploy (DeployNetwork.t.sol), before deploying to the other EVM test networks."}
+{
+ "action": "deploy-network",
+ "network": "all",
+ "networks": [
+  "robinhood-testnet",
+  "ethereum-sepolia",
+  "base-sepolia",
+  "arbitrum-sepolia",
+  "optimism-sepolia",
+  "unichain-sepolia",
+  "ink-sepolia",
+  "polygon-amoy",
+  "avalanche-fuji",
+  "bnb-testnet",
+  "monad-testnet",
+  "plasma-testnet",
+  "xlayer-testnet",
+  "arc-testnet",
+  "stable-testnet"
+ ],
+ "assets": {
+  "TSLA": "",
+  "NVDA": "",
+  "AAPL": "",
+  "AMZN": "",
+  "MSFT": "",
+  "PLTR": "",
+  "NFLX": "",
+  "AMD": ""
+ },
+ "demo": {
+  "TSLA": "2000000000000000000",
+  "NVDA": "2000000000000000000",
+  "PLTR": "2000000000000000000",
+  "BTC": "5000000"
+ },
+ "note": "15 Dec 2026 (founder: every network): one-run deploy on each funded EVM test network with today's vault code, so the vault factory, and every borrower's vault, has one address on all of them. Unfunded networks are skipped and picked up on the next run."
+}
