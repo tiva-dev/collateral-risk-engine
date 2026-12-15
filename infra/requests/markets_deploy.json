@@ -5,8 +5,7 @@
   "base-sepolia": "0.005",
   "optimism-sepolia": "0.005",
   "unichain-sepolia": "0.005",
-  "ink-sepolia": "0.005",
-  "arbitrum-sepolia": "0.005"
+  "ink-sepolia": "0.005"
  },
- "note": "15 Dec 2026: from the Google Cloud faucet's 0.05 Sepolia ETH, 0.005 each to Base, OP, Unichain, Ink and Arbitrum Sepolia through their canonical bridges; the rest stays on Sepolia."
+ "note": "15 Dec 2026: Arbitrum done (0.005); now 0.005 each to Base, OP, Unichain and Ink Sepolia, bridge addresses from the Superchain Registry's addresses.json."
 }

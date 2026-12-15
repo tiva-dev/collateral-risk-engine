@@ -252,11 +252,11 @@ jobs:
                   && echo "MARKETSDEPLOY bridged $v ETH to $n" || echo "MARKETSDEPLOY bridge to $n failed" ;;
               base-sepolia|optimism-sepolia|unichain-sepolia|ink-sepolia)
                 # OP Stack: the L1StandardBridge proxy from the Superchain Registry; a plain transfer deposits to the same address on L2
-                cfg=$(echo "$n" | sed 's/-sepolia$//; s/optimism/op/')
-                br=$(curl -sS "https://raw.githubusercontent.com/ethereum-optimism/superchain-registry/main/superchain/configs/sepolia/${cfg}.toml" \
-                  | grep -E '^\s*L1StandardBridgeProxy\s*=' | head -1 | grep -oE '0x[0-9a-fA-F]{40}')
+                cid=$(jq -r --arg n "$n" '.[$n].chain_id' infra/markets/testnets.json)
+                br=$( (curl -sS https://raw.githubusercontent.com/ethereum-optimism/superchain-registry/main/superchain/extra/addresses/addresses.json \
+                  | jq -r --arg c "$cid" '.[$c].L1StandardBridgeProxy // empty') || true)
                 if [ -z "$br" ]; then echo "MARKETSDEPLOY no registry bridge address for $n"; continue; fi
-                echo "MARKETSDEPLOY $n bridge $br (Superchain Registry)"
+                echo "MARKETSDEPLOY $n bridge $br (Superchain Registry, chain $cid)"
                 cast send "$br" --value "${v}ether" --rpc-url "$L1" --private-key "$PRIVATE_KEY" >/dev/null \
                   && echo "MARKETSDEPLOY bridged $v ETH to $n" || echo "MARKETSDEPLOY bridge to $n failed" ;;
               *) echo "MARKETSDEPLOY $n: no canonical bridge from Sepolia here" ;;
