@@ -1,17 +1,154 @@
 {
-  "robinhood-testnet": {"label": "Robinhood Chain testnet", "chain_id": 46630, "rpc": "https://rpc.testnet.chain.robinhood.com", "gas": "ETH", "mainnet": "Robinhood Chain"},
-  "ethereum-sepolia": {"label": "Ethereum Sepolia", "chain_id": 11155111, "rpc": "https://ethereum-sepolia-rpc.publicnode.com", "gas": "ETH", "mainnet": "Ethereum"},
-  "base-sepolia": {"label": "Base Sepolia", "chain_id": 84532, "rpc": "https://sepolia.base.org", "gas": "ETH", "mainnet": "Base"},
-  "arbitrum-sepolia": {"label": "Arbitrum Sepolia", "chain_id": 421614, "rpc": "https://sepolia-rollup.arbitrum.io/rpc", "gas": "ETH", "mainnet": "Arbitrum One"},
-  "optimism-sepolia": {"label": "OP Sepolia", "chain_id": 11155420, "rpc": "https://sepolia.optimism.io", "gas": "ETH", "mainnet": "OP Mainnet"},
-  "unichain-sepolia": {"label": "Unichain Sepolia", "chain_id": 1301, "rpc": "https://sepolia.unichain.org", "gas": "ETH", "mainnet": "Unichain"},
-  "ink-sepolia": {"label": "Ink Sepolia", "chain_id": 763373, "rpc": "https://rpc-gel-sepolia.inkonchain.com", "gas": "ETH", "mainnet": "Ink"},
-  "polygon-amoy": {"label": "Polygon Amoy", "chain_id": 80002, "rpc": "https://rpc-amoy.polygon.technology", "gas": "POL", "mainnet": "Polygon"},
-  "avalanche-fuji": {"label": "Avalanche Fuji", "chain_id": 43113, "rpc": "https://api.avax-test.network/ext/bc/C/rpc", "gas": "AVAX", "mainnet": "Avalanche"},
-  "bnb-testnet": {"label": "BNB Chain testnet", "chain_id": 97, "rpc": "https://bsc-testnet-rpc.publicnode.com", "gas": "BNB", "mainnet": "BNB"},
-  "monad-testnet": {"label": "Monad testnet", "chain_id": 10143, "rpc": "https://testnet-rpc.monad.xyz", "gas": "MON", "mainnet": "Monad"},
-  "plasma-testnet": {"label": "Plasma testnet", "chain_id": 9746, "rpc": "https://testnet-rpc.plasma.to", "gas": "XPL", "mainnet": "Plasma"},
-  "xlayer-testnet": {"label": "X Layer testnet", "chain_id": 1952, "rpc": "https://testrpc.xlayer.tech", "gas": "OKB", "mainnet": "X Layer"},
-  "arc-testnet": {"label": "Arc testnet", "chain_id": 5042002, "rpc": "https://rpc.testnet.arc.network", "gas": "USDC", "mainnet": "Arc"},
-  "stable-testnet": {"label": "Stable testnet", "chain_id": 2201, "rpc": "https://rpc.testnet.stable.xyz", "gas": "USDT0", "mainnet": "Stable"}
+  "robinhood-testnet": {
+    "label": "Robinhood Chain testnet",
+    "chain_id": 46630,
+    "rpc": "https://rpc.testnet.chain.robinhood.com",
+    "gas": "ETH",
+    "mainnet": "Robinhood Chain",
+    "explorer": "https://explorer.testnet.chain.robinhood.com",
+    "mark": "robinhood",
+    "order": 0
+  },
+  "ethereum-sepolia": {
+    "label": "Ethereum Sepolia",
+    "chain_id": 11155111,
+    "rpc": "https://ethereum-sepolia-rpc.publicnode.com",
+    "gas": "ETH",
+    "mainnet": "Ethereum",
+    "explorer": "https://sepolia.etherscan.io",
+    "mark": "ethereum",
+    "order": 1,
+    "min_wei": "60000000000000000",
+    "keeper_gas": "0.02"
+  },
+  "base-sepolia": {
+    "label": "Base Sepolia",
+    "chain_id": 84532,
+    "rpc": "https://sepolia.base.org",
+    "gas": "ETH",
+    "mainnet": "Base",
+    "explorer": "https://sepolia.basescan.org",
+    "mark": "base",
+    "order": 2
+  },
+  "arbitrum-sepolia": {
+    "label": "Arbitrum Sepolia",
+    "chain_id": 421614,
+    "rpc": "https://sepolia-rollup.arbitrum.io/rpc",
+    "gas": "ETH",
+    "mainnet": "Arbitrum One",
+    "explorer": "https://sepolia.arbiscan.io",
+    "mark": "arbitrum",
+    "order": 3
+  },
+  "optimism-sepolia": {
+    "label": "OP Sepolia",
+    "chain_id": 11155420,
+    "rpc": "https://sepolia.optimism.io",
+    "gas": "ETH",
+    "mainnet": "OP Mainnet",
+    "explorer": "https://sepolia-optimism.etherscan.io",
+    "mark": "optimism",
+    "order": 4
+  },
+  "unichain-sepolia": {
+    "label": "Unichain Sepolia",
+    "chain_id": 1301,
+    "rpc": "https://sepolia.unichain.org",
+    "gas": "ETH",
+    "mainnet": "Unichain",
+    "explorer": "https://sepolia.uniscan.xyz",
+    "mark": "unichain",
+    "order": 5
+  },
+  "ink-sepolia": {
+    "label": "Ink Sepolia",
+    "chain_id": 763373,
+    "rpc": "https://rpc-gel-sepolia.inkonchain.com",
+    "gas": "ETH",
+    "mainnet": "Ink",
+    "explorer": "https://explorer-sepolia.inkonchain.com",
+    "mark": "ink",
+    "order": 6
+  },
+  "polygon-amoy": {
+    "label": "Polygon Amoy",
+    "chain_id": 80002,
+    "rpc": "https://polygon-amoy-bor-rpc.publicnode.com",
+    "gas": "POL",
+    "mainnet": "Polygon",
+    "explorer": "https://amoy.polygonscan.com",
+    "mark": "polygon",
+    "order": 7
+  },
+  "avalanche-fuji": {
+    "label": "Avalanche Fuji",
+    "chain_id": 43113,
+    "rpc": "https://api.avax-test.network/ext/bc/C/rpc",
+    "gas": "AVAX",
+    "mainnet": "Avalanche",
+    "explorer": "https://testnet.snowtrace.io",
+    "mark": "avalanche",
+    "order": 8
+  },
+  "bnb-testnet": {
+    "label": "BNB Chain testnet",
+    "chain_id": 97,
+    "rpc": "https://bsc-testnet-rpc.publicnode.com",
+    "gas": "BNB",
+    "mainnet": "BNB",
+    "explorer": "https://testnet.bscscan.com",
+    "mark": "bsc",
+    "order": 9
+  },
+  "monad-testnet": {
+    "label": "Monad testnet",
+    "chain_id": 10143,
+    "rpc": "https://testnet-rpc.monad.xyz",
+    "gas": "MON",
+    "mainnet": "Monad",
+    "explorer": "https://testnet.monadexplorer.com",
+    "mark": "monad",
+    "order": 10
+  },
+  "plasma-testnet": {
+    "label": "Plasma testnet",
+    "chain_id": 9746,
+    "rpc": "https://testnet-rpc.plasma.to",
+    "gas": "XPL",
+    "mainnet": "Plasma",
+    "explorer": "https://testnet.plasmascan.to",
+    "mark": "plasma",
+    "order": 11
+  },
+  "xlayer-testnet": {
+    "label": "X Layer testnet",
+    "chain_id": 1952,
+    "rpc": "https://testrpc.xlayer.tech",
+    "gas": "OKB",
+    "mainnet": "X Layer",
+    "explorer": "https://www.oklink.com/xlayer-test",
+    "mark": "xlayer",
+    "order": 12
+  },
+  "arc-testnet": {
+    "label": "Arc testnet",
+    "chain_id": 5042002,
+    "rpc": "https://rpc.testnet.arc.network",
+    "gas": "USDC",
+    "mainnet": "Arc",
+    "explorer": "https://testnet.arcscan.app",
+    "mark": "arc",
+    "order": 13
+  },
+  "stable-testnet": {
+    "label": "Stable testnet",
+    "chain_id": 2201,
+    "rpc": "https://rpc.testnet.stable.xyz",
+    "gas": "USDT0",
+    "mainnet": "Stable",
+    "explorer": "https://testnet.stablescan.xyz",
+    "mark": "stable",
+    "order": 14
+  }
 }
