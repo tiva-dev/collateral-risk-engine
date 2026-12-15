@@ -1,1 +1,1 @@
-{"action": "balances", "network": "all", "note": "15 Dec 2026 (founder: add all the networks): the deployer's address and its balance on every test network in infra/markets/testnets.json, and whether the standard CREATE2 deployer is there (needed for one vault address everywhere)."}
+{"action": "test", "network": "all", "note": "15 Dec 2026: run the contract tests, including the one-run network deploy (DeployNetwork.t.sol), before deploying to the other EVM test networks."}

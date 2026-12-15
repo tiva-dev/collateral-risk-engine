@@ -28,13 +28,14 @@ jobs:
           echo "symbols=$(jq -r '.assets | keys_unsorted | join(",")' $R)" >> "$GITHUB_OUTPUT"
           # test networks only: the registry lists nothing else, and the chain id is checked below
           N=$(jq -r .network $R)
-          if [ "$(jq -r .action $R)" != "balances" ]; then
+          case "$(jq -r .action $R)" in balances|deploy-network|test) SKIP=1;; *) SKIP=0;; esac
+          if [ "$SKIP" = 0 ]; then
             jq -e --arg n "$N" '.[$n]' infra/markets/testnets.json >/dev/null || { echo "::error::not a test network"; exit 1; }
             echo "rpc=$(jq -r --arg n "$N" '.[$n].rpc' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
             echo "chain=$(jq -r --arg n "$N" '.[$n].chain_id' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
           fi
       - name: Network reachable and really a test network
-        if: steps.cfg.outputs.action != 'balances'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test'
         run: |
           id=$(curl -sS -X POST -H 'content-type: application/json' \
             --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "${{ steps.cfg.outputs.rpc }}" | jq -r .result)
@@ -74,7 +75,7 @@ jobs:
           forge install foundry-rs/forge-std@v1.9.4 --no-git
           forge test
       - name: First prices (Alpaca, last trade)
-        if: steps.cfg.outputs.action != 'balances'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test'
         id: px
         env:
           K: ${{ secrets.ALPACA_API_KEY }}
@@ -194,3 +195,40 @@ jobs:
           echo "::add-mask::$PRIVATE_KEY"
           export PRIVATE_KEY
           python3 -I research/markets/lender_demo.py 2>&1 | grep -vi "private" || exit 1
+      - name: Lombard Markets on more EVM test networks, one run each (key from Secret Manager, never printed)
+        if: steps.cfg.outputs.action == 'deploy-network'
+        working-directory: contracts
+        env:
+          RISK_SIGNER: "0x99cf3A065cc0a20914d304A38c70bcA738668e4F"
+          KEEPER: "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a"
+          STOCKS: ${{ steps.px.outputs.prices }}
+        run: |
+          set -uo pipefail
+          R=../infra/requests/markets_deploy.json; T=../infra/markets/testnets.json
+          BTC=$(curl -sS https://api.coinbase.com/v2/prices/BTC-USD/spot | jq -r '.data.amount')
+          ETH=$(curl -sS https://api.coinbase.com/v2/prices/ETH-USD/spot | jq -r '.data.amount')
+          e6() { python3 -c "import sys; print(int(round(float(sys.argv[1]) * 1e6)))" "$1"; }
+          ASSETS=$(echo "$STOCKS" | tr ',' '\n' | awk -F: '{print $1":18:"$2}' | paste -sd, -)
+          export ASSETS="$ASSETS,BTC:8:$(e6 $BTC),ETH:18:$(e6 $ETH)"
+          export DEMO=$(jq -r '.demo | to_entries | map("\(.key):\(.value)") | join(",")' $R)
+          echo "assets $ASSETS"
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"
+          export PRIVATE_KEY
+          A=$(cast wallet address --private-key "$PRIVATE_KEY")
+          for n in $(jq -r '.networks[]' $R); do
+            rpc=$(jq -r --arg n "$n" '.[$n].rpc // empty' $T); want=$(jq -r --arg n "$n" '.[$n].chain_id // empty' $T)
+            [ -n "$rpc" ] || { echo "MARKETSDEPLOY $n: not in the test-network registry"; continue; }
+            id=$(timeout 20 cast chain-id --rpc-url "$rpc" 2>/dev/null || echo "?")
+            [ "$id" = "$want" ] || { echo "MARKETSDEPLOY $n: chain id $id, expected $want; skipped"; continue; }
+            bal=$(cast balance "$A" --rpc-url "$rpc"); min=$(jq -r --arg n "$n" '.[$n].min_wei // "20000000000000000"' $T)
+            if python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) >= int(sys.argv[2]) else 1)" "$bal" "$min"; then :; else
+              echo "MARKETSDEPLOY $n: deployer has $(cast from-wei $bal), needs $(cast from-wei $min); skipped"; continue; fi
+            echo "MARKETSDEPLOY ---- $n (chain $id)"
+            forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" --broadcast --slow 2>&1 \
+              | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" | sed "s/^/[$n] /" || true
+            kv=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.005"' $T)
+            cast send "$KEEPER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" >/dev/null 2>&1 \
+              && echo "MARKETSDEPLOY [$n] keeper funded $kv"
+            echo "MARKETSDEPLOY [$n] deployer balance $(cast balance $A --ether --rpc-url $rpc)"
+          done
