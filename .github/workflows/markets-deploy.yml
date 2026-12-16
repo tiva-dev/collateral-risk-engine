@@ -241,12 +241,19 @@ jobs:
           echo "::add-mask::$PRIVATE_KEY"
           export PRIVATE_KEY
           A=$(cast wallet address --private-key "$PRIVATE_KEY")
-          for n in $(jq -r '.networks[]' $R); do
-            rpc=$(jq -r --arg n "$n" '.[$n].rpc // empty' $T); want=$(jq -r --arg n "$n" '.[$n].chain_id // empty' $T)
-            [ -n "$rpc" ] || { echo "MARKETSDEPLOY $n: not in the test-network registry"; continue; }
-            id=$(timeout 20 cast chain-id --rpc-url "$rpc" 2>/dev/null || echo "?")
-            [ "$id" = "$want" ] || { echo "MARKETSDEPLOY $n: chain id $id, expected $want; skipped"; continue; }
-            bal=$(cast balance "$A" --rpc-url "$rpc"); min=$(jq -r --arg n "$n" '.[$n].min_wei // "20000000000000000"' $T)
+          NETS=$(jq -r '.networks[]' $R); echo "MARKETSDEPLOY networks requested: $(echo $NETS)"
+          for n in $NETS; do
+            echo "MARKETSDEPLOY [$n] checking"
+            want=$(jq -r --arg n "$n" '.[$n].chain_id // empty' $T)
+            [ -n "$want" ] || { echo "MARKETSDEPLOY $n: not in the test-network registry"; continue; }
+            rpc=""; id="?"
+            for c in $(jq -r --arg n "$n" '([.[$n].rpc] + (.[$n].rpc_fallbacks // []))[]' $T); do
+              id=$(timeout 25 cast chain-id --rpc-url "$c" 2>/tmp/rpcerr || echo "?")
+              if [ "$id" = "$want" ]; then rpc="$c"; break; fi
+              echo "MARKETSDEPLOY [$n] rpc $c answered '$id': $(head -c 200 /tmp/rpcerr | tr '\n' ' ')"
+            done
+            [ -n "$rpc" ] || { echo "MARKETSDEPLOY $n: no rpc answered chain id $want; skipped"; continue; }
+            bal=$(timeout 30 cast balance "$A" --rpc-url "$rpc" || echo 0); min=$(jq -r --arg n "$n" '.[$n].min_wei // "20000000000000000"' $T)
             if python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) >= int(sys.argv[2]) else 1)" "$bal" "$min"; then :; else
               echo "MARKETSDEPLOY $n: deployer has $(cast from-wei $bal), needs $(cast from-wei $min); skipped"; continue; fi
             echo "MARKETSDEPLOY ---- $n (chain $id)"

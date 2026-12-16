@@ -1,8 +1,27 @@
 {
  "action": "deploy-network",
  "network": "all",
- "networks": ["arc-testnet", "plasma-testnet", "monad-testnet", "polygon-amoy"],
- "assets": {"TSLA": "", "NVDA": "", "AAPL": "", "AMZN": "", "MSFT": "", "PLTR": "", "NFLX": "", "AMD": ""},
- "demo": {"TSLA": "2000000000000000000", "NVDA": "2000000000000000000", "PLTR": "2000000000000000000", "BTC": "5000000"},
- "note": "16 Dec 2026: faucet-funded networks (Arc 20 USDC, Plasma 0.5 XPL, Monad 0.1 MON, Amoy 0.025 POL). Each network is dry-run first and skipped unless its balance covers the whole deploy."
+ "networks": [
+  "arc-testnet",
+  "polygon-amoy",
+  "stable-testnet",
+  "monad-testnet"
+ ],
+ "assets": {
+  "TSLA": "",
+  "NVDA": "",
+  "AAPL": "",
+  "AMZN": "",
+  "MSFT": "",
+  "PLTR": "",
+  "NFLX": "",
+  "AMD": ""
+ },
+ "demo": {
+  "TSLA": "2000000000000000000",
+  "NVDA": "2000000000000000000",
+  "PLTR": "2000000000000000000",
+  "BTC": "5000000"
+ },
+ "note": "16 Dec 2026: Plasma is done (run 49867152289). Arc's main RPC did not answer from the runner, so fallback RPCs are tried; Amoy produced no output last time; Stable if the Alchemy drip arrived; Monad re-checked. Each network is dry-run first and skipped unless its balance covers the whole deploy."
 }

@@ -93,7 +93,10 @@
     "mark": "polygon",
     "order": 7,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001"
+    "keeper_gas": "0.001",
+    "rpc_fallbacks": [
+      "https://rpc-amoy.polygon.technology"
+    ]
   },
   "avalanche-fuji": {
     "label": "Avalanche Fuji",
@@ -129,7 +132,10 @@
     "mark": "monad",
     "order": 10,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001"
+    "keeper_gas": "0.001",
+    "rpc_fallbacks": [
+      "https://monad-testnet.drpc.org"
+    ]
   },
   "plasma-testnet": {
     "label": "Plasma testnet",
@@ -153,7 +159,10 @@
     "mark": "xlayer",
     "order": 12,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001"
+    "keeper_gas": "0.001",
+    "rpc_fallbacks": [
+      "https://xlayertestrpc.okx.com"
+    ]
   },
   "arc-testnet": {
     "label": "Arc testnet",
@@ -165,7 +174,12 @@
     "mark": "arc",
     "order": 13,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001"
+    "keeper_gas": "0.001",
+    "rpc_fallbacks": [
+      "https://rpc.blockdaemon.testnet.arc.network",
+      "https://rpc.drpc.testnet.arc.network",
+      "https://rpc.quicknode.testnet.arc.network"
+    ]
   },
   "stable-testnet": {
     "label": "Stable testnet",
@@ -177,6 +191,9 @@
     "mark": "stable",
     "order": 14,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001"
+    "keeper_gas": "0.001",
+    "rpc_fallbacks": [
+      "https://stable-testnet.drpc.org"
+    ]
   }
 }
