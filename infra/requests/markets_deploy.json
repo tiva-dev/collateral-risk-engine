@@ -1,14 +1,24 @@
 {
- "action": "deploy-network",
- "network": "all",
- "networks": [
-  "ethereum-sepolia"
- ],
- "demo": {
-  "TSLA": "2000000000000000000",
-  "NVDA": "2000000000000000000",
-  "PLTR": "2000000000000000000",
-  "BTC": "5000000"
- },
- "note": "16 Dec 2026: Ethereum Sepolia, funded by today's Google Cloud faucet claim. Retry with the demo holdings list (the first run stopped in simulation without it; nothing was broadcast)."
+  "action": "deploy-network",
+  "network": "all",
+  "networks": [
+    "ethereum-sepolia"
+  ],
+  "assets": {
+    "TSLA": "",
+    "NVDA": "",
+    "AAPL": "",
+    "AMZN": "",
+    "MSFT": "",
+    "PLTR": "",
+    "NFLX": "",
+    "AMD": ""
+  },
+  "demo": {
+    "TSLA": "2000000000000000000",
+    "NVDA": "2000000000000000000",
+    "PLTR": "2000000000000000000",
+    "BTC": "5000000"
+  },
+  "note": "16 Dec 2026: Ethereum Sepolia, funded by today's Google Cloud faucet claim. Same request as the L2 deploy (stocks and demo holdings); the two earlier tries stopped in simulation, nothing broadcast."
 }
