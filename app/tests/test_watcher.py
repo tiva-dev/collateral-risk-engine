@@ -81,3 +81,15 @@ def test_kraken_tokenized_ticker() -> None:
     msg = {"channel": "ticker", "type": "update", "data": [{"symbol": "TSLAx/USD", "bid": 354.1, "ask": 354.3, "last": 354.2}]}
     assert W.kraken_ticker(msg) == [("TSLAX", 354.2, 354.1, 354.3)]
     assert W.kraken_ticker({"channel": "heartbeat"}) == []
+
+
+def test_markets_symbols_only_where_the_keeper_runs(monkeypatch):
+    """Alpaca allows one live stream per account: an environment without the Markets keeper
+    (production) must not subscribe to the on-chain assets' symbols (16 Dec 2026)."""
+    from app.onchain import keeper
+    from app.platform import watcher as w
+    monkeypatch.setattr(keeper, "symbols", lambda: {"AAPL", "TSLA"})
+    monkeypatch.delenv("CRI_MARKETS_KEEPER_KEY", raising=False)
+    assert w.Watcher._markets_symbols() == set()
+    monkeypatch.setattr(keeper, "keeper_key", lambda: 1)
+    assert w.Watcher._markets_symbols() == {"AAPL", "TSLA"}

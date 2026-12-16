@@ -385,9 +385,14 @@ class Watcher:
 
     @staticmethod
     def _markets_symbols() -> set[str]:
+        """The listed on-chain assets' US symbols, only where this watcher runs the Markets keeper.
+
+        Alpaca allows one live data stream per account. Production has no keeper key, so it does
+        not subscribe to these symbols and stays off the stream until it watches loans of its own;
+        staging, which runs the keeper for the test networks, keeps the connection (16 Dec 2026)."""
         try:
             from app.onchain import keeper
-            return keeper.symbols()
+            return keeper.symbols() if keeper.keeper_key() is not None else set()
         except Exception:  # noqa: BLE001
             return set()
 
