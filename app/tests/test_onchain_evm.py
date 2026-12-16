@@ -727,3 +727,70 @@ def test_offers_list_accepted_assets_and_moves_into_the_vault(monkeypatch) -> No
     dest = SOL.associated_token_address(vault, mint, SOL.TOKEN22)
     assert ix[1]["program"] == SOL.TOKEN22 and ix[1]["accounts"][2]["pubkey"] == dest and ix[1]["accounts"][3]["signer"]
     assert base64.b64decode(ix[1]["data"]) == bytes([12]) + struct.pack("<QB", 2_000_000, 6)
+
+
+# ---------------------------------------------------------------------------- vault v2 (16 Dec 2026)
+
+def test_vault_v2_native_coin_counts_as_the_wrapped_token(monkeypatch):
+    from app.onchain import rpc as R
+    monkeypatch.setattr(R, "balance_of", lambda rpc, token, holder: 5)
+    monkeypatch.setattr(R, "native_balance", lambda rpc, holder: 7)
+    assert R.held("https://x", "0xAa", "0xV", "0xaa") == 12
+    assert R.held("https://x", "0xBb", "0xV", "0xaa") == 5
+    assert R.held("https://x", "0xAa", "0xV", None) == 5
+
+
+def test_vault_v2_sends_wait_the_card_hold_when_a_card_is_on(monkeypatch):
+    from app.onchain import wallet as W
+    d = {"card_program": "0x" + "11" * 20}
+    data = W.bridge_calldata("0x" + "aa" * 20, "0x" + "bb" * 20, 1, "0x" + "cc" * 20, W.cctp_route(6))
+    monkeypatch.setattr(W, "card_state", lambda d, v: {"on": True, "hold_seconds": 600})
+    out = W.held_txs(d, "0x" + "dd" * 20, data, "Send USDC")
+    assert out["hold_seconds"] == 600 and len(out["transactions"]) == 1 and len(out["after_hold"]) == 1
+    assert out["transactions"][0]["data"].startswith("0x" + W.rpc.selector("queue(bytes32)").hex())
+    assert out["transactions"][0]["data"].endswith(W.evm.keccak256(data).hex())
+    monkeypatch.setattr(W, "card_state", lambda d, v: {"on": False})
+    assert W.held_txs(d, "0x" + "dd" * 20, data, "Send USDC") == {"transactions": [
+        {"to": "0x" + "dd" * 20, "data": "0x" + data.hex(), "value": "0x0", "label": "Send USDC"}]}
+
+
+def test_vault_v2_cctp_route_standard_and_fast():
+    from app.onchain import wallet as W
+    assert W.cctp_route(6) == W.evm.encode((6, "uint32"), (0, "uint256"), (2000, "uint32"))
+    assert W.cctp_route(3, fast=True, max_fee=12) == W.evm.encode((3, "uint32"), (12, "uint256"), (1000, "uint32"))
+
+
+def test_deposits_from_bitcoin_land_in_the_vault_through_1click(monkeypatch):
+    from app.onchain import deposits as D
+    monkeypatch.setenv("ONECLICK_API_KEY", "test-key")
+    calls = []
+    toks = [{"assetId": "nep141:btc.omft.near", "blockchain": "btc", "symbol": "BTC", "decimals": 8},
+            {"assetId": "nep141:base-0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf.omft.near", "blockchain": "base",
+             "symbol": "cbBTC", "contractAddress": "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", "decimals": 8}]
+
+    def http(method, path, body=None, auth=True):
+        calls.append((method, path, body))
+        if path == "/tokens":
+            return toks
+        return {"correlationId": "c1", "signature": "s", "quote": {"depositAddress": "bc1qdeposit", "amountIn": "100000",
+                "amountOut": "99500", "minAmountOut": "98500", "deadline": "2026-12-17T22:00:00Z", "timeEstimate": 1200}}
+
+    q = D.quote("bitcoin", "BTC", 100000, "base", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", "0x" + "ab" * 20,
+                "bc1qrefund", http=http, now=0)
+    assert q["deposit_address"] == "bc1qdeposit" and q["recipient"] == "0x" + "ab" * 20
+    body = calls[-1][2]
+    assert body["originAsset"] == "nep141:btc.omft.near" and body["recipient"] == "0x" + "ab" * 20
+    assert body["recipientType"] == "DESTINATION_CHAIN" and body["refundTo"] == "bc1qrefund" and body["dry"] is False
+    import pytest
+    with pytest.raises(D.DepositError):
+        D.quote("bitcoin", "BTC", 100000, "base", "0x" + "00" * 20, "0x" + "ab" * 20, "bc1q", http=http)   # not convertible
+    with pytest.raises(D.DepositError):
+        D.quote("litecoin", "LTC", 1, "base", "0x" + "00" * 20, "0x" + "ab" * 20, "x", http=http)
+
+
+def test_deposits_need_tivas_key(monkeypatch):
+    from app.onchain import deposits as D
+    monkeypatch.delenv("ONECLICK_API_KEY", raising=False)
+    import pytest
+    with pytest.raises(D.DepositError):
+        D._key()

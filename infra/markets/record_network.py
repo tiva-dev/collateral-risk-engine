@@ -43,6 +43,7 @@ def main() -> None:
                "deployed_run": sys.argv[1], **{k: rec[k] for k in KEYS_RECORDED if k in rec},
                **({"wrapped_native": next(a["token"] for a in rec["assets"].values() if a["symbol"] == "W" + r["gas"])}
                   if any(a["symbol"] == "W" + r["gas"] for a in rec["assets"].values()) else {}),
+               **{k: r[k] for k in ("cctp_usdc", "cctp_domain") if k in r and "cctp_adapter" in rec},
                "assets": sorted(rec["assets"].values(), key=lambda a: a["symbol"])}
         p = ROOT / "app/onchain/networks" / f"{out['key']}.json"
         p.write_text(json.dumps(out, indent=2) + "\n")

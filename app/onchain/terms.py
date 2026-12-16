@@ -47,7 +47,10 @@ def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dic
         amounts = []
         for a in assets:
             info = lookup(d["assets"], str(a))
-            amounts.append(reader.balance_of(d["rpc"], info["address"], vault) if info else 0)
+            amt = reader.balance_of(d["rpc"], info["address"], vault) if info else 0
+            if info and d.get("wrapped_native") and info["address"].lower() == d["wrapped_native"].lower():
+                amt += reader.native_balance(d["rpc"], vault)      # the native coin counts as the wrapped token
+            amounts.append(amt)
         # refinancing a Morpho loan: the collateral the vault has in that Morpho market comes back to
         # the vault in the same transaction, so it counts (read from Morpho, never from the request)
         rf = body.get("refinance_from") or None

@@ -81,6 +81,28 @@ class SolanaRepayIn(BaseModel):
     amount: float = Field(..., gt=0)
 
 
+class VaultSendIn(BaseModel):
+    to_network: str = Field(..., max_length=40)
+    amount_raw: str = Field(..., min_length=1, max_length=40)   # USDC smallest units
+    recipient: str | None = Field(None, min_length=42, max_length=42)   # default: the vault's own address there
+    fast: bool = False
+
+
+class DepositIn(BaseModel):
+    origin: str = Field(..., max_length=20)                     # bitcoin, solana, tron...
+    origin_symbol: str = Field(..., max_length=20)              # BTC, SOL, USDT...
+    origin_contract: str | None = Field(None, max_length=64)    # a token on the origin network (USDT on Tron)
+    amount_raw: str = Field(..., min_length=1, max_length=40)
+    to_network: str = Field(..., max_length=20)                 # the main network the vault receives on
+    to_token: str = Field(..., min_length=42, max_length=42)     # what the vault receives (cbBTC, USDC...)
+    refund_to: str = Field(..., min_length=20, max_length=100)   # on the origin network
+
+
+class VaultActionIn(BaseModel):
+    action: str = Field(..., max_length=30)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class WithdrawalIn(BaseModel):
     loan_id: int = Field(0, ge=0)                                # EVM: the loan
     owner: str | None = Field(None, max_length=44)              # Solana: the vault's owner
@@ -695,5 +717,106 @@ def build_markets_router(platform: Any) -> APIRouter:
             raise HTTPException(404, "Solana: use the vault program's AddWithdrawalAddress")
         v = _read(wallet.vault, d, owner)
         return {"network": network, "transactions": [wallet.saved_address_tx(v["vault"], body.address, body.allowed)]}
+
+    # ------------------------------------------------------------------ vault v2 (16 Dec 2026)
+
+    def _v2(network: str, owner: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        d = _chain(network)
+        if d.get("chain") == "solana" or "factory" not in d:
+            raise HTTPException(404, "vault v2: vault markets on EVM networks")
+        if not d.get("vault_impl"):
+            raise HTTPException(409, f"{network} still runs the first vault version (no native coin, sends or cards)")
+        return d, _read(wallet.vault, d, owner)
+
+    @r.post("/vaults/{network}/{owner}/send")
+    def vault_send(network: str, owner: str, body: VaultSendIn) -> dict[str, Any]:
+        """USDC from the vault to another network, to the vault's own address there (the same address,
+        the same owner) or one of its saved addresses: Circle's CCTP burns here and mints there once
+        Circle attests (GET /vaults/{network}/send/{tx_hash} gives the receive transaction)."""
+        d, v = _v2(network, owner)
+        dst = _chain(body.to_network)
+        if not d.get("cctp_adapter") or dst.get("cctp_domain") is None or not dst.get("vault_impl"):
+            raise HTTPException(422, "Circle's CCTP does not connect these two networks' vaults")
+        if body.to_network == network:
+            raise HTTPException(422, "the vault is already on this network")
+        to = body.recipient or v["vault"]
+        try:
+            data = wallet.bridge_calldata(d["cctp_adapter"], d["cctp_usdc"], int(body.amount_raw), to,
+                                          wallet.cctp_route(int(dst["cctp_domain"]), body.fast))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        out = _read(wallet.held_txs, d, v["vault"], data, f"Send USDC to {body.to_network}")
+        return {"network": network, "to_network": body.to_network, "vault": v["vault"], "recipient": to,
+                "route": "CCTP", **out,
+                "note": "The vault sends only to its own address or a saved address, and never pledged collateral."}
+
+    @r.get("/vaults/{network}/send/{tx_hash}")
+    def vault_send_status(network: str, tx_hash: str, to_network: str) -> dict[str, Any]:
+        d, dst = _chain(network), _chain(to_network)
+        if d.get("cctp_domain") is None or len(tx_hash) != 66:
+            raise HTTPException(422, "a CCTP network and a transaction hash")
+        att = _read(bridges.cctp_attestation_by_domain, int(d["cctp_domain"]), tx_hash, bool(d.get("test_network")))
+        if att is None:
+            return {"status": "pending", "note": "Circle has not attested yet: standard transfers wait for finality"}
+        return {"status": "ready", "to_network": to_network, "chain_id": dst["chain_id"],
+                "transaction": bridges.cctp_receive_tx(att["message"], att["attestation"], bool(d.get("test_network")))}
+
+    @r.post("/deposits/{owner}")
+    def deposit_from_elsewhere(owner: str, body: DepositIn) -> dict[str, Any]:
+        """A deposit address on Bitcoin, Solana, Tron... for the owner's vault: whatever arrives is converted
+        by NEAR Intents' 1Click and delivered to the vault (the same address on every EVM network);
+        refunded to ``refund_to`` if it can't be. Main networks, once Lombard Markets opens on them."""
+        from app.onchain import deposits
+        _mainnet_routes()
+        d = next((x for x in DEPLOYMENTS.values() if x.get("vault_impl")), None)
+        if d is None or not owner.startswith("0x") or len(owner) != 42:
+            raise HTTPException(422, "an EVM owner, and the v2 vault factory deployed")
+        vault = _read(rpc.vault_of, d["rpc"], d["factory"], owner)
+        try:
+            return _read(lambda: deposits.quote(body.origin, body.origin_symbol, int(body.amount_raw), body.to_network,
+                                                body.to_token, vault, body.refund_to, origin_contract=body.origin_contract))
+        except deposits.DepositError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @r.get("/deposits/status/{deposit_address}")
+    def deposit_status(deposit_address: str) -> dict[str, Any]:
+        from app.onchain import deposits
+        _mainnet_routes()
+        try:
+            return _read(deposits.status, deposit_address)
+        except deposits.DepositError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @r.post("/vaults/{network}/{owner}/action")
+    def vault_action(network: str, owner: str, body: VaultActionIn) -> dict[str, Any]:
+        """Vault v2 owner actions: ``wrap`` (the native coin into its token), ``card_on`` (params: period,
+        hold, allowances [{token, per_period_raw}]), ``card_allowance`` (token, per_period_raw),
+        ``card_off``. With a card on, turning it off or lowering it waits the card's hold."""
+        d, v = _v2(network, owner)
+        p = body.params
+        try:
+            if body.action == "wrap":
+                return {"network": network, "transactions": [wallet.wrap_native_tx(v["vault"])]}
+            if body.action in ("card_on", "card_off"):
+                if not d.get("card_program"):
+                    raise HTTPException(422, f"no card program on {network}")
+                prog = d["card_program"] if body.action == "card_on" else "0x" + "0" * 40
+                data = wallet.card_setup_calldata(prog, int(p.get("period", 86400)) if body.action == "card_on" else 0,
+                                                  int(p.get("hold", 600)) if body.action == "card_on" else 0)
+                out = _read(wallet.held_txs, d, v["vault"], data, "Turn the card on" if body.action == "card_on" else "Turn the card off")
+                for a in p.get("allowances") or []:
+                    sym = (d["assets"].get(a["token"]) or d["loan_tokens"].get(a["token"]) or {}).get("symbol", "")
+                    out.setdefault("after_hold" if "after_hold" in out else "transactions", []).append(
+                        wallet.card_allowance_tx(v["vault"], a["token"], int(a["per_period_raw"]), sym))
+                return {"network": network, "vault": v["vault"], **out}
+            if body.action == "card_allowance":
+                sym = (d["assets"].get(p["token"]) or d["loan_tokens"].get(p["token"]) or {}).get("symbol", "")
+                tx = wallet.card_allowance_tx(v["vault"], p["token"], int(p["per_period_raw"]), sym)
+                return {"network": network, "vault": v["vault"], "transactions": [tx],
+                        "note": "Raising the limit is at once; lowering it while the card is on waits the hold "
+                                "(the vault refuses it until the same call was queued)."}
+        except (KeyError, ValueError, TypeError) as exc:
+            raise HTTPException(422, f"{body.action}: {exc}") from exc
+        raise HTTPException(422, f"unknown action {body.action}")
 
     return r
