@@ -167,7 +167,7 @@
   "arc-testnet": {
     "label": "Arc testnet",
     "chain_id": 5042002,
-    "rpc": "https://rpc.testnet.arc.network",
+    "rpc": "https://rpc.testnet.arc.io",
     "gas": "USDC",
     "mainnet": "Arc",
     "explorer": "https://testnet.arcscan.app",
@@ -176,9 +176,10 @@
     "min_wei": "4000000000000000",
     "keeper_gas": "0.001",
     "rpc_fallbacks": [
-      "https://rpc.blockdaemon.testnet.arc.network",
-      "https://rpc.drpc.testnet.arc.network",
-      "https://rpc.quicknode.testnet.arc.network"
+      "https://rpc.drpc.testnet.arc.io",
+      "https://rpc.quicknode.testnet.arc.io",
+      "https://rpc.blockdaemon.testnet.arc.io",
+      "https://rpc.testnet.arc.network"
     ]
   },
   "stable-testnet": {

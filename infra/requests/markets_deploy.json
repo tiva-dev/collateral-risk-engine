@@ -3,7 +3,6 @@
  "network": "all",
  "networks": [
   "arc-testnet",
-  "polygon-amoy",
   "stable-testnet",
   "monad-testnet"
  ],
@@ -23,5 +22,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "16 Dec 2026: Plasma is done (run 49867152289). Arc's main RPC did not answer from the runner, so fallback RPCs are tried; Amoy produced no output last time; Stable if the Alchemy drip arrived; Monad re-checked. Each network is dry-run first and skipped unless its balance covers the whole deploy."
+ "note": "16 Dec 2026: Arc moved its RPCs to arc.io (the arc.network hosts no longer resolve); the skip branch no longer stops the loop under the runner's -e. Amoy needs about 3.1 POL (has 0.125) and Monad about 5.8 MON (has 1.1), so both wait for more test gas."
 }

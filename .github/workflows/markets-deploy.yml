@@ -265,7 +265,7 @@ jobs:
             echo "MARKETSDEPLOY [$n] estimate: $(echo "$sim" | grep -E 'Estimated (gas price|total gas)' | tr '\n' ' ') required ${need:-?}, has $have"
             if [ -z "$need" ] || ! python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) * 1.1 else 1)" "$have" "$need"; then
               echo "MARKETSDEPLOY $n: not enough for the whole deploy (or no estimate); skipped"
-              echo "$sim" | grep -E "Error|error|revert" | head -5 | sed "s/^/[$n] /"
+              echo "$sim" | grep -E "Error|error|revert" | head -5 | sed "s/^/[$n] /" || true   # the runner shell has -e
               continue; fi
             forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" --broadcast --slow 2>&1 \
               | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" | sed "s/^/[$n] /" || true
