@@ -2,9 +2,7 @@
  "action": "deploy-network",
  "network": "all",
  "networks": [
-  "arc-testnet",
-  "stable-testnet",
-  "monad-testnet"
+  "bnb-testnet"
  ],
  "assets": {
   "TSLA": "",
@@ -22,5 +20,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "16 Dec 2026: Arc moved its RPCs to arc.io (the arc.network hosts no longer resolve); the skip branch no longer stops the loop under the runner's -e. Amoy needs about 3.1 POL (has 0.125) and Monad about 5.8 MON (has 1.1), so both wait for more test gas."
+ "note": "16 Dec 2026: BNB testnet funded from the official faucet (0.3 tBNB) after the founder sent 0.002 BNB to the deployer on BSC mainnet."
 }
