@@ -2,7 +2,18 @@
  "action": "deploy-network",
  "network": "all",
  "networks": [
-  "avalanche-fuji"
+  "arc-testnet",
+  "plasma-testnet",
+  "stable-testnet",
+  "bnb-testnet",
+  "avalanche-fuji",
+  "ethereum-sepolia",
+  "robinhood-testnet",
+  "base-sepolia",
+  "arbitrum-sepolia",
+  "optimism-sepolia",
+  "unichain-sepolia",
+  "ink-sepolia"
  ],
  "assets": {
   "TSLA": "",
@@ -20,5 +31,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "16 Dec 2026: Avalanche Fuji funded with 0.5 AVAX from the Avalanche Builder Hub faucet (founder signed in). Retry: a dry run without an estimate no longer stops the step; its output is shown."
+ "note": "16 Dec 2026: vault v2 on every funded network (PR #83): CREATE3 vault addresses, native coin as collateral, CCTP sends, test card program. Each network is dry-run first and skipped unless its balance covers the whole deploy."
 }
