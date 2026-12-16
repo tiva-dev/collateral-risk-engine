@@ -96,7 +96,8 @@
     "keeper_gas": "0.001",
     "rpc_fallbacks": [
       "https://rpc-amoy.polygon.technology"
-    ]
+    ],
+    "gas_price_gwei": "65"
   },
   "avalanche-fuji": {
     "label": "Avalanche Fuji",
@@ -135,7 +136,8 @@
     "keeper_gas": "0.001",
     "rpc_fallbacks": [
       "https://monad-testnet.drpc.org"
-    ]
+    ],
+    "gas_price_gwei": "110"
   },
   "plasma-testnet": {
     "label": "Plasma testnet",
