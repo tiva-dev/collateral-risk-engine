@@ -5,7 +5,7 @@
 // Lombard's demo vault read-only). Nothing moves until your wallet signs.
 import { h, icon, pct, chip, toast, segmented, drawer } from "../ui.js";
 import {
-  W, EVM, EVM_NETS, SOL, netByKey, netByChain, DOLLARS, UNIVERSE, api, poll, send, solSend, button, guard, short, usd, compact, bps, amt, norm,
+  W, EVM, EVM_NETS, SOL, netByKey, netByChain, DOLLARS, UNIVERSE, api, poll, send, sendAll, solSend, button, guard, short, usd, compact, bps, amt, norm,
   mark, chainMark, tokenMark, sourceMark, lombardMark, connectEvm, connectSol, startDemo, addressBlock, labelled, readOnly,
 } from "./core.js";
 
@@ -84,7 +84,7 @@ function holdings() {
   if (B.plan && !W.evm && !W.sol) return B.plan.map((p) => ({ symbol: p.symbol, label: p.symbol, family: "any", value: p.usd, plan: true }));
   const out = [];
   for (const [n, v] of evmVaults()) {
-    for (const x of v.holdings || []) if (x.amount > 0) out.push({ symbol: norm(x.symbol), label: x.symbol, family: "evm", net: n, chainId: n.chainIdNum, value: x.value || 0, amount: x.amount, token: x.token, decimals: x.decimals });
+    for (const x of v.holdings || []) if (x.amount > 0) out.push({ symbol: norm(x.symbol), label: x.native ? `${x.symbol} (coin)` : x.symbol, family: "evm", net: n, chainId: n.chainIdNum, value: x.value || 0, amount: x.amount, token: x.token, decimals: x.decimals });
   }
   for (const x of solVault()?.holdings || []) if (x.amount > 0 && x.listed) out.push({ symbol: norm(x.symbol), label: x.symbol, family: "sol", net: SOL, chainId: "solana", value: x.value || 0, amount: x.amount, mint: x.mint, decimals: x.decimals });
   return out;
@@ -241,7 +241,9 @@ function vaultCard(hs) {
         h("div", { class: "row between", style: "align-items:flex-end" },
           h("div", null, h("div", { class: "pos-label" }, "In your vault"), h("div", { class: "pos-figure num" }, usd(total))),
           h("div", { class: "mk-actions" }, button("Add assets", "", () => depositDrawer()),
-            hs.length ? button("Take back", "", () => takeBackDrawer()) : null)),
+            hs.length ? button("Take back", "", () => takeBackDrawer()) : null,
+            ev.some(([n, v]) => n.cctp && v.exists) ? button("Send to another network", "", () => sendNetworkDrawer()) : null,
+            ev.some(([n, v]) => n.card && v.exists) ? button("Card", "", () => cardDrawer()) : null)),
         table)),
     loans);
 }
@@ -553,7 +555,7 @@ function depositDrawer() {
       fromWallet,
       h("h4", { class: "mk-h4", style: "margin-top:26px" }, "Send from another wallet or an exchange"),
       addressBlock(evm ? "Your vault's EVM address" : "Your vault's Solana address", v?.vault || "…",
-        evm ? `The same address on every EVM network Lombard runs on. Send on ${net.label} to use it there; tokens sent on a network Lombard isn't on won't count.`
+        evm ? `The same address on every EVM network Lombard runs on. Send on ${net.label} to use it there; tokens sent on a network Lombard isn't on won't count.${net.native_counts ? ` ${net.gas} sent as ${net.gas} counts too.` : ""}`
           : `Send on ${SOL.label} only. Wallets create the vault's token accounts as they send.`),
       evm && v && !v.exists ? h("div", { class: "mk-block mt8" }, `You can send to this address before the vault exists on ${net.label}. Create it there to borrow.`,
         h("div", { class: "mt8" }, button(`Create vault on ${net.label}`, "primary", async () => { await send(v.create_tx, net); await load(redraw); paint(); }))) : null,
@@ -580,6 +582,86 @@ function depositDrawer() {
     [...EVM_NETS, SOL].map((n) => h("option", { value: n.key, selected: n === net }, n.label)));
   drawer(h("div", { class: "mk-drawer" }, h("div", { class: "dhead" }, h("h3", null, "Add assets to your vault"),
     h("div", { class: "sub" }, "They stay yours. Lombard's keys can't move them, except to sell past a loan's sale level.")),
+    h("label", { class: "mk-label" }, "Network"), h("div", { class: "input" }, pick), h("div", { class: "mt16" }, body)));
+  paint();
+}
+
+// ---------------------------------------------------------------- vault v2: other networks, cards
+
+// While a card is on, anything leaving the vault waits the card's hold: the first transaction starts
+// the hold, the rest run once it has passed.
+async function runHeld(r, net, out, after) {
+  await sendAll(r.transactions, net);
+  if (!r.after_hold) return after ? after() : null;
+  const mins = Math.ceil((r.hold_seconds || 0) / 60);
+  out.replaceChildren(h("div", { class: "mk-block" }, `Your card is on, so this waits ${mins} minute${mins === 1 ? "" : "s"}. Come back then to finish.`,
+    h("div", { class: "mt8" }, button("Finish", "primary", async () => { await sendAll(r.after_hold, net); if (after) await after(); }))));
+  return null;
+}
+
+function sendNetworkDrawer() {
+  const srcs = EVM_NETS.filter((n) => n.cctp && B.vaults[n.key]?.exists);
+  let src = srcs[0];
+  const dstSel = h("select", { "aria-label": "To network" });
+  const paintDst = () => dstSel.replaceChildren(...EVM_NETS.filter((n) => n.cctp && n.vault_v2 && n !== src).map((n) => h("option", { value: n.key }, n.label)));
+  const srcSel = h("select", { "aria-label": "From network", onchange: (e) => { src = netByKey(e.target.value); paintDst(); } },
+    srcs.map((n) => h("option", { value: n.key }, n.label)));
+  paintDst();
+  const qty = h("input", { type: "number", min: 0, step: "any", placeholder: "0" });
+  const fast = h("input", { type: "checkbox" });
+  const out = h("div");
+  drawer(h("div", { class: "mk-drawer" }, h("div", { class: "dhead" }, h("h3", null, "Send to another network"),
+    h("div", { class: "sub" }, "USDC moves with Circle's CCTP to your vault's own address on the other network: the same address, still only yours.")),
+    h("label", { class: "mk-label" }, "From"), h("div", { class: "input" }, srcSel),
+    h("label", { class: "mk-label" }, "To"), h("div", { class: "input" }, dstSel),
+    h("label", { class: "mk-label" }, "USDC"), h("div", { class: "input big" }, qty),
+    h("label", { class: "row", style: "gap:8px;margin-top:12px" }, fast, h("span", { class: "small" }, "Fast (Circle charges a small fee; standard waits for finality and is free)")),
+    h("div", { class: "mt16" }, button("Send", "primary", async () => {
+      readOnly();
+      const q = Number(qty.value);
+      if (!(q > 0)) throw new Error("Enter an amount");
+      const to = netByKey(dstSel.value);
+      const r = await api("POST", `/vaults/${src.key}/${W.evm}/send`, { to_network: to.key, amount_raw: String(Math.round(q * 1e6)), fast: fast.checked });
+      const finish = async () => {
+        out.replaceChildren(h("div", { class: "mk-pending" }, "Sent. Circle attests the burn, then the USDC is minted to your vault on ", to.label, "."));
+      };
+      await runHeld(r, src, out, finish);
+    })), out));
+}
+
+function cardDrawer() {
+  const nets = EVM_NETS.filter((n) => n.card && B.vaults[n.key]?.exists);
+  let net = nets[0];
+  const body = h("div");
+  const paint = () => {
+    const v = B.vaults[net.key];
+    const c = v?.card || { on: false };
+    const limit = h("input", { type: "number", min: 0, step: "any", value: 500 });
+    const out = h("div");
+    body.replaceChildren(
+      h("p", { class: "small muted" }, c.on ? `On. Anything leaving the vault waits ${Math.ceil((c.hold_seconds || 0) / 60)} minutes, so a card payment that was approved can't be emptied out from under it.`
+        : "A card spends from your vault: Tiva's card program may take up to the daily limit you set, never pledged collateral, and only for card payments."),
+      c.on ? h("div", { class: "mk-block" }, Object.entries(c.available || {}).map(([s, a]) => h("div", null, `${s}: ${amt(Number(a.available_raw) / 1e6, 2)} left today`))) : null,
+      h("label", { class: "mk-label" }, "Daily limit (test dollars)"), h("div", { class: "input big" }, limit),
+      h("div", { class: "mk-actions mt16" },
+        button(c.on ? "Change the limit" : "Turn the card on", "primary", async () => {
+          readOnly();
+          const raw = String(Math.round(Math.max(0, Number(limit.value) || 0) * 1e6));
+          const r = c.on ? await api("POST", `/vaults/${net.key}/${W.evm}/action`, { action: "card_allowance", params: { token: v.loan_token, per_period_raw: raw } })
+            : await api("POST", `/vaults/${net.key}/${W.evm}/action`, { action: "card_on", params: { period: 86400, hold: 600, allowances: [{ token: v.loan_token, per_period_raw: raw }] } });
+          await runHeld(r, net, out, async () => { await load(redraw); paint(); });
+        }),
+        c.on ? button("Turn the card off", "", async () => {
+          readOnly();
+          const r = await api("POST", `/vaults/${net.key}/${W.evm}/action`, { action: "card_off" });
+          await runHeld(r, net, out, async () => { await load(redraw); paint(); });
+        }) : null),
+      out);
+  };
+  const pick = h("select", { "aria-label": "Network", onchange: (e) => { net = netByKey(e.target.value); paint(); } },
+    nets.map((n) => h("option", { value: n.key }, n.label)));
+  drawer(h("div", { class: "mk-drawer" }, h("div", { class: "dhead" }, h("h3", null, "Card"),
+    h("div", { class: "sub" }, "Your vault, spent by card. You set the limit; you can turn it off.")),
     h("label", { class: "mk-label" }, "Network"), h("div", { class: "input" }, pick), h("div", { class: "mt16" }, body)));
   paint();
 }

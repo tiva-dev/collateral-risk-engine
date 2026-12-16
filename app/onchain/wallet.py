@@ -151,7 +151,8 @@ def vault(d: dict[str, Any], owner: str) -> dict[str, Any]:
                          **({"native": True, "name": info.get("name"), "unwrapped_raw": str(native)} if info.get("native") else {})})
     out: dict[str, Any] = {"owner": evm.checksum(owner), "vault": v, "exists": exists, "network": d.get("name"),
                            "chain_id": d["chain_id"], "holdings": holdings, "value": round(total, 2),
-                           "solana_address": None, "loan": None, "request_id": None}
+                           "solana_address": None, "loan": None, "request_id": None,
+                           "loan_token": next(iter(d["loan_tokens"]))}
     if exists:
         lo = _w(rpc.call(d["rpc"], d["market"], rpc.selector("loanOf(address)") + evm.encode((v, "address"))), 0)
         rq = _w(rpc.call(d["rpc"], d["market"], rpc.selector("requestOf(address)") + evm.encode((v, "address"))), 0)

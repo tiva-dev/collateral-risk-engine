@@ -150,7 +150,9 @@ def build_markets_router(platform: Any) -> APIRouter:
             out.append({"key": k, "family": "solana" if d.get("chain") == "solana" else "evm", "chain_id": d.get("chain_id"),
                         "label": lab.get("label", k), "mark": lab.get("mark", k.split("-")[0]), "gas": lab.get("gas"),
                         "rpc": d.get("rpc") if d.get("chain") != "solana" else None, "explorer": lab.get("explorer"),
-                        "factory": d.get("factory"), "order": lab.get("order", 50)})
+                        "factory": d.get("factory"), "order": lab.get("order", 50),
+                        "vault_v2": bool(d.get("vault_impl")), "cctp": d.get("cctp_domain") is not None and bool(d.get("cctp_adapter")),
+                        "card": bool(d.get("card_program")), "native_counts": bool(d.get("wrapped_native"))})
         out.sort(key=lambda x: (x["family"] == "solana", x["order"], x["label"]))
         return {"networks": out, "test_networks_only": True}
 
