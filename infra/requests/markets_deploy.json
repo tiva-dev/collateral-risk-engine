@@ -1,9 +1,12 @@
 {
- "action": "vault-send",
+ "action": "fund-keeper",
  "network": "all",
- "from": "arc-testnet",
- "to": "ethereum-sepolia",
- "amount_raw": "1000000",
+ "networks": [
+  "bnb-testnet",
+  "optimism-sepolia",
+  "unichain-sepolia",
+  "ink-sepolia"
+ ],
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -20,5 +23,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "17 Dec 2026: vault v2 end to end: 1 test USDC from the deployer's vault on Arc testnet to the same vault address on Ethereum Sepolia, through the vault's bridge() and Circle's CCTP (sandbox attestation)."
+ "note": "17 Dec 2026: gas for the price keeper where the v2 deploy's keeper top-up didn't go through (BNB at 1 gwei)."
 }

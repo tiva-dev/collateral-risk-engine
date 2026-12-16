@@ -333,7 +333,7 @@ jobs:
             forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX --broadcast --slow 2>&1 \
               | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" | sed "s/^/[$n] /" || true
             kv=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.005"' $T)
-            cast send "$KEEPER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" >/dev/null 2>&1 \
+            cast send "$KEEPER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" ${gp:+--legacy --gas-price ${gp}gwei} >/dev/null 2>&1 \
               && echo "MARKETSDEPLOY [$n] keeper funded $kv"
             echo "MARKETSDEPLOY [$n] deployer balance $(cast balance $A --ether --rpc-url $rpc)"
           done
@@ -380,8 +380,9 @@ jobs:
           K=0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a
           for n in $(jq -r '.networks[]' $R); do
             rpc=$(jq -r --arg n "$n" '.[$n].rpc' $T); v=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.001"' $T)
-            out=$(cast send "$K" --value "${v}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" --legacy 2>&1 || true)
+            gp=$(jq -r --arg n "$n" '.[$n].gas_price_gwei // empty' $T); GPX=""; [ -n "$gp" ] && GPX="--gas-price ${gp}gwei"
+            out=$(cast send "$K" --value "${v}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" --legacy $GPX 2>&1 || true)
             echo "MARKETSDEPLOY [$n] send: $(echo "$out" | grep -E '^(status|transactionHash|Error)|error' | head -3 | tr '\n' ' ' | cut -c1-300)"
             sleep 5
-            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc); factory code bytes $(cast code 0x5D0c44E14BD67d04B65480d9BF7d4AE27cF1a40E --rpc-url $rpc | wc -c); deployer nonce $(cast nonce $(cast wallet address --private-key "$PRIVATE_KEY") --rpc-url $rpc)"
+            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc); v2 factory code bytes $(cast code 0x45A0Ce6DD70A585ff3017898e02331159d3901BA --rpc-url $rpc | wc -c); deployer nonce $(cast nonce $(cast wallet address --private-key "$PRIVATE_KEY") --rpc-url $rpc)"
           done
