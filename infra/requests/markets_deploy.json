@@ -4,5 +4,11 @@
  "networks": [
   "ethereum-sepolia"
  ],
- "note": "16 Dec 2026: Ethereum Sepolia, funded by today's Google Cloud faucet claim (0.05 ETH on top of 0.025). Same CREATE2 factory and vault addresses as the other EVM networks."
+ "demo": {
+  "TSLA": "2000000000000000000",
+  "NVDA": "2000000000000000000",
+  "PLTR": "2000000000000000000",
+  "BTC": "5000000"
+ },
+ "note": "16 Dec 2026: Ethereum Sepolia, funded by today's Google Cloud faucet claim. Retry with the demo holdings list (the first run stopped in simulation without it; nothing was broadcast)."
 }
