@@ -11,6 +11,10 @@ on:
         description: register or refresh the sandbox test portfolios after deploying (staging)
         type: boolean
         default: false
+      sync_provider_secrets:
+        description: copy the market-data provider keys from GitHub secrets into this environment's Secret Manager (values never printed)
+        type: boolean
+        default: false
   push:
     # Branch pushes only: a release-tag push must never deploy, apply or verify.
     branches: ['**']
@@ -47,7 +51,7 @@ jobs:
             echo "jobs=$(jq -c '.run_jobs // []' infra/requests/deploy.json)" >> "$GITHUB_OUTPUT"
             echo "src1=$(jq -r '.src1_e2e // false' infra/requests/deploy.json)" >> "$GITHUB_OUTPUT"
           else
-            env="${{ inputs.environment }}"; seed="${{ inputs.seed_sandbox }}"; sync=false
+            env="${{ inputs.environment }}"; seed="${{ inputs.seed_sandbox }}"; sync="${{ inputs.sync_provider_secrets || false }}"
           fi
           echo "sync=$sync" >> "$GITHUB_OUTPUT"
           case "$env" in dev|staging|production) ;; *) echo "bad environment"; exit 1;; esac
