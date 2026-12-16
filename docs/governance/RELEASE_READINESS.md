@@ -34,9 +34,9 @@ Status as of **13 Dec 2026** (previous revision 28 Nov 2026). Items move between
 | C2 | Durable registry, audit and privacy budgets in the database, with a restore test | done | Migration 11 (registry, artifacts, experiments, federation transcripts, privacy ledger); the restore verifier covers these tables (`test_restore_drill_covers_successor_and_intelligence_tables`) |
 | C3 | Audit-chain verification at scale | done | constant-memory verification |
 | C4 | Zero-downtime credential rotation | done (1 Dec) | Two application logins; drill with 88 readiness probes during and after the rotation, 0 failures (`docs/operations/DB_CREDENTIAL_ROTATION.md`) |
-| C5 | Production environment | in progress (founder approved, 13 Dec) | Separate project `tiva-cri-prd-cda9` with regional database, 30 backups and alerts; `lending_permitted = false`, `execution_permitted = false` until legal and compliance approve |
+| C5 | Production environment | done (16 Dec) | Separate project `tiva-cri-prd-cda9` with regional database, 30 backups and alerts; deploys 49565397671 and 49673695150; examined US, NGX and crypto datasets loaded; uselombard.io, www and markets moved to production (run 49679826000), with the sample-data demo kept on staging at demo. and demo-markets.; `lending_permitted = false`, `execution_permitted = false` until legal and compliance approve |
 | C6 | Penetration test and independent security review | external | Also the smart-contract audit for Lombard Markets (founder condition, 10 Dec) |
-| C7 | Data licensing for institutional use | external | Licence review for SIP/IEX, NGX and crypto venues |
+| C7 | Data licensing for institutional use | done (founder-confirmed, 16 Dec) | The founder confirmed on 16 Dec 2026 that every market-data supplier (US, NGX and crypto sources) has approved the use. The signed approvals are company records, held outside this public repository; file their references with compliance before go-live |
 | C8 | Exchange-calendar correctness | done | Sessions from the authoritative exchange calendars (register F13) |
 | C9 | Restore drill on the current schema | done (13 Dec) | Staging drill run 49075437571: every live table fingerprinted at one instant (snapshot `drs_08edd731d0a243cc`, 06:13:29 UTC), a point-in-time clone restored to that instant in 527 s, and all 52 tables (885,377 rows) identical; financial integrity checks and every tenant's audit chain pass. Off-site export to the second region works (112 MB). Rollback drill: 16–18 s to take effect. The verifier compares fingerprints with the snapshot, so later writes to a busy database no longer show as differences (the earlier comparison did that). |
 
@@ -54,7 +54,7 @@ Status as of **13 Dec 2026** (previous revision 28 Nov 2026). Items move between
 Real lending, autonomous liquidation and institutional training data stay **unauthorised** until:
 - legal and compliance approve (founder rule, 11 Dec);
 - the external security review and smart-contract audit are done (C6);
-- data licences are in place (C7);
+- data licences are in place (C7: founder-confirmed 16 Dec; approvals filed with compliance);
 - A4, A5 and B3 are closed and B1 has run its 60 sessions;
 - every liquidation has a documented person in the loop.
 
