@@ -44,6 +44,11 @@ contract ForkCustodyV2Test is Test {
         if (amount > 1000 * 10 ** dec) amount = 1000 * 10 ** dec;
         require(amount > 0, "holder has no balance");
         factory = new VaultFactory(owner);
+        {
+            address impl = address(new LombardVault());
+            vm.prank(owner);
+            factory.proposeImplementation(impl);
+        }
         mkt = new LombardMarketV2(owner, vm.addr(riskKey), keeper, factory);
         usdc = new MockToken("USDC", 6);
         oracle = new MockOracle();

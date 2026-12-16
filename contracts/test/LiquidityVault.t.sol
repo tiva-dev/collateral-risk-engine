@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LombardMarketV2} from "../src/v2/LombardMarketV2.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
+import {LombardVault} from "../src/v2/LombardVault.sol";
 import {IPriceOracle} from "../src/Interfaces.sol";
 import {LiquidityVault} from "../src/liquidity/LiquidityVault.sol";
 import {LiquidityVaultFactory} from "../src/liquidity/LiquidityVaultFactory.sol";
@@ -82,6 +83,11 @@ contract LiquidityVaultTest is Test {
         oTsla = new MockOracle();
         oTsla.set(350e24);
         factory = new VaultFactory(owner);
+        {
+            address impl = address(new LombardVault());
+            vm.prank(owner);
+            factory.proposeImplementation(impl);
+        }
         mkt = new LombardMarketV2(owner, vm.addr(riskKey), keeper, factory);
         vm.startPrank(owner);
         factory.setMarket(address(mkt));

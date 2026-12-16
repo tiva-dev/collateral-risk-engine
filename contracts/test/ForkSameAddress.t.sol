@@ -3,13 +3,16 @@ pragma solidity 0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
+import {LombardVault} from "../src/v2/LombardVault.sol";
 
 /// One borrower, one vault address on every EVM chain (FORK_SAME_ADDRESS=true): the factory is
 /// deployed through the standard CREATE2 deployer with the same admin and salt, so its address,
-/// its vault implementation and every owner's vault address are the same on each chain.
+/// its vault implementation and every owner's vault address (CREATE3: factory and owner only) are
+/// the same on each chain.
 contract ForkSameAddressTest is Test {
     address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
-    bytes32 constant SALT = keccak256("lombard-vault-factory-v1");
+    bytes32 constant SALT = keccak256("lombard-vault-factory-v2");
+    bytes32 constant IMPL_SALT = keccak256("lombard-vault-impl-v2");
     address constant ADMIN = address(0xA11CE);
     address constant OWNER = address(0xB0B0B);
 
@@ -26,7 +29,10 @@ contract ForkSameAddressTest is Test {
         factory = address(bytes20(out));
         assertEq(factory, vm.computeCreate2Address(SALT, keccak256(init), CREATE2_DEPLOYER));
         VaultFactory f = VaultFactory(factory);
+        (bool ok2, bytes memory out2) = CREATE2_DEPLOYER.call(abi.encodePacked(IMPL_SALT, type(LombardVault).creationCode));
+        require(ok2 && out2.length == 20, "implementation deploy failed");
         vm.startPrank(ADMIN);
+        f.proposeImplementation(address(bytes20(out2)));
         f.setMarket(address(0xBEEF));                          // each chain's own market; not part of the address
         vm.stopPrank();
         vault = f.create(OWNER);

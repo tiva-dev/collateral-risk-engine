@@ -5,6 +5,7 @@ import {Script, console2} from "forge-std/Script.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LombardMarketV2} from "../src/v2/LombardMarketV2.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
+import {LombardVault} from "../src/v2/LombardVault.sol";
 import {IPriceOracle} from "../src/Interfaces.sol";
 import {TestUSD} from "../src/testnet/TestUSD.sol";
 
@@ -24,7 +25,9 @@ contract DeployV2Testnet is Script {
         // Through the standard CREATE2 deployer (Foundry uses it for `new ...{salt: ...}` in a
         // broadcast): with the same deployer as admin, the factory, and every borrower's vault, has
         // the same address on each chain (ForkSameAddress.t.sol)
-        VaultFactory factory = new VaultFactory{salt: keccak256("lombard-vault-factory-v1")}(deployer);
+        LombardVault impl = new LombardVault{salt: keccak256("lombard-vault-impl-v2")}();
+        VaultFactory factory = new VaultFactory{salt: keccak256("lombard-vault-factory-v2")}(deployer);
+        factory.proposeImplementation(address(impl));
         LombardMarketV2 mkt = new LombardMarketV2(deployer, vm.envAddress("RISK_SIGNER"), vm.envAddress("KEEPER"), factory);
         factory.setMarket(address(mkt));
         console2.log("MARKETSDEPLOY v2 factory", address(factory));

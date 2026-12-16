@@ -79,6 +79,11 @@ contract VaultDefiTest is Test {
     function setUp() public {
         vm.warp(1_800_000_000);
         factory = new VaultFactory(owner);
+        {
+            address impl = address(new LombardVault());
+            vm.prank(owner);
+            factory.proposeImplementation(impl);
+        }
         mkt = new LombardMarketV2(owner, vm.addr(riskKey), keeper, factory);
         usdc = new MockToken("USDC", 6);
         btc = new MockToken("cbBTC", 8);

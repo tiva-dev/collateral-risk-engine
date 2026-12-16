@@ -33,6 +33,7 @@ contract ForkVaultDefiTest is Test {
         p = MarketParams(vm.envAddress("MB_LOAN"), vm.envAddress("MB_COLL"), vm.envAddress("MB_ORACLE"), vm.envAddress("MB_IRM"),
                          vm.envUint("MB_LLTV"));
         factory = new VaultFactory(address(this));
+        factory.proposeImplementation(address(new LombardVault()));
         mkt = new LombardMarketV2(address(this), vm.addr(riskKey), address(this), factory);
         factory.setMarket(address(mkt));
         factory.setDefiVenue(MORPHO, true);

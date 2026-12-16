@@ -42,6 +42,7 @@ contract ForkPasskeyTest is Test {
 
         uint256 riskKey = 0xA11CE;
         VaultFactory factory = new VaultFactory(address(this));
+        factory.proposeImplementation(address(new LombardVault()));
         LombardMarketV2 mkt = new LombardMarketV2(address(this), vm.addr(riskKey), address(0x4EE9), factory);
         factory.setMarket(address(mkt));
         MockToken usdc = new MockToken("USDC", 6);

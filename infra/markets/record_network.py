@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REG = json.loads((ROOT / "infra/markets/testnets.json").read_text())
 KEYS = {"robinhood-testnet": "robinhood-testnet-v3"}   # v2 there predates today's vault code
+KEYS_RECORDED = ("tusd", "factory", "market", "vault", "quote_adapter", "liquidity_factory", "vault_impl", "cctp_adapter",
+                 "card_program")
 
 
 def main() -> None:
@@ -29,7 +31,7 @@ def main() -> None:
             rec["assets"][parts[1]].update({"symbol": parts[1], "decimals": int(parts[2]), "token": addr})
         elif parts[0] == "oracle":
             rec["assets"].setdefault(parts[1], {})["oracle"] = addr
-        elif parts[0] in ("tusd", "factory", "market", "vault", "quote_adapter", "liquidity_factory"):
+        elif parts[0] in KEYS_RECORDED:
             rec[parts[0]] = addr
     for n, rec in nets.items():
         if not all(k in rec for k in ("tusd", "factory", "market", "quote_adapter")):
@@ -38,7 +40,9 @@ def main() -> None:
         r = REG[n]
         out = {"key": KEYS.get(n, n), "label": r["label"], "chain_id": r["chain_id"], "rpc": r["rpc"], "gas": r["gas"],
                "explorer": r.get("explorer"), "mark": r.get("mark"), "order": r.get("order", 50),
-               "deployed_run": sys.argv[1], **{k: rec[k] for k in ("tusd", "factory", "market", "vault", "quote_adapter", "liquidity_factory") if k in rec},
+               "deployed_run": sys.argv[1], **{k: rec[k] for k in KEYS_RECORDED if k in rec},
+               **({"wrapped_native": next(a["token"] for a in rec["assets"].values() if a["symbol"] == "W" + r["gas"])}
+                  if any(a["symbol"] == "W" + r["gas"] for a in rec["assets"].values()) else {}),
                "assets": sorted(rec["assets"].values(), key=lambda a: a["symbol"])}
         p = ROOT / "app/onchain/networks" / f"{out['key']}.json"
         p.write_text(json.dumps(out, indent=2) + "\n")
