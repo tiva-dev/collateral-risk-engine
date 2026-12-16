@@ -1,20 +1,6 @@
 {
- "action": "deploy-network",
+ "action": "balances",
  "network": "all",
- "networks": [
-  "arc-testnet",
-  "plasma-testnet",
-  "stable-testnet",
-  "bnb-testnet",
-  "avalanche-fuji",
-  "ethereum-sepolia",
-  "robinhood-testnet",
-  "base-sepolia",
-  "arbitrum-sepolia",
-  "optimism-sepolia",
-  "unichain-sepolia",
-  "ink-sepolia"
- ],
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -31,5 +17,77 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "16 Dec 2026: vault v2 on every funded network (PR #83): CREATE3 vault addresses, native coin as collateral, CCTP sends, test card program. Each network is dry-run first and skipped unless its balance covers the whole deploy."
+ "inspect": [
+  {
+   "network": "bnb-testnet",
+   "to": "0x45A0Ce6DD70A585ff3017898e02331159d3901BA",
+   "sig": "code"
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x45A0Ce6DD70A585ff3017898e02331159d3901BA",
+   "sig": "market()(address)"
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x45A0Ce6DD70A585ff3017898e02331159d3901BA",
+   "sig": "implementation()(address)"
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x45A0Ce6DD70A585ff3017898e02331159d3901BA",
+   "sig": "wrappedNative()(address)"
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x45A0Ce6DD70A585ff3017898e02331159d3901BA",
+   "sig": "isVault(address)(bool)",
+   "args": [
+    "0x3Ed66d3aC168e2850FF0CC2142A7C01D43638997"
+   ]
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x4E979FFb85E9A99E734676c154820f5FB93eCB00",
+   "sig": "code"
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x4E979FFb85E9A99E734676c154820f5FB93eCB00",
+   "sig": "operator(address)(bool)",
+   "args": [
+    "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a"
+   ]
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x4E979FFb85E9A99E734676c154820f5FB93eCB00",
+   "sig": "swapAdapter(address)(bool)",
+   "args": [
+    "0xb31Ee61aB0295B461E2c74fCF2018FF5D3DF453E"
+   ]
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0xb31Ee61aB0295B461E2c74fCF2018FF5D3DF453E",
+   "sig": "callers(address)(bool)",
+   "args": [
+    "0x4E979FFb85E9A99E734676c154820f5FB93eCB00"
+   ]
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x45A0Ce6DD70A585ff3017898e02331159d3901BA",
+   "sig": "cardProgram(address)(bool)",
+   "args": [
+    "0x4E979FFb85E9A99E734676c154820f5FB93eCB00"
+   ]
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
+   "sig": "nonce"
+  }
+ ],
+ "note": "17 Dec 2026: read-only: where the BNB testnet v2 deploy stopped (a replacement-underpriced send), and every network's balance."
 }

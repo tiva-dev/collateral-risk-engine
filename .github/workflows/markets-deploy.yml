@@ -92,6 +92,17 @@ jobs:
             code=$(timeout 20 cast code 0x4e59b44847b379578588920cA78FbF26c0B4956C --rpc-url "$rpc" 2>/dev/null | head -c 10 || echo "?")
             echo "MARKETSDEPLOY net $n chain_id=$id expected=$want deployer=$bal $gas keeper=$kb create2=${code}"
           done
+          # read-only checks the request lists: [{network, to, sig, args?}] (cast call; nothing is sent)
+          R=infra/requests/markets_deploy.json
+          for i in $(jq -r '(.inspect // []) | keys[]' $R); do
+            n=$(jq -r ".inspect[$i].network" $R); to=$(jq -r ".inspect[$i].to" $R); sig=$(jq -r ".inspect[$i].sig" $R)
+            args=$(jq -r ".inspect[$i].args // [] | join(\" \")" $R)
+            rpc=$(jq -r --arg n "$n" '.[$n].rpc' infra/markets/testnets.json)
+            if [ "$sig" = "code" ]; then v=$(timeout 20 cast code "$to" --rpc-url "$rpc" 2>&1 | head -c 12)
+            elif [ "$sig" = "nonce" ]; then v="latest $(timeout 20 cast nonce "$to" --rpc-url "$rpc" 2>&1) pending $(timeout 20 cast nonce "$to" --block pending --rpc-url "$rpc" 2>&1)"
+            else v=$(timeout 20 cast call "$to" "$sig" $args --rpc-url "$rpc" 2>&1 | tr '\n' ' ' | head -c 200); fi
+            echo "MARKETSDEPLOY inspect $n $to $sig $args => $v"
+          done
       - name: Dependencies (pinned) and tests
         if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history'
         working-directory: contracts
