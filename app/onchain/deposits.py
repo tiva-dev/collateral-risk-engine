@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -103,5 +104,5 @@ def quote(origin: str, origin_symbol: str, amount_raw: int, dest_network: str, d
 
 
 def status(deposit_address: str, http: Any = _http) -> dict[str, Any]:
-    out = http("GET", f"/status?depositAddress={urllib.request.quote(deposit_address)}")
+    out = http("GET", f"/status?depositAddress={urllib.parse.quote(deposit_address)}")
     return {"status": out.get("status"), "details": out.get("swapDetails") or {}}
