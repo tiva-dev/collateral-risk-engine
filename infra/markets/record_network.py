@@ -19,6 +19,8 @@ KEYS_RECORDED = ("tusd", "factory", "market", "vault", "quote_adapter", "liquidi
 def main() -> None:
     log = subprocess.run(["gh", "run", "view", sys.argv[1], "--log"], capture_output=True, text=True, check=True).stdout
     nets: dict = defaultdict(lambda: {"assets": {}})
+    failed = {m.group(1) for line in log.splitlines()
+              if (m := re.search(r"\[([a-z0-9-]+)\] (?:Error|error)", line))}
     for line in log.splitlines():
         m = re.search(r"\[([a-z0-9-]+)\]\s+MARKETSDEPLOY (.+?)\s+(0x[0-9a-fA-F]{40})\s*$", line)
         if not m:
@@ -34,6 +36,9 @@ def main() -> None:
         elif parts[0] in KEYS_RECORDED:
             rec[parts[0]] = addr
     for n, rec in nets.items():
+        if n in failed:     # the addresses come from forge's simulation; a send failed, so not all exist
+            print(f"{n}: a send failed in this run, not recorded")
+            continue
         if not all(k in rec for k in ("tusd", "factory", "market", "quote_adapter")):
             print(f"{n}: incomplete, not recorded ({sorted(rec)})")
             continue
