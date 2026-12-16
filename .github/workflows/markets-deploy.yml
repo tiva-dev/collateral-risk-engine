@@ -250,6 +250,16 @@ jobs:
             if python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) >= int(sys.argv[2]) else 1)" "$bal" "$min"; then :; else
               echo "MARKETSDEPLOY $n: deployer has $(cast from-wei $bal), needs $(cast from-wei $min); skipped"; continue; fi
             echo "MARKETSDEPLOY ---- $n (chain $id)"
+            # Dry run first: never start a deploy the balance cannot finish (a half-deployed network
+            # would leave the CREATE2 factory without its market).
+            sim=$(forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" 2>&1 || true)
+            need=$(echo "$sim" | grep -oE "Estimated amount required: [0-9.]+" | awk '{print $4}' | tail -1)
+            have=$(cast from-wei $bal)
+            echo "MARKETSDEPLOY [$n] estimate: $(echo "$sim" | grep -E 'Estimated (gas price|total gas)' | tr '\n' ' ') required ${need:-?}, has $have"
+            if [ -z "$need" ] || ! python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) * 1.1 else 1)" "$have" "$need"; then
+              echo "MARKETSDEPLOY $n: not enough for the whole deploy (or no estimate); skipped"
+              echo "$sim" | grep -E "Error|error|revert" | head -5 | sed "s/^/[$n] /"
+              continue; fi
             forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" --broadcast --slow 2>&1 \
               | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" | sed "s/^/[$n] /" || true
             kv=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.005"' $T)
