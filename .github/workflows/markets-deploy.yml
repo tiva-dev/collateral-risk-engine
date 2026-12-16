@@ -28,14 +28,14 @@ jobs:
           echo "symbols=$(jq -r '.assets | keys_unsorted | join(",")' $R)" >> "$GITHUB_OUTPUT"
           # test networks only: the registry lists nothing else, and the chain id is checked below
           N=$(jq -r .network $R)
-          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper) SKIP=1;; *) SKIP=0;; esac
+          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history) SKIP=1;; *) SKIP=0;; esac
           if [ "$SKIP" = 0 ]; then
             jq -e --arg n "$N" '.[$n]' infra/markets/testnets.json >/dev/null || { echo "::error::not a test network"; exit 1; }
             echo "rpc=$(jq -r --arg n "$N" '.[$n].rpc' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
             echo "chain=$(jq -r --arg n "$N" '.[$n].chain_id' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
           fi
       - name: Network reachable and really a test network
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history'
         run: |
           id=$(curl -sS -X POST -H 'content-type: application/json' \
             --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "${{ steps.cfg.outputs.rpc }}" | jq -r .result)
@@ -49,6 +49,31 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: stable
+      - name: Ethereum mainnet history for faucet eligibility (three zero-value self-transfers; founder approved 16 Dec 2026)
+        # The one exception to "test networks only": the deployer sends itself 0 ETH three times on
+        # mainnet so faucets that require mainnet activity accept its address. No value moves; gas
+        # comes from the deployer's own ETH, and the run stops if the base fee is above 5 gwei.
+        if: steps.cfg.outputs.action == 'mainnet-history'
+        run: |
+          set -euo pipefail
+          RPC=https://ethereum-rpc.publicnode.com
+          [ "$(cast chain-id --rpc-url $RPC)" = "1" ] || { echo "::error::not Ethereum mainnet"; exit 1; }
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"
+          A=$(cast wallet address --private-key "$PRIVATE_KEY")
+          [ "$A" = "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F" ] || { echo "::error::unexpected deployer address"; exit 1; }
+          n0=$(cast nonce "$A" --rpc-url $RPC)
+          if [ "$n0" -ge 3 ]; then echo "MARKETSDEPLOY mainnet: already $n0 transactions sent; nothing to do"; exit 0; fi
+          base=$(cast base-fee --rpc-url $RPC)
+          python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) <= 5_000_000_000 else 1)" "$base" || { echo "::error::base fee $base wei is above the 5 gwei cap"; exit 1; }
+          maxfee=$(python3 -c "import sys; print(int(sys.argv[1]) * 2 + 100_000_000)" "$base")
+          echo "MARKETSDEPLOY mainnet before: nonce $n0, balance $(cast balance "$A" --ether --rpc-url $RPC) ETH, base fee $base wei"
+          for i in $(seq $((n0 + 1)) 3); do
+            cast send "$A" --value 0 --gas-limit 21000 --priority-gas-price 100000000 --gas-price "$maxfee" \
+              --rpc-url $RPC --private-key "$PRIVATE_KEY" --json | jq -r '"MARKETSDEPLOY mainnet tx \(.transactionHash) status \(.status) gas \(.gasUsed)"'
+          done
+          unset PRIVATE_KEY
+          echo "MARKETSDEPLOY mainnet after: nonce $(cast nonce "$A" --rpc-url $RPC), balance $(cast balance "$A" --ether --rpc-url $RPC) ETH"
       - name: Deployer balances on every test network (address and balances only)
         if: steps.cfg.outputs.action == 'balances'
         run: |
@@ -68,14 +93,14 @@ jobs:
             echo "MARKETSDEPLOY net $n chain_id=$id expected=$want deployer=$bal $gas keeper=$kb create2=${code}"
           done
       - name: Dependencies (pinned) and tests
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history'
         working-directory: contracts
         run: |
           forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
           forge install foundry-rs/forge-std@v1.9.4 --no-git
           forge test
       - name: First prices (Alpaca, last trade)
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history'
         id: px
         env:
           K: ${{ secrets.ALPACA_API_KEY }}

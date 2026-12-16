@@ -1,24 +1,5 @@
 {
-  "action": "deploy-network",
-  "network": "all",
-  "networks": [
-    "ethereum-sepolia"
-  ],
-  "assets": {
-    "TSLA": "",
-    "NVDA": "",
-    "AAPL": "",
-    "AMZN": "",
-    "MSFT": "",
-    "PLTR": "",
-    "NFLX": "",
-    "AMD": ""
-  },
-  "demo": {
-    "TSLA": "2000000000000000000",
-    "NVDA": "2000000000000000000",
-    "PLTR": "2000000000000000000",
-    "BTC": "5000000"
-  },
-  "note": "16 Dec 2026: Ethereum Sepolia, funded by today's Google Cloud faucet claim. Same request as the L2 deploy (stocks and demo holdings); the two earlier tries stopped in simulation, nothing broadcast."
+ "action": "mainnet-history",
+ "network": "all",
+ "note": "16 Dec 2026, founder approved: the test deployer sends itself 0 ETH three times on Ethereum mainnet (about $0.10 of gas from its own 0.002 ETH) so faucets that require mainnet activity accept it."
 }
