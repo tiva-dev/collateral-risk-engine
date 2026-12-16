@@ -1,14 +1,9 @@
 {
- "action": "deploy-network",
+ "action": "vault-send",
  "network": "all",
- "networks": [
-  "bnb-testnet",
-  "base-sepolia",
-  "arbitrum-sepolia",
-  "optimism-sepolia",
-  "unichain-sepolia",
-  "ink-sepolia"
- ],
+ "from": "arc-testnet",
+ "to": "ethereum-sepolia",
+ "amount_raw": "1000000",
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -25,5 +20,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "17 Dec 2026: vault v2 on BNB testnet (nothing was sent there last run: a 1-wei send is stuck, so 1 gwei now) and the five L2 test networks (minimum lowered to 0.0025 ETH: the v1 deploy cost about 0.001-0.002 there)."
+ "note": "17 Dec 2026: vault v2 end to end: 1 test USDC from the deployer's vault on Arc testnet to the same vault address on Ethereum Sepolia, through the vault's bridge() and Circle's CCTP (sandbox attestation)."
 }

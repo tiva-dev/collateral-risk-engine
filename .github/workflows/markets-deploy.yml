@@ -28,14 +28,14 @@ jobs:
           echo "symbols=$(jq -r '.assets | keys_unsorted | join(",")' $R)" >> "$GITHUB_OUTPUT"
           # test networks only: the registry lists nothing else, and the chain id is checked below
           N=$(jq -r .network $R)
-          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history) SKIP=1;; *) SKIP=0;; esac
+          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history|vault-send) SKIP=1;; *) SKIP=0;; esac
           if [ "$SKIP" = 0 ]; then
             jq -e --arg n "$N" '.[$n]' infra/markets/testnets.json >/dev/null || { echo "::error::not a test network"; exit 1; }
             echo "rpc=$(jq -r --arg n "$N" '.[$n].rpc' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
             echo "chain=$(jq -r --arg n "$N" '.[$n].chain_id' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
           fi
       - name: Network reachable and really a test network
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
         run: |
           id=$(curl -sS -X POST -H 'content-type: application/json' \
             --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "${{ steps.cfg.outputs.rpc }}" | jq -r .result)
@@ -49,6 +49,42 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: stable
+      - name: Vault v2 end to end, USDC from the deployer's vault to its own address on another network (CCTP; test networks)
+        if: steps.cfg.outputs.action == 'vault-send'
+        run: |
+          set -uo pipefail
+          R=infra/requests/markets_deploy.json; T=infra/markets/testnets.json
+          src=$(jq -r .from $R); dst=$(jq -r .to $R); amt=$(jq -r .amount_raw $R)
+          SR=$(jq -r --arg n "$src" '.[$n].rpc' $T); DR=$(jq -r --arg n "$dst" '.[$n].rpc' $T)
+          [ "$(cast chain-id --rpc-url $SR)" = "$(jq -r --arg n "$src" '.[$n].chain_id' $T)" ] || { echo "::error::source chain id"; exit 1; }
+          [ "$(cast chain-id --rpc-url $DR)" = "$(jq -r --arg n "$dst" '.[$n].chain_id' $T)" ] || { echo "::error::destination chain id"; exit 1; }
+          SREC=app/onchain/networks/$src.json; DREC=app/onchain/networks/$dst.json
+          USDC=$(jq -r .cctp_usdc $SREC); ADAPTER=$(jq -r .cctp_adapter $SREC); DOM_S=$(jq -r .cctp_domain $SREC); DOM_D=$(jq -r .cctp_domain $DREC)
+          DUSDC=$(jq -r .cctp_usdc $DREC)
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"
+          A=$(cast wallet address --private-key "$PRIVATE_KEY")
+          V=$(cast call $(jq -r .factory $SREC) "vaultOf(address)(address)" $A --rpc-url $SR)
+          VD=$(cast call $(jq -r .factory $DREC) "vaultOf(address)(address)" $A --rpc-url $DR)
+          echo "MARKETSDEPLOY vault on $src $V, on $dst $VD (same: $([ "$V" = "$VD" ] && echo yes || echo NO))"
+          echo "MARKETSDEPLOY before: deployer USDC on $src $(cast call $USDC 'balanceOf(address)(uint256)' $A --rpc-url $SR), vault USDC on $dst $(cast call $DUSDC 'balanceOf(address)(uint256)' $VD --rpc-url $DR)"
+          cast send $USDC "transfer(address,uint256)" $V $amt --rpc-url $SR --private-key "$PRIVATE_KEY" >/dev/null && echo "MARKETSDEPLOY moved $amt USDC into the vault on $src"
+          ROUTE=$(cast abi-encode "f(uint32,uint256,uint32)" $DOM_D 0 2000)
+          TX=$(cast send $V "bridge(address,address,uint256,address,bytes)" $ADAPTER $USDC $amt $V $ROUTE --rpc-url $SR \
+               --private-key "$PRIVATE_KEY" --json | jq -r .transactionHash)
+          echo "MARKETSDEPLOY vault.bridge on $src: $TX"
+          for i in $(seq 1 90); do
+            m=$(curl -sS "https://iris-api-sandbox.circle.com/v2/messages/$DOM_S?transactionHash=$TX" || true)
+            st=$(echo "$m" | jq -r '.messages[0].status // empty' 2>/dev/null || true)
+            [ "$st" = "complete" ] && break; sleep 20
+          done
+          echo "MARKETSDEPLOY Circle attestation: ${st:-none}"
+          [ "$st" = "complete" ] || exit 1
+          MSG=$(echo "$m" | jq -r '.messages[0].message'); ATT=$(echo "$m" | jq -r '.messages[0].attestation')
+          RX=$(cast send 0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275 "receiveMessage(bytes,bytes)" $MSG $ATT --rpc-url $DR \
+               --private-key "$PRIVATE_KEY" --json | jq -r '"\(.transactionHash) status \(.status)"')
+          echo "MARKETSDEPLOY receiveMessage on $dst: $RX"
+          echo "MARKETSDEPLOY after: vault USDC on $dst $(cast call $DUSDC 'balanceOf(address)(uint256)' $VD --rpc-url $DR)"
       - name: Ethereum mainnet history for faucet eligibility (three zero-value self-transfers; founder approved 16 Dec 2026)
         # The one exception to "test networks only": the deployer sends itself 0 ETH three times on
         # mainnet so faucets that require mainnet activity accept its address. No value moves; gas
@@ -104,14 +140,14 @@ jobs:
             echo "MARKETSDEPLOY inspect $n $to $sig $args => $v"
           done
       - name: Dependencies (pinned) and tests
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
         working-directory: contracts
         run: |
           forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
           forge install foundry-rs/forge-std@v1.9.4 --no-git
           forge test
       - name: First prices (Alpaca, last trade)
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
         id: px
         env:
           K: ${{ secrets.ALPACA_API_KEY }}
