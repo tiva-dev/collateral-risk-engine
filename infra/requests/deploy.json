@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "16 Dec 2026: Lombard Markets on Arc, Plasma, Stable and BNB Smart Chain testnets in the demo (runs 49867152289, 49869079730, 49873078440).",
+  "note": "16 Dec 2026: Lombard Markets on Arc, Plasma, Stable, BNB Smart Chain and Avalanche Fuji testnets in the demo (runs 49867152289, 49869079730, 49873078440, 49885435327).",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",
