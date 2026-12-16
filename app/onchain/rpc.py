@@ -57,6 +57,19 @@ def balance_of(rpc: str, token: str, holder: str) -> int:
     return _word(raw, 0)
 
 
+def native_balance(rpc: str, holder: str) -> int:
+    return int(str(request(rpc, "eth_getBalance", [holder, "latest"])), 16)
+
+
+def held(rpc: str, token: str, holder: str, wrapped_native: str | None = None) -> int:
+    """What a vault holds of ``token`` as the market counts it: the token balance, plus the native coin
+    for the chain's wrapped native token (vault v2: ETH sent as ETH counts as WETH)."""
+    out = balance_of(rpc, token, holder)
+    if wrapped_native and token.lower() == wrapped_native.lower():
+        out += native_balance(rpc, holder)
+    return out
+
+
 def vault_of(rpc: str, factory: str, owner: str) -> str:
     """VaultFactory.vaultOf(owner): the owner's vault address (it may not be deployed yet)."""
     raw = call(rpc, factory, selector("vaultOf(address)") + evm.encode((owner, "address")))

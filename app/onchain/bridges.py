@@ -30,6 +30,9 @@ USDC = {"ethereum": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "base": "0x833
         "arbitrum": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", "optimism": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
         "polygon": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", "avalanche": "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E"}
 IRIS = "https://iris-api.circle.com"
+IRIS_SANDBOX = "https://iris-api-sandbox.circle.com"
+CCTP_TOKEN_MESSENGER_TESTNET = "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA"      # every CCTP V2 test network
+CCTP_MESSAGE_TRANSMITTER_TESTNET = "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275"
 FINALITY_FAST, FINALITY_STANDARD = 1000, 2000
 
 
@@ -81,11 +84,21 @@ def cctp_attestation(src: str, tx_hash: str, get: Any = _get) -> dict[str, Any] 
     return {"message": m["message"], "attestation": m["attestation"]}
 
 
-def cctp_receive_tx(message: str, attestation: str) -> dict[str, Any]:
+def cctp_attestation_by_domain(domain: int, tx_hash: str, test_network: bool = False, get: Any = _get) -> dict[str, Any] | None:
+    """As ``cctp_attestation``, by CCTP domain; test networks use Circle's sandbox attestation service."""
+    out = get(f"{IRIS_SANDBOX if test_network else IRIS}/v2/messages/{domain}?transactionHash={tx_hash}")
+    m = next(iter(out.get("messages") or []), None)
+    if not m or m.get("status") != "complete" or not m.get("attestation") or m.get("attestation") == "PENDING":
+        return None
+    return {"message": m["message"], "attestation": m["attestation"]}
+
+
+def cctp_receive_tx(message: str, attestation: str, test_network: bool = False) -> dict[str, Any]:
     msg, att = bytes.fromhex(message.removeprefix("0x")), bytes.fromhex(attestation.removeprefix("0x"))
     data = (rpc.selector("receiveMessage(bytes,bytes)") + evm.encode((64, "uint256"), (64 + 32 + _pad(len(msg)), "uint256"))
             + _dyn(msg) + _dyn(att))
-    return _tx(CCTP_MESSAGE_TRANSMITTER, data, "Receive the USDC (CCTP)")
+    return _tx(CCTP_MESSAGE_TRANSMITTER_TESTNET if test_network else CCTP_MESSAGE_TRANSMITTER, data,
+               "Receive the USDC (CCTP)")
 
 
 def _pad(n: int) -> int:

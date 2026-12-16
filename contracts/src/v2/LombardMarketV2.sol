@@ -15,7 +15,8 @@ import {VaultFactory} from "./VaultFactory.sol";
 /// @title Lombard Markets v2: loans against a borrower's own vault (test networks only)
 /// @notice Founder decisions, 11 Dec 2026: borrowing starts from a vault, not a wallet. The
 /// borrower sends tokens from anywhere (an exchange that does not lend, a wallet) to their vault;
-/// the collateral is whatever listed tokens the vault holds, valued live, and stays in the vault
+/// the collateral is whatever listed tokens the vault holds (the native coin counting as the chain's
+/// wrapped native token, 16 Dec 2026), valued live, and stays in the vault
 /// (never pooled with other borrowers). The loan is paid to any address the borrower names,
 /// such as an exchange deposit address.
 ///
@@ -274,7 +275,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
             for (uint256 j; j < i; ++j) if (assets[j] == assets[i]) revert NotAllowed();
             AssetConfig storage c = _asset[assets[i]][address(o.loanToken)];
             if (!c.listed || (!o.allAssets && !offerAccepts[t.offerId][assets[i]])) revert NotAccepted(assets[i]);
-            uint256 held = IERC20(assets[i]).balanceOf(vault);
+            uint256 held = _held(vault, assets[i]);
             if (held < amounts[i]) revert Short(assets[i]);
             value += _valueOf(c, held);
         }
@@ -424,7 +425,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         if (msg.sender != keeper || !adapterAllowed[address(adapter)]) revert NotAllowed();
         Loan storage l = _loans[loanId];
         if (!l.open || amount == 0 || _slot(l, asset) == l.assets.length) revert NotAllowed();
-        if (amount > IERC20(asset).balanceOf(l.vault)) revert TooMuch();
+        if (amount > _held(l.vault, asset)) revert TooMuch();
         _accrue(l);
         Levels memory lv = _effective(l);
         uint256 ltv = _ltv(l);
@@ -483,7 +484,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         Loan storage l = _loans[id];
         assets = l.assets;
         amounts = new uint256[](assets.length);
-        for (uint256 i; i < assets.length; ++i) amounts[i] = IERC20(assets[i]).balanceOf(l.vault);
+        for (uint256 i; i < assets.length; ++i) amounts[i] = _held(l.vault, assets[i]);
     }
 
     function levelsNow(uint256 id) external view returns (Levels memory) { return _effective(_loans[id]); }
@@ -567,9 +568,16 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     function _value(Loan storage l) internal view returns (uint256 v) {
         address lt = address(_offers[l.offerId].loanToken);
         for (uint256 i; i < l.assets.length; ++i) {
-            uint256 held = IERC20(l.assets[i]).balanceOf(l.vault);
+            uint256 held = _held(l.vault, l.assets[i]);
             if (held > 0) v += _valueOf(_asset[l.assets[i]][lt], held);
         }
+    }
+
+    /// What the vault holds of ``asset``: its token balance and, for the chain's wrapped native token,
+    /// the native coin it holds unwrapped too (an exchange sent ETH; it counts as WETH).
+    function _held(address vault, address asset) internal view returns (uint256 h) {
+        h = IERC20(asset).balanceOf(vault);
+        if (asset == factory.wrappedNative()) h += vault.balance;
     }
 
     function _valueOf(AssetConfig storage c, uint256 amount) internal view returns (uint256) {

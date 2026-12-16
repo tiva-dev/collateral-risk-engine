@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LombardMarketV2} from "../src/v2/LombardMarketV2.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
+import {LombardVault} from "../src/v2/LombardVault.sol";
 import {IPriceOracle, ISwapAdapter} from "../src/Interfaces.sol";
 import {PoolAdapter, IRouter02, IRouterV1} from "../src/adapters/PoolAdapter.sol";
 import {QuoteAdapter} from "../src/adapters/QuoteAdapter.sol";
@@ -75,6 +76,11 @@ contract AdaptersTest is Test {
         vm.warp(1_800_000_000);
         maker = vm.addr(makerKey);
         factory = new VaultFactory(owner);
+        {
+            address impl = address(new LombardVault());
+            vm.prank(owner);
+            factory.proposeImplementation(impl);
+        }
         mkt = new LombardMarketV2(owner, vm.addr(riskKey), keeper, factory);
         usdc = new MockToken("USDC", 6);
         tsla = new MockToken("TSLAx", 18);

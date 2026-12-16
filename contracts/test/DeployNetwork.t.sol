@@ -24,20 +24,23 @@ contract DeployNetworkTest is Test {
         vm.setEnv("RISK_SIGNER", vm.toString(address(0x515)));
         vm.setEnv("ASSETS", "TSLA:18:410000000,BTC:8:90000000000");
         vm.setEnv("DEMO", "TSLA:2000000000000000000,BTC:5000000");
+        vm.setEnv("NATIVE_SYMBOL", "ETH");
+        vm.setEnv("NATIVE_PRICE_E6", "3000000000");
+        vm.setEnv("DEMO_NATIVE", "100000000000000");
         vm.recordLogs();
         new DeployNetworkTestnet().run();
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 created = keccak256("VaultCreated(address,address)");
+        bytes32 created = keccak256("VaultCreated(address,address,address)");
         address factory;
         address vault;
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].topics.length > 0 && logs[i].topics[0] == created) {
                 factory = logs[i].emitter;
-                vault = abi.decode(logs[i].data, (address));
+                (vault,) = abi.decode(logs[i].data, (address, address));
             }
         }
         bytes memory init = abi.encodePacked(type(VaultFactory).creationCode, abi.encode(deployer));
-        assertEq(factory, vm.computeCreate2Address(keccak256("lombard-vault-factory-v1"), keccak256(init), CREATE2_DEPLOYER),
+        assertEq(factory, vm.computeCreate2Address(keccak256("lombard-vault-factory-v2"), keccak256(init), CREATE2_DEPLOYER),
                  "factory not at the shared CREATE2 address");
         assertEq(vault, VaultFactory(factory).vaultOf(deployer));
         assertTrue(VaultFactory(factory).market() != address(0));
@@ -51,5 +54,16 @@ contract DeployNetworkTest is Test {
             }
         }
         assertEq(got, 2, "demo vault should hold both assets");
+        assertEq(vault.balance, 1e14, "the demo vault holds a little native coin");
+        assertTrue(VaultFactory(factory).wrappedNative() != address(0));
+        bool cardListed;
+        bytes32 cardSet = keccak256("CardProgramSet(address,bool)");
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == factory && logs[i].topics[0] == cardSet) {
+                (address program,) = abi.decode(logs[i].data, (address, bool));
+                cardListed = VaultFactory(factory).cardProgram(program);
+            }
+        }
+        assertTrue(cardListed, "the test card program is on the factory's list");
     }
 }

@@ -83,7 +83,8 @@ DEPLOYMENTS["solana-devnet"] = {
 
 # Further EVM test networks (15 Dec 2026, founder: every network): one JSON record per network in
 # app/onchain/networks/, written from the one-run deploy (DeployNetworkTestnet.s.sol). Every one has
-# the vault factory at the same CREATE2 address, so a borrower's vault has one address on all of them.
+# the vault factory at the same CREATE2 address, so a borrower's vault has one address on all of them
+# (v2, 16 Dec 2026: CREATE3, so the address also survives vault upgrades and networks added later).
 NETWORK_LABELS: dict[str, dict[str, Any]] = {
     # Superseded on 15 Dec by robinhood-testnet-v3 (today's vault code, the shared vault address);
     # kept for its open test positions and liquidity vault, not offered to new borrowers.
@@ -99,8 +100,17 @@ def _load_network_records() -> None:
     for f in sorted((Path(__file__).parent / "networks").glob("*.json")):
         rec = json.loads(f.read_text())
         key = rec["key"]
-        tokens = {a["token"]: {"symbol": a["symbol"], "market": "CRYPTO" if a["symbol"] in ("BTC", "ETH") else "US",
-                               "decimals": int(a["decimals"])} for a in rec["assets"]}
+        gas = rec.get("gas", "ETH")
+        wn = (rec.get("wrapped_native") or "").lower()
+        tokens = {}
+        for a in rec["assets"]:
+            if a["token"].lower() == wn:
+                # the chain's native coin, held as itself or wrapped (vault v2): priced as the coin
+                tokens[a["token"]] = {"symbol": gas, "market": "CRYPTO", "decimals": int(a["decimals"]),
+                                      "name": a["symbol"], "native": True}
+            else:
+                tokens[a["token"]] = {"symbol": a["symbol"], "market": "CRYPTO" if a["symbol"] in ("BTC", "ETH") else "US",
+                                      "decimals": int(a["decimals"])}
         DEPLOYMENTS[key] = {
             "chain_id": int(rec["chain_id"]), "test_network": True, "rpc": rec["rpc"], "version": 2,
             "market": rec["market"], "factory": rec["factory"],
@@ -111,6 +121,10 @@ def _load_network_records() -> None:
             "borrowers": list(DEPLOYMENTS["robinhood-testnet"]["borrowers"]),
             "liquidity_factory": rec.get("liquidity_factory"), "liquidity_vaults": [],
         }
+        # vault v2 (16 Dec 2026): native coin, cross-network sends (CCTP), card programs
+        for k in ("wrapped_native", "vault_impl", "cctp_adapter", "cctp_usdc", "cctp_domain", "card_program"):
+            if rec.get(k) is not None:
+                DEPLOYMENTS[key][k] = rec[k]
         NETWORK_LABELS[key] = {"label": rec["label"], "mark": rec.get("mark", key.split("-")[0]), "gas": rec.get("gas", "ETH"),
                                "explorer": rec.get("explorer"), "order": int(rec.get("order", 50))}
 

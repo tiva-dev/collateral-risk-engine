@@ -11,6 +11,10 @@ import {TestUSD} from "../src/testnet/TestUSD.sol";
 import {TestToken} from "../src/testnet/TestToken.sol";
 import {QuoteAdapter} from "../src/adapters/QuoteAdapter.sol";
 import {LiquidityVaultFactory} from "../src/liquidity/LiquidityVaultFactory.sol";
+import {LombardVault} from "../src/v2/LombardVault.sol";
+import {WrappedNative} from "../src/testnet/WrappedNative.sol";
+import {CctpAdapter, ITokenMessengerV2} from "../src/bridges/CctpAdapter.sol";
+import {CardSettlement} from "../src/cards/CardSettlement.sol";
 
 /// Lombard Markets on one more EVM test network in a single run (15 Dec 2026): test dollars, a test
 /// token and a pushed price for each asset (ASSETS "SYM:decimals:price_e6,..."), the vault factory
@@ -19,6 +23,14 @@ import {LiquidityVaultFactory} from "../src/liquidity/LiquidityVaultFactory.sol"
 /// the deployer's demo vault holding a little of each asset (DEMO "SYM:amount_in_base_units,..."),
 /// the market-maker quote adapter for sales (the keeper as test market maker) and the liquidity
 /// vault factory (the keeper as Lombard's default allocator).
+///
+/// v2 (16 Dec 2026): the vault implementation and the factory both through the CREATE2 deployer, and
+/// vaults by CREATE3, so an owner's vault address depends only on the factory and the owner. Optional
+/// environment: NATIVE_SYMBOL and NATIVE_PRICE_E6 (the chain's native coin counts as collateral through
+/// its wrapped token: WRAPPED_NATIVE if the chain has a canonical one, else a test one is deployed),
+/// DEMO_NATIVE (wei of native coin the demo vault receives), CCTP_MESSENGER and CCTP_USDC (the CCTP
+/// bridge adapter for cross-network sends), and a test card program (Tiva cards) with the keeper as
+/// operator, settling in test dollars to the deployer.
 contract DeployNetworkTestnet is Script {
     function run() external {
         uint256 pk = vm.envUint("PRIVATE_KEY");
@@ -29,9 +41,12 @@ contract DeployNetworkTestnet is Script {
 
         vm.startBroadcast(pk);
         TestUSD usd = new TestUSD(deployer);
-        VaultFactory factory = new VaultFactory{salt: keccak256("lombard-vault-factory-v1")}(deployer);
+        LombardVault impl = new LombardVault{salt: keccak256("lombard-vault-impl-v2")}();
+        VaultFactory factory = new VaultFactory{salt: keccak256("lombard-vault-factory-v2")}(deployer);
+        factory.proposeImplementation(address(impl));
         LombardMarketV2 mkt = new LombardMarketV2(deployer, vm.envAddress("RISK_SIGNER"), keeper, factory);
         factory.setMarket(address(mkt));
+        console2.log("MARKETSDEPLOY vault_impl", address(impl));
         console2.log("MARKETSDEPLOY tusd", address(usd));
         console2.log("MARKETSDEPLOY factory", address(factory));
         console2.log("MARKETSDEPLOY market", address(mkt));
@@ -51,6 +66,7 @@ contract DeployNetworkTestnet is Script {
             console2.log(string.concat("MARKETSDEPLOY asset ", a[0], " ", a[1]), address(t));
             console2.log(string.concat("MARKETSDEPLOY oracle ", a[0]), address(o));
         }
+        _native(factory, mkt, usd, deployer, keeper, vault);
         usd.mint(deployer, 1_000_000e6);
         usd.approve(address(mkt), type(uint256).max);
         uint64 offerId = mkt.postOffer(IERC20(address(usd)), true, new address[](0), 0, 1200, 90 days, 1 days, true, 500_000e6);
@@ -65,6 +81,42 @@ contract DeployNetworkTestnet is Script {
         console2.log("MARKETSDEPLOY quote_adapter", address(quotes));
         LiquidityVaultFactory lf = new LiquidityVaultFactory(keeper);
         console2.log("MARKETSDEPLOY liquidity_factory", address(lf));
+        address cctpUsdc = vm.envOr("CCTP_USDC", address(0));
+        if (cctpUsdc != address(0)) {
+            CctpAdapter cctp = new CctpAdapter(ITokenMessengerV2(vm.envAddress("CCTP_MESSENGER")), cctpUsdc);
+            factory.setBridgeAdapter(address(cctp), true);
+            console2.log("MARKETSDEPLOY cctp_adapter", address(cctp));
+        }
+        CardSettlement card = new CardSettlement(deployer, IERC20(address(usd)), deployer);
+        card.setOperator(keeper, true);
+        card.setSwapAdapter(address(quotes), true);
+        quotes.setCaller(address(card), true);
+        factory.setCardProgram(address(card), true);
+        console2.log("MARKETSDEPLOY card_program", address(card));
         vm.stopBroadcast();
+    }
+
+    /// The native coin as collateral: its wrapped token (the chain's own, or a test one), listed at the
+    /// coin's price, and a little of the coin itself in the demo vault (it counts without being wrapped).
+    function _native(VaultFactory factory, LombardMarketV2 mkt, TestUSD usd, address deployer, address keeper,
+                     address vault) internal {
+        string memory sym = vm.envOr("NATIVE_SYMBOL", string(""));
+        if (bytes(sym).length == 0) return;
+        address w = vm.envOr("WRAPPED_NATIVE", address(0));
+        if (w == address(0)) {
+            w = address(new WrappedNative{salt: keccak256(abi.encode("lombard-wrapped-native", sym))}(
+                string.concat("Wrapped ", sym), string.concat("W", sym)));
+        }
+        factory.setWrappedNative(w);
+        PushOracle o = new PushOracle(deployer, keeper, string.concat("W", sym));
+        o.set(vm.envUint("NATIVE_PRICE_E6") * 1e18);         // tUSD (6 decimals) per wei, x1e36
+        mkt.listAsset(w, address(usd), IPriceOracle(address(o)), 4 days, 500, true);
+        console2.log(string.concat("MARKETSDEPLOY asset W", sym, " 18"), w);
+        console2.log(string.concat("MARKETSDEPLOY oracle W", sym), address(o));
+        uint256 demoNative = vm.envOr("DEMO_NATIVE", uint256(0));
+        if (demoNative > 0) {
+            (bool ok,) = vault.call{value: demoNative}("");
+            require(ok, "demo native");
+        }
     }
 }

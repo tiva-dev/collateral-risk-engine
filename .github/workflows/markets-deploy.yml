@@ -257,6 +257,17 @@ jobs:
             if python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) >= int(sys.argv[2]) else 1)" "$bal" "$min"; then :; else
               echo "MARKETSDEPLOY $n: deployer has $(cast from-wei $bal), needs $(cast from-wei $min); skipped"; continue; fi
             echo "MARKETSDEPLOY ---- $n (chain $id)"
+            # v2: the native coin counts as collateral (priced from Coinbase; skipped on chains whose gas is a
+            # dollar token), CCTP for cross-network sends where Circle runs it, a little native in the demo vault
+            gas=$(jq -r --arg n "$n" '.[$n].gas // empty' $T); unset NATIVE_SYMBOL NATIVE_PRICE_E6 CCTP_USDC CCTP_MESSENGER DEMO_NATIVE
+            case "$gas" in USDC|USDT0|"") ;; *)
+              px=$(curl -sS "https://api.coinbase.com/v2/prices/$gas-USD/spot" | jq -r '.data.amount // empty' || true)
+              [ -z "$px" ] && px=$(jq -r --arg n "$n" '.[$n].native_price_usd // empty' $T)
+              if [ -n "$px" ]; then export NATIVE_SYMBOL="$gas" NATIVE_PRICE_E6=$(e6 "$px") DEMO_NATIVE=100000000000000
+                echo "MARKETSDEPLOY [$n] native $gas at $px USD"; fi;;
+            esac
+            cu=$(jq -r --arg n "$n" '.[$n].cctp_usdc // empty' $T)
+            [ -n "$cu" ] && export CCTP_USDC="$cu" CCTP_MESSENGER=0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA
             # Dry run first: never start a deploy the balance cannot finish (a half-deployed network
             # would leave the CREATE2 factory without its market).
             # Optional per-network gas price (gwei): forge otherwise budgets twice the base fee, which

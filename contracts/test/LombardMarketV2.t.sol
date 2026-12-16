@@ -35,6 +35,11 @@ contract LombardMarketV2Test is Test {
         vm.warp(1_800_000_000);
         risk = vm.addr(riskKey);
         factory = new VaultFactory(owner);
+        {
+            address impl = address(new LombardVault());
+            vm.prank(owner);
+            factory.proposeImplementation(impl);
+        }
         mkt = new LombardMarketV2(owner, risk, keeper, factory);
         vm.prank(owner);
         factory.setMarket(address(mkt));
