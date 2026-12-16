@@ -264,12 +264,13 @@ jobs:
             gp=$(jq -r --arg n "$n" '.[$n].gas_price_gwei // empty' $T); GPX=""
             [ -n "$gp" ] && GPX="--legacy --with-gas-price ${gp}gwei"
             sim=$(forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX 2>&1 || true)
-            need=$(echo "$sim" | grep -oE "Estimated amount required: [0-9.]+" | awk '{print $4}' | tail -1)
+            need=$(echo "$sim" | grep -oE "Estimated amount required: [0-9.]+" | awk '{print $4}' | tail -1 || true)
             have=$(cast from-wei $bal)
             echo "MARKETSDEPLOY [$n] estimate: $(echo "$sim" | grep -E 'Estimated (gas price|total gas)' | tr '\n' ' ') required ${need:-?}, has $have"
             if [ -z "$need" ] || ! python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) * 1.1 else 1)" "$have" "$need"; then
               echo "MARKETSDEPLOY $n: not enough for the whole deploy (or no estimate); skipped"
               echo "$sim" | grep -E "Error|error|revert" | head -5 | sed "s/^/[$n] /" || true   # the runner shell has -e
+              [ -n "$need" ] || echo "$sim" | tail -8 | sed "s/^/[$n] dry run: /" || true
               continue; fi
             forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX --broadcast --slow 2>&1 \
               | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" | sed "s/^/[$n] /" || true

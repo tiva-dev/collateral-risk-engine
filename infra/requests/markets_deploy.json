@@ -20,5 +20,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "16 Dec 2026: Avalanche Fuji funded with 0.5 AVAX from the Avalanche Builder Hub faucet (founder signed in)."
+ "note": "16 Dec 2026: Avalanche Fuji funded with 0.5 AVAX from the Avalanche Builder Hub faucet (founder signed in). Retry: a dry run without an estimate no longer stops the step; its output is shown."
 }
