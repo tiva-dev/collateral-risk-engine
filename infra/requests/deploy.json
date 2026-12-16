@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "16 Dec 2026: Lombard Markets on Arc, Plasma, Stable, BNB Smart Chain and Avalanche Fuji testnets in the demo (runs 49867152289, 49869079730, 49873078440, 49885435327).",
+  "note": "17 Dec 2026: Lombard Markets vault v2 in the demo on eleven EVM test networks (one vault address per owner on all of them, native coins as collateral, USDC sends between networks over CCTP, a test card program), runs 49923612827 and 49931472739.",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",
