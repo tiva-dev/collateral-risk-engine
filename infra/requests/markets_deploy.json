@@ -1,12 +1,6 @@
 {
- "action": "fund-keeper",
+ "action": "balances",
  "network": "all",
- "networks": [
-  "bnb-testnet",
-  "optimism-sepolia",
-  "unichain-sepolia",
-  "ink-sepolia"
- ],
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -23,5 +17,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "17 Dec 2026: gas for the price keeper where the v2 deploy's keeper top-up didn't go through (BNB at 1 gwei)."
+ "note": "17 Dec 2026 morning check-in: balances on every test network (Monad, Amoy, Stable and X Layer still waiting for test gas)."
 }
