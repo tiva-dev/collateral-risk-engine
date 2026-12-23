@@ -64,3 +64,15 @@ def test_the_stocks_testnet_run_is_recorded_with_morpho_params():
     nets = rs.parse(log)
     assert list(nets) == ["arc-testnet"]                      # a network whose sends failed is not recorded
     assert nets["arc-testnet"]["opened"][0]["symbol"] == "NVDA" and nets["arc-testnet"]["xstocks"]["NVDAx"]["symbol"] == "NVDA"
+
+
+def test_the_keeper_moves_lombard_stock_feeds_in_steps_and_leaves_chainlink_alone():
+    from app.onchain import keeper as K
+    d = {"rpc": "x", "stock_markets_opened": [
+        {"symbol": "NVDA", "feed": "0xA", "decimals": 18},
+        {"symbol": "META", "feed": "0xB", "decimals": 18},
+        {"symbol": "SPY", "feed": "0xC", "decimals": 18, "independent": True}]}
+    have = {"0xA": (K.wanted_price(100.0, 18, 6), 1000), "0xB": (K.wanted_price(700.0, 18, 6), 1000)}
+    out = K.stock_feed_pushes(d, {"NVDA": 200.0, "META": 700.0, "SPY": 600.0}, now=1010, read=lambda rpc, f: have[f])
+    assert [(f, sym) for f, _, sym in out] == [("0xA", "NVDA")]          # META unchanged and fresh; SPY is Chainlink's
+    assert out[0][1] == int(have["0xA"][0] * 1.24)                        # a doubling, taken a step at a time

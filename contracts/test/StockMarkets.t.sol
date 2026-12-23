@@ -188,4 +188,13 @@ contract StockMarketsTest is Test {
         vm.expectRevert(abi.encodeWithSelector(StockMarkets.BadPrice.selector, feed));
         sm.push(f, p);                                           // not Lombard's to set
     }
+
+    /// app/onchain/keeper.py push_stock_feeds, byte for byte.
+    function test_python_push_calldata() public pure {
+        address[] memory f = new address[](1);
+        uint256[] memory p = new uint256[](1);
+        (f[0], p[0]) = (0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa, 5);
+        assertEq(abi.encodeCall(StockMarkets.push, (f, p)),
+                 hex"e984a7c5000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000001000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000005");
+    }
 }

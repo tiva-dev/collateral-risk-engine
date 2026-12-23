@@ -86,6 +86,47 @@ def push_prices(network: str, prices: dict[str, float], key: int, now: float | N
     return out
 
 
+# ---------------------------------------------------------------------------- every tokenized stock's Morpho market
+
+STOCK_MAX_STEP = 0.24        # StockMarkets refuses a keeper push over 25% from the last price
+
+
+def stock_feed_pushes(d: dict[str, Any], prices: dict[str, float], now: float, read: Any = None) -> list[tuple[str, int, str]]:
+    """(feed, price, symbol) for each Lombard-set stock feed that moved or aged enough, a big move taken
+    in steps the contract accepts (the next tick continues). Feeds on Chainlink are not Lombard's to set."""
+    read = read or oracle_price
+    out = []
+    for m in d.get("stock_markets_opened") or []:
+        if m.get("independent"):
+            continue
+        px = prices.get(m["symbol"])
+        if not px:
+            continue
+        want = wanted_price(px, int(m.get("decimals", 18)), 6)
+        have, at = read(d["rpc"], m["feed"])
+        moved = abs(want - have) / have if have else 1.0
+        if moved < PUSH_MOVE and now - at < PUSH_AGE:
+            continue
+        if have and moved > STOCK_MAX_STEP:
+            want = int(have * (1 + STOCK_MAX_STEP)) if want > have else int(have * (1 - STOCK_MAX_STEP))
+        out.append((m["feed"], want, m["symbol"]))
+    return out
+
+
+def push_stock_feeds(network: str, prices: dict[str, float], key: int, now: float | None = None) -> list[dict[str, Any]]:
+    """One StockMarkets.push for every stock feed on the network that needs it."""
+    d = DEPLOYMENTS[network]
+    todo = stock_feed_pushes(d, prices, now or time.time())
+    if not todo or not d.get("stock_markets"):
+        return []
+    n = len(todo)
+    data = (rpc.selector("push(address[],uint256[])") + evm.encode((64, "uint256"), (64 + 32 + 32 * n, "uint256"), (n, "uint256"))
+            + b"".join(evm.encode((f, "address")) for f, _, _ in todo)
+            + evm.encode((n, "uint256")) + b"".join(evm.encode((p, "uint256")) for _, p, _ in todo))
+    tx = rpc.send(d["rpc"], d["chain_id"], key, d["stock_markets"], data)
+    return [{"network": network, "symbol": sym, "feed": f, "tx": tx} for f, _, sym in todo]
+
+
 # ---------------------------------------------------------------------------- selling
 
 def _abi_bytes(b: bytes) -> bytes:
@@ -348,6 +389,7 @@ def tick(prices: dict[str, float]) -> dict[str, Any]:
             if not set((d.get("oracles") or {}).values()) <= done_oracles:
                 pushed += push_prices(network, prices, key)
                 done_oracles |= set((d.get("oracles") or {}).values())
+            pushed += push_stock_feeds(network, prices, key)
             loans += check_loans(network, key)
             allocated += allocate(d, key)
             allocated += allocate_defi(d, key)
@@ -358,4 +400,5 @@ def tick(prices: dict[str, float]) -> dict[str, Any]:
 
 def symbols() -> set[str]:
     """US symbols of every listed on-chain asset (the watcher subscribes to them)."""
-    return {a["symbol"] for d in DEPLOYMENTS.values() for a in d["assets"].values() if a.get("market") == "US"}
+    return ({a["symbol"] for d in DEPLOYMENTS.values() for a in d["assets"].values() if a.get("market") == "US"}
+            | {m["symbol"] for d in DEPLOYMENTS.values() for m in d.get("stock_markets_opened") or []})
