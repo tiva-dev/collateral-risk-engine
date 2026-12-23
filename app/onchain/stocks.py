@@ -17,20 +17,25 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
 API = "https://api.coingecko.com/api/v3"
-CATEGORIES = ("tokenized-stock", "xstocks-ecosystem", "robinhood-chain-stocks-ecosystem", "ondo-global-markets",
-              "tokenized-etf", "bstocks-ecosystem", "dinari-dshares")
+# CoinGecko's category ids (checked 24 Dec 2026); a token in a category that isn't a US stock or ETF
+# (a treasury fund, a pre-IPO share) finds no ticker on Alpaca's list and is not lent against.
+CATEGORIES = ("tokenized-stock", "xstocks-ecosystem", "robinhood-chain-stocks-ecosystem", "ondo-tokenized-assets",
+              "tokenized-exchange-traded-funds-etfs", "bstocks-ecosystem", "dinari-ecosystem",
+              "remora-markets-tokenized-rstocks", "openstock-ecosystem", "four-meme-tokenized-stocks-4stock")
 TTL = 24 * 3600
 # Hand-checked where a token's name or symbol doesn't say which stock it tracks.
 OVERRIDES: dict[str, str] = {"brk.bx": "BRK.B", "brk-bx": "BRK.B", "googlx": "GOOGL", "gldx": "GLD"}
 ISSUERS = (("xstock", "xStocks (Backed)"), ("ondo", "Ondo Global Markets"), ("robinhood", "Robinhood"),
            ("bstock", "bStocks (Binance)"), ("dinari", "Dinari dShares"), ("dshare", "Dinari dShares"),
-           ("backed", "Backed"), ("swarm", "Swarm"), ("coinbase", "Coinbase"))
+           ("backed", "Backed"), ("swarm", "Swarm"), ("coinbase", "Coinbase"), ("remora", "Remora Markets"),
+           ("openstock", "OpenStock"), ("4stock", "Four.meme"))
 
 _cache: dict[str, tuple[float, Any]] = {}
 
@@ -40,8 +45,15 @@ def _get(path: str, params: dict[str, Any] | None = None) -> Any:
     headers = {"accept": "application/json", "user-agent": "lombard/1.0"}
     if os.environ.get("COINGECKO_API_KEY"):
         headers["x-cg-demo-api-key"] = os.environ["COINGECKO_API_KEY"]
-    with urllib.request.urlopen(urllib.request.Request(f"{API}{path}{q}", headers=headers), timeout=60) as r:  # nosec B310 - fixed https host
-        return json.loads(r.read())
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"{API}{path}{q}", headers=headers), timeout=60) as r:  # nosec B310 - fixed https host
+                return json.loads(r.read())
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 or attempt == 3:
+                raise
+            time.sleep(20 * (attempt + 1))         # the public API allows a few calls a minute
+    raise RuntimeError("unreachable")
 
 
 def us_symbols() -> set[str]:
@@ -118,6 +130,8 @@ def registry(is_stock: Callable[[str], bool], get: Callable[..., Any] = _get) ->
                 rows = []
             for r in rows or []:
                 ids.setdefault(r["id"], set()).add(cat)
+            if not os.environ.get("COINGECKO_API_KEY"):
+                time.sleep(2)
             if not rows or len(rows) < 250:
                 break
             page += 1
@@ -139,13 +153,30 @@ def registry(is_stock: Callable[[str], bool], get: Callable[..., Any] = _get) ->
     return sorted(out, key=lambda r: (r["underlying"] or "~", r["issuer"], r["network"]))
 
 
-def cached(is_stock: Callable[[str], bool]) -> list[dict[str, Any]]:
+_building: dict[str, Any] = {}
+
+
+def cached(is_stock: Callable[[str], bool]) -> list[dict[str, Any]] | None:
+    """The registry if built in the last day; otherwise starts building it in the background (CoinGecko's
+    public API allows a few calls a minute, so a first build takes minutes) and returns the last one, or
+    None if there is none yet."""
+    import threading
+
     hit = _cache.get("registry")
     if hit and time.time() - hit[0] < TTL:
         return list(hit[1])
-    rows = registry(is_stock)
-    _cache["registry"] = (time.time(), rows)
-    return rows
+    t = _building.get("thread")
+    if not (t and t.is_alive()):
+        def build() -> None:
+            try:
+                _cache["registry"] = (time.time(), registry(is_stock))
+                _building.pop("error", None)
+            except Exception as exc:  # noqa: BLE001 - reported by the route, retried on the next request
+                _building["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        t = threading.Thread(target=build, daemon=True, name="stocks-registry")
+        _building["thread"] = t
+        t.start()
+    return list(hit[1]) if hit else None
 
 
 def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:

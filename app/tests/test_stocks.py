@@ -21,7 +21,8 @@ def test_every_issuers_naming_maps_to_the_stock():
     assert S.underlying("xrp", "XRP", is_us) is None            # not a stock, whatever its letters
 
 
-def test_the_registry_joins_categories_with_every_networks_address():
+def test_the_registry_joins_categories_with_every_networks_address(monkeypatch):
+    monkeypatch.setenv("COINGECKO_API_KEY", "test")                    # no pacing between calls
     calls = []
 
     def get(path, params=None):
@@ -29,7 +30,7 @@ def test_the_registry_joins_categories_with_every_networks_address():
         if path == "/coins/markets":
             cat = params["category"]
             return {"xstocks-ecosystem": [{"id": "nvidia-xstock"}], "ondo-global-markets": [{"id": "nvidia-ondo"}],
-                    "tokenized-stock": [{"id": "nvidia-xstock"}, {"id": "nvidia-ondo"}, {"id": "mystery-token"}]}.get(cat, [])
+                    "tokenized-stock": [{"id": "nvidia-xstock"}, {"id": "nvidia-ondo"}, {"id": "mystery-token"}]}.get(cat.replace("ondo-tokenized-assets", "ondo-global-markets"), [])
         if path == "/asset_platforms":
             return [{"id": "ethereum", "chain_identifier": 1}, {"id": "x-layer", "chain_identifier": 196},
                     {"id": "solana", "chain_identifier": None}]
