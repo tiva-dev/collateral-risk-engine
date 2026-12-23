@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "23 Dec 2026: Lombard Markets vault v2 on X Layer testnet too (run 51440364896): thirteen EVM test networks on one factory and one vault address per owner.",
+  "note": "24 Dec 2026: every tokenized stock on Morpho, on Arc testnet in the demo (run 51458924979): Lombard's own Morpho Blue instance, 11 stock markets including NVDAx, METAon and SPYx, the vault borrowing against TSLA.",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",
