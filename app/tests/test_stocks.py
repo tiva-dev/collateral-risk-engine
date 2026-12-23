@@ -1,0 +1,78 @@
+"""Every tokenized stock (founder, 23 Dec 2026): the registry maps each issuer's token to its stock."""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+from app.onchain import stocks as S
+
+US = {"NVDA", "META", "SPY", "TSLA", "AAPL", "BRK.B", "GOOGL", "GLD", "COIN"}
+
+
+def test_every_issuers_naming_maps_to_the_stock():
+    is_us = US.__contains__
+    assert S.underlying("nvdax", "NVIDIA xStock", is_us) == "NVDA"
+    assert S.underlying("NVDAon", "NVIDIA (Ondo Tokenized)", is_us) == "NVDA"
+    assert S.underlying("xnvda", "XNVDA", is_us) == "NVDA"
+    assert S.underlying("TSLA", "Tesla (Robinhood)", is_us) == "TSLA"
+    assert S.underlying("META.d", "Meta dShare", is_us) == "META"
+    assert S.underlying("brk.bx", "Berkshire Hathaway xStock", is_us) == "BRK.B"
+    assert S.underlying("coinx", "Coinbase xStock", is_us) == "COIN"
+    assert S.underlying("xrp", "XRP", is_us) is None            # not a stock, whatever its letters
+
+
+def test_the_registry_joins_categories_with_every_networks_address():
+    calls = []
+
+    def get(path, params=None):
+        calls.append(path)
+        if path == "/coins/markets":
+            cat = params["category"]
+            return {"xstocks-ecosystem": [{"id": "nvidia-xstock"}], "ondo-global-markets": [{"id": "nvidia-ondo"}],
+                    "tokenized-stock": [{"id": "nvidia-xstock"}, {"id": "nvidia-ondo"}, {"id": "mystery-token"}]}.get(cat, [])
+        if path == "/asset_platforms":
+            return [{"id": "ethereum", "chain_identifier": 1}, {"id": "x-layer", "chain_identifier": 196},
+                    {"id": "solana", "chain_identifier": None}]
+        return [{"id": "nvidia-xstock", "symbol": "nvdax", "name": "NVIDIA xStock",
+                 "platforms": {"x-layer": "0xaa", "solana": "Xs123", "ethereum": "0xbb"}},
+                {"id": "nvidia-ondo", "symbol": "nvdaon", "name": "NVIDIA (Ondo Tokenized Stock)", "platforms": {"ethereum": "0xcc"}},
+                {"id": "mystery-token", "symbol": "zzzzzz", "name": "Mystery", "platforms": {"ethereum": "0xdd"}},
+                {"id": "bitcoin", "symbol": "btc", "name": "Bitcoin", "platforms": {}}]
+
+    rows = S.registry(US.__contains__, get=get)
+    nv = [r for r in rows if r["underlying"] == "NVDA"]
+    assert {(r["issuer"], r["network"]) for r in nv} == {("xStocks (Backed)", "x-layer"), ("xStocks (Backed)", "solana"),
+                                                         ("xStocks (Backed)", "ethereum"), ("Ondo Global Markets", "ethereum")}
+    assert next(r for r in nv if r["network"] == "x-layer")["chain_id"] == 196
+    assert next(r for r in nv if r["network"] == "solana")["evm"] is False
+    summ = S.summary(rows)
+    assert summ["stocks"] == 1 and summ["unmapped"] == ["ZZZZZZ"]
+
+
+def test_the_stocks_testnet_run_is_recorded_with_morpho_params():
+    spec = importlib.util.spec_from_file_location("rs", Path(__file__).resolve().parents[2] / "infra/markets/record_stocks.py")
+    rs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rs)
+    log = "\n".join([
+        "x [arc-testnet]   MARKETSDEPLOY morpho 0x" + "11" * 20,
+        "x [arc-testnet]   MARKETSDEPLOY morpho_irm 0x" + "22" * 20,
+        "x [arc-testnet]   MARKETSDEPLOY stock_markets 0x" + "33" * 20,
+        "x [arc-testnet]   MARKETSDEPLOY xstock NVDAx NVDA 0x" + "44" * 20,
+        "x [arc-testnet]   MARKETSDEPLOY stock_market NVDA 0x" + "44" * 20 + " 0x" + "55" * 20,
+        "x [bnb-testnet]   MARKETSDEPLOY stock_markets 0x" + "66" * 20,
+        "x [bnb-testnet] Error: revert"])
+    nets = rs.parse(log)
+    assert list(nets) == ["arc-testnet"]                      # a network whose sends failed is not recorded
+    assert nets["arc-testnet"]["opened"][0]["symbol"] == "NVDA" and nets["arc-testnet"]["xstocks"]["NVDAx"]["symbol"] == "NVDA"
+
+
+def test_the_keeper_moves_lombard_stock_feeds_in_steps_and_leaves_chainlink_alone():
+    from app.onchain import keeper as K
+    d = {"rpc": "x", "stock_markets_opened": [
+        {"symbol": "NVDA", "feed": "0xA", "decimals": 18},
+        {"symbol": "META", "feed": "0xB", "decimals": 18},
+        {"symbol": "SPY", "feed": "0xC", "decimals": 18, "independent": True}]}
+    have = {"0xA": (K.wanted_price(100.0, 18, 6), 1000), "0xB": (K.wanted_price(700.0, 18, 6), 1000)}
+    out = K.stock_feed_pushes(d, {"NVDA": 200.0, "META": 700.0, "SPY": 600.0}, now=1010, read=lambda rpc, f: have[f])
+    assert [(f, sym) for f, _, sym in out] == [("0xA", "NVDA")]          # META unchanged and fresh; SPY is Chainlink's
+    assert out[0][1] == int(have["0xA"][0] * 1.24)                        # a doubling, taken a step at a time

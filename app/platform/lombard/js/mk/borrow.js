@@ -64,7 +64,7 @@ function defiOffers() {
     let o = by.get(key);
     if (!o) {
       o = { id: key, source: String(r.protocol).toLowerCase(), family: "evm", chain: r.chain, chainKey: r.chain, chainId: r.chain_id,
-        lender: r.protocol === "Morpho" ? "Morpho market" : r.spoke ? `Aave ${r.market || "V4"}` : `Aave ${String(r.market || "").replace(/^AaveV3/, "") || "V3"}`,
+        lender: r.protocol === "Morpho" ? (r.opened_by_lombard ? "Morpho market (opened by Lombard)" : "Morpho market") : r.spoke ? `Aave ${r.market || "V4"}` : `Aave ${String(r.market || "").replace(/^AaveV3/, "") || "V3"}`,
         protocol: r.protocol, accepts: [], per: {}, rate: r.borrow_apy, fixed: false, term: null, available: r.available_usd,
         availableUsd: r.available_usd, currency: r.loan, automatic: true, test: false, rows: [], v4: !!r.spoke };
       by.set(key, o);

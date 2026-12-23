@@ -28,7 +28,7 @@ jobs:
           echo "symbols=$(jq -r '.assets | keys_unsorted | join(",")' $R)" >> "$GITHUB_OUTPUT"
           # test networks only: the registry lists nothing else, and the chain id is checked below
           N=$(jq -r .network $R)
-          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history|vault-send) SKIP=1;; *) SKIP=0;; esac
+          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history|vault-send|stocks-testnet) SKIP=1;; *) SKIP=0;; esac
           if [ "$SKIP" = 0 ]; then
             jq -e --arg n "$N" '.[$n]' infra/markets/testnets.json >/dev/null || { echo "::error::not a test network"; exit 1; }
             echo "rpc=$(jq -r --arg n "$N" '.[$n].rpc' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
@@ -85,6 +85,43 @@ jobs:
                --private-key "$PRIVATE_KEY" --json | jq -r '"\(.transactionHash) status \(.status)"')
           echo "MARKETSDEPLOY receiveMessage on $dst: $RX"
           echo "MARKETSDEPLOY after: vault USDC on $dst $(cast call $DUSDC 'balanceOf(address)(uint256)' $VD --rpc-url $DR)"
+      - name: Every tokenized stock on Morpho, on one test network (Lombard's own Morpho Blue instance there)
+        if: steps.cfg.outputs.action == 'stocks-testnet'
+        working-directory: contracts
+        env:
+          PRICES_E6: ${{ steps.px.outputs.prices }}
+          KEEPER: "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a"
+        run: |
+          set -uo pipefail
+          R=../infra/requests/markets_deploy.json; T=../infra/markets/testnets.json
+          n=$(jq -r .network $R); REC=../app/onchain/networks/$n.json
+          rpc=$(jq -r --arg n "$n" '.[$n].rpc' $T)
+          [ "$(cast chain-id --rpc-url $rpc)" = "$(jq -r --arg n "$n" '.[$n].chain_id' $T)" ] || { echo "::error::chain id"; exit 1; }
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"; export PRIVATE_KEY
+          A=$(cast wallet address --private-key "$PRIVATE_KEY")
+          gp=$(jq -r --arg n "$n" '.[$n].gas_price_gwei // empty' $T); GPX=""; [ -n "$gp" ] && GPX="--legacy --gas-price ${gp}gwei"
+          MORPHO=$(jq -r '.morpho // empty' $R)
+          if [ -z "$MORPHO" ]; then
+            # Morpho Blue (BUSL-1.1, non-production use: a test network), built with its own settings (solc 0.8.19)
+            forge install morpho-org/morpho-blue@v1.0.0 --no-git
+            (cd lib/morpho-blue && forge build src/Morpho.sol >/dev/null)
+            BYTECODE=$(jq -r .bytecode.object lib/morpho-blue/out/Morpho.sol/Morpho.json)
+            ARGS=$(cast abi-encode "c(address)" $A | cut -c3-)
+            MORPHO=$(cast send --create "${BYTECODE}${ARGS}" --rpc-url $rpc --private-key "$PRIVATE_KEY" $GPX --json | jq -r .contractAddress)
+          fi
+          echo "MARKETSDEPLOY [$n] morpho blue $MORPHO owner $(cast call $MORPHO 'owner()(address)' --rpc-url $rpc)"
+          STOCKS=$(jq -r '[.assets[] | select(.symbol | test("^(TSLA|NVDA|AAPL|AMZN|MSFT|PLTR|NFLX|AMD)$"))] | sort_by(.symbol != "TSLA")
+                  | map("\(.symbol):\(.token):\(.oracle)") | join(",")' $REC)
+          XSTOCKS=$(jq -r --arg p "$PRICES_E6" '(.xstocks // []) | map(. as $x | ($p | split(",") | map(split(":")) | map(select(.[0] == $x.stock)) | .[0][1]) as $px
+                    | select($px != null) | "\($x.token):\($x.stock):\($px)") | join(",")' $R)
+          echo "MARKETSDEPLOY [$n] stocks $STOCKS"; echo "MARKETSDEPLOY [$n] issuer-style tokens $XSTOCKS"
+          export MORPHO STOCKS XSTOCKS TUSD=$(jq -r .tusd $REC) FACTORY=$(jq -r .factory $REC) \
+                 LIQUIDITY=$(jq -r '.liquidity // "20000000000"' $R) COLLATERAL=$(jq -r '.collateral // "1000000000000000000"' $R) \
+                 BORROW=$(jq -r '.borrow // "50000000"' $R)
+          forge script script/DeployStocksTestnet.s.sol --rpc-url "$rpc" ${gp:+--legacy --with-gas-price ${gp}gwei} --broadcast --slow 2>&1 \
+            | grep -E "MARKETSDEPLOY|Error|error|revert|ONCHAIN EXECUTION" | sed "s/^/[$n] /"
+          echo "MARKETSDEPLOY [$n] deployer balance $(cast balance $A --ether --rpc-url $rpc)"
       - name: Ethereum mainnet history for faucet eligibility (three zero-value self-transfers; founder approved 16 Dec 2026)
         # The one exception to "test networks only": the deployer sends itself 0 ETH three times on
         # mainnet so faucets that require mainnet activity accept its address. No value moves; gas

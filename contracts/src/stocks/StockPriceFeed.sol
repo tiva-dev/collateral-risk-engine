@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.24;
+
+import {IPriceOracle} from "../Interfaces.sol";
+
+/// @title One tokenized stock's price, for Morpho Blue markets and Lombard's own market
+/// @notice ``price()`` is Morpho's oracle interface: loan-token units per collateral-token unit, times
+/// 1e36 (so it already accounts for both tokens' decimals). ``latest()`` is the same price with its
+/// time, as LombardMarketV2 reads it. Only the StockMarkets contract that created it sets the price.
+/// It never reverts on read: Morpho would then block repayments' collateral withdrawals and
+/// liquidations alike, so a stale price is guarded where it is set (Lombard's keeper, every few
+/// minutes in market hours; the last close outside them), not where it is read.
+contract StockPriceFeed is IPriceOracle {
+    address public immutable markets;
+    address public immutable collateral;     // the tokenized stock
+    address public immutable loanToken;      // USDC, USDT...
+    string public symbol;                    // the underlying stock (NVDA)
+    uint256 internal _price;
+    uint256 internal _updatedAt;
+
+    event PriceSet(uint256 price, uint256 updatedAt);
+
+    error NotMarkets();
+
+    /// Only the stock and loan token, so the feed's address depends on nothing else (CREATE2).
+    constructor(address collateral_, address loanToken_) {
+        markets = msg.sender;
+        collateral = collateral_;
+        loanToken = loanToken_;
+    }
+
+    function init(string calldata symbol_, uint256 price_) external {
+        if (msg.sender != markets || _updatedAt != 0) revert NotMarkets();
+        symbol = symbol_;
+        _price = price_;
+        _updatedAt = block.timestamp;
+        emit PriceSet(price_, block.timestamp);
+    }
+
+    function set(uint256 price_) external {
+        if (msg.sender != markets) revert NotMarkets();
+        _price = price_;
+        _updatedAt = block.timestamp;
+        emit PriceSet(price_, block.timestamp);
+    }
+
+    /// Morpho Blue's IOracle.
+    function price() external view returns (uint256) {
+        return _price;
+    }
+
+    function latest() external view returns (uint256, uint256) {
+        return (_price, _updatedAt);
+    }
+}
