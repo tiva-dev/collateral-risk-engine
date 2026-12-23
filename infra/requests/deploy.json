@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "23 Dec 2026: Lombard Markets vault v2 on Stable testnet too (run 51294450400): twelve EVM test networks on one factory and one vault address per owner.",
+  "note": "23 Dec 2026: Lombard Markets vault v2 on X Layer testnet too (run 51440364896): thirteen EVM test networks on one factory and one vault address per owner.",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",
