@@ -19,7 +19,8 @@ import re
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 API = "https://api.coingecko.com/api/v3"
 CATEGORIES = ("tokenized-stock", "xstocks-ecosystem", "robinhood-chain-stocks-ecosystem", "ondo-global-markets",
@@ -60,7 +61,7 @@ def us_symbols() -> set[str]:
                 syms = {a["symbol"] for a in json.loads(r.read()) if a.get("tradable")}
             if syms:
                 break
-        except Exception:  # noqa: BLE001 - the next host
+        except Exception:  # noqa: BLE001, S112 - the next host (a missing key or a down host)
             continue
     if syms:
         _cache["us_symbols"] = (time.time(), syms)
@@ -114,7 +115,7 @@ def registry(is_stock: Callable[[str], bool], get: Callable[..., Any] = _get) ->
             try:
                 rows = get("/coins/markets", {"vs_currency": "usd", "category": cat, "per_page": 250, "page": page})
             except Exception:  # noqa: BLE001 - a category CoinGecko doesn't have
-                break
+                rows = []
             for r in rows or []:
                 ids.setdefault(r["id"], set()).add(cat)
             if not rows or len(rows) < 250:

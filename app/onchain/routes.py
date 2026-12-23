@@ -825,10 +825,7 @@ def build_markets_router(platform: Any) -> APIRouter:
         """Every tokenized stock Lombard lends against: each issuer's token on each network, and the US
         stock it tracks (CoinGecko's tokenized-stock categories; refreshed daily)."""
         from app.onchain import stocks
-        try:
-            rows = _read(stocks.cached, stocks.is_us_stock)
-        except HTTPException:
-            raise
+        rows = _read(stocks.cached, stocks.is_us_stock)
         out = [r for r in rows if (not underlying or r["underlying"] == underlying.upper()) and (not network or r["network"] == network)]
         return {"summary": stocks.summary(rows), "tokens": out[:2000]}
 
