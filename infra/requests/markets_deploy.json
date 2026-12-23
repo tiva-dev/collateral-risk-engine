@@ -1,6 +1,11 @@
 {
- "action": "balances",
+ "action": "deploy-network",
  "network": "all",
+ "networks": [
+  "stable-testnet",
+  "monad-testnet",
+  "polygon-amoy"
+ ],
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -17,5 +22,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "23 Dec 2026: balances after the founder's faucet claims (Monad, Amoy, Stable, X Layer)."
+ "note": "23 Dec 2026: vault v2 on Stable testnet (2.76 USDT0 after the founder's claims); Monad and Amoy dry-run for an estimate and skipped unless covered."
 }
