@@ -2,9 +2,7 @@
  "action": "deploy-network",
  "network": "all",
  "networks": [
-  "stable-testnet",
-  "monad-testnet",
-  "polygon-amoy"
+  "xlayer-testnet"
  ],
  "assets": {
   "TSLA": "",
@@ -22,5 +20,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "23 Dec 2026: vault v2 on Stable testnet (2.76 USDT0 after the founder's claims); Monad and Amoy dry-run for an estimate and skipped unless covered."
+ "note": "23 Dec 2026: vault v2 on X Layer testnet (0.2 OKB from the X Layer faucet)."
 }
