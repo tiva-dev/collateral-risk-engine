@@ -573,8 +573,29 @@ def build_markets_router(platform: Any) -> APIRouter:
         issuer's version of a stock counts): dollar loans with money available first, or
         ``sort=cheapest``. Lombard's own view beside each where it covers the collateral."""
         syms = [x for x in collateral.split(",") if x.strip()][:20]
-        return defi.markets(syms, loan, max(1, min(limit, 500)), views=_lombard_views(),
-                            sort="cheapest" if sort == "cheapest" else "relevant")
+        out = defi.markets(syms, loan, max(1, min(limit, 500)), views=_lombard_views(),
+                           sort="cheapest" if sort == "cheapest" else "relevant")
+        opened = _lombard_opened_rows({s.strip().upper() for s in syms})
+        out["markets"] = opened + out["markets"]
+        out["lombard_opened"] = len(opened)
+        return out
+
+    def _lombard_opened_rows(want: set[str]) -> list[dict[str, Any]]:
+        """The Morpho markets Lombard opened for tokenized stocks, as rows like Aave's and Morpho's own."""
+        rows = []
+        for key, d in DEPLOYMENTS.items():
+            for m in d.get("stock_markets_opened") or []:
+                if want and m["symbol"] not in want:
+                    continue
+                rows.append({"protocol": "Morpho", "kind": "variable rate", "opened_by_lombard": True, "network": key,
+                             "chain_id": d.get("chain_id"), "chain": d.get("label", key), "test": bool(d.get("test_network")),
+                             "market": f"{key}:{m['collateral_token']}", "collateral": m.get("token_symbol") or m["symbol"],
+                             "collateral_address": m["collateral_token"], "loan": m.get("loan", "tUSD"),
+                             "loan_address": m["loan_address"], "max_ltv": m.get("max_ltv"), "liquidation_ltv": m.get("liquidation_ltv"),
+                             "borrow_apy": m.get("borrow_apy", 0.08), "available_usd": None, "borrowed_usd": None,
+                             "morpho": m["morpho"], "params": m["params"],
+                             "lombard_view": "Lombard opened this market for the stock and prices it"})
+        return rows
 
     @r.get("/icons/{kind}/{a}")
     @r.get("/icons/{kind}/{a}/{b}")
