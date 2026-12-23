@@ -98,6 +98,14 @@ class DepositIn(BaseModel):
     refund_to: str = Field(..., min_length=20, max_length=100)   # on the origin network
 
 
+class StockBorrowIn(BaseModel):
+    collateral_token: str = Field(..., min_length=42, max_length=42)
+    collateral_raw: str = Field(..., min_length=1, max_length=40)
+    borrow_raw: str = Field(..., min_length=1, max_length=40)
+    receiver: str | None = Field(None, min_length=42, max_length=42)    # a saved address; default the owner
+    market: dict[str, Any] | None = None                                 # a row from /stocks/{symbol}/markets
+
+
 class VaultActionIn(BaseModel):
     action: str = Field(..., max_length=30)
     params: dict[str, Any] = Field(default_factory=dict)
@@ -788,6 +796,75 @@ def build_markets_router(platform: Any) -> APIRouter:
             return _read(deposits.status, deposit_address)
         except deposits.DepositError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    # ------------------------------------------------------------------ every tokenized stock (23 Dec 2026)
+
+    @r.get("/stocks")
+    def tokenized_stocks(underlying: str | None = None, network: str | None = None) -> dict[str, Any]:
+        """Every tokenized stock Lombard lends against: each issuer's token on each network, and the US
+        stock it tracks (CoinGecko's tokenized-stock categories; refreshed daily)."""
+        from app.onchain import stocks
+        try:
+            rows = _read(stocks.cached, stocks.is_us_stock)
+        except HTTPException:
+            raise
+        out = [r for r in rows if (not underlying or r["underlying"] == underlying.upper()) and (not network or r["network"] == network)]
+        return {"summary": stocks.summary(rows), "tokens": out[:2000]}
+
+    @r.get("/stocks/{symbol}/markets")
+    def stock_markets(symbol: str, chain_id: int | None = None) -> dict[str, Any]:
+        """Where a borrower can borrow against ``symbol`` (any issuer's token): Aave and Morpho markets
+        that already accept it, and the Morpho markets Lombard opened for it, with what each lends."""
+        from app.onchain import defi as D
+        sym = symbol.upper()
+        rows = [r for r in D.markets(collateral=[sym], limit=500)["markets"] if chain_id is None or r.get("chain_id") == chain_id]
+        lombard = []
+        for key, d in DEPLOYMENTS.items():
+            for m in d.get("stock_markets_opened") or []:
+                if m.get("symbol") == sym and (chain_id is None or d.get("chain_id") == chain_id):
+                    lombard.append({"protocol": "Morpho (opened by Lombard)", "network": key, "chain_id": d.get("chain_id"),
+                                    **m})
+        return {"symbol": sym, "markets": lombard + rows, "lombard_opened": len(lombard), "existing": len(rows),
+                "note": "Lombard opens a Morpho market for any tokenized stock that has none; a market lends only once "
+                        "lenders' money is in it."}
+
+    @r.post("/vaults/{network}/{owner}/borrow-stock")
+    def vault_borrow_stock(network: str, owner: str, body: StockBorrowIn) -> dict[str, Any]:
+        """Borrow against a tokenized stock in the vault: put it into the chosen Morpho or Aave market
+        (the deepest one that takes it when none is chosen), then borrow, in the vault's name."""
+        d = _chain(network)
+        if d.get("chain") == "solana" or "factory" not in d:
+            raise HTTPException(404, "stock borrowing: vault markets on EVM networks")
+        v = _read(wallet.vault, d, owner)
+        tok = body.collateral_token.lower()
+        m = body.market
+        if m is None:
+            cands = [x for x in d.get("stock_markets_opened") or [] if x["collateral_token"].lower() == tok]
+            if not cands:
+                from app.onchain import defi as D
+                cands = sorted([x for x in D.markets(limit=5000)["markets"] if (x.get("collateral_address") or "").lower() == tok
+                                and x.get("chain_id") == d.get("chain_id") and str(x.get("loan") or "").upper() in D.DOLLARS],
+                               key=lambda x: -(x.get("available_usd") or 0))
+            if not cands:
+                raise HTTPException(409, "no market takes this token on this network yet: Lombard opens one (POST "
+                                         "/markets/v1/stocks/open) or the vault moves it to a network with one")
+            m = cands[0]
+        recv = body.receiver or owner
+        try:
+            if m.get("pool"):                                   # Aave
+                txs = [wallet.vault_defi_tx(v["vault"], "aave_supply", {"pool": m["pool"], "asset": body.collateral_token,
+                                                                        "amount": body.collateral_raw}),
+                       wallet.vault_defi_tx(v["vault"], "aave_borrow", {"pool": m["pool"], "asset": m["loan_address"],
+                                                                        "amount": body.borrow_raw, "receiver": recv})]
+            else:                                               # Morpho
+                txs = [wallet.vault_defi_tx(v["vault"], "morpho_supply", {"morpho": m["morpho"], "params": m["params"],
+                                                                          "assets": body.collateral_raw}),
+                       wallet.vault_defi_tx(v["vault"], "morpho_borrow", {"morpho": m["morpho"], "params": m["params"],
+                                                                          "assets": body.borrow_raw, "receiver": recv})]
+        except (KeyError, ValueError, TypeError) as exc:
+            raise HTTPException(422, f"borrow-stock: {exc}") from exc
+        return {"network": network, "vault": v["vault"], "market": m, "transactions": txs,
+                "note": "Your vault puts the stock into the market and borrows in its own name; the loan goes to a saved address."}
 
     @r.post("/vaults/{network}/{owner}/action")
     def vault_action(network: str, owner: str, body: VaultActionIn) -> dict[str, Any]:
