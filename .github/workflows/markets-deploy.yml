@@ -179,10 +179,11 @@ jobs:
           if [ -z "$MORPHO" ]; then
             # Morpho Blue (BUSL-1.1, non-production use: a test network), built with its own settings (solc 0.8.19)
             forge install morpho-org/morpho-blue@v1.0.0 --no-git
-            (cd lib/morpho-blue && forge build src/Morpho.sol >/dev/null)
+            (cd lib/morpho-blue && forge build src/Morpho.sol >/dev/null 2>&1)
+            [ -s lib/morpho-blue/out/Morpho.sol/Morpho.json ] || { echo "::error::Morpho Blue did not build"; exit 1; }
             BYTECODE=$(jq -r .bytecode.object lib/morpho-blue/out/Morpho.sol/Morpho.json)
             ARGS=$(cast abi-encode "c(address)" $A | cut -c3-)
-            MORPHO=$(cast send --create "${BYTECODE}${ARGS}" --rpc-url $rpc --private-key "$PRIVATE_KEY" $GPX --json | jq -r .contractAddress)
+            MORPHO=$(cast send --rpc-url $rpc --private-key "$PRIVATE_KEY" $GPX --json --create "${BYTECODE}${ARGS}" | jq -r .contractAddress)
           fi
           echo "MARKETSDEPLOY [$n] morpho blue $MORPHO owner $(cast call $MORPHO 'owner()(address)' --rpc-url $rpc)"
           STOCKS=$(jq -r '[.assets[] | select(.symbol | test("^(TSLA|NVDA|AAPL|AMZN|MSFT|PLTR|NFLX|AMD)$"))] | sort_by(.symbol != "TSLA")
