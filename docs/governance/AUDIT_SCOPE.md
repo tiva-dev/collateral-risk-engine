@@ -1,33 +1,36 @@
-# Smart-contract audit scope: Lombard vaults, Lombard Markets and Tiva card settlement
+# Smart-contract audit scope: Lombard vaults, Lombard Markets and Tiva card wallets
 
-Prepared 24 December 2026 for an external security audit and sign-off. The contracts are signed off for two uses:
+Prepared 24 December 2026 for an external security audit and sign-off. There are two separate scopes. They share no custody and can be signed off separately:
 
-1. **Lombard Markets.** Borrowers hold collateral in their own vault, borrow against it from Lombard, Aave or Morpho, and move it between networks.
-2. **Tiva cards.** The same vault funds a card. The card program takes payments from it within a limit the owner sets, and settles them in USDC.
+- **Scope A, Lombard vaults and Lombard Markets.** Borrowers hold collateral in their own vault, borrow against it from Lombard, Aave or Morpho, and move it between networks. No card can spend from a vault.
+- **Scope B, Tiva card wallets.** A customer's wallet that takes any asset on any network and pays USDC to an external wallet at authorisation. Design: `docs/product/TIVA_CARD_WALLETS.md`.
 
 Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is the tag `audit-2026-12-a` on `consolidated/institutional`. No later commit is covered.
 
 ## 1. Contracts in scope
 
-| Contract | File | Lines (code) | Used by |
+| Contract | File | Lines (code) | Scope |
 |---|---|---|---|
-| VaultFactory | `src/v2/VaultFactory.sol` | 90 | Markets, cards |
-| Create3 (library) | `src/v2/Create3.sol` | 25 | Markets, cards |
-| LombardVault | `src/v2/LombardVault.sol` | ~325 | Markets, cards |
-| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | ~500 | Markets |
-| CardSettlement | `src/cards/CardSettlement.sol` | ~100 | Cards |
-| CctpAdapter | `src/bridges/CctpAdapter.sol` | 29 | Markets, cards (USDC settlement) |
-| Usdt0Adapter | `src/bridges/Usdt0Adapter.sol` | ~60 | Markets |
-| AcrossAdapter | `src/bridges/AcrossAdapter.sol` | 30 | Markets |
-| QuoteAdapter | `src/adapters/QuoteAdapter.sol` | 66 | Markets (sales), cards (swaps) |
-| PoolAdapter | `src/adapters/PoolAdapter.sol` | 61 | Markets (sales), cards (swaps) |
-| Swapper | `src/adapters/Swapper.sol` | 24 | Markets |
-| PushOracle | `src/PushOracle.sol` | 27 | Markets (prices) |
-| StockMarkets | `src/stocks/StockMarkets.sol` | 105 | Markets (stock collateral on Morpho) |
-| StockPriceFeed | `src/stocks/StockPriceFeed.sol` | 36 | Markets (stock prices where Chainlink has no feed) |
-| Interfaces | `src/Interfaces.sol` | 8 | All |
+| VaultFactory | `src/v2/VaultFactory.sol` | 84 | A |
+| Create3 | `src/v2/Create3.sol` | 25 | A, B |
+| LombardVault | `src/v2/LombardVault.sol` | 235 | A |
+| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 496 | A |
+| Usdt0Adapter | `src/bridges/Usdt0Adapter.sol` | 52 | A |
+| AcrossAdapter | `src/bridges/AcrossAdapter.sol` | 30 | A |
+| CctpAdapter | `src/bridges/CctpAdapter.sol` | 29 | A, B |
+| QuoteAdapter | `src/adapters/QuoteAdapter.sol` | 66 | A, B |
+| PoolAdapter | `src/adapters/PoolAdapter.sol` | 61 | A, B |
+| Swapper | `src/adapters/Swapper.sol` | 24 | A |
+| PushOracle | `src/PushOracle.sol` | 27 | A |
+| StockMarkets | `src/stocks/StockMarkets.sol` | 105 | A |
+| StockPriceFeed | `src/stocks/StockPriceFeed.sol` | 36 | A |
+| Interfaces | `src/Interfaces.sol` | 8 | A, B |
+| CardProgram | `src/cards/CardProgram.sol` | 76 | B |
+| CardWallet | `src/cards/CardWallet.sol` | 209 | B |
+| CardFloat | `src/cards/CardFloat.sol` | 79 | B |
+| ChainlinkPrice | `src/cards/ChainlinkPrice.sol` | 19 | B |
 
-That comes to about 1,490 lines of code, not counting comments.
+Scope A is 1,278 lines, and scope B adds 383. The five shared files count once.
 
 **Out of scope:**
 - `src/LombardMarket.sol` (v1, superseded).
@@ -48,13 +51,13 @@ Production runs with lending and automatic collateral sales off. They are in sco
 - **Market's power.** The market moves tokens only under LombardMarketV2's rules:
   - a collateral withdrawal Lombard's risk signer approved, which covers only the loan's own collateral and only goes to a saved address;
   - a liquidation sale through a listed adapter, with an oracle-based floor.
-- **Card.** The owner may turn on one listed card program, with a per-token allowance per period. While a card is on, every owner call that sends value out, and any change to the card, must be queued and wait the card's hold (3 minutes to 7 days). Raising the allowance takes effect at once; lowering it waits the hold.
 - **DeFi.** The owner can supply the vault's collateral to listed Morpho or Aave venues, borrow there to a saved address, and refinance between Morpho and Lombard in one transaction using Morpho's flash loan.
 
-**CardSettlement (Tiva).**
-- **Charge.** Tiva's operator charges a vault once per authorisation id. The vault's `cardPull` sends the tokens, and only what actually arrived counts. A token other than USDC is sold for USDC through a listed adapter at no less than the operator's minimum.
-- **Refund.** A refund goes back only to the vault that was charged, up to the amount charged.
-- **Settlement.** `settle` pays Tiva's settlement wallet on this network. `settleElsewhere` pays Tiva's remote settlement wallet through a listed bridge adapter (CCTP for USDC).
+**Card wallets (scope B).** `CardProgram` creates one `CardWallet` per customer, at one address on every EVM network.
+- **Terms.** The customer signs `payTo` and a daily limit. The signed domain has no chain id on purpose, so one signature works on every network. An operator must submit it.
+- **Payment.** On the card network, `pay` sends USDC to `payTo`. If USDC is short, it sells listed assets through listed adapters, each at no less than the oracle price less the asset's slippage limit. After a sale, at most a tenth of the payment plus $1 may be left as USDC.
+- **Another network.** `CardFloat.advance` pays `payTo` from Tiva's float, and `CardWallet.collect` repays the float on the asset's own network, with the same rules as `pay`.
+- **Withdrawal.** The customer can take anything out after 10 minutes, within a day of that, or at once with an operator's signature.
 
 **StockMarkets.**
 - Opens Morpho Blue markets for any tokenized stock. Morpho's governance must have enabled the IRM and LLTV.
@@ -64,55 +67,56 @@ Production runs with lending and automatic collateral sales off. They are in sco
 
 | Role | Holder (test networks) | Can | Cannot |
 |---|---|---|---|
-| Factory admin | deployer `0x85f2…861F` | Propose an implementation (active after 7 days; the first one at once). Set the market and wrapped native token once each. Add or remove DeFi venues, bridge adapters and card programs. | Touch any vault's tokens. Change an existing vault's code or address. |
-| Vault owner | the borrower (EOA or passkey smart account) | Everything in §2 for their own vault. Transfer ownership (two steps). | Move pledged tokens. Skip a card hold. Send to an unsaved address. |
+| Factory admin | deployer `0x85f2…861F` | Propose an implementation (active after 7 days; the first one at once). Set the market and wrapped native token once each. Add or remove DeFi venues and bridge adapters. | Touch any vault's tokens. Change an existing vault's code or address. |
+| Vault owner | the borrower (EOA or passkey smart account) | Everything in §2 for their own vault. Transfer ownership (two steps). | Move pledged tokens. Send to an unsaved address. |
 | Market owner | deployer | List assets with their oracle, staleness and slippage. Allow sale adapters. Set the risk signer and keeper. | Move vault tokens directly. |
 | Risk signer | `0x99cf…8e4F` (back end) | Sign loan terms and collateral withdrawals. | Act without the owner's transaction. |
 | Keeper | `0x7b86…323a` | Liquidate loans past their thresholds, through allowed adapters above the floor. Push stock prices. | Sell below the floor. Sell more than the target needs. |
-| Card operator | Tiva | Charge within each vault's allowance. Refund. Settle to Tiva's wallets. | Pull beyond the allowance or pull pledged tokens. Pay anyone but Tiva's settlement wallets or the charged vault. |
-| CardSettlement owner | Tiva | Set operators, adapters and the settlement wallets. | — |
+| Card operator (B) | Tiva | Pay within the customer's signed terms. Advance from the float within its caps. Send the float's USDC to its home address. Countersign withdrawals and new terms. | Change `payTo` or the limit without the customer's signature. Stop a delayed withdrawal. Sell below the floor. |
+| Card programme owner (B) | Tiva | Set operators, assets with oracles, adapters, the float and its limits. | Move a customer's tokens directly. Change a wallet's code. |
+| Card customer (B) | the cardholder | Sign terms, withdraw, stop the card, move the wallet to a new key. | Withdraw at once without an operator's signature. |
 
 ## 4. Trust assumptions the auditors should challenge
 
 1. **The market owner's oracle and adapter lists.** A malicious or compromised market owner could list a bad oracle or adapter and then liquidate at bad prices. Before main networks, the owner and the factory admin will be a multisig behind a timelock.
 2. **The risk signer.** It approves loans and collateral withdrawals. The contract re-checks the LTV after a withdrawal and limits it to the loan's own collateral.
-3. **The card operator.** It is trusted to charge only for authorisations the card issuer actually approved, and to set a fair `minUsdc` on swaps. Its reach is limited to what each vault owner allowed per period.
+3. **The card operator (B).** It is trusted to charge only what the issuer authorised. A stolen key can send USDC only to a customer's signed `payTo` or Tiva's float. The daily limit counts separately on each network, so the most that can be taken in a day is the limit times the number of networks.
 4. **The factory's lists.** A listed bridge adapter receives approval only for the amount the owner sends, inside the owner's own transaction.
 5. **The keeper's stock prices.** Only where Chainlink has no feed. One update may move a price at most 25%.
-6. **External protocols.** Circle CCTP V2, USDT0 (LayerZero OFT), Across V3, Morpho Blue, Aave V3 and Uniswap.
+6. **The card programme owner's lists (B).** A malicious owner could list a bad oracle and a bad adapter together, and an operator could then sell a wallet's assets badly, up to the daily limit. The owner will be a multisig behind a timelock.
+7. **A card network confirmation (B)** is the operator of Base confirming the block, before final settlement on Ethereum.
+8. **External protocols.** Circle CCTP V2, USDT0 (LayerZero OFT), Across V3, Morpho Blue, Aave V3 and Uniswap.
 
 ## 5. Findings fixed before the audit (this review)
 
 | # | Severity (our view) | Finding | Fix |
 |---|---|---|---|
-| 1 | Medium | A withdrawal queued before a card was turned on (when there was no hold) could run the moment the card was on. That let the owner empty the vault right after a card payment was approved. | The hold counts from the moment of queuing, and only a queue made while the current card is on counts (`cardSince`, `runsFrom`). Test: `test_a_call_queued_before_the_card_cannot_skip_its_hold`. |
-| 2 | Medium | Lombard's signed collateral withdrawal could move any token in the vault, not only the loan's collateral. That was a way around the card hold if the risk signer erred. | It moves only the loan's own collateral. Test: `test_a_signed_withdrawal_cannot_take_a_token_that_is_not_collateral`. |
-| 3 | Medium | `CardSettlement.charge` booked the requested amount, not what arrived. A contract posing as a vault could book a charge and then a refund out of the USDC waiting for settlement. It also made outside calls before recording the charge. | The charge is recorded before any outside call, and only the amount that actually arrived counts. Test: `test_a_charge_counts_only_what_the_vault_actually_sent`. |
-| 4 | Low | `cardAvailable` reverted when the allowance was lowered below what had been used. | Now returns 0. Test: `test_card_available_is_zero_after_the_limit_is_lowered_below_what_was_used`. |
-| 5 | Low | Usdt0Adapter declared the wrong return types for OFT `send`. | Corrected to `(MessagingReceipt, OFTReceipt)`. Checked against the live contract on an Ethereum fork. |
+| 1 | Medium | Lombard's signed collateral withdrawal could move any token in the vault, not only the loan's collateral. | It moves only the loan's own collateral. Test: `test_a_signed_withdrawal_cannot_take_a_token_that_is_not_collateral`. |
+| 2 | Low | Usdt0Adapter declared the wrong return types for OFT `send`. | Corrected, and checked against the live contract on an Ethereum fork. |
+| 3 | Design | The vault carried card allowances, holds and a queue, and the review found three faults in that code and its settlement contract. | All of it was removed. Cards have their own wallet contract (scope B). |
 
-Vaults already deployed on test networks use the earlier implementation. Main-network vaults will use the implementation at the audit tag.
+Vaults already deployed on test networks use the earlier implementation, with the card code. Main-network vaults will use the implementation at the audit tag.
 
 ## 6. Static analysis (Slither 0.11.3, in CI)
 
-Slither runs on every contracts change (job `analysis` in `.github/workflows/contracts.yml`). On the contracts in scope it reports 116 findings: 2 High, 25 Medium and 89 Low. We triaged them as follows:
+Slither runs on every contracts change (job `analysis` in `.github/workflows/contracts.yml`). On the contracts in scope it reports 137 findings: 4 High, 24 Medium and 109 Low. We triaged them as follows:
 
 - **High, arbitrary-send-erc20 in `QuoteAdapter.sell`: false positive.** The `from` is a maker on the owner's list, the maker signed the quote (EIP-712, any EIP-1271 wallet), and each nonce is used once.
-- **High, arbitrary-send-eth in `LombardVault.wrapNative`: false positive.** The ETH goes to the factory's wrapped native token, which the admin sets once.
+- **High, arbitrary-send-eth: false positives.** `LombardVault.wrapNative` and `CardWallet._sell` send only to the wrapped native token the admin set once. `CardWallet._send` is the customer's own withdrawal.
+- **Medium, divide-before-multiply in `CardWallet._sell`.** The floor loses less than one USDC unit to rounding.
 - **Medium, reentrancy-no-eth.**
-  - `CardSettlement.charge` is fixed (finding 3).
   - `LombardMarketV2.liquidate` is `nonReentrant` and keeper-only.
   - `StockMarkets.open` and `openWithOracle` call only Morpho Blue and a feed they just deployed.
 - **Medium, locked-ether (CctpAdapter, AcrossAdapter): false positive.** `bridge` is payable because the shared interface is (USDT0 needs a fee), but both adapters revert on any value (`NoValue`, tested).
 - **Medium, unused-return.** These are return values of Morpho and Aave calls whose effects are checked separately: balances measured before and after, positions read back.
-- **Medium, incorrect-equality.** These are deliberate zero checks (`t == 0`, `amount == 0`). None compare balances an attacker can change.
+- **Medium, incorrect-equality.** These are deliberate zero checks. None compare balances an attacker can change.
 - **Medium, uninitialized-local.** `value` in `borrow` is an accumulator that starts at zero.
 - **Low and informational.** Calls in loops (bounded by the loan's asset list), events after calls, and timestamps used for deadlines and holds. These are by design.
 
 ## 7. Tests
 
-- **Unit and fuzz tests.** `forge test`: 102 passed and 0 failed at the audit commit. The 10 skipped tests are the fork tests, which run in their own workflow. Fuzz tests cover:
-  - the card never taking more than the allowance per period, and nobody but the card program pulling;
+- **Unit and fuzz tests.** `forge test`: 115 passed and 0 failed at the audit commit. The 10 skipped tests are the fork tests, which run in their own workflow. Fuzz tests cover:
+  - card spending never passing the signed daily limit;
   - the lender never being paid more than the debt;
   - sale floors.
 - **Main-network fork tests.** Workflow `contracts-fork.yml`; no keys, no transactions:
@@ -120,31 +124,34 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
   - the same vault address on Base, Ethereum and Robinhood Chain;
   - a passkey smart account owning a vault;
   - sale adapters against Uniswap;
+  - a $25 card payment from ETH on Base, through Uniswap with Chainlink's ETH/USD feed as the floor;
   - custody of real tokenized stocks;
   - Morpho refinancing.
 - **On test networks.**
   - Vault v2 is deployed on 14 networks.
   - An end-to-end CCTP send moved 1 USDC from a vault on Arc to the same vault address on Sepolia.
   - On Arc, 11 stock markets were opened on Morpho and the vault borrowed against 1 TSLA.
-- **Coverage.** `forge coverage` runs in the same CI job. At the audit commit, in-scope contracts have **89% line and 48% branch coverage**:
+- **Coverage.** `forge coverage` runs in the same CI job. At the audit commit, the contracts (including the out-of-scope ones, without test helpers) have **89% line and 53% branch coverage**:
 
 | Contract | Lines | Branches |
 |---|---|---|
 | VaultFactory | 100% | 57% |
-| LombardVault | 83% | 71% |
-| LombardMarketV2 | 88% | 32% |
-| CardSettlement | 94% | 30% |
+| LombardVault | 79% | 59% |
+| LombardMarketV2 | 88% | 36% |
+| CardWallet | 98% | 83% |
+| CardProgram | 100% | 67% |
+| CardFloat | 84% | 86% |
 | StockMarkets | 85% | 64% |
 | QuoteAdapter | 100% | 100% |
 | CctpAdapter, Usdt0Adapter, AcrossAdapter | 100% | 100% |
 
-  Branch coverage is weakest in LombardMarketV2 and CardSettlement. Most of the uncovered branches there are revert paths.
+  Branch coverage is weakest in LombardMarketV2, mostly in its revert paths.
 
 ## 8. What we ask the auditors to focus on
 
-1. Can anything but the owner's own saved addresses, the market's two rules or the card allowance move a vault's tokens or native coin?
-2. Can a card hold be skipped, shortened or replayed? Consider queue, unqueue, card changes, ownership transfer, the native coin, and the DeFi and refinancing paths.
-3. Is CardSettlement charged once per authorisation, refunded only to the charged vault, and settled only to Tiva's wallets?
+1. Can anything but the owner's own saved addresses or the market's two rules move a vault's tokens or native coin?
+2. Can the native coin, the DeFi paths or ownership transfer be used to move pledged collateral?
+3. Can a card wallet (B) pay anywhere but the signed `payTo` or the float, twice for one authorisation, past its limit, or below the price floor? Can the customer defeat a payment already approved, or Tiva block a withdrawal?
 4. Can liquidation, the oracle checks or the refinancing flash loan be abused (price staleness, rounding, rebasing or fee-on-transfer tokens)?
 5. Are the CREATE3 vault addresses and the implementation delay sound on every EVM chain, including chains where native-coin semantics differ?
 6. Are the adapters' integrations right: CCTP V2 `depositForBurn`, USDT0 `send` and Across `depositV3` (including refunds to the vault when a fill expires)?
