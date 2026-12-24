@@ -1,0 +1,90 @@
+{
+  "key": "polygon-amoy",
+  "label": "Polygon Amoy",
+  "chain_id": 80002,
+  "rpc": "https://polygon-amoy-bor-rpc.publicnode.com",
+  "gas": "POL",
+  "explorer": "https://amoy.polygonscan.com",
+  "mark": "polygon",
+  "order": 7,
+  "deployed_run": "51552871519",
+  "tusd": "0x1F2047A0ae7909900a372F97AEaa6129d4b09EB1",
+  "factory": "0x29569497A114f0F6abACc191AbA6B0a49a291feF",
+  "market": "0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D",
+  "vault": "0x43DB1A332B4965c21e1e9c459c0385ecEf2cA7D6",
+  "quote_adapter": "0xf47dFADC9A90B29949ECB40Ad8e2A4f639DCd5AF",
+  "liquidity_factory": "0xE58EcfC93c70a2d708B21C4f333606385dF01e83",
+  "vault_impl": "0x13Ca3b08692FEAcEb429f96648ae435526709F21",
+  "cctp_adapter": "0x08D8155e7BD4809C60387BEFf29A654AA82Ef841",
+  "wrapped_native": "0x3f94D0D6833B66537Af477f53E85c5ECa8B2602f",
+  "cctp_usdc": "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
+  "cctp_domain": 7,
+  "assets": [
+    {
+      "symbol": "AAPL",
+      "decimals": 18,
+      "token": "0x267137b26d7722Ff14DC357457Bb8B89Eb334e7B",
+      "oracle": "0x9CEb1a859487A371C758474d3cEc8A55B0bB24e9"
+    },
+    {
+      "symbol": "AMD",
+      "decimals": 18,
+      "token": "0x1332a3ab38A0BFB997a22b0d3AC9f2586Baf9622",
+      "oracle": "0x85b53f576D2AcA74e2dE8a8E3df49C2aE7eFCe10"
+    },
+    {
+      "symbol": "AMZN",
+      "decimals": 18,
+      "token": "0x4B67a0295CF9977c754116652EFD2aF98eb360DE",
+      "oracle": "0xB71d4aE2FA0877F88BB477665098Efa9D4dCec65"
+    },
+    {
+      "symbol": "BTC",
+      "decimals": 8,
+      "token": "0x15f79086EC868F66e3DF96c2d92d0B9d4aC7BD76",
+      "oracle": "0x7a2392eEE44807faAeC989795E944670fb68FDa6"
+    },
+    {
+      "symbol": "ETH",
+      "decimals": 18,
+      "token": "0xAAd4Fc688b0A1f3AFbD0b2E2B16209b2F42FCdaf",
+      "oracle": "0x58D0652f65Fe21eCFa69C3f272D8C3C450c4dC90"
+    },
+    {
+      "symbol": "MSFT",
+      "decimals": 18,
+      "token": "0x9A8F1A7C47963960e32Dfa96E49Aa46624440912",
+      "oracle": "0x3ee9fA6993Ed44d68e5f5629c6b7843FC992AfcF"
+    },
+    {
+      "symbol": "NFLX",
+      "decimals": 18,
+      "token": "0xD0391652EB882808194c7589fBd8EA8c8045b58B",
+      "oracle": "0x67AC3cDB2eDA880E248930d353f2fd5A7F5D3eA5"
+    },
+    {
+      "symbol": "NVDA",
+      "decimals": 18,
+      "token": "0x0ecAC01A8776FFa251F3fC454b1638A21fb99659",
+      "oracle": "0x1DaA8737e04f9F839F20FB51aAaDfC1f249dd4A1"
+    },
+    {
+      "symbol": "PLTR",
+      "decimals": 18,
+      "token": "0x1008Ae8A0210C1f983b4d3062db276CC913FA062",
+      "oracle": "0x1D37Ef2d31Ad9F83905C050D26a0f5d31226513B"
+    },
+    {
+      "symbol": "TSLA",
+      "decimals": 18,
+      "token": "0x755ffc4AB785102b834354F250116e7b64363f91",
+      "oracle": "0x9360d4839D65f87Bc44ca610843eC63F9F42ECbE"
+    },
+    {
+      "symbol": "WPOL",
+      "decimals": 18,
+      "token": "0x3f94D0D6833B66537Af477f53E85c5ECa8B2602f",
+      "oracle": "0x48d98D65C411f793375bd2AAF5A04B35Fd289435"
+    }
+  ]
+}

@@ -2,21 +2,10 @@
  "action": "deploy-network",
  "network": "all",
  "networks": [
-  "robinhood-testnet",
-  "ethereum-sepolia",
   "base-sepolia",
   "arbitrum-sepolia",
   "optimism-sepolia",
-  "unichain-sepolia",
-  "ink-sepolia",
-  "polygon-amoy",
-  "avalanche-fuji",
-  "bnb-testnet",
-  "monad-testnet",
-  "plasma-testnet",
-  "xlayer-testnet",
-  "arc-testnet",
-  "stable-testnet"
+  "ink-sepolia"
  ],
  "assets": {
   "TSLA": "",
@@ -34,5 +23,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "24 Dec 2026: the vault version for the audit, on every test network that has the gas."
+ "note": "24 Dec 2026: the audit version on the four networks the balance minimum had skipped (a deploy there costs well under 0.001 ETH)."
 }

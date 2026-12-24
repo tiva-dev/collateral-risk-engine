@@ -12,8 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REG = json.loads((ROOT / "infra/markets/testnets.json").read_text())
 KEYS = {"robinhood-testnet": "robinhood-testnet-v3"}   # v2 there predates today's vault code
-KEYS_RECORDED = ("tusd", "factory", "market", "vault", "quote_adapter", "liquidity_factory", "vault_impl", "cctp_adapter",
-                 "card_program")
+KEYS_RECORDED = ("tusd", "factory", "market", "vault", "quote_adapter", "liquidity_factory", "vault_impl", "cctp_adapter")
 
 
 def main() -> None:
