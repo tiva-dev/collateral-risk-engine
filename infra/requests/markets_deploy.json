@@ -35,5 +35,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "24 Dec 2026: the vault and market with every security-review fix, on all 16 test networks, Monad and Tempo for the first time."
+ "note": "24 Dec 2026: the vault and market with every security-review fix, from their stored bytecode, on all 16 test networks, Monad and Tempo for the first time."
 }

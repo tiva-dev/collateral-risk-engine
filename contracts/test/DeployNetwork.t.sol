@@ -40,7 +40,9 @@ contract DeployNetworkTest is Test {
                 (vault,) = abi.decode(logs[i].data, (address, address));
             }
         }
-        bytes memory init = abi.encodePacked(type(VaultFactory).creationCode, abi.encode(deployer));
+        // the stored bytecode, the only one that is ever deployed
+        bytes memory code = vm.parseBytes(string.concat("0x", vm.trim(vm.readFile("deployments/VaultFactory.hex"))));
+        bytes memory init = abi.encodePacked(code, abi.encode(deployer));
         assertEq(factory, vm.computeCreate2Address(keccak256("lombard-vault-factory-v2"), keccak256(init), CREATE2_DEPLOYER),
                  "factory not at the shared CREATE2 address");
         assertEq(vault, VaultFactory(factory).vaultOf(deployer));

@@ -15,7 +15,7 @@ Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `c
 | VaultFactory | `src/v2/VaultFactory.sol` | 125 |
 | Create3 | `src/v2/Create3.sol` | 25 |
 | LombardVault | `src/v2/LombardVault.sol` | 273 |
-| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 588 |
+| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 586 |
 | Usdt0Adapter | `src/bridges/Usdt0Adapter.sol` | 64 |
 | AcrossAdapter | `src/bridges/AcrossAdapter.sol` | 50 |
 | CctpAdapter | `src/bridges/CctpAdapter.sol` | 41 |
@@ -30,14 +30,14 @@ Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `c
 | DeFi (interfaces only) | `src/liquidity/DeFi.sol` | 74 |
 | Interfaces (interfaces only) | `src/Interfaces.sol` | 8 |
 
-In total 1,740 lines of code, not counting comments.
+In total 1,738 lines of code, not counting comments.
 
 **Out of scope:**
 - `src/LombardMarket.sol` (v1, superseded).
 - The rest of `src/liquidity/` (lender vaults; a second phase, when lending opens).
 - `src/stocks/StreamsStockFeed.sol` (Chainlink Data Streams is a paid product we don't use; the contract stays in the repository unused).
 - `src/testnet/*` (test tokens, a test wrapped-native token and a test interest-rate model).
-- Scripts and tests, except `script/DeployMain.s.sol`, which fixes the main-network addresses and should be read.
+- Scripts and tests, except `script/DeployMain.s.sol` and `script/Stored.sol`, which fix the main-network addresses and should be read.
 - The Solana programs in `solana/` (a separate scope, only needed if Solana vaults go live).
 
 Production runs with lending and automatic collateral sales off. They are in scope anyway, so the sign-off covers them when they are turned on.
@@ -45,7 +45,8 @@ Production runs with lending and automatic collateral sales off. They are in sco
 ## 2. What the system does
 
 **Vault.**
-- **Addresses.** Each owner gets one vault, at the same address on every EVM network with standard contract addresses (not ZK Stack chains such as ZKsync Era). The address is CREATE3 from the factory and the owner only. The factory has one address on every network, through CREATE2 salt `lombard-vault-factory-v2`, its first admin and its code. The code is stored in `contracts/deployments/VaultFactory.hex`, carries no metadata hash, and CI fails if a build differs from it.
+- **Addresses.** Each owner gets one vault, at the same address on every EVM network with standard contract addresses (not ZK Stack chains such as ZKsync Era). The address is CREATE3 from the factory and the owner only. The factory has one address on every network, through CREATE2 salt `lombard-vault-factory-v2`, its first admin and its code. The code carries no metadata hash.
+- **Stored bytecode.** The compiled code of VaultFactory, LombardVault and LombardMarketV2 is stored in `contracts/deployments/*.hex`, and only that code is deployed. It matters: solc's output for the same LombardMarketV2 source changes with the other files compiled beside it (23,717 to 24,156 bytes of a 24,576 limit in the three cases we measured). CI rebuilds with `forge build --force --skip test script`, compares, and checks the size.
 - **Implementations.** A vault is an EIP-1167 clone of the factory's implementation at the moment it is created. Later implementations don't change existing vaults. While a new implementation waits, only the owner can create their own vault. The admin can pause new vaults at once.
 - **Deposits.** Anyone can send tokens or the native coin to the vault address, even before the vault is deployed. The native coin counts as the wrapped native token and is wrapped when it is pledged or moved.
 - **Owner's withdrawals.** The owner moves tokens out only to saved withdrawal addresses, or to the vault's own address (or a saved address) on another network through a listed bridge adapter. After an ownership transfer, the vault no longer sends to its own address elsewhere, because that address belongs to the first owner, and the new owner starts with none of the old owner's saved addresses.
@@ -107,7 +108,7 @@ Each exploit is now a test that must fail, in `test/Review.t.sol` unless named. 
 | M-5 | Pledged Aave tokens could leave through `aaveWithdraw`. | The holdings check covers every owner call. Aave receipts can't be listed as collateral. |
 | M-6 | `aaveBorrow` could send out a pledged token. | It sends only what the pool paid in, and the holdings check applies. New venues wait two days. |
 | M-7 | The first admin controls every network not set up yet. | This can't be removed without changing the address design. The main-network script insists on a deployed multisig, and section 4 states the condition. |
-| M-8 | A comment changed every vault's address. | No metadata in the bytecode, a fixed compiler, EVM version and Foundry version, stored bytecode, and a CI check. |
+| M-8 | A comment changed every vault's address. | No metadata in the bytecode, a fixed compiler, EVM version and Foundry version, and stored bytecode that CI checks and every deployment uses. |
 | M-9 | The risk signer alone could make a loan liquidatable. | Level updates stay within 20 points of the opening levels. |
 | L-1 | A margin call on a pending level could be wiped. | `refresh` compares with the lower of the two levels. |
 | L-2 | Interest could vanish or compound. | Simple interest on the principal, exact however often the loan is touched. |
@@ -205,6 +206,7 @@ The branches left are mostly refusals no test triggers. LombardVault's 60% is th
 - **An old price favours the borrower.** The 150% rule can delay a justified margin call while a feed is down.
 - **A lender that is a contract** needs a way to call `writeOff`. LiquidityVault (out of scope) doesn't have one yet.
 - **A native coin with an ERC-20 of its own.** The holdings check covers the case the review described. Each new network should still be checked before it is set up.
+- **Tempo** has no native coin. Vaults and loans work there, but USDT0 leaves Tempo only with a LayerZero fee paid in a token, which `Usdt0Adapter` does not do. USDT can arrive there.
 - **Across.** The adapter calls `depositV3` with the route parameters from Across's quote. Across now recommends taking the deposit target from each quote. If Across retires `depositV3`, the adapter must be replaced.
 - **A stolen owner key.** The owner can add a withdrawal address and use it at once. Only collateral pledged to a loan is protected from the owner's own key.
 - **The loan's token as collateral.** An honest refinancing whose new loan counts the flash-loaned token as collateral is refused. The owner repays the Morpho loan first in that case.

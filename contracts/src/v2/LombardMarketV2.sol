@@ -297,8 +297,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         uint256 value;
         for (uint256 i; i < assets.length; ++i) {
             for (uint256 j; j < i; ++j) if (assets[j] == assets[i]) revert NotAllowed();
-            AssetConfig storage c = _asset[assets[i]][address(o.loanToken)];
-            if (!c.listed || (!o.allAssets && !offerAccepts[t.offerId][assets[i]])) revert NotAccepted(assets[i]);
+            AssetConfig storage c = _accepted(t.offerId, o, assets[i]);
             uint256 held = _held(vault, assets[i]);
             if (held < amounts[i]) revert Short(assets[i]);
             value += _valueOf(c, held);
@@ -358,9 +357,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         Offer storage o = _offers[l.offerId];
         LombardVault v = LombardVault(payable(l.vault));
         if (v.owner() != msg.sender || v.refinancing()) revert NotAllowed();
-        AssetConfig storage c = _asset[asset][address(o.loanToken)];
-        if (!c.listed || (!o.allAssets && !offerAccepts[l.offerId][asset])) revert NotAccepted(asset);
-        _valueOf(c, 1);
+        _valueOf(_accepted(l.offerId, o, asset), 1);
         if (_slot(l, asset) != l.assets.length) return;
         if (l.assets.length == MAX_ASSETS) revert TooMuch();
         l.assets.push(asset);
@@ -384,12 +381,8 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         if (!l.open || v.owner() != msg.sender || !v.withdrawalAddress(to)) revert NotAllowed();
         // Only the loan's own collateral: anything else in the vault leaves by the owner's own withdraw.
         if (_slot(l, asset) == l.assets.length) revert NotAllowed();
-        if (block.timestamp > deadline) revert Expired();
-        if (usedNonce[nonce]) revert NonceUsed();
-        bytes32 h = _hashTypedDataV4(keccak256(abi.encode(WITHDRAWAL_TYPEHASH, loanId, asset, amount, maxLtvBps, nonce,
-                                                          deadline)));
-        if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
-        usedNonce[nonce] = true;
+        _useSignature(keccak256(abi.encode(WITHDRAWAL_TYPEHASH, loanId, asset, amount, maxLtvBps, nonce, deadline)),
+                      nonce, deadline, sig);
         v.release(asset, amount, to);
         if (maxLtvBps >= _effective(l).callBps || _owed(l) * BPS > _value(l, true) * maxLtvBps) revert OverLtv();
         emit CollateralWithdrawn(loanId, asset, amount, to);
@@ -408,8 +401,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         _reduce(l, amount);
         _deliver(o.lender, o.loanToken, amount);
         emit Repaid(loanId, msg.sender, amount, l.debt);
-        if (l.debt == 0) _close(loanId, l);
-        else _clearCallIfCured(loanId, l);
+        _settle(loanId, l);
     }
 
     /// Money a token refused to deliver to a lender or a vault. Anyone may send it on, only to them.
@@ -439,11 +431,8 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     {
         Loan storage l = _loans[loanId];
         if (!l.open) revert Closed();
-        if (block.timestamp > deadline) revert Expired();
-        if (usedNonce[nonce]) revert NonceUsed();
-        bytes32 h = _hashTypedDataV4(keccak256(abi.encode(LEVEL_UPDATE_TYPEHASH, loanId, _hashLevels(lv), nonce, deadline)));
-        if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
-        usedNonce[nonce] = true;
+        _useSignature(keccak256(abi.encode(LEVEL_UPDATE_TYPEHASH, loanId, _hashLevels(lv), nonce, deadline)),
+                      nonce, deadline, sig);
         _checkLevels(lv, 0);
         if (_far(lv.callBps, l.opened.callBps) || _far(lv.liquidationBps, l.opened.liquidationBps)
             || _far(lv.targetBps, l.opened.targetBps)) revert BadLevels();
@@ -465,9 +454,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         Loan storage l = _loans[loanId];
         if (!l.open || l.callDeadline != 0) revert NotAllowed();
         uint256 ltv = _ltv(l, false);
-        Levels memory lv = _effective(l);
-        uint16 callAt = l.pendingFrom != 0 && l.pending.callBps < lv.callBps ? l.pending.callBps : lv.callBps;
-        if (ltv <= callAt) revert NotLiquidatable();
+        if (ltv <= _callAt(l)) revert NotLiquidatable();
         l.callDeadline = uint64(block.timestamp) + _offers[l.offerId].cureWindow;
         emit MarginCall(loanId, ltv, l.callDeadline);
     }
@@ -509,8 +496,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         _deliver(o.lender, o.loanToken, toLender);
         _deliver(l.vault, o.loanToken, toVault);
         emit Liquidated(loanId, asset, amount, proceeds, toLender, toVault, l.debt);
-        if (l.debt == 0) _close(loanId, l);
-        else _clearCallIfCured(loanId, l);
+        _settle(loanId, l);
     }
 
     // ------------------------------------------------------------------ the vault's question
@@ -586,13 +572,23 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     // ------------------------------------------------------------------ internals
 
     function _useTerms(LoanTerms calldata t, bytes calldata sig) internal {
-        if (block.timestamp > t.deadline) revert Expired();
-        if (usedNonce[t.nonce]) revert NonceUsed();
-        bytes32 h = _hashTypedDataV4(keccak256(abi.encode(LOAN_TERMS_TYPEHASH, t.borrower, t.offerId, t.portfolio,
-                                                          t.amount, t.maxLtvBps, _hashLevels(t.levels), t.nonce,
-                                                          t.deadline)));
-        if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
-        usedNonce[t.nonce] = true;
+        _useSignature(keccak256(abi.encode(LOAN_TERMS_TYPEHASH, t.borrower, t.offerId, t.portfolio, t.amount,
+                                           t.maxLtvBps, _hashLevels(t.levels), t.nonce, t.deadline)),
+                      t.nonce, t.deadline, sig);
+    }
+
+    /// Lombard's signature on a message: in time, once, and from the risk signer.
+    function _useSignature(bytes32 structHash, uint64 nonce, uint64 deadline, bytes calldata sig) internal {
+        if (block.timestamp > deadline) revert Expired();
+        if (usedNonce[nonce]) revert NonceUsed();
+        if (ECDSA.recover(_hashTypedDataV4(structHash), sig) != riskSigner) revert BadSignature();
+        usedNonce[nonce] = true;
+    }
+
+    /// The asset's configuration, if it is listed and the offer takes it.
+    function _accepted(uint64 offerId, Offer storage o, address asset) internal view returns (AssetConfig storage c) {
+        c = _asset[asset][address(o.loanToken)];
+        if (!c.listed || (!o.allAssets && !offerAccepts[offerId][asset])) revert NotAccepted(asset);
     }
 
     function _hashLevels(Levels calldata lv) internal pure returns (bytes32) {
@@ -630,13 +626,23 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         emit LoanClosed(loanId);
     }
 
+    /// After a payment: the loan closes if nothing is owed, or its margin call may be answered.
+    function _settle(uint256 loanId, Loan storage l) internal {
+        if (l.debt == 0) _close(loanId, l);
+        else _clearCallIfCured(loanId, l);
+    }
+
+    /// The level a margin call goes by: the loan's own, or a tighter one already signed and pending.
+    function _callAt(Loan storage l) internal view returns (uint16 callAt) {
+        callAt = _effective(l).callBps;
+        if (l.pendingFrom != 0 && l.pending.callBps < callAt) callAt = l.pending.callBps;
+    }
+
     /// On an old price nothing is cleared and nothing fails: a repayment always goes through, and anyone
     /// may ``refresh`` once the price is back.
     function _clearCallIfCured(uint256 loanId, Loan storage l) internal {
         if (l.callDeadline == 0) return;
-        uint16 callAt = _effective(l).callBps;
-        if (l.pendingFrom != 0 && l.pending.callBps < callAt) callAt = l.pending.callBps;     // the level a call may use
-        if (_priced(l) && _ltv(l, true) <= callAt) {
+        if (_priced(l) && _ltv(l, true) <= _callAt(l)) {
             l.callDeadline = 0;
             emit MarginCallCleared(loanId);
         }

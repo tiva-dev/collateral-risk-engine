@@ -81,11 +81,15 @@ jobs:
           assert ds, 'Slither did not run'
           assert not new, 'new High findings: ' + str([x['description'][:200] for x in new])
           "
-      - name: The factory's bytecode is the stored one (every vault's address depends on it)
+      - name: The core contracts' bytecode is the stored one, the only one deployed (every vault's address depends on it)
         run: |
           forge build --force --skip test script >/dev/null
-          jq -r .bytecode.object out/VaultFactory.sol/VaultFactory.json | sed 's/^0x//' | diff - deployments/VaultFactory.hex >/dev/null \
-            || { echo "::error::VaultFactory's bytecode differs from deployments/VaultFactory.hex"; exit 1; }
+          for c in VaultFactory LombardVault LombardMarketV2; do
+            jq -r .bytecode.object out/$c.sol/$c.json | sed 's/^0x//' | diff - deployments/$c.hex >/dev/null \
+              || { echo "::error::$c's bytecode differs from deployments/$c.hex"; exit 1; }
+            n=$(( ($(jq -r .deployedBytecode.object out/$c.sol/$c.json | wc -c) - 3) / 2 )); echo "$c $n bytes"
+            [ "$n" -le 24576 ] || { echo "::error::$c is over the contract size limit"; exit 1; }
+          done
       - name: Coverage
         run: forge coverage --report summary --ir-minimum --no-match-coverage "(test|script|testnet)" 2>&1 | tail -60
       - uses: actions/upload-artifact@v4

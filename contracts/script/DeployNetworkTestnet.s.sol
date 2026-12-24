@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 
-import {Script, console2} from "forge-std/Script.sol";
+import {console2} from "forge-std/Script.sol";
+import {Stored} from "./Stored.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LombardMarketV2} from "../src/v2/LombardMarketV2.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
@@ -11,7 +12,6 @@ import {TestUSD} from "../src/testnet/TestUSD.sol";
 import {TestToken} from "../src/testnet/TestToken.sol";
 import {QuoteAdapter} from "../src/adapters/QuoteAdapter.sol";
 import {LiquidityVaultFactory} from "../src/liquidity/LiquidityVaultFactory.sol";
-import {LombardVault} from "../src/v2/LombardVault.sol";
 import {WrappedNative} from "../src/testnet/WrappedNative.sol";
 import {CctpAdapter, ITokenMessengerV2} from "../src/bridges/CctpAdapter.sol";
 
@@ -29,7 +29,7 @@ import {CctpAdapter, ITokenMessengerV2} from "../src/bridges/CctpAdapter.sol";
 /// its wrapped token: WRAPPED_NATIVE if the chain has a canonical one, else a test one is deployed),
 /// DEMO_NATIVE (wei of native coin the demo vault receives), CCTP_MESSENGER and CCTP_USDC (the CCTP
 /// bridge adapter for cross-network sends).
-contract DeployNetworkTestnet is Script {
+contract DeployNetworkTestnet is Stored {
     address updater;                                   // pushes prices; never the keeper (LombardMarketV2 refuses it)
 
     function run() external {
@@ -102,15 +102,15 @@ contract DeployNetworkTestnet is Script {
     function _core(address deployer, address keeper) internal returns (TestUSD usd, VaultFactory factory, LombardMarketV2 mkt) {
         address resume = vm.envOr("RESUME_TUSD", address(0));
         if (resume != address(0)) {
-            factory = VaultFactory(vm.computeCreate2Address(keccak256("lombard-vault-factory-v2"),
-                keccak256(abi.encodePacked(type(VaultFactory).creationCode, abi.encode(deployer))), CREATE2_FACTORY));
+            factory = VaultFactory(at(FACTORY_SALT, factoryCode(deployer)));
             return (TestUSD(resume), factory, LombardMarketV2(factory.market()));
         }
         usd = new TestUSD(deployer);
-        LombardVault impl = new LombardVault{salt: keccak256("lombard-vault-impl-v2")}();
-        factory = new VaultFactory{salt: keccak256("lombard-vault-factory-v2")}(deployer);
-        factory.proposeImplementation(address(impl));
-        mkt = new LombardMarketV2(deployer, vm.envAddress("RISK_SIGNER"), keeper, factory);
+        address impl = deploy2(IMPL_SALT, stored("LombardVault"));
+        factory = VaultFactory(deploy2(FACTORY_SALT, factoryCode(deployer)));
+        factory.proposeImplementation(impl);
+        mkt = LombardMarketV2(deploy(abi.encodePacked(stored("LombardMarketV2"),
+            abi.encode(deployer, vm.envAddress("RISK_SIGNER"), keeper, factory))));
         factory.setMarket(address(mkt));
     }
 

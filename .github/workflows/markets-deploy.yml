@@ -374,7 +374,11 @@ jobs:
             # overstates the cost on chains like Monad (charged on the gas limit) and Amoy.
             gp=$(jq -r --arg n "$n" '.[$n].gas_price_gwei // empty' $T); GPX=""
             [ -n "$gp" ] && GPX="--legacy --with-gas-price ${gp}gwei"
-            sim=$(forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX 2>&1 || true)
+            gm=$(jq -r --arg n "$n" '.[$n].gas_multiplier // empty' $T); [ -n "$gm" ] && GPX="$GPX --gas-estimate-multiplier $gm"
+            for try in 1 2 3; do      # some public RPCs answer from nodes that lag each other
+              sim=$(forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX 2>&1 || true)
+              echo "$sim" | grep -q "Estimated amount required" && break; sleep 10
+            done
             need=$(echo "$sim" | grep -oE "Estimated amount required: [0-9.]+" | awk '{print $4}' | tail -1 || true)
             have=$(cast from-wei $bal)
             echo "MARKETSDEPLOY [$n] estimate: $(echo "$sim" | grep -E 'Estimated (gas price|total gas)' | tr '\n' ' ') required ${need:-?}, has $have"
@@ -389,10 +393,12 @@ jobs:
               for w in "$A" "$KEEPER" "$PRICE_UPDATER"; do echo "MARKETSDEPLOY [$n] fee dollars of $w: $(cast call $FEE 'balanceOf(address)(uint256)' $w --rpc-url $rpc)"; done
               continue; fi
             kv=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.005"' $T)
-            cast send "$KEEPER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" ${gp:+--legacy --gas-price ${gp}gwei} >/dev/null 2>&1 \
-              && echo "MARKETSDEPLOY [$n] keeper funded $kv"
-            cast send "$PRICE_UPDATER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" ${gp:+--legacy --gas-price ${gp}gwei} >/dev/null 2>&1 \
-              && echo "MARKETSDEPLOY [$n] price key funded $kv"
+            for w in "$KEEPER" "$PRICE_UPDATER"; do
+              if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) * 0.9 else 1)" "$(cast balance $w --ether --rpc-url "$rpc")" "$kv"; then
+                echo "MARKETSDEPLOY [$n] $w has gas"; continue; fi
+              cast send "$w" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" ${gp:+--legacy --gas-price ${gp}gwei} >/dev/null 2>&1 \
+                && echo "MARKETSDEPLOY [$n] $w funded $kv"
+            done
             echo "MARKETSDEPLOY [$n] deployer balance $(cast balance $A --ether --rpc-url $rpc)"
           done
       - name: Move Sepolia test ETH to the L2 test networks (canonical bridges; key from Secret Manager, never printed)

@@ -51,7 +51,8 @@
     "min_wei": "800000000000000",
     "keeper_gas": "0.001",
     "cctp_usdc": "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
-    "cctp_domain": 3
+    "cctp_domain": 3,
+    "gas_multiplier": "110"
   },
   "optimism-sepolia": {
     "label": "OP Sepolia",
@@ -156,7 +157,8 @@
     ],
     "gas_price_gwei": "110",
     "cctp_usdc": "0x534b2f3A21130d7a60830c2Df862319e593943A3",
-    "cctp_domain": 15
+    "cctp_domain": 15,
+    "gas_multiplier": "110"
   },
   "plasma-testnet": {
     "label": "Plasma testnet",
