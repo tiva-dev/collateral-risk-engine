@@ -374,22 +374,22 @@ contract CardWalletTest is Test {
 
     function test_at_once_when_an_operator_countersigns_on_this_network_only() public {
         uint256 opKey = 0x0FF1CE;
+        vm.chainId(31337);
         vm.prank(admin);
         program.setOperator(vm.addr(opKey), true);
         usdc.mint(address(w), 100e6);
         uint64 dl = uint64(block.timestamp + 60);
-        bytes32 h = keccak256(abi.encode(w.RELEASE_TYPEHASH(), block.chainid, address(usdc), 70e6, out, uint64(9), dl));
+        bytes32 h = keccak256(abi.encode(w.RELEASE_TYPEHASH(), uint256(31337), address(usdc), 70e6, out, uint64(9), dl));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(opKey, keccak256(abi.encodePacked("\x19\x01", w.domainSeparator(), h)));
         bytes memory sig = abi.encodePacked(r, s, v);
         vm.prank(op);
         vm.expectRevert(CardWallet.NotCustomer.selector);
         w.withdrawNow(address(usdc), 70e6, out, 9, dl, sig);
         vm.startPrank(customer);
-        uint256 here = block.chainid;
         vm.chainId(10);
         vm.expectRevert(CardWallet.BadSignature.selector);
         w.withdrawNow(address(usdc), 70e6, out, 9, dl, sig);
-        vm.chainId(here);
+        vm.chainId(31337);                                  // a constant: the optimizer re-reads block.chainid
         w.withdrawNow(address(usdc), 70e6, out, 9, dl, sig);
         vm.expectRevert(CardWallet.BadSignature.selector);
         w.withdrawNow(address(usdc), 70e6, out, 9, dl, sig);
