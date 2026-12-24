@@ -1,12 +1,6 @@
 {
- "action": "deploy-network",
- "network": "all",
- "networks": [
-  "optimism-sepolia"
- ],
- "resume_tusd": {
-  "optimism-sepolia": "0x17c2Dc18A2794807936CB6F4F937Ed1915b6521B"
- },
+ "action": "stocks-testnet",
+ "network": "arc-testnet",
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -15,7 +9,9 @@
   "MSFT": "",
   "PLTR": "",
   "NFLX": "",
-  "AMD": ""
+  "AMD": "",
+  "META": "",
+  "SPY": ""
  },
  "demo": {
   "TSLA": "2000000000000000000",
@@ -23,5 +19,23 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "24 Dec 2026: finish OP Sepolia from where its RPC's rate limit stopped it (after the factory and market)."
+ "xstocks": [
+  {
+   "token": "NVDAx",
+   "stock": "NVDA"
+  },
+  {
+   "token": "METAon",
+   "stock": "META"
+  },
+  {
+   "token": "SPYx",
+   "stock": "SPY"
+  }
+ ],
+ "liquidity": "20000000000",
+ "collateral": "1000000000000000000",
+ "borrow": "50000000",
+ "note": "24 Dec 2026: the stock markets on Arc testnet again, with the audit version's vault and StockMarkets, on the same Morpho Blue instance.",
+ "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7"
 }
