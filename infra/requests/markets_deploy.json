@@ -1,27 +1,132 @@
 {
- "action": "deploy-network",
+ "action": "balances",
  "network": "all",
- "networks": [
-  "base-sepolia",
-  "arbitrum-sepolia",
-  "optimism-sepolia",
-  "ink-sepolia"
+ "networks": [],
+ "assets": {},
+ "inspect": [
+  {
+   "network": "optimism-sepolia",
+   "to": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
+   "sig": "nonce"
+  },
+  {
+   "network": "base-sepolia",
+   "to": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
+   "sig": "nonce"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x13Ca3b08692FEAcEb429f96648ae435526709F21",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x17c2Dc18A2794807936CB6F4F937Ed1915b6521B",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x29569497A114f0F6abACc191AbA6B0a49a291feF",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x7117DCC6a9812d3d9A3F3Cd0Db2191fADDFF0AF3",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x43DB1A332B4965c21e1e9c459c0385ecEf2cA7D6",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x800D299288C290c3BaFf7621e3A0fF16316A9A64",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x29569497A114f0F6abACc191AbA6B0a49a291feF",
+   "sig": "market()(address)"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x29569497A114f0F6abACc191AbA6B0a49a291feF",
+   "sig": "wrappedNative()(address)"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x29569497A114f0F6abACc191AbA6B0a49a291feF",
+   "sig": "bridgeAdapter(address)(bool)",
+   "args": [
+    "0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2"
+   ]
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x6F572fB3C501cb96010668e75D4053E4a2901152",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x69e6050CA1Af910632Bc7A482047b964a9184e51",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x391FC89817587Ea1BBcAb7Be62bC64B79A6c7A08",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0xe48dA8E17395dA5933b0a3924A5656844788E8c7",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x8EF85B09eB1a9F85Ada0b1A8A7F1AC8C4a0d58b2",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x94788163C8083d6CE8FE1A4013494d4256D451EB",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0xC51F7f0895fBD7Fc050a27d4A6AEfd9869f73a9e",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x09940B1a8a964294BB12B2c012Ee6216c6A14291",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x0E7aE5C3fF9e061aefE48650BC46d19c25e22b20",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0xB7EF66601CFc61AD142cEc1d0F5268c82Ead3A8C",
+   "sig": "code"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0x438C993bd8210b6121DC3D15543B0f5C97e7D271",
+   "sig": "code"
+  }
  ],
- "assets": {
-  "TSLA": "",
-  "NVDA": "",
-  "AAPL": "",
-  "AMZN": "",
-  "MSFT": "",
-  "PLTR": "",
-  "NFLX": "",
-  "AMD": ""
- },
- "demo": {
-  "TSLA": "2000000000000000000",
-  "NVDA": "2000000000000000000",
-  "PLTR": "2000000000000000000",
-  "BTC": "5000000"
- },
- "note": "24 Dec 2026: the audit version on the four networks the balance minimum had skipped (a deploy there costs well under 0.001 ETH)."
+ "note": "24 Dec 2026: read-only: how far the OP Sepolia deploy got before its RPC's rate limit."
 }
