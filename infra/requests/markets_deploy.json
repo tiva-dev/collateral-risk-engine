@@ -1,10 +1,39 @@
 {
- "action": "bridge",
+ "action": "deploy-network",
  "network": "all",
- "assets": {},
- "amounts": {
-  "base-sepolia": "0.0015",
-  "arbitrum-sepolia": "0.0015"
+ "networks": [
+  "monad-testnet",
+  "tempo-testnet",
+  "ethereum-sepolia",
+  "robinhood-testnet",
+  "optimism-sepolia",
+  "unichain-sepolia",
+  "ink-sepolia",
+  "polygon-amoy",
+  "avalanche-fuji",
+  "bnb-testnet",
+  "plasma-testnet",
+  "xlayer-testnet",
+  "arc-testnet",
+  "stable-testnet",
+  "base-sepolia",
+  "arbitrum-sepolia"
+ ],
+ "assets": {
+  "TSLA": "",
+  "NVDA": "",
+  "AAPL": "",
+  "AMZN": "",
+  "MSFT": "",
+  "PLTR": "",
+  "NFLX": "",
+  "AMD": ""
  },
- "note": "24 Dec 2026: test ETH for redeploying the reviewed vault on Base and Arbitrum Sepolia."
+ "demo": {
+  "TSLA": "2000000000000000000",
+  "NVDA": "2000000000000000000",
+  "PLTR": "2000000000000000000",
+  "BTC": "5000000"
+ },
+ "note": "24 Dec 2026: the vault and market with every security-review fix, on all 16 test networks, Monad and Tempo for the first time."
 }
