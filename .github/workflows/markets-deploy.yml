@@ -381,7 +381,7 @@ jobs:
             gm=$(jq -r --arg n "$n" '.[$n].gas_multiplier // empty' $T); [ -n "$gm" ] && GPX="$GPX --gas-estimate-multiplier $gm"
             cap=$(jq -r --arg n "$n" '.[$n].max_gas_gwei // empty' $T)
             if [ -n "$cap" ]; then    # the balance covers the deploy at a normal gas price only: wait for one
-              for w in $(seq 1 80); do
+              for w in $(seq 1 600); do     # up to five hours
                 now=$(cast to-unit "$(cast gas-price --rpc-url "$rpc")" gwei)
                 python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)" "$now" "$cap" && break; sleep 30
               done

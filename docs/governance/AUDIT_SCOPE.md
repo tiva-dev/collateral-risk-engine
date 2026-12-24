@@ -6,7 +6,7 @@ Prepared 24 December 2026 for an external security audit. Borrowers hold collate
 
 This is the whole Lombard vault product. The Tiva wallet infrastructure (user wallets, partner treasuries, the master wallet, card spending) is a separate product with its own contracts and its own audit later. Nothing outside Lombard Markets can spend from a Lombard vault.
 
-Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry 1.5.1, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `FREEZE_COMMIT` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
+Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry 1.5.1, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `e98be816505f129ccd318b3dce9f5dbc3789e9f6` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
 
 ## 1. Contracts in scope
 
@@ -163,8 +163,8 @@ Slither runs on every contracts change and fails the build on a High finding not
   - without the C-1 checks, the unit test and the random test both fail;
   - without the holdings check, seven tests fail, the random one included;
   - without the earlier check that flash-loaned money isn't collateral, only the unit test fails.
-- **Main-network fork tests.** Workflow `contracts-fork.yml`; no keys, no transactions. The simulated chain runs current rules, and our contracts keep the bytecode they ship with:
-  - the vault's own `bridge()` through CCTP V2, USDT0 and Across V3, each to the vault's own address on the other network;
+- **Main-network fork tests.** Workflow `contracts-fork.yml`; no keys, no transactions. The simulated chain runs current rules, and our contracts stay compiled for the EVM version they ship with:
+  - the vault's own `bridge()` through CCTP V2, USDT0 and Across V3, each to the vault's own address on the other network, and USDT0 from every network it is on except Tempo;
   - the same vault address on Base, Ethereum and Robinhood Chain;
   - a passkey smart account owning a vault;
   - sale adapters against Uniswap;
@@ -206,36 +206,45 @@ The branches left are mostly refusals no test triggers. LombardVault's 60% is th
 - **An old price favours the borrower.** The 150% rule can delay a justified margin call while a feed is down.
 - **A lender that is a contract** needs a way to call `writeOff`. LiquidityVault (out of scope) doesn't have one yet.
 - **A native coin with an ERC-20 of its own.** The holdings check covers the case the review described. Each new network should still be checked before it is set up.
-- **Tempo** has no native coin. Vaults and loans work there, but USDT0 leaves Tempo only with a LayerZero fee paid in a token, which `Usdt0Adapter` does not do. USDT can arrive there.
+- **Tempo** has no native coin. Vaults and loans run there on the test network, but USDT0 leaves Tempo only with a LayerZero fee paid in a token, which `Usdt0Adapter` does not do. USDT can arrive there.
 - **Across.** The adapter calls `depositV3` with the route parameters from Across's quote. Across now recommends taking the deposit target from each quote. If Across retires `depositV3`, the adapter must be replaced.
 - **A stolen owner key.** The owner can add a withdrawal address and use it at once. Only collateral pledged to a loan is protected from the owner's own key.
 - **The loan's token as collateral.** An honest refinancing whose new loan counts the flash-loaned token as collateral is refused. The owner repays the Morpho loan first in that case.
 
 ## 11. Test-network deployment
 
-The audit version runs on 14 test networks. On all of them:
+This version runs on 15 test networks, all from the stored bytecode. On all of them:
 
-- Factory: `0x29569497A114f0F6abACc191AbA6B0a49a291feF`
-- Vault implementation: `0x13Ca3b08692FEAcEb429f96648ae435526709F21`
-- The test deployer's vault: `0x43DB1A332B4965c21e1e9c459c0385ecEf2cA7D6`
+- Factory: `0xFCAc5095d1b8292E397559529A283de1FC4206f2`
+- Vault implementation: `0x7D250429Af97303dC3eFA04296ADeD0890f63f0d`
+- The test deployer's vault: `0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED`
 
 | Network | Chain id | Market | CCTP adapter |
 |---|---|---|---|
-| Arbitrum Sepolia | 421614 | `0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6` | `0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106` |
-| Arc testnet | 5042002 | `0xD706Eb379E2e1bcf830D71C507F01328Ec8a237b` | `0xf9ee160b92156ec6E003612787AC8E50281aEC7E` |
-| Avalanche Fuji | 43113 | `0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6` | `0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106` |
-| BNB Chain testnet | 97 | `0x17c2Dc18A2794807936CB6F4F937Ed1915b6521B` | – |
-| Base Sepolia | 84532 | `0x7117DCC6a9812d3d9A3F3Cd0Db2191fADDFF0AF3` | `0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2` |
-| Ethereum Sepolia | 11155111 | `0x5933bDFF2fC15F82eBF6D1144824Eb1B6cda0Dd5` | `0xfB0D669708118b4655126c1d60C60a8CcF9bAa5C` |
-| Ink Sepolia | 763373 | `0x7117DCC6a9812d3d9A3F3Cd0Db2191fADDFF0AF3` | `0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2` |
-| OP Sepolia | 11155420 | `0x7117DCC6a9812d3d9A3F3Cd0Db2191fADDFF0AF3` | `0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2` |
-| Plasma testnet | 9746 | `0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6` | `0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106` |
-| Polygon Amoy | 80002 | `0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D` | `0x08D8155e7BD4809C60387BEFf29A654AA82Ef841` |
-| Robinhood Chain testnet | 46630 | `0x7f1A6B99fDEC0C17b4DC94D332d51C4C90c04a3c` | – |
-| Stable testnet | 2201 | `0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7` | – |
-| Unichain Sepolia | 1301 | `0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6` | `0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106` |
-| X Layer testnet | 1952 | `0xf05c4271E7A3f1e34fdD110dF3A022Dfb4fc1a27` | `0xbE7763734923fA4E9B38e84aA534d8940cd79DB5` |
+| Arbitrum Sepolia | 421614 | `0x7a44c2bb9ACA03D2BCa7d90d318bFA79432d712b` | `0x73FfB01279738F8D2672DacDD21B912D9CF82cF8` |
+| Arc testnet | 5042002 | `0x76dA1b0E0972Ab76aA9138546418483Ae734d5E1` | `0x49d705Bb2822D6cc44391bb10612e1d6c8d44264` |
+| Avalanche Fuji | 43113 | `0x941AE4Bdcf657487C76b777Bcf5be52d453ca729` | `0x4791e7FCCc78F7CCE57c8A899b49e17Dd1c1D84d` |
+| BNB Chain testnet | 97 | `0x6EC1fA93c589D4350Bf888C11B9ed702bFEB72a1` | – |
+| Base Sepolia | 84532 | `0x941AE4Bdcf657487C76b777Bcf5be52d453ca729` | `0x4791e7FCCc78F7CCE57c8A899b49e17Dd1c1D84d` |
+| Ink Sepolia | 763373 | `0xfB0D669708118b4655126c1d60C60a8CcF9bAa5C` | `0x577c5c309d258e2F7e3a84cD5fCb1B4963bd64da` |
+| Monad testnet | 10143 | `0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D` | `0xE58EcfC93c70a2d708B21C4f333606385dF01e83` |
+| OP Sepolia | 11155420 | `0xfB0D669708118b4655126c1d60C60a8CcF9bAa5C` | `0x577c5c309d258e2F7e3a84cD5fCb1B4963bd64da` |
+| Plasma testnet | 9746 | `0x941AE4Bdcf657487C76b777Bcf5be52d453ca729` | `0x4791e7FCCc78F7CCE57c8A899b49e17Dd1c1D84d` |
+| Polygon Amoy | 80002 | `0x0aeCb0a39430419A0715b1D98f032b72859f4852` | `0xFA0f0530df4e59A12650FFFfbCD3a280F024A0a8` |
+| Robinhood Chain testnet | 46630 | `0x7F76a706E172D8b42507B9332d24D06E77eF28B4` | – |
+| Stable testnet | 2201 | `0x1BF5D1F6E80009065836B102f919E12B35737B64` | – |
+| Tempo testnet | 42431 | `0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D` | – |
+| Unichain Sepolia | 1301 | `0x7a44c2bb9ACA03D2BCa7d90d318bFA79432d712b` | `0x73FfB01279738F8D2672DacDD21B912D9CF82cF8` |
+| X Layer testnet | 1952 | `0x17c2Dc18A2794807936CB6F4F937Ed1915b6521B` | `0x6359521A7BbAB23BB664268C91023B74a86eAf08` |
 
-On Arc testnet, StockMarkets is `0x1d20214a7b29074d16A5dD6d770626ED58b43d1D` with 11 markets, and the test vault borrowed against 1 TSLA there.
+On Arc testnet, StockMarkets is `0x6A9Cb774e6FcD9508d7c73771aa6994B4Fa965bF` with 11 markets, priced by the separate price key, and the test vault borrowed 50 test dollars against 1 TSLA there.
+
+An end-to-end CCTP send moved 1 USDC from the vault on Arc to the same vault address on Avalanche Fuji (sent in `0x499d8d8fdd111932267f1705e2e319bc210efa8d15272d9c7895d50664ccf0a7`, received in `0x83c77fd3db4b177c79f39c3690f9779949527e3d6df1626ec617ac9fb047c7ca`).
+
+Ethereum Sepolia is not finished: a gas price spike there stopped the deploy after the implementation and the factory, which are at the same addresses.
 
 The factory's address comes from its first admin and its code. Main networks will therefore have a different address from these, again the same on every network.
+
+**USDT.** We found no USDT0 test deployment to use, so its sends are proven on main-network forks: the vault sends USDT to its own address on Ethereum from Arbitrum, OP Mainnet, Polygon, Unichain, Ink, Monad, Plasma, X Layer and Stable, and from Ethereum to Arbitrum (`test/ForkUsdt0.t.sol`, `test/ForkVaultBridges.t.sol`). Each network's USDT0 contract is taken from Tether's own contract on Ethereum, and only where both name each other (`research/data_sources/usdt0_networks.py`). Base, BNB Chain, Avalanche and Robinhood Chain have no USDT0.
+
+**Ethereum's contract size and gas.** Ethereum Sepolia now charges far more for creating contracts than Foundry assumes, so deploys there use the network's own estimate. LombardMarketV2 is close to the size limit and is the most expensive part.
