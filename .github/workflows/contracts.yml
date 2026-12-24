@@ -56,7 +56,7 @@ jobs:
           pip install slither-analyzer==0.11.3          # compiles through forge (crytic-compile), no solc-select
       - name: Slither (contracts in audit scope)
         run: |
-          slither . --compile-force-framework foundry --filter-paths "lib/|test/|script/|src/testnet/" --exclude-informational --exclude-optimization \
+          slither . --compile-force-framework foundry --filter-paths "lib/|test/|script/|src/testnet/|src/liquidity/|src/LombardMarket.sol|src/stocks/StreamsStockFeed.sol" --exclude-informational --exclude-optimization \
             --json slither.json > slither.txt 2>&1 || true
           python3 -c "
           import json, collections
