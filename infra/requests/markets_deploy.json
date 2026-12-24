@@ -1,39 +1,100 @@
 {
- "action": "deploy-network",
+ "action": "balances",
  "network": "all",
- "networks": [
-  "monad-testnet",
-  "tempo-testnet",
-  "ethereum-sepolia",
-  "robinhood-testnet",
-  "optimism-sepolia",
-  "unichain-sepolia",
-  "ink-sepolia",
-  "polygon-amoy",
-  "avalanche-fuji",
-  "bnb-testnet",
-  "plasma-testnet",
-  "xlayer-testnet",
-  "arc-testnet",
-  "stable-testnet",
-  "base-sepolia",
-  "arbitrum-sepolia"
+ "assets": {},
+ "inspect": [
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xa4f4070319c7138e0478e2d7408c109938c7aac29e601e8277f231da393fd1f9",
+   "sig": "receipt"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
+   "sig": "nonce"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xB6ddf71146C5bB1e0dE71e5700F84075b5fb34a5",
+   "sig": "code"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x7D250429Af97303dC3eFA04296ADeD0890f63f0d",
+   "sig": "code"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+   "sig": "code"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x3cAd75FFcC9643fAB75f1ca1A0b9C261F65613a8",
+   "sig": "code"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+   "sig": "market()(address)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+   "sig": "vaultOf(address)(address)",
+   "args": [
+    "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F"
+   ]
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED",
+   "sig": "owner()(address)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D",
+   "sig": "keeper()(address)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D",
+   "sig": "adapterAllowed(address)(bool)",
+   "args": [
+    "0x043f17107e521da7421C60Bc395782D2A4C5b30A"
+   ]
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+   "sig": "market()(address)"
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+   "sig": "vaultOf(address)(address)",
+   "args": [
+    "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F"
+   ]
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED",
+   "sig": "owner()(address)"
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D",
+   "sig": "keeper()(address)"
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D",
+   "sig": "adapterAllowed(address)(bool)",
+   "args": [
+    "0x043f17107e521da7421C60Bc395782D2A4C5b30A"
+   ]
+  }
  ],
- "assets": {
-  "TSLA": "",
-  "NVDA": "",
-  "AAPL": "",
-  "AMZN": "",
-  "MSFT": "",
-  "PLTR": "",
-  "NFLX": "",
-  "AMD": ""
- },
- "demo": {
-  "TSLA": "2000000000000000000",
-  "NVDA": "2000000000000000000",
-  "PLTR": "2000000000000000000",
-  "BTC": "5000000"
- },
- "note": "24 Dec 2026: the vault and market with every security-review fix, from their stored bytecode, on all 16 test networks, Monad and Tempo for the first time."
+ "note": "24 Dec 2026: what the failed Sepolia transaction left, and Monad and Tempo read back from the chain."
 }
