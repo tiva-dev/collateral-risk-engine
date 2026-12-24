@@ -1,36 +1,10 @@
 {
- "action": "balances",
+ "action": "bridge",
  "network": "all",
  "assets": {},
- "inspect": [
-  {
-   "network": "tempo-testnet",
-   "to": "0x20c0000000000000000000000000000000000000",
-   "sig": "balanceOf(address)(uint256)",
-   "args": [
-    "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F"
-   ]
-  },
-  {
-   "network": "tempo-testnet",
-   "to": "0x20c0000000000000000000000000000000000000",
-   "sig": "symbol()(string)"
-  },
-  {
-   "network": "tempo-testnet",
-   "to": "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA",
-   "sig": "code"
-  },
-  {
-   "network": "ethereum-sepolia",
-   "to": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
-   "sig": "nonce"
-  },
-  {
-   "network": "monad-testnet",
-   "to": "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F",
-   "sig": "nonce"
-  }
- ],
- "note": "24 Dec 2026: balances before the reviewed version is deployed everywhere; Monad after today's faucet claim, and Tempo for the first time."
+ "amounts": {
+  "base-sepolia": "0.0015",
+  "arbitrum-sepolia": "0.0015"
+ },
+ "note": "24 Dec 2026: test ETH for redeploying the reviewed vault on Base and Arbitrum Sepolia."
 }

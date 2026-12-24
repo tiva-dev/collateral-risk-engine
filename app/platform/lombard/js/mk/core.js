@@ -50,7 +50,7 @@ export const norm = (s) => {
 
 const CHAIN_KEY = (name) => {
   const n = String(name || "").toLowerCase();
-  return ["ethereum", "base", "arbitrum", "optimism", "polygon", "avalanche", "solana", "robinhood", "unichain", "ink", "monad", "plasma", "xlayer", "arc", "stable"].find((k) => n.includes(k))
+  return ["ethereum", "base", "arbitrum", "optimism", "polygon", "avalanche", "solana", "robinhood", "unichain", "ink", "monad", "plasma", "xlayer", "arc", "stable", "tempo"].find((k) => n.includes(k))
     || (n.startsWith("op") ? "optimism" : n.includes("bnb") || n.includes("bsc") ? "bsc" : null);
 };
 export function mark(src, label, size = 20, round = true) {

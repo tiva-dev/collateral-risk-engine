@@ -14,7 +14,8 @@ PROTOCOLS = {"morpho": "morpho", "aave": "aave", "uniswap": "uniswap", "aerodrom
 CHAINS = {"ethereum": "rsz_ethereum", "base": "rsz_base", "arbitrum": "rsz_arbitrum", "optimism": "rsz_optimism",
           "polygon": "rsz_polygon", "bsc": "rsz_binance", "avalanche": "rsz_avalanche", "solana": "rsz_solana",
           "robinhood": "rsz_robinhood", "unichain": "rsz_unichain", "ink": "rsz_ink", "monad": "rsz_monad",
-          "plasma": "rsz_plasma", "xlayer": "rsz_xlayer", "arc": "rsz_arc", "stable": "rsz_stable"}
+          "plasma": "rsz_plasma", "xlayer": "rsz_xlayer", "arc": "rsz_arc", "stable": "rsz_stable",
+          "tempo": "rsz_tempo"}
 OK_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
 MAX_BYTES = 200_000
 TTL = 86_400

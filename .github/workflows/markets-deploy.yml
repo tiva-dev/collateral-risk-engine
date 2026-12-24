@@ -344,10 +344,19 @@ jobs:
             if python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) >= int(sys.argv[2]) else 1)" "$bal" "$min"; then :; else
               echo "MARKETSDEPLOY $n: deployer has $(cast from-wei $bal), needs $(cast from-wei $min); skipped"; continue; fi
             echo "MARKETSDEPLOY ---- $n (chain $id)"
+            # Tempo: no native coin (fees are paid in a stablecoin, value transfers are refused) and its own gas
+            # schedule for new storage and code, so gas is estimated by the network, and the free faucet pays
+            nocoin=$(jq -r --arg n "$n" '.[$n].no_native_coin // false' $T); FEE=$(jq -r --arg n "$n" '.[$n].fee_token // empty' $T); NET=""
+            if [ "$nocoin" = true ]; then
+              NET="--skip-simulation --gas-estimate-multiplier 105"
+              m=$(jq -r --arg n "$n" '.[$n].faucet_rpc' $T)
+              for w in "$A" "$KEEPER" "$PRICE_UPDATER"; do cast rpc "$m" "$w" --rpc-url "$rpc" >/dev/null 2>&1 || echo "MARKETSDEPLOY [$n] faucet refused $w"; done
+              sleep 5; echo "MARKETSDEPLOY [$n] fee dollars: deployer $(cast call $FEE 'balanceOf(address)(uint256)' $A --rpc-url $rpc)"
+            fi
             # v2: the native coin counts as collateral (priced from Coinbase; skipped on chains whose gas is a
             # dollar token), CCTP for cross-network sends where Circle runs it, a little native in the demo vault
             gas=$(jq -r --arg n "$n" '.[$n].gas // empty' $T); unset NATIVE_SYMBOL NATIVE_PRICE_E6 CCTP_USDC CCTP_MESSENGER DEMO_NATIVE
-            case "$gas" in USDC|USDT0|"") ;; *)
+            case "$gas" in USDC|USDT0|pathUSD|"") ;; *)
               px=$(curl -sS "https://api.coinbase.com/v2/prices/$gas-USD/spot" | jq -r '.data.amount // empty' || true)
               [ -z "$px" ] && px=$(jq -r --arg n "$n" '.[$n].native_price_usd // empty' $T)
               if [ -n "$px" ]; then export NATIVE_SYMBOL="$gas" NATIVE_PRICE_E6=$(e6 "$px") DEMO_NATIVE=100000000000000
@@ -374,8 +383,11 @@ jobs:
               echo "$sim" | grep -E "Error|error|revert" | head -5 | sed "s/^/[$n] /" || true   # the runner shell has -e
               [ -n "$need" ] || echo "$sim" | tail -8 | sed "s/^/[$n] dry run: /" || true
               continue; fi
-            forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX --broadcast --slow --compute-units-per-second 60 2>&1 \
+            forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX $NET --broadcast --slow --compute-units-per-second 60 2>&1 \
               | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" | sed "s/^/[$n] /" || true
+            if [ "$nocoin" = true ]; then
+              for w in "$A" "$KEEPER" "$PRICE_UPDATER"; do echo "MARKETSDEPLOY [$n] fee dollars of $w: $(cast call $FEE 'balanceOf(address)(uint256)' $w --rpc-url $rpc)"; done
+              continue; fi
             kv=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.005"' $T)
             cast send "$KEEPER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" ${gp:+--legacy --gas-price ${gp}gwei} >/dev/null 2>&1 \
               && echo "MARKETSDEPLOY [$n] keeper funded $kv"
@@ -423,12 +435,12 @@ jobs:
           R=infra/requests/markets_deploy.json; T=infra/markets/testnets.json
           PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
           echo "::add-mask::$PRIVATE_KEY"
-          K=0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a
-          for n in $(jq -r '.networks[]' $R); do
+          P=$(jq -r .price_updater infra/markets/testnet.json)
+          for n in $(jq -r '.networks[]' $R); do for K in 0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a "$P"; do
             rpc=$(jq -r --arg n "$n" '.[$n].rpc' $T); v=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.001"' $T)
             gp=$(jq -r --arg n "$n" '.[$n].gas_price_gwei // empty' $T); GPX=""; [ -n "$gp" ] && GPX="--gas-price ${gp}gwei"
             out=$(cast send "$K" --value "${v}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" --legacy $GPX 2>&1 || true)
             echo "MARKETSDEPLOY [$n] send: $(echo "$out" | grep -E '^(status|transactionHash|Error)|error' | head -3 | tr '\n' ' ' | cut -c1-300)"
             sleep 5
-            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc); v2 factory code bytes $(cast code 0x29569497A114f0F6abACc191AbA6B0a49a291feF --rpc-url $rpc | wc -c); deployer nonce $(cast nonce $(cast wallet address --private-key "$PRIVATE_KEY") --rpc-url $rpc)"
-          done
+            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc); v2 factory code bytes $(cast code "$(jq -r .factory app/onchain/networks/$n*.json)" --rpc-url $rpc | wc -c); deployer nonce $(cast nonce $(cast wallet address --private-key "$PRIVATE_KEY") --rpc-url $rpc)"
+          done; done
