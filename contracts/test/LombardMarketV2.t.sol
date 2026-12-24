@@ -328,6 +328,20 @@ contract LombardMarketV2Test is Test {
         mkt.withdrawCollateral(id, address(tsla), 1e18, exchange, 6000, n, dl, abi.encodePacked(r, s_, v));
     }
 
+    /// Lombard's signed withdrawal moves only the loan's own collateral: a token the vault holds but
+    /// did not pledge leaves only by the owner's withdraw (which waits a card's hold).
+    function test_a_signed_withdrawal_cannot_take_a_token_that_is_not_collateral() public {
+        uint256 id = _open();
+        wbtc.mint(vault, 1e8);                                   // in the vault, not pledged to this loan
+        vm.prank(borrower);
+        LombardVault(payable(vault)).setWithdrawalAddress(exchange, true);
+        (uint64 n, uint64 dl, bytes memory sig) = _withdrawSig(id, address(wbtc), 1e8, 6000);
+        vm.prank(borrower);
+        vm.expectRevert(LombardMarketV2.NotAllowed.selector);
+        mkt.withdrawCollateral(id, address(wbtc), 1e8, exchange, 6000, n, dl, sig);
+        assertEq(wbtc.balanceOf(vault), 1e8);
+    }
+
     /// Whatever the fall and the sale, the lender never gets more than the debt.
     function testFuzz_lender_never_paid_more_than_the_debt(uint256 fallBps, uint256 sell) public {
         uint256 id = _open();

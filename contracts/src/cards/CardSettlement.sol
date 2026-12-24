@@ -82,8 +82,14 @@ contract CardSettlement is Ownable2Step {
     /// ``minUsdc`` USDC (USDC itself is taken as it is).
     function charge(bytes32 authId, address vault, address token, uint256 amount, ISwapAdapter adapter,
                     bytes calldata swapData, uint256 minUsdc) external onlyOperator returns (uint256 out) {
-        if (chargedVault[authId] != address(0)) revert AlreadyCharged();
+        if (chargedVault[authId] != address(0) || vault == address(0)) revert AlreadyCharged();
+        chargedVault[authId] = vault;                  // before any outside call: one charge per authorisation
+        // What actually arrived from the vault counts, not what was asked for: a contract that only
+        // claims to be a vault can't book a charge (and a refund) for tokens it never sent.
+        uint256 got = IERC20(token).balanceOf(address(this));
         ICardVault(vault).cardPull(token, amount);
+        got = IERC20(token).balanceOf(address(this)) - got;
+        if (got != amount) revert TooLittle();
         if (token == address(usdc)) {
             out = amount;
         } else {
@@ -95,7 +101,6 @@ contract CardSettlement is Ownable2Step {
         }
         if (out < minUsdc || out == 0) revert TooLittle();
         charged[authId] = out;
-        chargedVault[authId] = vault;
         emit Charged(authId, vault, token, amount, out);
     }
 

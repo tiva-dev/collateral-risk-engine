@@ -20,10 +20,21 @@ struct MessagingFee {
     uint256 lzTokenFee;
 }
 
+struct MessagingReceipt {
+    bytes32 guid;
+    uint64 nonce;
+    MessagingFee fee;
+}
+
+struct OFTReceipt {
+    uint256 amountSentLD;
+    uint256 amountReceivedLD;
+}
+
 /// USDT0 (Tether's omnichain USDT on LayerZero): the OFT on most chains, the lockbox adapter on Ethereum.
 interface IOFT {
     function send(SendParam calldata p, MessagingFee calldata fee, address refundAddress)
-        external payable returns (bytes32 guid, uint64 nonce, uint256 amountSentLD, uint256 amountReceivedLD);
+        external payable returns (MessagingReceipt memory, OFTReceipt memory);
 }
 
 /// @title USDT to another network through USDT0 (LayerZero OFT)

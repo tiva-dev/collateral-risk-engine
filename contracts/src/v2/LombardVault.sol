@@ -95,7 +95,7 @@ contract LombardVault is Initializable {
     uint32 public cardPeriod;
     uint32 public cardHold;
     mapping(address => CardAllowance) public cardAllowance;
-    /// keccak256 of an owner call's calldata => when it may run (while a card is on).
+    /// keccak256 of an owner call's calldata => when it was queued (while a card is on).
     mapping(bytes32 => uint64) public queuedAt;
 
     event WithdrawalAddressSet(address indexed to, bool allowed);
@@ -143,19 +143,28 @@ contract LombardVault is Initializable {
     /// While a card is on, an owner call that sends value out runs only after it was queued
     /// (``queue(keccak256(calldata))``) and the card's hold has passed; once, then it must be queued again.
     modifier held() {
-        if (cardProgram != address(0)) {
-            bytes32 h = keccak256(msg.data);
-            uint64 t = queuedAt[h];
-            if (t == 0 || block.timestamp < t) revert OnHold(h);
-            delete queuedAt[h];
-        }
+        if (cardProgram != address(0)) _takeQueued(keccak256(msg.data));
         _;
     }
 
+    /// A queued call may run once: queued while this card was on (not before it, when there was no
+    /// hold) and at least the card's hold ago.
+    function _takeQueued(bytes32 h) internal {
+        uint64 t = queuedAt[h];
+        if (t == 0 || t < cardSince || block.timestamp < uint256(t) + cardHold) revert OnHold(h);
+        delete queuedAt[h];
+    }
+
+    /// When a queued call may run (0: not queued, or queued before the current card).
+    function runsFrom(bytes32 callHash) external view returns (uint64) {
+        uint64 t = queuedAt[callHash];
+        if (t == 0 || t < cardSince) return 0;
+        return t + cardHold;
+    }
+
     function queue(bytes32 callHash) external onlyOwner {
-        uint64 t = uint64(block.timestamp) + cardHold;
-        queuedAt[callHash] = t;
-        emit Queued(callHash, t);
+        queuedAt[callHash] = uint64(block.timestamp);
+        emit Queued(callHash, uint64(block.timestamp) + cardHold);
     }
 
     function unqueue(bytes32 callHash) external onlyOwner {
@@ -240,6 +249,7 @@ contract LombardVault is Initializable {
         cardProgram = program;
         cardPeriod = period;
         cardHold = program == address(0) ? 0 : hold;
+        cardSince = uint64(block.timestamp);
         emit CardSet(program, period, hold);
     }
 
@@ -247,12 +257,7 @@ contract LombardVault is Initializable {
     /// card is on, waits the hold like any other change.
     function setCardAllowance(address token, uint128 perPeriod) external onlyOwner {
         CardAllowance storage a = cardAllowance[token];
-        if (perPeriod < a.perPeriod && cardProgram != address(0)) {
-            bytes32 h = keccak256(msg.data);
-            uint64 t = queuedAt[h];
-            if (t == 0 || block.timestamp < t) revert OnHold(h);
-            delete queuedAt[h];
-        }
+        if (perPeriod < a.perPeriod && cardProgram != address(0)) _takeQueued(keccak256(msg.data));
         a.perPeriod = perPeriod;
         emit CardAllowanceSet(token, perPeriod);
     }
@@ -280,7 +285,7 @@ contract LombardVault is Initializable {
         CardAllowance storage a = cardAllowance[token];
         if (cardProgram == address(0)) return 0;
         if (block.timestamp >= uint256(a.periodStart) + cardPeriod) return a.perPeriod;
-        return a.perPeriod - a.used;
+        return a.used >= a.perPeriod ? 0 : a.perPeriod - a.used;       // the limit may have been lowered below what was used
     }
 
     // ------------------------------------------------------------------ internals
@@ -306,6 +311,8 @@ contract LombardVault is Initializable {
 
     uint256 private _flash;          // 1: Morpho to Lombard, 2: Lombard to Morpho (set only during a refinancing)
     address private _flashFrom;      // the Morpho the vault itself called (only it may call back)
+    /// When the current card was turned on or last changed: a call queued before then can't run.
+    uint64 public cardSince;
 
     function morphoSupplyCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner held {
         _venue(morpho);

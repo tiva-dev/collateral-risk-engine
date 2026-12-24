@@ -355,6 +355,9 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         Loan storage l = _loans[loanId];
         LombardVault v = LombardVault(payable(l.vault));
         if (!l.open || v.owner() != msg.sender || !v.withdrawalAddress(to)) revert NotAllowed();
+        // Only the loan's own collateral: anything else in the vault leaves by the owner's withdraw,
+        // which waits a card's hold (this path must not be a way around it).
+        if (_slot(l, asset) == l.assets.length) revert NotAllowed();
         if (block.timestamp > deadline) revert Expired();
         if (usedNonce[nonce]) revert NonceUsed();
         bytes32 h = _hashTypedDataV4(keccak256(abi.encode(WITHDRAWAL_TYPEHASH, loanId, asset, amount, maxLtvBps, nonce,

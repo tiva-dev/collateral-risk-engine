@@ -28,6 +28,11 @@ contract MockMessenger is ITokenMessengerV2 {
     }
 }
 
+/// Claims to be a vault and sends nothing.
+contract FakeVault {
+    function cardPull(address, uint256) external {}
+}
+
 /// v2 vaults (16 Dec 2026): addresses that never change, native coins as collateral, cross-network
 /// sends, and card payments with a withdrawal hold.
 contract VaultV2Test is Test {
@@ -354,5 +359,94 @@ contract VaultV2Test is Test {
                  hex"dff34dc000000000000000000000000000000000000000000000000000000000000000aa00000000000000000000000000000000000000000000000000000000000000bb000000000000000000000000000000000000000000000000000000001dcd650000000000000000000000000000000000000000000000000000000000000000cc00000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000600000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007d0");
         assertEq(abi.encodeCall(LombardVault.setCard, (address(0xdd), 86400, 600)),
                  hex"21d3ae4d00000000000000000000000000000000000000000000000000000000000000dd00000000000000000000000000000000000000000000000000000000000151800000000000000000000000000000000000000000000000000000000000000258");
+    }
+
+    // ---------------------------------------------------------------- audit preparation (24 Dec 2026)
+
+    /// A withdrawal queued before the card was on (when there was no hold) can't run the moment the
+    /// card is on: the hold counts only from a queue made while this card is on.
+    function test_a_call_queued_before_the_card_cannot_skip_its_hold() public {
+        factory.create(borrower);
+        usdc.mint(vault, 300e6);
+        bytes memory call_ = abi.encodeCall(LombardVault.withdraw, (address(usdc), 300e6, borrower));
+        vm.startPrank(borrower);
+        LombardVault(payable(vault)).queue(keccak256(call_));             // no card yet
+        vm.warp(block.timestamp + 1 days);
+        LombardVault(payable(vault)).setCard(address(card), 1 days, 10 minutes);
+        LombardVault(payable(vault)).setCardAllowance(address(usdc), 100e6);
+        (bool ok, bytes memory err) = vault.call(call_);
+        assertFalse(ok);
+        assertEq(bytes4(err), LombardVault.OnHold.selector);
+        assertEq(LombardVault(payable(vault)).runsFrom(keccak256(call_)), 0);
+        LombardVault(payable(vault)).queue(keccak256(call_));
+        assertEq(LombardVault(payable(vault)).runsFrom(keccak256(call_)), block.timestamp + 10 minutes);
+        vm.warp(block.timestamp + 10 minutes);
+        (ok,) = vault.call(call_);
+        assertTrue(ok);
+        vm.stopPrank();
+    }
+
+    /// Lowering the allowance below what the card already took this period leaves nothing available
+    /// (not a revert).
+    function test_card_available_is_zero_after_the_limit_is_lowered_below_what_was_used() public {
+        _cardOn(100e6);
+        usdc.mint(vault, 300e6);
+        vm.prank(tiva);
+        card.charge(keccak256("auth-1"), vault, address(usdc), 80e6, ISwapAdapter(address(0)), "", 80e6);
+        bytes memory lower = abi.encodeCall(LombardVault.setCardAllowance, (address(usdc), uint128(50e6)));
+        vm.startPrank(borrower);
+        LombardVault(payable(vault)).queue(keccak256(lower));
+        vm.warp(block.timestamp + 10 minutes);
+        (bool ok,) = vault.call(lower);
+        assertTrue(ok);
+        vm.stopPrank();
+        assertEq(LombardVault(payable(vault)).cardAvailable(address(usdc)), 0);
+        vm.prank(tiva);
+        vm.expectRevert(LombardVault.OverCardLimit.selector);
+        card.charge(keccak256("auth-2"), vault, address(usdc), 1, ISwapAdapter(address(0)), "", 1);
+    }
+
+    /// Whatever the order and size of the card's pulls, in one period it never takes more than the
+    /// allowance, and never more than the vault holds.
+    function testFuzz_card_pulls_never_exceed_the_allowance(uint128 allowance, uint96[6] memory pulls) public {
+        allowance = uint128(bound(allowance, 1, 1_000_000e6));
+        _cardOn(allowance);
+        usdc.mint(vault, 2_000_000e6);
+        uint256 taken;
+        for (uint256 i; i < pulls.length; ++i) {
+            uint256 a = bound(pulls[i], 1, 1_000_000e6);
+            vm.prank(tiva);
+            try card.charge(keccak256(abi.encode("fuzz", i)), vault, address(usdc), a, ISwapAdapter(address(0)), "", a) {
+                taken += a;
+            } catch {}
+            assertLe(taken, allowance);
+            assertEq(LombardVault(payable(vault)).cardAvailable(address(usdc)), allowance - taken);
+        }
+        assertEq(usdc.balanceOf(address(card)), taken);
+    }
+
+    /// Only the card program the owner turned on can pull, and only from its own vault's allowance.
+    function testFuzz_nobody_else_can_pull(address who) public {
+        vm.assume(who != address(card));
+        _cardOn(100e6);
+        usdc.mint(vault, 100e6);
+        vm.prank(who);
+        vm.expectRevert(LombardVault.NotACard.selector);
+        LombardVault(payable(vault)).cardPull(address(usdc), 1);
+    }
+
+    /// A contract that only claims to be a vault can't book a charge (and so a refund out of the USDC
+    /// waiting for settlement) for tokens it never sent.
+    function test_a_charge_counts_only_what_the_vault_actually_sent() public {
+        _cardOn(100e6);
+        usdc.mint(vault, 100e6);
+        vm.prank(tiva);
+        card.charge(keccak256("auth-1"), vault, address(usdc), 60e6, ISwapAdapter(address(0)), "", 60e6);
+        FakeVault fake = new FakeVault();
+        vm.prank(tiva);
+        vm.expectRevert(CardSettlement.TooLittle.selector);
+        card.charge(keccak256("auth-fake"), address(fake), address(usdc), 60e6, ISwapAdapter(address(0)), "", 60e6);
+        assertEq(card.chargedVault(keccak256("auth-fake")), address(0));
+        assertEq(usdc.balanceOf(address(card)), 60e6);
     }
 }
