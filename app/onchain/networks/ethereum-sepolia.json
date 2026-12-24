@@ -1,0 +1,61 @@
+{
+  "key": "ethereum-sepolia",
+  "label": "Ethereum Sepolia",
+  "chain_id": 11155111,
+  "rpc": "https://ethereum-sepolia-rpc.publicnode.com",
+  "gas": "ETH",
+  "explorer": "https://sepolia.etherscan.io",
+  "mark": "ethereum",
+  "order": 1,
+  "deployed_run": "51643159813",
+  "tusd": "0xfE65656d7748440A0896d7EAcFE664c3CEb40338",
+  "factory": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+  "market": "0x058e2d151C10f9D9194E2d412cfB668D730E91d4",
+  "vault": "0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED",
+  "quote_adapter": "0xD29693a5678325272708C71cBb422ed24500be15",
+  "liquidity_factory": "0x306c1c7060ac51aCD04Ed677C83b0a0dAb774462",
+  "vault_impl": "0x7D250429Af97303dC3eFA04296ADeD0890f63f0d",
+  "cctp_adapter": "0x235224F0AfBA3BB9792728D570402f8db35334bF",
+  "price_updater": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+  "wrapped_native": "0x1eA5399682490d7db12bD4D0FC5563aC321B636C",
+  "cctp_usdc": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+  "cctp_domain": 0,
+  "assets": [
+    {
+      "symbol": "BTC",
+      "decimals": 8,
+      "token": "0x2F6dc0cdA89e335528FcA4442b2766c59bc95c5c",
+      "oracle": "0x51F1C152D28F0C6D3D44cC5da2f01D2d68F13B75"
+    },
+    {
+      "symbol": "ETH",
+      "decimals": 18,
+      "token": "0xcAACCCC173e45AB7D43777fE53030480bA4Cd99E",
+      "oracle": "0x83dbaD5EB9e0712E6fFB1893C0F1244E50cbc443"
+    },
+    {
+      "symbol": "NVDA",
+      "decimals": 18,
+      "token": "0x0c59f4e00eB52c67ebC8E5213108e6E7e40a5238",
+      "oracle": "0x3c9b8D923F2C2851373D2DeFFDf7EcaDdbD37824"
+    },
+    {
+      "symbol": "PLTR",
+      "decimals": 18,
+      "token": "0x3551B7ac627252dD4b851A7249475178FD619aD1",
+      "oracle": "0x1Dc063f7fe13ac51ed9961A9bffBa498686C362d"
+    },
+    {
+      "symbol": "TSLA",
+      "decimals": 18,
+      "token": "0x507D9a48ff5147d4Ba545fc28a4CcCe7F2d73686",
+      "oracle": "0xB1E016476ac77929DDE7fdb3A9fEe44746FD82fc"
+    },
+    {
+      "symbol": "WETH",
+      "decimals": 18,
+      "token": "0x1eA5399682490d7db12bD4D0FC5563aC321B636C",
+      "oracle": "0x2cD6AdD162dB83372F6DeA69586bd40E62FA8F38"
+    }
+  ]
+}

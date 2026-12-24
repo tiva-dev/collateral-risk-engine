@@ -1,9 +1,39 @@
 {
- "action": "fund-keeper",
+ "action": "balances",
  "network": "all",
  "assets": {},
- "networks": [
-  "arbitrum-sepolia"
+ "inspect": [
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+   "sig": "market()(address)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED",
+   "sig": "owner()(address)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x058e2d151C10f9D9194E2d412cfB668D730E91d4",
+   "sig": "adapterAllowed(address)(bool)",
+   "args": [
+    "0xD29693a5678325272708C71cBb422ed24500be15"
+   ]
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+   "sig": "bridgeAdapter(address)(bool)",
+   "args": [
+    "0x235224F0AfBA3BB9792728D570402f8db35334bF"
+   ]
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+   "sig": "nonce"
+  }
  ],
- "note": "24 Dec 2026: gas for the price key on Arbitrum Sepolia, at a price that confirms."
+ "note": "24 Dec 2026: Ethereum Sepolia read back from the chain."
 }

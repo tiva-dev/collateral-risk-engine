@@ -213,7 +213,7 @@ The branches left are mostly refusals no test triggers. LombardVault's 60% is th
 
 ## 11. Test-network deployment
 
-This version runs on 15 test networks, all from the stored bytecode. On all of them:
+This version runs on 16 test networks, all from the stored bytecode. On all of them:
 
 - Factory: `0xFCAc5095d1b8292E397559529A283de1FC4206f2`
 - Vault implementation: `0x7D250429Af97303dC3eFA04296ADeD0890f63f0d`
@@ -226,6 +226,7 @@ This version runs on 15 test networks, all from the stored bytecode. On all of t
 | Avalanche Fuji | 43113 | `0x941AE4Bdcf657487C76b777Bcf5be52d453ca729` | `0x4791e7FCCc78F7CCE57c8A899b49e17Dd1c1D84d` |
 | BNB Chain testnet | 97 | `0x6EC1fA93c589D4350Bf888C11B9ed702bFEB72a1` | – |
 | Base Sepolia | 84532 | `0x941AE4Bdcf657487C76b777Bcf5be52d453ca729` | `0x4791e7FCCc78F7CCE57c8A899b49e17Dd1c1D84d` |
+| Ethereum Sepolia | 11155111 | `0x058e2d151C10f9D9194E2d412cfB668D730E91d4` | `0x235224F0AfBA3BB9792728D570402f8db35334bF` |
 | Ink Sepolia | 763373 | `0xfB0D669708118b4655126c1d60C60a8CcF9bAa5C` | `0x577c5c309d258e2F7e3a84cD5fCb1B4963bd64da` |
 | Monad testnet | 10143 | `0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D` | `0xE58EcfC93c70a2d708B21C4f333606385dF01e83` |
 | OP Sepolia | 11155420 | `0xfB0D669708118b4655126c1d60C60a8CcF9bAa5C` | `0x577c5c309d258e2F7e3a84cD5fCb1B4963bd64da` |
@@ -240,8 +241,6 @@ This version runs on 15 test networks, all from the stored bytecode. On all of t
 On Arc testnet, StockMarkets is `0x6A9Cb774e6FcD9508d7c73771aa6994B4Fa965bF` with 11 markets, priced by the separate price key, and the test vault borrowed 50 test dollars against 1 TSLA there.
 
 An end-to-end CCTP send moved 1 USDC from the vault on Arc to the same vault address on Avalanche Fuji (sent in `0x499d8d8fdd111932267f1705e2e319bc210efa8d15272d9c7895d50664ccf0a7`, received in `0x83c77fd3db4b177c79f39c3690f9779949527e3d6df1626ec617ac9fb047c7ca`).
-
-Ethereum Sepolia is not finished: a gas price spike there stopped the deploy after the implementation and the factory, which are at the same addresses.
 
 The factory's address comes from its first admin and its code. Main networks will therefore have a different address from these, again the same on every network.
 
