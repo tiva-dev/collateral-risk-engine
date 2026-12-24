@@ -26,8 +26,9 @@
     "cctp_usdc": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
     "cctp_domain": 0,
     "network_gas": true,
-    "max_gas_gwei": "0.1",
-    "price_gas": "0.002"
+    "max_gas_gwei": "0.12",
+    "price_gas": "0.002",
+    "gas_price_gwei": "0.13"
   },
   "base-sepolia": {
     "label": "Base Sepolia",

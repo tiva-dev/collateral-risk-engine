@@ -1,22 +1,19 @@
 {
- "action": "fund-keeper",
+ "action": "deploy-network",
  "network": "all",
- "assets": {},
  "networks": [
-  "robinhood-testnet",
-  "base-sepolia",
-  "arbitrum-sepolia",
-  "optimism-sepolia",
-  "unichain-sepolia",
-  "ink-sepolia",
-  "polygon-amoy",
-  "avalanche-fuji",
-  "bnb-testnet",
-  "monad-testnet",
-  "plasma-testnet",
-  "xlayer-testnet",
-  "arc-testnet",
-  "stable-testnet"
+  "ethereum-sepolia"
  ],
- "note": "24 Dec 2026: gas for the price key and the keeper in amounts that cover real updates."
+ "assets": {
+  "TSLA": "",
+  "NVDA": "",
+  "PLTR": ""
+ },
+ "demo": {
+  "TSLA": "2000000000000000000",
+  "NVDA": "2000000000000000000",
+  "PLTR": "2000000000000000000",
+  "BTC": "5000000"
+ },
+ "note": "24 Dec 2026: Ethereum Sepolia at a fixed low gas price, with three test stocks."
 }
