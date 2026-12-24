@@ -17,8 +17,6 @@ on:
       - "contracts/test/ForkBridges.t.sol"
       - "contracts/test/ForkVaultBridges.t.sol"
       - "contracts/src/bridges/**"
-      - "contracts/src/cards/**"
-      - "contracts/test/ForkCards.t.sol"
       - "contracts/test/ForkPasskey.t.sol"
       - "contracts/src/v2/**"
       - "contracts/src/liquidity/**"
@@ -99,15 +97,6 @@ jobs:
           FORK_VAULT_BRIDGES=true forge test --match-contract ForkVaultBridgesTest --fork-url https://ethereum-rpc.publicnode.com \
             --fork-block-number $B -vvv | tee vbridges.txt || { grep -vE "^\s*$" vbridges.txt | tail -80; exit 1; }
           grep -E "PASS|FAIL|FORKVAULTBRIDGES" vbridges.txt
-      - name: A card payment that sells ETH through Uniswap at Chainlink's price, on Base
-        working-directory: contracts
-        shell: bash
-        run: |
-          set -euo pipefail
-          B=$(( $(cast block-number --rpc-url https://base-rpc.publicnode.com) - 20 ))
-          FORK_CARDS=true forge test --match-contract ForkCardsTest --fork-url https://base-rpc.publicnode.com \
-            --fork-block-number $B -vvv | tee cards.txt || { tail -80 cards.txt; exit 1; }
-          grep -E "PASS|FAIL|FORKCARDS" cards.txt
       - name: A passkey account (Coinbase Smart Wallet) owns a vault and borrows, on Base
         working-directory: contracts
         shell: bash

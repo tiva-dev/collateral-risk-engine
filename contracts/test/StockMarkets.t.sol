@@ -158,6 +158,16 @@ contract StockMarketsTest is Test {
         vm.prank(keeper);
         sm.push(f, p);
         assertEq(StockPriceFeed(feed).price(), META_700 * 110 / 100);
+        p[0] = META_700 * 80 / 100;                              // within 25% of where the window began
+        vm.prank(keeper);
+        sm.push(f, p);
+        p[0] = META_700 * 70 / 100;                              // small from the last push, 30% in the window
+        vm.prank(keeper);
+        vm.expectRevert(abi.encodeWithSelector(StockMarkets.BadPrice.selector, feed));
+        sm.push(f, p);
+        vm.warp(block.timestamp + 10 minutes);                   // the next window starts from the last price
+        vm.prank(keeper);
+        sm.push(f, p);
         p[0] = META_700 / 10;                                    // a 90% drop in one push: refused
         vm.prank(keeper);
         vm.expectRevert(abi.encodeWithSelector(StockMarkets.BadPrice.selector, feed));
@@ -165,6 +175,9 @@ contract StockMarketsTest is Test {
         vm.prank(owner);                                         // a 10-for-1 split: the owner resets it
         sm.push(f, p);
         assertEq(StockPriceFeed(feed).price(), META_700 / 10);
+        vm.prank(owner);
+        vm.expectRevert(StockMarkets.BadStep.selector);
+        sm.setMaxStep(10_000);
         vm.expectRevert(StockPriceFeed.NotMarkets.selector);
         StockPriceFeed(feed).set(1);
         vm.prank(borrower);

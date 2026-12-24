@@ -54,7 +54,7 @@ The back end builds the CCTP send and returns the receive transaction once Circl
 
 ## Cards
 
-Card wallets are a separate product with their own contracts, not a feature of this vault: see [Tiva card wallets](TIVA_CARD_WALLETS.md). No card can spend from a Lombard vault.
+Cards and wallet infrastructure are a separate product with their own contracts. Nothing outside Lombard Markets can spend from a Lombard vault.
 
 ## Deposits from Bitcoin, Solana, Tron and others
 

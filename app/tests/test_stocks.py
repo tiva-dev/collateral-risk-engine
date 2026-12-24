@@ -77,3 +77,14 @@ def test_the_keeper_moves_lombard_stock_feeds_in_steps_and_leaves_chainlink_alon
     out = K.stock_feed_pushes(d, {"NVDA": 200.0, "META": 700.0, "SPY": 600.0}, now=1010, read=lambda rpc, f: have[f])
     assert [(f, sym) for f, _, sym in out] == [("0xA", "NVDA")]          # META unchanged and fresh; SPY is Chainlink's
     assert out[0][1] == int(have["0xA"][0] * 1.24)                        # a doubling, taken a step at a time
+
+
+def test_keeper_push_stays_inside_the_contracts_window(monkeypatch):
+    from app.onchain import keeper as K
+    monkeypatch.setitem(K.DEPLOYMENTS, "t", {"rpc": "https://x", "chain_id": 1, "stock_markets": "0x" + "11" * 20})
+    monkeypatch.setattr(K, "stock_feed_pushes", lambda d, prices, now: [("0x" + "22" * 20, 700, "META"), ("0x" + "22" * 20, 80, "NVDA")])
+    monkeypatch.setattr(K.rpc, "call", lambda rpc, to, data: (75).to_bytes(32, "big") + (125).to_bytes(32, "big"))
+    sent = {}
+    monkeypatch.setattr(K.rpc, "send", lambda rpc, cid, key, to, data: sent.setdefault("data", data) and "0xabc")
+    assert [r["symbol"] for r in K.push_stock_feeds("t", {}, 1)] == ["META", "NVDA"]
+    assert sent["data"][-64:-32] == (125).to_bytes(32, "big") and sent["data"][-32:] == (80).to_bytes(32, "big")

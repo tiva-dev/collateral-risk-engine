@@ -113,12 +113,23 @@ def stock_feed_pushes(d: dict[str, Any], prices: dict[str, float], now: float, r
     return out
 
 
+def feed_bounds(d: dict[str, Any], feed: str) -> tuple[int, int]:
+    """The least and most StockMarkets lets the keeper set this feed to now."""
+    try:
+        out = rpc.call(d["rpc"], d["stock_markets"], rpc.selector("bounds(address)") + evm.encode((feed, "address")))
+    except RuntimeError:                       # deployed before the window (24 Dec 2026): a per-push step only
+        return 0, 2**256 - 1
+    return int.from_bytes(out[:32], "big"), int.from_bytes(out[32:64], "big")
+
+
 def push_stock_feeds(network: str, prices: dict[str, float], key: int, now: float | None = None) -> list[dict[str, Any]]:
     """One StockMarkets.push for every stock feed on the network that needs it."""
     d = DEPLOYMENTS[network]
     todo = stock_feed_pushes(d, prices, now or time.time())
     if not todo or not d.get("stock_markets"):
         return []
+    # the contract bounds the keeper's total move per window: stay inside, the next window continues
+    todo = [(f, max(lo, min(p, hi)), sym) for f, p, sym in todo for lo, hi in [feed_bounds(d, f)]]
     n = len(todo)
     data = (rpc.selector("push(address[],uint256[])") + evm.encode((64, "uint256"), (64 + 32 + 32 * n, "uint256"), (n, "uint256"))
             + b"".join(evm.encode((f, "address")) for f, _, _ in todo)

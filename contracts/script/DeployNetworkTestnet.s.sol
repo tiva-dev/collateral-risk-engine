@@ -28,7 +28,7 @@ import {CctpAdapter, ITokenMessengerV2} from "../src/bridges/CctpAdapter.sol";
 /// environment: NATIVE_SYMBOL and NATIVE_PRICE_E6 (the chain's native coin counts as collateral through
 /// its wrapped token: WRAPPED_NATIVE if the chain has a canonical one, else a test one is deployed),
 /// DEMO_NATIVE (wei of native coin the demo vault receives), CCTP_MESSENGER and CCTP_USDC (the CCTP
-/// bridge adapter for cross-network sends). Card wallets deploy separately (DeployCards.s.sol).
+/// bridge adapter for cross-network sends).
 contract DeployNetworkTestnet is Script {
     function run() external {
         uint256 pk = vm.envUint("PRIVATE_KEY");
@@ -96,8 +96,11 @@ contract DeployNetworkTestnet is Script {
         if (bytes(sym).length == 0) return;
         address w = vm.envOr("WRAPPED_NATIVE", address(0));
         if (w == address(0)) {
-            w = address(new WrappedNative{salt: keccak256(abi.encode("lombard-wrapped-native", sym))}(
-                string.concat("Wrapped ", sym), string.concat("W", sym)));
+            bytes32 salt = keccak256(abi.encode("lombard-wrapped-native", sym));
+            (string memory name, string memory tick) = (string.concat("Wrapped ", sym), string.concat("W", sym));
+            w = vm.computeCreate2Address(salt, keccak256(abi.encodePacked(type(WrappedNative).creationCode, abi.encode(name, tick))),
+                                         CREATE2_FACTORY);
+            if (w.code.length == 0) w = address(new WrappedNative{salt: salt}(name, tick));   // an earlier deploy's is reused
         }
         factory.setWrappedNative(w);
         PushOracle o = new PushOracle(deployer, keeper, string.concat("W", sym));

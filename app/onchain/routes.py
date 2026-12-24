@@ -890,7 +890,7 @@ def build_markets_router(platform: Any) -> APIRouter:
 
     @r.post("/vaults/{network}/{owner}/action")
     def vault_action(network: str, owner: str, body: VaultActionIn) -> dict[str, Any]:
-        """Vault v2 owner actions: ``wrap`` (the native coin into its token). Card wallets are separate."""
+        """Vault v2 owner actions: ``wrap`` (the native coin into its token)."""
         _, v = _v2(network, owner)
         if body.action == "wrap":
             return {"network": network, "transactions": [wallet.wrap_native_tx(v["vault"])]}

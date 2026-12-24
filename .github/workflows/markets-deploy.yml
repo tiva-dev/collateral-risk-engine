@@ -28,14 +28,14 @@ jobs:
           echo "symbols=$(jq -r '.assets | keys_unsorted | join(",")' $R)" >> "$GITHUB_OUTPUT"
           # test networks only: the registry lists nothing else, and the chain id is checked below
           N=$(jq -r .network $R)
-          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history|vault-send|stocks-testnet|cards-testnet) SKIP=1;; *) SKIP=0;; esac
+          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history|vault-send|stocks-testnet) SKIP=1;; *) SKIP=0;; esac
           if [ "$SKIP" = 0 ]; then
             jq -e --arg n "$N" '.[$n]' infra/markets/testnets.json >/dev/null || { echo "::error::not a test network"; exit 1; }
             echo "rpc=$(jq -r --arg n "$N" '.[$n].rpc' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
             echo "chain=$(jq -r --arg n "$N" '.[$n].chain_id' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
           fi
       - name: Network reachable and really a test network
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send' && steps.cfg.outputs.action != 'stocks-testnet' && steps.cfg.outputs.action != 'cards-testnet'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send' && steps.cfg.outputs.action != 'stocks-testnet'
         run: |
           id=$(curl -sS -X POST -H 'content-type: application/json' \
             --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "${{ steps.cfg.outputs.rpc }}" | jq -r .result)
@@ -147,7 +147,7 @@ jobs:
           forge install foundry-rs/forge-std@v1.9.4 --no-git
           forge test
       - name: First prices (Alpaca, last trade)
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send' && steps.cfg.outputs.action != 'cards-testnet'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
         id: px
         env:
           K: ${{ secrets.ALPACA_API_KEY }}
@@ -197,25 +197,6 @@ jobs:
           forge script script/DeployStocksTestnet.s.sol --rpc-url "$rpc" ${gp:+--legacy --with-gas-price ${gp}gwei} --broadcast --slow 2>&1 \
             | grep -E "MARKETSDEPLOY|Error|error|revert|ONCHAIN EXECUTION" | sed "s/^/[$n] /"
           echo "MARKETSDEPLOY [$n] deployer balance $(cast balance $A --ether --rpc-url $rpc)"
-      - name: Card wallets deployed and timed, from sending a payment to its confirmation (test networks)
-        if: steps.cfg.outputs.action == 'cards-testnet'
-        working-directory: contracts
-        run: |
-          set -uo pipefail
-          R=../infra/requests/markets_deploy.json; T=../infra/markets/testnets.json
-          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
-          echo "::add-mask::$PRIVATE_KEY"; export PRIVATE_KEY
-          for n in $(jq -r '.networks[]' $R); do
-            rpc=$(jq -r --arg n "$n" '.[$n].rpc' $T); want=$(jq -r --arg n "$n" '.[$n].chain_id' $T)
-            [ "$(cast chain-id --rpc-url $rpc)" = "$want" ] || { echo "::warning::[$n] wrong or unreachable network"; continue; }
-            forge script script/DeployCardsTestnet.s.sol --rpc-url "$rpc" --broadcast --slow > out.txt 2>&1 || true
-            grep -E "MARKETSDEPLOY|Error|error|revert|ONCHAIN EXECUTION" out.txt | sed "s/^ */[$n] /" || true
-            W=$(grep -oE "card_wallet 0x[0-9a-fA-F]{40}" out.txt | head -1 | cut -d' ' -f2 || true)
-            [ -n "$W" ] || continue
-            WETH=$(grep -oE "card_eth 0x[0-9a-fA-F]{40}" out.txt | head -1 | cut -d' ' -f2)
-            POOL=$(grep -oE "card_pool 0x[0-9a-fA-F]{40}" out.txt | head -1 | cut -d' ' -f2)
-            python3 ../infra/markets/card_latency.py "$n" "$rpc" "$want" "$W" "$WETH" "$POOL" "$(jq -r '.payments // 15' $R)" || true
-          done
       - name: Deploy (key from Secret Manager, never printed)
         if: steps.cfg.outputs.action == 'deploy'
         working-directory: contracts

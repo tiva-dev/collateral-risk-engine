@@ -172,6 +172,7 @@ contract LombardMarketV2Test is Test {
         vm.prank(exchange);
         wbtc.transfer(vault, 1e7);                           // 0.1 WBTC = $9,000
         uint256 before = mkt.ltvBps(id);
+        vm.prank(borrower);
         mkt.includeAsset(id, address(wbtc));
         assertLt(mkt.ltvBps(id), before);
         assertEq(mkt.ltvBps(id), 1_500e6 * 10_000 / 12_500e6);

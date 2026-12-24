@@ -25,14 +25,22 @@ interface IMorphoOracle {
 /// tokenized stock and loan token on each network, on the most independent price available: a
 /// Chainlink feed for the token or the stock where one exists (``openWithOracle``), otherwise a
 /// StockPriceFeed Lombard's keeper sets (``open``; one address per stock and loan token, CREATE2). Lombard's keeper pushes the
-/// prices, in batches; a keeper push can move a price at most ``maxStepBps`` from the last one, so a
-/// stolen keeper key cannot crash a price in one step (the owner can, for a split or a corporate
+/// prices, in batches; within any STEP_WINDOW the keeper can move a price at most ``maxStepBps`` from
+/// where the window began, however many pushes it makes, so a stolen keeper key cannot crash a price at once (the owner can, for a split or a corporate
 /// action, and can change the keeper). Opening a market lends nothing: lenders' money reaches it
 /// through lender vaults (LiquidityVault.supplyMorpho) or Morpho vaults. Not audited.
 contract StockMarkets is Ownable2Step {
     IMorphoCreate public immutable morpho;
     address public keeper;
     uint16 public maxStepBps = 2500;
+    uint256 public constant STEP_WINDOW = 10 minutes;
+
+    struct Window {
+        uint192 price;         // the feed's price when the window began
+        uint64 from;
+    }
+
+    mapping(address => Window) public window;
 
     struct Market {
         address feed;
@@ -54,6 +62,7 @@ contract StockMarkets is Ownable2Step {
     error NotEnabled();
     error Exists();
     error BadPrice(address feed);
+    error BadStep();
 
     constructor(address owner_, IMorphoCreate morpho_, address keeper_) Ownable(owner_) {
         morpho = morpho_;
@@ -67,6 +76,7 @@ contract StockMarkets is Ownable2Step {
     }
 
     function setMaxStep(uint16 bps) external onlyOwner {
+        if (bps == 0 || bps >= 10_000) revert BadStep();
         maxStepBps = bps;
         emit MaxStepSet(bps);
     }
@@ -121,6 +131,18 @@ contract StockMarkets is Ownable2Step {
         emit Opened(collateral, loanToken, symbol, oracle, id, irm, lltv);
     }
 
+    /// The least and most the keeper may set this feed to now.
+    function bounds(address feed) public view returns (uint256 low, uint256 high) {
+        Window memory w = window[feed];
+        uint256 base = _windowOver(w) ? StockPriceFeed(feed).price() : w.price;
+        uint256 step = base * maxStepBps / 10_000;
+        return (base - step, base + step);
+    }
+
+    function _windowOver(Window memory w) internal view returns (bool) {
+        return w.from == 0 || block.timestamp >= w.from + STEP_WINDOW;
+    }
+
     /// The keeper's price updates, many feeds per transaction.
     function push(address[] calldata feeds, uint256[] calldata prices) external {
         bool isOwner = msg.sender == owner();
@@ -129,9 +151,11 @@ contract StockMarkets is Ownable2Step {
             StockPriceFeed f = StockPriceFeed(feeds[i]);
             if (f.markets() != address(this) || prices[i] == 0) revert BadPrice(feeds[i]);
             if (!isOwner) {
-                uint256 last = f.price();
-                uint256 step = last * maxStepBps / 10_000;
-                if (prices[i] > last + step || prices[i] + step < last) revert BadPrice(feeds[i]);
+                (uint256 low, uint256 high) = bounds(feeds[i]);
+                if (prices[i] < low || prices[i] > high) revert BadPrice(feeds[i]);
+                if (_windowOver(window[feeds[i]])) {
+                    window[feeds[i]] = Window(uint192(f.price()), uint64(block.timestamp));
+                }
             }
             f.set(prices[i]);
             emit Pushed(feeds[i], prices[i]);

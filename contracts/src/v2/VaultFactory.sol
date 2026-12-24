@@ -22,7 +22,8 @@ import {LombardVault} from "./LombardVault.sol";
 contract VaultFactory {
     uint256 public constant IMPLEMENTATION_DELAY = 7 days;
 
-    address public immutable admin;
+    address public admin;
+    address public pendingAdmin;
     address public implementation;
     address public pendingImplementation;
     uint64 public pendingImplementationFrom;
@@ -39,6 +40,8 @@ contract VaultFactory {
     mapping(address => bool) public bridgeAdapter;
 
     event VaultCreated(address indexed owner, address vault, address implementation);
+    event AdminTransferStarted(address from, address to);
+    event AdminTransferred(address from, address to);
     event MarketSet(address market);
     event WrappedNativeSet(address token);
     event ImplementationProposed(address implementation, uint64 activeFrom);
@@ -60,6 +63,19 @@ contract VaultFactory {
     modifier onlyAdmin() {
         if (msg.sender != admin) revert AdminOnly();
         _;
+    }
+
+    /// To a multisig behind a timelock before real funds. The new admin must accept. The factory's address
+    /// comes from its first admin, so handing over changes no vault's address.
+    function transferAdmin(address to) external onlyAdmin {
+        pendingAdmin = to;
+        emit AdminTransferStarted(admin, to);
+    }
+
+    function acceptAdmin() external {
+        if (msg.sender != pendingAdmin) revert AdminOnly();
+        emit AdminTransferred(admin, msg.sender);
+        (admin, pendingAdmin) = (msg.sender, address(0));
     }
 
     // ------------------------------------------------------------------ chain setup (once)
