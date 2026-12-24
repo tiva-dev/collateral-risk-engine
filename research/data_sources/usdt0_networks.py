@@ -12,14 +12,15 @@ import urllib.request
 
 LOCKBOX = "0x6C96dE32CEa08842dcc4058c14d3aaAD7Fa41dee"
 ENDPOINTS = ("0x1a44076050125825900e736c501f859c50fE728c", "0x6F475642a6e85809B1c36Fa62763669b1b48DD5B",
-             "0x3A73033C0b1407574C76BdBAc67f126f6b4a9AA9", "0x20Bb7C2E2f4e5ca2B4c57060d1aE2615245dCc9C")
+             "0x3A73033C0b1407574C76BdBAc67f126f6b4a9AA9", "0x20Bb7C2E2f4e5ca2B4c57060d1aE2615245dCc9C",
+             "0xca29f3A6f966Cb2fc0dE625F8f325c0C46dbE958")
 RPC = {"ethereum": "https://ethereum-rpc.publicnode.com", "arbitrum": "https://arbitrum-one-rpc.publicnode.com",
        "optimism": "https://optimism-rpc.publicnode.com", "polygon": "https://polygon-bor-rpc.publicnode.com",
        "base": "https://base-rpc.publicnode.com", "avalanche": "https://avalanche-c-chain-rpc.publicnode.com",
        "bsc": "https://bsc-rpc.publicnode.com", "unichain": "https://mainnet.unichain.org",
        "ink": "https://rpc-gel.inkonchain.com", "monad": "https://rpc.monad.xyz", "plasma": "https://rpc.plasma.to",
        "xlayer": "https://rpc.xlayer.tech", "stable": "https://rpc.stable.xyz", "tempo": "https://rpc.tempo.xyz",
-       "robinhood": "https://rpc.mainnet.chain.robinhood.com", "arc": "https://rpc.arc.io"}
+       "robinhood": "https://rpc.mainnet.chain.robinhood.com"}
 # the first four bytes of keccak256 of each signature
 SEL = {"eid": "416ecebf", "peers": "bb0b6a53", "token": "fc0c546a", "symbol": "95d89b41", "decimals": "313ce567",
        "endpoint": "5e280f11", "nativeToken": "e1758bd8"}
@@ -54,21 +55,24 @@ def text(raw: bytes) -> str:
 def main() -> None:
     eth = RPC["ethereum"]
     for name, url in RPC.items():
-        row: dict = {"network": name}
+        row: dict = {"network": name, "rpc": url}
         try:
             row["chain_id"] = int(rpc(url, "eth_chainId", []), 16)
-            for e in ENDPOINTS:
+            peer = b""
+            for e in ENDPOINTS:                     # a network can hold more than one endpoint; the lockbox knows which
                 try:
                     raw = call(url, e, "eid")
                 except RuntimeError:
                     continue
-                if len(raw) == 32 and any(raw):
-                    row.update(endpoint=e, eid=int.from_bytes(raw, "big"))
+                if len(raw) != 32 or not any(raw):
+                    continue
+                row.update(endpoint=e, eid=int.from_bytes(raw, "big"))
+                peer = call(eth, LOCKBOX, "peers", row["eid"])
+                if name == "ethereum" or any(peer):
                     break
             if name == "ethereum":
                 row.update(oft=LOCKBOX, token=address(call(url, LOCKBOX, "token")), agreed=True)
             elif "eid" in row:
-                peer = call(eth, LOCKBOX, "peers", row["eid"])
                 if len(peer) == 32 and any(peer):
                     oft = address(peer)
                     token = address(call(url, oft, "token"))

@@ -604,6 +604,11 @@ def test_bridges_cctp_fee_attestation_and_usdt0_send() -> None:
     assert txs[-1]["value"] == hex(123_456) and txs[-1]["to"] == B.USDT0_ETHEREUM_ADAPTER
     with pytest.raises(ValueError):
         B.usdt0_send_txs("u", B.USDT0_ETHEREUM_ADAPTER, B.USDT_ETHEREUM, "base", 10**9, "0x" + "a1" * 20, "0x" + "0b" * 20, reader=R)
+    out = B.usdt0_send("monad", "arbitrum", 10**9, "0x" + "a1" * 20, "0x" + "0b" * 20, reader=R)
+    assert [t["to"] for t in out] == [B.USDT0["monad"]["token"], B.USDT0["monad"]["oft"]]
+    for src, dst in (("tempo", "arbitrum"), ("base", "arbitrum"), ("arbitrum", "arbitrum")):
+        with pytest.raises(ValueError):
+            B.usdt0_send(src, dst, 10**9, "0x" + "a1" * 20, "0x" + "0b" * 20, reader=R)
 
 
 def test_kms_signers_produce_signatures_the_contracts_accept() -> None:

@@ -113,8 +113,32 @@ def _dyn(b: bytes) -> bytes:
 
 USDT0_ETHEREUM_ADAPTER = "0x6C96dE32CEa08842dcc4058c14d3aaAD7Fa41dee"     # locks USDT on Ethereum
 USDT_ETHEREUM = "0xdAC17F958D2ee523a2206206994597C13D831ec7"
-LZ_EID = {"ethereum": 30101, "bsc": 30102, "avalanche": 30106, "polygon": 30109, "arbitrum": 30110, "optimism": 30111,
-          "base": 30184, "solana": 30168}
+# USDT0 on each network: LayerZero's id, the contract that sends, the token it moves and a public RPC. Read on
+# 24 Dec 2026 from the chains alone (research/data_sources/usdt0_networks.py): Tether's lockbox on Ethereum names
+# each contract, and each names the lockbox back. Base, BNB Chain, Avalanche and Robinhood Chain have none.
+USDT0: dict[str, dict[str, Any]] = {
+    "ethereum": {"eid": 30101, "oft": USDT0_ETHEREUM_ADAPTER, "token": USDT_ETHEREUM, "rpc": "https://ethereum-rpc.publicnode.com"},
+    "arbitrum": {"eid": 30110, "oft": "0x14E4A1B13bf7F943c8ff7C51fb60FA964A298D92",
+                 "token": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", "rpc": "https://arbitrum-one-rpc.publicnode.com"},
+    "optimism": {"eid": 30111, "oft": "0xF03b4d9AC1D5d1E7c4cEf54C2A313b9fe051A0aD",
+                 "token": "0x01bFF41798a0BcF287b996046Ca68b395DbC1071", "rpc": "https://optimism-rpc.publicnode.com"},
+    "polygon": {"eid": 30109, "oft": "0x6BA10300f0DC58B7a1e4c0e41f5daBb7D7829e13",
+                "token": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F", "rpc": "https://polygon-bor-rpc.publicnode.com"},
+    "unichain": {"eid": 30320, "oft": "0xc07bE8994D035631c36fb4a89C918CeFB2f03EC3",
+                 "token": "0x9151434b16b9763660705744891fA906F660EcC5", "rpc": "https://mainnet.unichain.org"},
+    "monad": {"eid": 30390, "oft": "0x9151434b16b9763660705744891fA906F660EcC5",
+              "token": "0xe7cd86e13AC4309349F30B3435a9d337750fC82D", "rpc": "https://rpc.monad.xyz"},
+    "plasma": {"eid": 30383, "oft": "0x02ca37966753bDdDf11216B73B16C1dE756A7CF9",
+               "token": "0xB8CE59FC3717ada4C02eaDF9682A9e934F625ebb", "rpc": "https://rpc.plasma.to"},
+    "xlayer": {"eid": 30274, "oft": "0x94bcca6bdfd6a61817ab0e960bfede4984505554",
+               "token": "0x779Ded0c9e1022225f8E0630b35a9b54bE713736", "rpc": "https://rpc.xlayer.tech"},
+    "stable": {"eid": 30396, "oft": "0xedaba024be4d87974d5aB11C6Dd586963CcCB027",
+               "token": "0x779Ded0c9e1022225f8E0630b35a9b54bE713736", "rpc": "https://rpc.stable.xyz"},
+    # no native coin: LayerZero's fee there is paid in a token, which a plain ``send`` can't do. USDT arrives there only.
+    "tempo": {"eid": 30410, "oft": "0xaf37e8b6c9ed7f6318979f56fc287d76c30847ff",
+              "token": "0x20c00000000000000000000014f22ca97301eb73", "rpc": "https://rpc.tempo.xyz", "receives_only": True},
+}
+LZ_EID = {**{k: int(v["eid"]) for k, v in USDT0.items()}, "bsc": 30102, "avalanche": 30106, "base": 30184, "solana": 30168}
 SEND_PARAM = "(uint32,bytes32,uint256,uint256,bytes,bytes,bytes)"
 RPC = {"ethereum": "https://ethereum-rpc.publicnode.com", "arbitrum": "https://arbitrum-one-rpc.publicnode.com",
        "base": "https://base-rpc.publicnode.com", "optimism": "https://optimism-rpc.publicnode.com",
@@ -134,6 +158,18 @@ def usdt0_peer(rpc_url: str, oft: str, dst: str, reader: Any = None) -> str:
     if len(out) < 32 or not any(out[:32]):
         raise ValueError(f"USDT0 has no route to {dst} from this contract")
     return "0x" + out[:32].hex()
+
+
+def usdt0_send(src: str, dst: str, amount: int, sender: str, recipient: str, reader: Any = None) -> list[dict[str, Any]]:
+    """USDT from any network USDT0 is on to any other. The sending contract must itself name the destination."""
+    s = USDT0.get(src)
+    if s is None:
+        raise ValueError(f"USDT0 is not on {src}")
+    if s.get("receives_only"):
+        raise ValueError(f"USDT can arrive on {src} but not be sent from it yet: LayerZero's fee there is paid in a token")
+    if src == dst:
+        raise ValueError("source and destination are the same network")
+    return usdt0_send_txs(s["rpc"], s["oft"], s["token"], dst, amount, sender, recipient, reader)
 
 
 def usdt0_send_txs(rpc_url: str, oft: str, token: str, dst: str, amount: int, sender: str, recipient: str,

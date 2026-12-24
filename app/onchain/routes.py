@@ -255,14 +255,10 @@ def build_markets_router(platform: Any) -> APIRouter:
 
     @r.post("/bridges/usdt0")
     def bridge_usdt0(body: BridgeIn) -> dict[str, Any]:
-        """USDT between chains with USDT0 (from Ethereum: Tether's USDT, locked by USDT0's adapter)."""
+        """USDT between chains with USDT0 (on Ethereum: Tether's USDT, locked by USDT0's adapter)."""
         _mainnet_routes()
-        if body.src != "ethereum":
-            raise HTTPException(422, "USDT0 from Ethereum for now; from other chains the USDT0 contract is read from "
-                                     "Ethereum's adapter first")
         try:
-            return {"route": "USDT0", "transactions": _read(bridges.usdt0_send_txs, bridges.RPC["ethereum"],
-                                                            bridges.USDT0_ETHEREUM_ADAPTER, bridges.USDT_ETHEREUM, body.dst,
+            return {"route": "USDT0", "transactions": _read(bridges.usdt0_send, body.src, body.dst,
                                                             int(body.amount), body.sender, body.recipient)}
         except (KeyError, ValueError) as exc:
             raise HTTPException(422, f"USDT0: {exc}") from exc

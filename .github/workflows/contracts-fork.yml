@@ -18,6 +18,7 @@ on:
       - "contracts/test/ForkVaultBridges.t.sol"
       - "contracts/src/bridges/**"
       - "contracts/test/ForkPasskey.t.sol"
+      - "contracts/test/ForkUsdt0.t.sol"
       - "contracts/src/v2/**"
       - "contracts/src/liquidity/**"
       - "research/fork/**"
@@ -100,6 +101,31 @@ jobs:
           FORK_VAULT_BRIDGES=true FOUNDRY_DYNAMIC_TEST_LINKING=true forge test --match-contract ForkVaultBridgesTest --fork-url https://ethereum-rpc.publicnode.com \
             --fork-block-number $B -vvv | tee vbridges.txt || { grep -vE "^\s*$" vbridges.txt | tail -80; exit 1; }
           grep -E "PASS|FAIL|FORKVAULTBRIDGES" vbridges.txt
+      - name: The vault's USDT sent from every network USDT0 is on
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -uo pipefail
+          python -I ../research/data_sources/usdt0_networks.py > /tmp/usdt0.jsonl; bad=0
+          for n in $(jq -r 'select(.agreed and .network != "ethereum" and .fee_token == null) | .network' /tmp/usdt0.jsonl); do
+            row=$(jq -c --arg n "$n" 'select(.network == $n)' /tmp/usdt0.jsonl)
+            rec=$(cd .. && python - "$n" <<'PY'
+          import re, sys
+          src = open("app/onchain/bridges.py").read()
+          m = re.search(rf'"{sys.argv[1]}": \{{"eid": (\d+), "oft": "(0x\w+)",\s+"token": "(0x\w+)"', src)
+          print(" ".join(m.groups()).lower() if m else "missing")
+          PY
+            )
+            [ "$rec" = "$(jq -r '"\(.eid) \(.oft) \(.token)"' <<<"$row" | tr A-F a-f)" ] || { echo "FORKUSDT0 $n: app/onchain/bridges.py says $rec"; bad=1; }
+            ok=0
+            for try in 1 2 3; do
+              FORK_USDT0=true OFT=$(jq -r .oft <<<"$row") TOKEN=$(jq -r .token <<<"$row") DST=30101 FOUNDRY_DYNAMIC_TEST_LINKING=true \
+                forge test --match-contract ForkUsdt0Test --fork-url "$(jq -r .rpc <<<"$row")" -vvv > /tmp/u.txt 2>&1 && { ok=1; break; }; sleep 10
+            done
+            if [ $ok = 1 ]; then echo "FORKUSDT0 $n -> ethereum: $(grep -oE 'fee \(wei\) [0-9]+' /tmp/u.txt | head -1)"; else
+              echo "FORKUSDT0 $n FAILED"; grep -vE "^\s*$" /tmp/u.txt | tail -25; bad=1; fi
+          done
+          exit $bad
       - name: A passkey account (Coinbase Smart Wallet) owns a vault and borrows, on Base
         working-directory: contracts
         shell: bash
