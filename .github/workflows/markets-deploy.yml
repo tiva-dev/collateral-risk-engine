@@ -349,6 +349,8 @@ jobs:
             # Tempo: no native coin (fees are paid in a stablecoin, value transfers are refused) and its own gas
             # schedule for new storage and code, so gas is estimated by the network, and the free faucet pays
             nocoin=$(jq -r --arg n "$n" '.[$n].no_native_coin // false' $T); FEE=$(jq -r --arg n "$n" '.[$n].fee_token // empty' $T); NET=""
+            # a network that charges more for new contracts than forge assumes (Ethereum Sepolia) estimates its own gas
+            [ "$(jq -r --arg n "$n" '.[$n].network_gas // false' $T)" = true ] && NET="--skip-simulation --gas-estimate-multiplier 120"
             if [ "$nocoin" = true ]; then
               NET="--skip-simulation --gas-estimate-multiplier 105"
               m=$(jq -r --arg n "$n" '.[$n].faucet_rpc' $T)
