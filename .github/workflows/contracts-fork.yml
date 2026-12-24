@@ -23,6 +23,7 @@ on:
       - "research/fork/**"
       - "contracts/src/adapters/**"
       - "research/data_sources/fork_tokens.py"
+      - "research/data_sources/usdt0_networks.py"
       - ".github/workflows/contracts-fork.yml"
   workflow_dispatch:
 
@@ -38,6 +39,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: USDT0 on every network, as Tether's Ethereum contract names it (reads only)
+        run: python -I research/data_sources/usdt0_networks.py | sed 's/^/USDT0NET /'
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: v1.5.1
