@@ -1,14 +1,6 @@
 {
- "action": "deploy-network",
- "network": "all",
- "networks": [
-  "ethereum-sepolia",
-  "xlayer-testnet",
-  "robinhood-testnet",
-  "base-sepolia",
-  "optimism-sepolia",
-  "ink-sepolia"
- ],
+ "action": "stocks-testnet",
+ "network": "arc-testnet",
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -17,7 +9,9 @@
   "MSFT": "",
   "PLTR": "",
   "NFLX": "",
-  "AMD": ""
+  "AMD": "",
+  "META": "",
+  "SPY": ""
  },
  "demo": {
   "TSLA": "2000000000000000000",
@@ -25,5 +19,23 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "note": "24 Dec 2026: the reviewed and fixed version on the six networks the first run did not finish."
+ "xstocks": [
+  {
+   "token": "NVDAx",
+   "stock": "NVDA"
+  },
+  {
+   "token": "METAon",
+   "stock": "META"
+  },
+  {
+   "token": "SPYx",
+   "stock": "SPY"
+  }
+ ],
+ "liquidity": "20000000000",
+ "collateral": "1000000000000000000",
+ "borrow": "50000000",
+ "note": "24 Dec 2026: the stock markets on Arc testnet with the reviewed and fixed vault and StockMarkets: prices from the separate price key, on the same Morpho Blue instance.",
+ "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7"
 }
