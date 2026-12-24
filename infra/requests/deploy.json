@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "24 Dec 2026: the list of every tokenized stock on CoinGecko's real categories, built in the background (PR #85).",
+  "note": "24 Dec 2026: the final Lombard vault (audit version) on every test network.",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",

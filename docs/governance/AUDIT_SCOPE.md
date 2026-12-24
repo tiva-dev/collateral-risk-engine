@@ -159,4 +159,29 @@ LombardVault's Aave paths are covered by the fork tests, which these figures lea
 
 ## 10. Test-network deployment
 
-DEPLOYED
+The audit version runs on 14 test networks. On all of them:
+
+- Factory: `0x29569497A114f0F6abACc191AbA6B0a49a291feF`
+- Vault implementation: `0x13Ca3b08692FEAcEb429f96648ae435526709F21`
+- The test deployer's vault: `0x43DB1A332B4965c21e1e9c459c0385ecEf2cA7D6`
+
+| Network | Chain id | Market | CCTP adapter |
+|---|---|---|---|
+| Arbitrum Sepolia | 421614 | `0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6` | `0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106` |
+| Arc testnet | 5042002 | `0xD706Eb379E2e1bcf830D71C507F01328Ec8a237b` | `0xf9ee160b92156ec6E003612787AC8E50281aEC7E` |
+| Avalanche Fuji | 43113 | `0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6` | `0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106` |
+| BNB Chain testnet | 97 | `0x17c2Dc18A2794807936CB6F4F937Ed1915b6521B` | – |
+| Base Sepolia | 84532 | `0x7117DCC6a9812d3d9A3F3Cd0Db2191fADDFF0AF3` | `0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2` |
+| Ethereum Sepolia | 11155111 | `0x5933bDFF2fC15F82eBF6D1144824Eb1B6cda0Dd5` | `0xfB0D669708118b4655126c1d60C60a8CcF9bAa5C` |
+| Ink Sepolia | 763373 | `0x7117DCC6a9812d3d9A3F3Cd0Db2191fADDFF0AF3` | `0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2` |
+| OP Sepolia | 11155420 | `0x7117DCC6a9812d3d9A3F3Cd0Db2191fADDFF0AF3` | `0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2` |
+| Plasma testnet | 9746 | `0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6` | `0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106` |
+| Polygon Amoy | 80002 | `0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D` | `0x08D8155e7BD4809C60387BEFf29A654AA82Ef841` |
+| Robinhood Chain testnet | 46630 | `0x7f1A6B99fDEC0C17b4DC94D332d51C4C90c04a3c` | – |
+| Stable testnet | 2201 | `0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7` | – |
+| Unichain Sepolia | 1301 | `0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6` | `0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106` |
+| X Layer testnet | 1952 | `0xf05c4271E7A3f1e34fdD110dF3A022Dfb4fc1a27` | `0xbE7763734923fA4E9B38e84aA534d8940cd79DB5` |
+
+On Arc testnet, StockMarkets is `0x1d20214a7b29074d16A5dD6d770626ED58b43d1D` with 11 markets, and the test vault borrowed against 1 TSLA there.
+
+The factory's address comes from its first admin and its code. Main networks will therefore have a different address from these, again the same on every network.

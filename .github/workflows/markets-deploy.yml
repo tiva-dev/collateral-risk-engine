@@ -423,5 +423,5 @@ jobs:
             out=$(cast send "$K" --value "${v}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" --legacy $GPX 2>&1 || true)
             echo "MARKETSDEPLOY [$n] send: $(echo "$out" | grep -E '^(status|transactionHash|Error)|error' | head -3 | tr '\n' ' ' | cut -c1-300)"
             sleep 5
-            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc); v2 factory code bytes $(cast code 0x45A0Ce6DD70A585ff3017898e02331159d3901BA --rpc-url $rpc | wc -c); deployer nonce $(cast nonce $(cast wallet address --private-key "$PRIVATE_KEY") --rpc-url $rpc)"
+            echo "MARKETSDEPLOY [$n] keeper $(cast balance $K --ether --rpc-url $rpc); v2 factory code bytes $(cast code 0x29569497A114f0F6abACc191AbA6B0a49a291feF --rpc-url $rpc | wc -c); deployer nonce $(cast nonce $(cast wallet address --private-key "$PRIVATE_KEY") --rpc-url $rpc)"
           done

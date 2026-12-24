@@ -79,5 +79,208 @@
       "token": "0x86d0E73b0ae387f513BbB88EDf6B2d36Df37c8f6",
       "oracle": "0xDc88af303Ab345DB290b8E771959C37ca55F03fd"
     }
+  ],
+  "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+  "morpho_irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+  "stock_markets": "0x1d20214a7b29074d16A5dD6d770626ED58b43d1D",
+  "stock_markets_opened": [
+    {
+      "symbol": "TSLA",
+      "token_symbol": "TSLA",
+      "collateral_token": "0x86d0E73b0ae387f513BbB88EDf6B2d36Df37c8f6",
+      "feed": "0xC642Ffac4532F13f64305e5E02F62860FA9C3845",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0x86d0E73b0ae387f513BbB88EDf6B2d36Df37c8f6",
+        "oracle": "0xC642Ffac4532F13f64305e5E02F62860FA9C3845",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "AAPL",
+      "token_symbol": "AAPL",
+      "collateral_token": "0xe0D654AbD3630D2B3c187a58E2E6C890E54269BE",
+      "feed": "0x0FF6572132DDf7438947e74694B9e2E7C7Fdd174",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0xe0D654AbD3630D2B3c187a58E2E6C890E54269BE",
+        "oracle": "0x0FF6572132DDf7438947e74694B9e2E7C7Fdd174",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "AMD",
+      "token_symbol": "AMD",
+      "collateral_token": "0x6EC1fA93c589D4350Bf888C11B9ed702bFEB72a1",
+      "feed": "0x8C94CD82C3C3D2CD7bd1858125878E9ffe02d249",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0x6EC1fA93c589D4350Bf888C11B9ed702bFEB72a1",
+        "oracle": "0x8C94CD82C3C3D2CD7bd1858125878E9ffe02d249",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "AMZN",
+      "token_symbol": "AMZN",
+      "collateral_token": "0xB5151223b244cF151772187C651c67920fdfA185",
+      "feed": "0x9600a57ad43c91771abe30AbbddF29DaF25b858B",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0xB5151223b244cF151772187C651c67920fdfA185",
+        "oracle": "0x9600a57ad43c91771abe30AbbddF29DaF25b858B",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "MSFT",
+      "token_symbol": "MSFT",
+      "collateral_token": "0xB6a751F876DD9a3Eddd5AC4D4E10F3A21D590F5b",
+      "feed": "0xd77F32d8249A6ED80A4a02108C120B8AD2B7192d",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0xB6a751F876DD9a3Eddd5AC4D4E10F3A21D590F5b",
+        "oracle": "0xd77F32d8249A6ED80A4a02108C120B8AD2B7192d",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "NFLX",
+      "token_symbol": "NFLX",
+      "collateral_token": "0x9edf6A409A1636962fC6042F22c1Be63E266F3cB",
+      "feed": "0xC0c11d0739aCC1cbf9A5b259FDd5405b075be80C",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0x9edf6A409A1636962fC6042F22c1Be63E266F3cB",
+        "oracle": "0xC0c11d0739aCC1cbf9A5b259FDd5405b075be80C",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "NVDA",
+      "token_symbol": "NVDA",
+      "collateral_token": "0x52f7A8C0e36853897dDEE1De1c2f31DF612DF9be",
+      "feed": "0x7e8816e794FD6E9e9beB2b0248c049300565765A",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0x52f7A8C0e36853897dDEE1De1c2f31DF612DF9be",
+        "oracle": "0x7e8816e794FD6E9e9beB2b0248c049300565765A",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "PLTR",
+      "token_symbol": "PLTR",
+      "collateral_token": "0xDBd574469b6E530A13139f8Ed85C8273dAD5C06d",
+      "feed": "0x0F77223C03819A5090E639c59AD9BC890913787f",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0xDBd574469b6E530A13139f8Ed85C8273dAD5C06d",
+        "oracle": "0x0F77223C03819A5090E639c59AD9BC890913787f",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "NVDA",
+      "token_symbol": "NVDAx",
+      "collateral_token": "0x6CB842FFb4FbC0eE085cdFB4f5D19bCc4db45C8C",
+      "feed": "0x62DD366FC367e2bfDf5aF975F4d0be586F36C667",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0x6CB842FFb4FbC0eE085cdFB4f5D19bCc4db45C8C",
+        "oracle": "0x62DD366FC367e2bfDf5aF975F4d0be586F36C667",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "META",
+      "token_symbol": "METAon",
+      "collateral_token": "0x16377EEcDB9f26DC9658Bc3bbA4144DC3902De1b",
+      "feed": "0x55f0536A3c63f2937DA9B130754081758Bb8f44c",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0x16377EEcDB9f26DC9658Bc3bbA4144DC3902De1b",
+        "oracle": "0x55f0536A3c63f2937DA9B130754081758Bb8f44c",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    },
+    {
+      "symbol": "SPY",
+      "token_symbol": "SPYx",
+      "collateral_token": "0xD29693a5678325272708C71cBb422ed24500be15",
+      "feed": "0x06aE9fC2eA74c2B946c208633B020847627286d4",
+      "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+      "loan": "tUSD",
+      "loan_address": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+      "max_ltv": 0.625,
+      "liquidation_ltv": 0.625,
+      "params": {
+        "loan_token": "0x68Cd13df70782Cb240Afc2477B76a862dC7748a6",
+        "collateral_token": "0xD29693a5678325272708C71cBb422ed24500be15",
+        "oracle": "0x06aE9fC2eA74c2B946c208633B020847627286d4",
+        "irm": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+        "lltv": "625000000000000000"
+      }
+    }
   ]
 }
