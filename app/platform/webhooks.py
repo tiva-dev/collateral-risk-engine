@@ -178,6 +178,30 @@ def enqueue_for_event(tenant_id: str, event: MonitoringEvent, execution_enabled:
     return created
 
 
+def enqueue(tenant_id: str, event_id: str, event_type: str, data: dict[str, Any]) -> list[str]:
+    """An event that is not a monitoring event (wallets), through the same outbox: written in the same
+    transaction as what it reports, signed, retried, and delivered at least once."""
+    conn = current_connection()
+    now = datetime.now(UTC).isoformat()
+    payload = json.dumps({"id": event_id, "tenant_id": tenant_id, "type": event_type, "created_at": now, "data": data},
+                         sort_keys=True, default=str)
+    created = []
+    for ep in conn.fetchall("SELECT endpoint_id, event_types FROM webhook_endpoints WHERE tenant_id=%s AND active=1", (tenant_id,)):
+        types = json.loads(ep["event_types"])
+        if types and event_type not in types and "*" not in types:
+            continue
+        delivery_id = "whd_" + uuid.uuid4().hex[:20]
+        conn.execute(
+            "INSERT INTO webhook_deliveries (delivery_id, tenant_id, endpoint_id, event_id, payload, status, attempts, "
+            "next_attempt_at, created_at) VALUES (%s,%s,%s,%s,%s,'pending',0,%s,%s) ON CONFLICT (endpoint_id, event_id) DO NOTHING",
+            (delivery_id, tenant_id, ep["endpoint_id"], event_id, payload, now, now))
+        created.append(delivery_id)
+    pending = _pending_ids.get()
+    if pending is not None:
+        pending.extend(created)
+    return created
+
+
 def collect_new_deliveries() -> tuple[list[str], contextvars.Token]:
     bucket: list[str] = []
     return bucket, _pending_ids.set(bucket)
