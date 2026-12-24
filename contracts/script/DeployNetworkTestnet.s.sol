@@ -108,7 +108,7 @@ contract DeployNetworkTestnet is Stored {
         usd = new TestUSD(deployer);
         address impl = deploy2(IMPL_SALT, stored("LombardVault"));
         factory = VaultFactory(deploy2(FACTORY_SALT, factoryCode(deployer)));
-        factory.proposeImplementation(impl);
+        if (factory.implementation() != impl) factory.proposeImplementation(impl);     // a run that stopped here goes on
         mkt = LombardMarketV2(deploy(abi.encodePacked(stored("LombardMarketV2"),
             abi.encode(deployer, vm.envAddress("RISK_SIGNER"), keeper, factory))));
         factory.setMarket(address(mkt));

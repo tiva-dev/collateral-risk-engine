@@ -24,7 +24,8 @@
     "keeper_gas": "0.005",
     "cctp_usdc": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
     "cctp_domain": 0,
-    "network_gas": true
+    "network_gas": true,
+    "max_gas_gwei": "0.08"
   },
   "base-sepolia": {
     "label": "Base Sepolia",
@@ -178,7 +179,7 @@
   "xlayer-testnet": {
     "label": "X Layer testnet",
     "chain_id": 1952,
-    "rpc": "https://xlayertestrpc.okx.com",
+    "rpc": "https://testrpc.xlayer.tech/terigon",
     "gas": "OKB",
     "mainnet": "X Layer",
     "explorer": "https://www.oklink.com/xlayer-test",
@@ -187,6 +188,7 @@
     "min_wei": "4000000000000000",
     "keeper_gas": "0.001",
     "rpc_fallbacks": [
+      "https://xlayertestrpc.okx.com/terigon",
       "https://testrpc.xlayer.tech"
     ],
     "cctp_usdc": "0xDec90b78111Ba2fc6FC6d84d8B9ec159A2d4b9B3",

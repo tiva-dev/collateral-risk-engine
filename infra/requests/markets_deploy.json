@@ -1,6 +1,10 @@
 {
- "action": "stocks-testnet",
- "network": "arc-testnet",
+ "action": "deploy-network",
+ "network": "all",
+ "networks": [
+  "xlayer-testnet",
+  "ethereum-sepolia"
+ ],
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -9,9 +13,7 @@
   "MSFT": "",
   "PLTR": "",
   "NFLX": "",
-  "AMD": "",
-  "META": "",
-  "SPY": ""
+  "AMD": ""
  },
  "demo": {
   "TSLA": "2000000000000000000",
@@ -19,23 +21,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "xstocks": [
-  {
-   "token": "NVDAx",
-   "stock": "NVDA"
-  },
-  {
-   "token": "METAon",
-   "stock": "META"
-  },
-  {
-   "token": "SPYx",
-   "stock": "SPY"
-  }
- ],
- "liquidity": "20000000000",
- "collateral": "1000000000000000000",
- "borrow": "50000000",
- "note": "24 Dec 2026: the stock markets on Arc testnet with the reviewed and fixed vault and StockMarkets: prices from the separate price key, on the same Morpho Blue instance.",
- "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7"
+ "note": "24 Dec 2026: the last two test networks: X Layer on its current public server, Sepolia from where a gas price spike stopped it."
 }

@@ -379,6 +379,15 @@ jobs:
             gp=$(jq -r --arg n "$n" '.[$n].gas_price_gwei // empty' $T); GPX=""
             [ -n "$gp" ] && GPX="--legacy --with-gas-price ${gp}gwei"
             gm=$(jq -r --arg n "$n" '.[$n].gas_multiplier // empty' $T); [ -n "$gm" ] && GPX="$GPX --gas-estimate-multiplier $gm"
+            cap=$(jq -r --arg n "$n" '.[$n].max_gas_gwei // empty' $T)
+            if [ -n "$cap" ]; then    # the balance covers the deploy at a normal gas price only: wait for one
+              for w in $(seq 1 80); do
+                now=$(cast to-unit "$(cast gas-price --rpc-url "$rpc")" gwei)
+                python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)" "$now" "$cap" && break; sleep 30
+              done
+              echo "MARKETSDEPLOY [$n] gas price $now gwei (waits for $cap or less)"
+              python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)" "$now" "$cap" || { echo "MARKETSDEPLOY $n: gas price too high; skipped"; continue; }
+            fi
             for try in 1 2 3; do      # some public RPCs answer from nodes that lag each other
               sim=$(forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX 2>&1 || true)
               echo "$sim" | grep -q "Estimated amount required" && break; sleep 10
