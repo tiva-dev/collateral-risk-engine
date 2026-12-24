@@ -89,7 +89,7 @@ def push_prices(network: str, prices: dict[str, float], key: int, now: float | N
         want = wanted_price(px, info.get("decimals", 18))
         have, at = oracle_price(d["rpc"], oracle)
         moved = abs(want - have) / have if have else 1.0
-        if moved < PUSH_MOVE and now - at < PUSH_AGE:
+        if moved < d.get("push_move", PUSH_MOVE) and now - at < d.get("push_age", PUSH_AGE):
             continue
         lo, hi = _bounds(d["rpc"], oracle, b"")            # a big move is taken in steps; the next tick continues
         want = max(lo, min(want, hi))
@@ -117,7 +117,7 @@ def stock_feed_pushes(d: dict[str, Any], prices: dict[str, float], now: float, r
         want = wanted_price(px, int(m.get("decimals", 18)), 6)
         have, at = read(d["rpc"], m["feed"])
         moved = abs(want - have) / have if have else 1.0
-        if moved < PUSH_MOVE and now - at < PUSH_AGE:
+        if moved < d.get("push_move", PUSH_MOVE) and now - at < d.get("push_age", PUSH_AGE):
             continue
         if have and moved > STOCK_MAX_STEP:
             want = int(have * (1 + STOCK_MAX_STEP)) if want > have else int(have * (1 - STOCK_MAX_STEP))
@@ -429,20 +429,23 @@ def tick(prices: dict[str, float]) -> dict[str, Any]:
     if key is None:
         return {"keeper": "no key"}
     pushed, loans, errors, allocated = [], [], [], []
-    done_oracles: set[str] = set()
+    done_oracles: set[tuple[int, str]] = set()           # the same address on two networks is two oracles
     for network, d in DEPLOYMENTS.items():
         if not d.get("test_network") or d.get("chain") == "solana":
             continue                                     # Solana prices and sales come later
         pk = price_key(d, key)
-        try:
-            if not set((d.get("oracles") or {}).values()) <= done_oracles:
-                if pk is not None:
-                    pushed += push_prices(network, prices, pk)
-                done_oracles |= set((d.get("oracles") or {}).values())
-            if pk is not None:
-                pushed += push_stock_feeds(network, prices, pk)
-            else:
+        try:                                             # a failed push must not stop this network's margin calls
+            oracles = {(int(d["chain_id"]), o.lower()) for o in (d.get("oracles") or {}).values()}
+            if pk is None:
                 errors.append(f"{network}: no price key, so no prices were pushed")
+            else:
+                if not oracles <= done_oracles:
+                    pushed += push_prices(network, prices, pk)
+                    done_oracles |= oracles
+                pushed += push_stock_feeds(network, prices, pk)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{network}: prices not pushed: {type(exc).__name__}: {str(exc)[:200]}")
+        try:
             loans += check_loans(network, key)
             allocated += allocate(d, key)
             allocated += allocate_defi(d, key)

@@ -9,7 +9,8 @@
     "mark": "robinhood",
     "order": 0,
     "min_wei": "1000000000000000",
-    "keeper_gas": "0.0005"
+    "keeper_gas": "0.0005",
+    "price_gas": "0.0004"
   },
   "ethereum-sepolia": {
     "label": "Ethereum Sepolia",
@@ -25,7 +26,8 @@
     "cctp_usdc": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
     "cctp_domain": 0,
     "network_gas": true,
-    "max_gas_gwei": "0.1"
+    "max_gas_gwei": "0.1",
+    "price_gas": "0.002"
   },
   "base-sepolia": {
     "label": "Base Sepolia",
@@ -39,7 +41,8 @@
     "min_wei": "100000000000000",
     "keeper_gas": "0.001",
     "cctp_usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-    "cctp_domain": 6
+    "cctp_domain": 6,
+    "price_gas": "0.0002"
   },
   "arbitrum-sepolia": {
     "label": "Arbitrum Sepolia",
@@ -54,7 +57,8 @@
     "keeper_gas": "0.001",
     "cctp_usdc": "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
     "cctp_domain": 3,
-    "gas_multiplier": "110"
+    "gas_multiplier": "110",
+    "price_gas": "0.0004"
   },
   "optimism-sepolia": {
     "label": "OP Sepolia",
@@ -68,7 +72,8 @@
     "min_wei": "100000000000000",
     "keeper_gas": "0.001",
     "cctp_usdc": "0x5fd84259d66Cd46123540766Be93DFE6D43130D7",
-    "cctp_domain": 2
+    "cctp_domain": 2,
+    "price_gas": "0.0002"
   },
   "unichain-sepolia": {
     "label": "Unichain Sepolia",
@@ -82,7 +87,8 @@
     "min_wei": "100000000000000",
     "keeper_gas": "0.001",
     "cctp_usdc": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
-    "cctp_domain": 10
+    "cctp_domain": 10,
+    "price_gas": "0.0005"
   },
   "ink-sepolia": {
     "label": "Ink Sepolia",
@@ -96,7 +102,8 @@
     "min_wei": "100000000000000",
     "keeper_gas": "0.001",
     "cctp_usdc": "0xFabab97dCE620294D2B0b0e46C68964e326300Ac",
-    "cctp_domain": 21
+    "cctp_domain": 21,
+    "price_gas": "0.0001"
   },
   "polygon-amoy": {
     "label": "Polygon Amoy",
@@ -108,13 +115,16 @@
     "mark": "polygon",
     "order": 7,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001",
+    "keeper_gas": "0.5",
     "rpc_fallbacks": [
       "https://rpc-amoy.polygon.technology"
     ],
     "gas_price_gwei": "65",
     "cctp_usdc": "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",
-    "cctp_domain": 7
+    "cctp_domain": 7,
+    "price_gas": "2",
+    "push_move": 0.03,
+    "push_age": 86400
   },
   "avalanche-fuji": {
     "label": "Avalanche Fuji",
@@ -128,7 +138,8 @@
     "min_wei": "4000000000000000",
     "keeper_gas": "0.001",
     "cctp_usdc": "0x5425890298aed601595a70AB815c96711a31Bc65",
-    "cctp_domain": 1
+    "cctp_domain": 1,
+    "price_gas": "0.05"
   },
   "bnb-testnet": {
     "label": "BNB Chain testnet",
@@ -141,7 +152,8 @@
     "order": 9,
     "min_wei": "4000000000000000",
     "keeper_gas": "0.001",
-    "gas_price_gwei": "1"
+    "gas_price_gwei": "1",
+    "price_gas": "0.05"
   },
   "monad-testnet": {
     "label": "Monad testnet",
@@ -153,14 +165,17 @@
     "mark": "monad",
     "order": 10,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001",
+    "keeper_gas": "0.04",
     "rpc_fallbacks": [
       "https://monad-testnet.drpc.org"
     ],
     "gas_price_gwei": "110",
     "cctp_usdc": "0x534b2f3A21130d7a60830c2Df862319e593943A3",
     "cctp_domain": 15,
-    "gas_multiplier": "110"
+    "gas_multiplier": "110",
+    "price_gas": "0.2",
+    "push_move": 0.1,
+    "push_age": 259200
   },
   "plasma-testnet": {
     "label": "Plasma testnet",
@@ -174,7 +189,8 @@
     "min_wei": "4000000000000000",
     "keeper_gas": "0.001",
     "cctp_usdc": "0xE67Fb267022cBA8064Dd388CC2FED724F3120D9D",
-    "cctp_domain": 33
+    "cctp_domain": 33,
+    "price_gas": "0.05"
   },
   "xlayer-testnet": {
     "label": "X Layer testnet",
@@ -192,7 +208,8 @@
       "https://testrpc.xlayer.tech"
     ],
     "cctp_usdc": "0xDec90b78111Ba2fc6FC6d84d8B9ec159A2d4b9B3",
-    "cctp_domain": 37
+    "cctp_domain": 37,
+    "price_gas": "0.02"
   },
   "arc-testnet": {
     "label": "Arc testnet",
@@ -204,7 +221,7 @@
     "mark": "arc",
     "order": 13,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001",
+    "keeper_gas": "0.5",
     "rpc_fallbacks": [
       "https://rpc.drpc.testnet.arc.io",
       "https://rpc.quicknode.testnet.arc.io",
@@ -215,7 +232,8 @@
     "cctp_domain": 26,
     "defi_venues": [
       "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7"
-    ]
+    ],
+    "price_gas": "2"
   },
   "stable-testnet": {
     "label": "Stable testnet",
@@ -227,10 +245,11 @@
     "mark": "stable",
     "order": 14,
     "min_wei": "4000000000000000",
-    "keeper_gas": "0.001",
+    "keeper_gas": "0.2",
     "rpc_fallbacks": [
       "https://stable-testnet.drpc.org"
-    ]
+    ],
+    "price_gas": "0.6"
   },
   "tempo-testnet": {
     "label": "Tempo testnet",

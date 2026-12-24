@@ -123,7 +123,7 @@ def _load_network_records() -> None:
         }
         # vault v2 (16 Dec 2026): native coin, cross-network sends (CCTP)
         for k in ("wrapped_native", "vault_impl", "cctp_adapter", "cctp_usdc", "cctp_domain", "price_updater",
-                  "morpho", "morpho_irm", "stock_markets", "stock_markets_opened"):
+                  "morpho", "morpho_irm", "stock_markets", "stock_markets_opened", "push_move", "push_age"):
             if rec.get(k) is not None:
                 DEPLOYMENTS[key][k] = rec[k]
         NETWORK_LABELS[key] = {"label": rec["label"], "mark": rec.get("mark", key.split("-")[0]), "gas": rec.get("gas", "ETH"),

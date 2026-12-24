@@ -87,5 +87,7 @@
       "token": "0x6BC2E773BBA6C3c8A3e24f4A8FC4f8c5e3B0c7E6",
       "oracle": "0x48d98D65C411f793375bd2AAF5A04B35Fd289435"
     }
-  ]
+  ],
+  "push_move": 0.1,
+  "push_age": 259200
 }
