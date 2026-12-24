@@ -22,7 +22,6 @@ interface IMarketCalls {
 interface IVaultFactoryLists {
     function defiVenue(address venue) external view returns (bool);
     function bridgeAdapter(address adapter) external view returns (bool);
-    function cardProgram(address program) external view returns (bool);
     function wrappedNative() external view returns (address);
 }
 
@@ -69,21 +68,10 @@ struct LoanTermsLite {
 ///     a token pledged to an open loan or a pending request.
 ///   - The market moves tokens out only under LombardMarketV2's rules (a withdrawal Lombard's risk
 ///     check approved, a liquidation sale). It has no other power over the vault.
-///   - The owner may give one listed card program a capped right to pull tokens for card payments.
-///     While a card is on, everything the owner sends out (and any change to the card) waits the
-///     card's hold, so a payment the program approved can't be emptied out from under it.
+/// Card wallets are a separate contract (src/cards/CardWallet.sol): no card can spend from this vault.
 /// Not audited. Not for real funds.
 contract LombardVault is Initializable {
     using SafeERC20 for IERC20;
-
-    uint32 public constant MIN_CARD_HOLD = 3 minutes;
-    uint32 public constant MAX_CARD_HOLD = 7 days;
-
-    struct CardAllowance {
-        uint128 perPeriod;       // the most the program may pull of the token in one period
-        uint128 used;            // pulled in the current period
-        uint64 periodStart;
-    }
 
     address public owner;
     address public pendingOwner;
@@ -91,23 +79,11 @@ contract LombardVault is Initializable {
     IVaultFactoryLists public factory;
     mapping(address => bool) public withdrawalAddress;
 
-    address public cardProgram;
-    uint32 public cardPeriod;
-    uint32 public cardHold;
-    mapping(address => CardAllowance) public cardAllowance;
-    /// keccak256 of an owner call's calldata => when it was queued (while a card is on).
-    mapping(bytes32 => uint64) public queuedAt;
-
     event WithdrawalAddressSet(address indexed to, bool allowed);
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
     event Released(address indexed token, address indexed to, uint256 amount);
     event NativeWrapped(uint256 amount);
     event Bridged(address indexed adapter, address indexed token, uint256 amount, address recipient);
-    event CardSet(address indexed program, uint32 period, uint32 hold);
-    event CardAllowanceSet(address indexed token, uint128 perPeriod);
-    event CardPulled(address indexed program, address indexed token, uint256 amount);
-    event Queued(bytes32 indexed callHash, uint64 runsFrom);
-    event Unqueued(bytes32 indexed callHash);
     event OwnershipTransferStarted(address indexed from, address indexed to);
     event OwnershipTransferred(address indexed from, address indexed to);
 
@@ -117,10 +93,6 @@ contract LombardVault is Initializable {
     error Pledged();
     error NotAVenue();
     error NotABridge();
-    error NotACard();
-    error OverCardLimit();
-    error OnHold(bytes32 callHash);
-    error BadCard();
     error NotFlashing();
 
     constructor() { _disableInitializers(); }
@@ -140,38 +112,6 @@ contract LombardVault is Initializable {
         _;
     }
 
-    /// While a card is on, an owner call that sends value out runs only after it was queued
-    /// (``queue(keccak256(calldata))``) and the card's hold has passed; once, then it must be queued again.
-    modifier held() {
-        if (cardProgram != address(0)) _takeQueued(keccak256(msg.data));
-        _;
-    }
-
-    /// A queued call may run once: queued while this card was on (not before it, when there was no
-    /// hold) and at least the card's hold ago.
-    function _takeQueued(bytes32 h) internal {
-        uint64 t = queuedAt[h];
-        if (t == 0 || t < cardSince || block.timestamp < uint256(t) + cardHold) revert OnHold(h);
-        delete queuedAt[h];
-    }
-
-    /// When a queued call may run (0: not queued, or queued before the current card).
-    function runsFrom(bytes32 callHash) external view returns (uint64) {
-        uint64 t = queuedAt[callHash];
-        if (t == 0 || t < cardSince) return 0;
-        return t + cardHold;
-    }
-
-    function queue(bytes32 callHash) external onlyOwner {
-        queuedAt[callHash] = uint64(block.timestamp);
-        emit Queued(callHash, uint64(block.timestamp) + cardHold);
-    }
-
-    function unqueue(bytes32 callHash) external onlyOwner {
-        delete queuedAt[callHash];
-        emit Unqueued(callHash);
-    }
-
     // ------------------------------------------------------------------ the owner's own moves
 
     /// Where the owner may send tokens: their own account, an exchange deposit address...
@@ -180,7 +120,7 @@ contract LombardVault is Initializable {
         emit WithdrawalAddressSet(to, allowed);
     }
 
-    function withdraw(address token, uint256 amount, address to) external onlyOwner held {
+    function withdraw(address token, uint256 amount, address to) external onlyOwner {
         if (!withdrawalAddress[to]) revert NotAWithdrawalAddress();
         _wrapIf(token);
         _free(token);
@@ -189,7 +129,7 @@ contract LombardVault is Initializable {
     }
 
     /// The native coin, as the coin: from what the vault holds natively, then by unwrapping.
-    function withdrawNative(uint256 amount, address payable to) external onlyOwner held {
+    function withdrawNative(uint256 amount, address payable to) external onlyOwner {
         if (!withdrawalAddress[to]) revert NotAWithdrawalAddress();
         address w = factory.wrappedNative();
         if (w != address(0)) {
@@ -206,7 +146,7 @@ contract LombardVault is Initializable {
     /// of its saved withdrawal addresses, through a bridge adapter on the factory's list. Any fee the
     /// route charges in the native coin is sent with the call.
     function bridge(address adapter, address token, uint256 amount, address recipient, bytes calldata data)
-        external payable onlyOwner held
+        external payable onlyOwner
     {
         if (!factory.bridgeAdapter(adapter)) revert NotABridge();
         if (recipient != address(this) && !withdrawalAddress[recipient]) revert NotAWithdrawalAddress();
@@ -237,57 +177,6 @@ contract LombardVault is Initializable {
         emit Released(token, to, amount);
     }
 
-    // ------------------------------------------------------------------ card payments
-
-    /// Turn a card on (a program on the factory's list), change it, or turn it off (program 0). The
-    /// first time it is at once; while a card is on, any change waits the card's hold.
-    function setCard(address program, uint32 period, uint32 hold) external onlyOwner held {
-        if (program != address(0)) {
-            if (!factory.cardProgram(program)) revert NotACard();
-            if (period == 0 || hold < MIN_CARD_HOLD || hold > MAX_CARD_HOLD) revert BadCard();
-        }
-        cardProgram = program;
-        cardPeriod = period;
-        cardHold = program == address(0) ? 0 : hold;
-        cardSince = uint64(block.timestamp);
-        emit CardSet(program, period, hold);
-    }
-
-    /// How much of ``token`` the card may take per period. Raising it is at once; lowering it, while a
-    /// card is on, waits the hold like any other change.
-    function setCardAllowance(address token, uint128 perPeriod) external onlyOwner {
-        CardAllowance storage a = cardAllowance[token];
-        if (perPeriod < a.perPeriod && cardProgram != address(0)) _takeQueued(keccak256(msg.data));
-        a.perPeriod = perPeriod;
-        emit CardAllowanceSet(token, perPeriod);
-    }
-
-    /// The card program takes a card payment's tokens: within the allowance, never a pledged token,
-    /// and only to itself.
-    function cardPull(address token, uint256 amount) external {
-        address program = cardProgram;
-        if (msg.sender != program || program == address(0) || !factory.cardProgram(program)) revert NotACard();
-        CardAllowance storage a = cardAllowance[token];
-        if (block.timestamp >= uint256(a.periodStart) + cardPeriod) {
-            a.periodStart = uint64(block.timestamp);
-            a.used = 0;
-        }
-        if (uint256(a.used) + amount > a.perPeriod) revert OverCardLimit();
-        a.used += uint128(amount);
-        _wrapIf(token);
-        _free(token);
-        IERC20(token).safeTransfer(program, amount);
-        emit CardPulled(program, token, amount);
-    }
-
-    /// What the card may still take of ``token`` in the current period.
-    function cardAvailable(address token) external view returns (uint256) {
-        CardAllowance storage a = cardAllowance[token];
-        if (cardProgram == address(0)) return 0;
-        if (block.timestamp >= uint256(a.periodStart) + cardPeriod) return a.perPeriod;
-        return a.used >= a.perPeriod ? 0 : a.perPeriod - a.used;       // the limit may have been lowered below what was used
-    }
-
     // ------------------------------------------------------------------ internals
 
     function _venue(address v) internal view {
@@ -311,10 +200,8 @@ contract LombardVault is Initializable {
 
     uint256 private _flash;          // 1: Morpho to Lombard, 2: Lombard to Morpho (set only during a refinancing)
     address private _flashFrom;      // the Morpho the vault itself called (only it may call back)
-    /// When the current card was turned on or last changed: a call queued before then can't run.
-    uint64 public cardSince;
 
-    function morphoSupplyCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner held {
+    function morphoSupplyCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner {
         _venue(morpho);
         _wrapIf(p.collateralToken);
         _free(p.collateralToken);
@@ -341,7 +228,7 @@ contract LombardVault is Initializable {
         IMorphoBlue(morpho).withdrawCollateral(p, assets, address(this), address(this));    // back into the vault
     }
 
-    function aaveSupply(address pool, address asset, uint256 amount) external onlyOwner held {
+    function aaveSupply(address pool, address asset, uint256 amount) external onlyOwner {
         _venue(pool);
         _wrapIf(asset);
         _free(asset);
@@ -375,7 +262,7 @@ contract LombardVault is Initializable {
     /// to the vault), and repay the flash loan. Anything left over stays in the vault.
     function refinanceMorphoToLombard(address morpho, MarketParams calldata p, uint256 debt, uint256 collateral,
                                       LoanTermsLite calldata t, bytes calldata sig, address[] calldata assets,
-                                      uint256[] calldata amounts) external onlyOwner held {
+                                      uint256[] calldata amounts) external onlyOwner {
         _venue(morpho);
         (_flash, _flashFrom) = (1, morpho);
         IMorphoBlue(morpho).flashLoan(p.loanToken, debt, abi.encode(morpho, p, collateral, t, sig, assets, amounts));
@@ -385,7 +272,7 @@ contract LombardVault is Initializable {
     /// Lombard to Morpho: borrow the Lombard debt for a moment, repay the Lombard loan (the
     /// collateral is free again), supply it to the Morpho market, borrow there, repay the flash loan.
     function refinanceLombardToMorpho(address morpho, MarketParams calldata p, uint256 loanId, uint256 debt,
-                                      uint256 collateral, uint256 borrowAssets) external onlyOwner held {
+                                      uint256 collateral, uint256 borrowAssets) external onlyOwner {
         _venue(morpho);
         (_flash, _flashFrom) = (2, morpho);
         IMorphoBlue(morpho).flashLoan(p.loanToken, debt, abi.encode(morpho, p, loanId, collateral, borrowAssets));

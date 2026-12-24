@@ -1,6 +1,6 @@
 # Lombard Markets: vault v2
 
-Approved by the founder on 16 December 2026. This covers native coins as collateral, one vault address for good, sending from the vault to other networks, card payments, and deposits from Bitcoin, Solana and Tron.
+Approved by the founder on 16 December 2026. This covers native coins as collateral, one vault address for good, sending from the vault to other networks, and deposits from Bitcoin, Solana and Tron.
 
 It runs on test networks only. The contracts are not audited, and all of this joins the audit's scope.
 
@@ -29,7 +29,7 @@ The implementation itself is also deployed with CREATE2 (salt `lombard-vault-imp
 Coins such as ETH, AVAX, BNB and POL count as the network's wrapped native token, which the factory records once per network.
 
 - The market values the unwrapped coin together with the wrapped token.
-- The coin is wrapped when it moves: a withdrawal, a release, a liquidation sale, a card payment, or a DeFi supply. Anyone can call `wrapNative()`, because it only changes the form the vault holds the coin in.
+- The coin is wrapped when it moves: a withdrawal, a release, a liquidation sale, or a DeFi supply. Anyone can call `wrapNative()`, because it only changes the form the vault holds the coin in.
 - `withdrawNative` refuses while the wrapped token is pledged to a loan or a pending request. It unwraps when the vault doesn't hold enough of the bare coin.
 
 On Arc and Stable the gas token is already a dollar token, so this doesn't apply there.
@@ -52,37 +52,9 @@ Three adapters exist:
 
 The back end builds the CCTP send and returns the receive transaction once Circle has signed off on the burn. On test networks it uses Circle's sandbox service for that.
 
-## Cards (Tiva)
+## Cards
 
-The owner turns a card program on with `setCard`. The program must be on the factory's list. The owner sets a period and a hold of 3 minutes to 7 days. Per token, the owner then sets how much the card may take in each period.
-
-The program's `cardPull` has limits:
-
-- it takes at most the token's limit for the period;
-- it never takes a pledged token;
-- it pays only to the program itself.
-
-While a card is on, the following wait the hold:
-
-- every outflow: withdrawals, cross-network sends, DeFi supplies and refinancing;
-- every change to the card: turning it off, or lowering a limit.
-
-The owner queues `keccak256` of the exact call, and it can run once, after the hold. Raising a limit takes effect at once.
-
-The hold is what protects a payment the card issuer has already approved. Without it, the owner could empty the vault before the program pulled the funds.
-
-`CardSettlement` is the reference card program:
-
-- Tiva's operator charges the vault when a payment is authorised, once per authorisation ID.
-- Any token that isn't USDC is sold for USDC through a listed swap adapter, for no less than the operator's minimum.
-- Reversals go back to the vault, up to the amount charged.
-- USDC settles to Tiva's wallet on this network, or through a listed bridge adapter to Tiva's settlement wallet on another network.
-
-Still to decide outside the code:
-
-- the price buffer Tiva applies to volatile collateral at authorisation;
-- the issuer integration;
-- the legal and compliance view on whether a capped spending right keeps the vault non-custodial.
+Card wallets are a separate product with their own contracts, not a feature of this vault: see [Tiva card wallets](TIVA_CARD_WALLETS.md). No card can spend from a Lombard vault.
 
 ## Deposits from Bitcoin, Solana, Tron and others
 

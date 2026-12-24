@@ -160,7 +160,7 @@ def build_markets_router(platform: Any) -> APIRouter:
                         "rpc": d.get("rpc") if d.get("chain") != "solana" else None, "explorer": lab.get("explorer"),
                         "factory": d.get("factory"), "order": lab.get("order", 50),
                         "vault_v2": bool(d.get("vault_impl")), "cctp": d.get("cctp_domain") is not None and bool(d.get("cctp_adapter")),
-                        "card": bool(d.get("card_program")), "native_counts": bool(d.get("wrapped_native"))})
+                        "native_counts": bool(d.get("wrapped_native"))})
         out.sort(key=lambda x: (x["family"] == "solana", x["order"], x["label"]))
         return {"networks": out, "test_networks_only": True}
 
@@ -756,7 +756,7 @@ def build_markets_router(platform: Any) -> APIRouter:
         if d.get("chain") == "solana" or "factory" not in d:
             raise HTTPException(404, "vault v2: vault markets on EVM networks")
         if not d.get("vault_impl"):
-            raise HTTPException(409, f"{network} still runs the first vault version (no native coin, sends or cards)")
+            raise HTTPException(409, f"{network} still runs the first vault version (no native coin or sends)")
         return d, _read(wallet.vault, d, owner)
 
     @r.post("/vaults/{network}/{owner}/send")
@@ -776,7 +776,8 @@ def build_markets_router(platform: Any) -> APIRouter:
                                           wallet.cctp_route(int(dst["cctp_domain"]), body.fast))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        out = _read(wallet.held_txs, d, v["vault"], data, f"Send USDC to {body.to_network}")
+        out = {"transactions": [{"to": v["vault"], "data": "0x" + data.hex(), "value": "0x0",
+                                 "label": f"Send USDC to {body.to_network}"}]}
         return {"network": network, "to_network": body.to_network, "vault": v["vault"], "recipient": to,
                 "route": "CCTP", **out,
                 "note": "The vault sends only to its own address or a saved address, and never pledged collateral."}
@@ -889,34 +890,10 @@ def build_markets_router(platform: Any) -> APIRouter:
 
     @r.post("/vaults/{network}/{owner}/action")
     def vault_action(network: str, owner: str, body: VaultActionIn) -> dict[str, Any]:
-        """Vault v2 owner actions: ``wrap`` (the native coin into its token), ``card_on`` (params: period,
-        hold, allowances [{token, per_period_raw}]), ``card_allowance`` (token, per_period_raw),
-        ``card_off``. With a card on, turning it off or lowering it waits the card's hold."""
-        d, v = _v2(network, owner)
-        p = body.params
-        try:
-            if body.action == "wrap":
-                return {"network": network, "transactions": [wallet.wrap_native_tx(v["vault"])]}
-            if body.action in ("card_on", "card_off"):
-                if not d.get("card_program"):
-                    raise HTTPException(422, f"no card program on {network}")
-                prog = d["card_program"] if body.action == "card_on" else "0x" + "0" * 40
-                data = wallet.card_setup_calldata(prog, int(p.get("period", 86400)) if body.action == "card_on" else 0,
-                                                  int(p.get("hold", 600)) if body.action == "card_on" else 0)
-                out = _read(wallet.held_txs, d, v["vault"], data, "Turn the card on" if body.action == "card_on" else "Turn the card off")
-                for a in p.get("allowances") or []:
-                    sym = (d["assets"].get(a["token"]) or d["loan_tokens"].get(a["token"]) or {}).get("symbol", "")
-                    out.setdefault("after_hold" if "after_hold" in out else "transactions", []).append(
-                        wallet.card_allowance_tx(v["vault"], a["token"], int(a["per_period_raw"]), sym))
-                return {"network": network, "vault": v["vault"], **out}
-            if body.action == "card_allowance":
-                sym = (d["assets"].get(p["token"]) or d["loan_tokens"].get(p["token"]) or {}).get("symbol", "")
-                tx = wallet.card_allowance_tx(v["vault"], p["token"], int(p["per_period_raw"]), sym)
-                return {"network": network, "vault": v["vault"], "transactions": [tx],
-                        "note": "Raising the limit is at once; lowering it while the card is on waits the hold "
-                                "(the vault refuses it until the same call was queued)."}
-        except (KeyError, ValueError, TypeError) as exc:
-            raise HTTPException(422, f"{body.action}: {exc}") from exc
+        """Vault v2 owner actions: ``wrap`` (the native coin into its token). Card wallets are separate."""
+        _, v = _v2(network, owner)
+        if body.action == "wrap":
+            return {"network": network, "transactions": [wallet.wrap_native_tx(v["vault"])]}
         raise HTTPException(422, f"unknown action {body.action}")
 
     return r

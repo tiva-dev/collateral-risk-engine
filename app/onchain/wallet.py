@@ -158,8 +158,6 @@ def vault(d: dict[str, Any], owner: str) -> dict[str, Any]:
         rq = _w(rpc.call(d["rpc"], d["market"], rpc.selector("requestOf(address)") + evm.encode((v, "address"))), 0)
         out["loan"] = loan(d, lo - 1) if lo else None
         out["request_id"] = rq - 1 if rq else None
-        if d.get("card_program"):
-            out["card"] = card_state(d, v)
     else:
         out["create_tx"] = _tx(d["factory"], rpc.selector("create(address)") + evm.encode((owner, "address")),
                                "Create your vault")
@@ -306,25 +304,7 @@ def morpho_position(rpc_url: str, morpho: str, mp: dict[str, Any], vault: str, r
             "debt_with_margin": debt + -(-debt // 1000) if debt else 0}
 
 
-# ---------------------------------------------------------------------------- vault v2: native coin, other networks, cards
-
-def card_state(d: dict[str, Any], vault: str) -> dict[str, Any] | None:
-    """The vault's card (vault v2): the program, its period and hold, and what it may still take per token."""
-    try:
-        prog = _addr(rpc.call(d["rpc"], vault, rpc.selector("cardProgram()")), 0)
-    except Exception:  # noqa: BLE001 - a v1 vault has no card
-        return None
-    if int(prog, 16) == 0:
-        return {"on": False}
-    period = _w(rpc.call(d["rpc"], vault, rpc.selector("cardPeriod()")), 0)
-    hold = _w(rpc.call(d["rpc"], vault, rpc.selector("cardHold()")), 0)
-    avail = {}
-    for token, info in list(d["assets"].items()) + list(d["loan_tokens"].items()):
-        a = _w(rpc.call(d["rpc"], vault, rpc.selector("cardAvailable(address)") + evm.encode((token, "address"))), 0)
-        if a:
-            avail[info.get("name") or info["symbol"]] = {"token": token, "available_raw": str(a)}
-    return {"on": True, "program": prog, "period_seconds": period, "hold_seconds": hold, "available": avail}
-
+# ---------------------------------------------------------------------------- vault v2: native coin, other networks
 
 def wrap_native_tx(vault: str) -> dict[str, Any]:
     return _tx(vault, rpc.selector("wrapNative()"), "Wrap the coin your vault holds (it counts either way)")
@@ -340,30 +320,3 @@ def bridge_calldata(adapter: str, token: str, amount: int, recipient: str, route
             + evm.encode((adapter, "address"), (token, "address"), (int(amount), "uint256"), (recipient, "address"),
                          (5 * 32, "uint256"))
             + _bytes(route))
-
-
-def queue_tx(vault: str, calldata: bytes, label: str) -> dict[str, Any]:
-    """While a card is on: announce the exact call; it may run once the card's hold has passed."""
-    return _tx(vault, rpc.selector("queue(bytes32)") + evm.keccak256(calldata), f"Start the card's hold: {label}")
-
-
-def held_txs(d: dict[str, Any], vault: str, calldata: bytes, label: str) -> dict[str, Any]:
-    """An owner call that sends value out: at once, or (with a card on) queued first and run after the hold."""
-    st = card_state(d, vault) if d.get("card_program") else None
-    tx = {"to": vault, "data": "0x" + calldata.hex(), "value": "0x0", "label": label}
-    if st and st.get("on"):
-        return {"transactions": [queue_tx(vault, calldata, label)], "after_hold": [tx],
-                "hold_seconds": st["hold_seconds"],
-                "note": "Your card is on, so anything leaving the vault waits the card's hold: send the first "
-                        "transaction now and the second once the hold has passed."}
-    return {"transactions": [tx]}
-
-
-def card_setup_calldata(program: str, period: int, hold: int) -> bytes:
-    return rpc.selector("setCard(address,uint32,uint32)") + evm.encode((program, "address"), (int(period), "uint32"),
-                                                                        (int(hold), "uint32"))
-
-
-def card_allowance_tx(vault: str, token: str, per_period: int, symbol: str) -> dict[str, Any]:
-    return _tx(vault, rpc.selector("setCardAllowance(address,uint128)") + evm.encode((token, "address"), (int(per_period), "uint128")),
-               f"Let the card take up to this much {symbol} per period")

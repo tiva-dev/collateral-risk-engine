@@ -14,7 +14,6 @@ import {LiquidityVaultFactory} from "../src/liquidity/LiquidityVaultFactory.sol"
 import {LombardVault} from "../src/v2/LombardVault.sol";
 import {WrappedNative} from "../src/testnet/WrappedNative.sol";
 import {CctpAdapter, ITokenMessengerV2} from "../src/bridges/CctpAdapter.sol";
-import {CardSettlement} from "../src/cards/CardSettlement.sol";
 
 /// Lombard Markets on one more EVM test network in a single run (15 Dec 2026): test dollars, a test
 /// token and a pushed price for each asset (ASSETS "SYM:decimals:price_e6,..."), the vault factory
@@ -29,8 +28,7 @@ import {CardSettlement} from "../src/cards/CardSettlement.sol";
 /// environment: NATIVE_SYMBOL and NATIVE_PRICE_E6 (the chain's native coin counts as collateral through
 /// its wrapped token: WRAPPED_NATIVE if the chain has a canonical one, else a test one is deployed),
 /// DEMO_NATIVE (wei of native coin the demo vault receives), CCTP_MESSENGER and CCTP_USDC (the CCTP
-/// bridge adapter for cross-network sends), and a test card program (Tiva cards) with the keeper as
-/// operator, settling in test dollars to the deployer.
+/// bridge adapter for cross-network sends). Card wallets deploy separately (DeployCards.s.sol).
 contract DeployNetworkTestnet is Script {
     function run() external {
         uint256 pk = vm.envUint("PRIVATE_KEY");
@@ -87,12 +85,6 @@ contract DeployNetworkTestnet is Script {
             factory.setBridgeAdapter(address(cctp), true);
             console2.log("MARKETSDEPLOY cctp_adapter", address(cctp));
         }
-        CardSettlement card = new CardSettlement(deployer, IERC20(address(usd)), deployer);
-        card.setOperator(keeper, true);
-        card.setSwapAdapter(address(quotes), true);
-        quotes.setCaller(address(card), true);
-        factory.setCardProgram(address(card), true);
-        console2.log("MARKETSDEPLOY card_program", address(card));
         vm.stopBroadcast();
     }
 
