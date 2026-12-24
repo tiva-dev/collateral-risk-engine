@@ -172,6 +172,7 @@ contract LombardMarketV2Test is Test {
         vm.prank(exchange);
         wbtc.transfer(vault, 1e7);                           // 0.1 WBTC = $9,000
         uint256 before = mkt.ltvBps(id);
+        vm.prank(borrower);
         mkt.includeAsset(id, address(wbtc));
         assertLt(mkt.ltvBps(id), before);
         assertEq(mkt.ltvBps(id), 1_500e6 * 10_000 / 12_500e6);
@@ -329,7 +330,7 @@ contract LombardMarketV2Test is Test {
     }
 
     /// Lombard's signed withdrawal moves only the loan's own collateral: a token the vault holds but
-    /// did not pledge leaves only by the owner's withdraw (which waits a card's hold).
+    /// did not pledge leaves only by the owner's withdraw.
     function test_a_signed_withdrawal_cannot_take_a_token_that_is_not_collateral() public {
         uint256 id = _open();
         wbtc.mint(vault, 1e8);                                   // in the vault, not pledged to this loan

@@ -56,14 +56,5 @@ contract DeployNetworkTest is Test {
         assertEq(got, 2, "demo vault should hold both assets");
         assertEq(vault.balance, 1e14, "the demo vault holds a little native coin");
         assertTrue(VaultFactory(factory).wrappedNative() != address(0));
-        bool cardListed;
-        bytes32 cardSet = keccak256("CardProgramSet(address,bool)");
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == factory && logs[i].topics[0] == cardSet) {
-                (address program,) = abi.decode(logs[i].data, (address, bool));
-                cardListed = VaultFactory(factory).cardProgram(program);
-            }
-        }
-        assertTrue(cardListed, "the test card program is on the factory's list");
     }
 }

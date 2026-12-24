@@ -113,12 +113,23 @@ def stock_feed_pushes(d: dict[str, Any], prices: dict[str, float], now: float, r
     return out
 
 
+def feed_bounds(d: dict[str, Any], feed: str) -> tuple[int, int]:
+    """The least and most StockMarkets lets the keeper set this feed to now."""
+    try:
+        out = rpc.call(d["rpc"], d["stock_markets"], rpc.selector("bounds(address)") + evm.encode((feed, "address")))
+    except RuntimeError:                       # deployed before the window (24 Dec 2026): a per-push step only
+        return 0, 2**256 - 1
+    return int.from_bytes(out[:32], "big"), int.from_bytes(out[32:64], "big")
+
+
 def push_stock_feeds(network: str, prices: dict[str, float], key: int, now: float | None = None) -> list[dict[str, Any]]:
     """One StockMarkets.push for every stock feed on the network that needs it."""
     d = DEPLOYMENTS[network]
     todo = stock_feed_pushes(d, prices, now or time.time())
     if not todo or not d.get("stock_markets"):
         return []
+    # the contract bounds the keeper's total move per window: stay inside, the next window continues
+    todo = [(f, max(lo, min(p, hi)), sym) for f, p, sym in todo for lo, hi in [feed_bounds(d, f)]]
     n = len(todo)
     data = (rpc.selector("push(address[],uint256[])") + evm.encode((64, "uint256"), (64 + 32 + 32 * n, "uint256"), (n, "uint256"))
             + b"".join(evm.encode((f, "address")) for f, _, _ in todo)
@@ -276,7 +287,7 @@ def lookup_oracle(d: dict[str, Any], token: str) -> str | None:
     return None
 
 
-def check_loans(network: str, key: int, max_loans: int = 500) -> list[dict[str, Any]]:
+def check_loans(network: str, key: int, max_loans: int = 100_000) -> list[dict[str, Any]]:
     d = DEPLOYMENTS[network]
     out = []
     for loan_id in range(max_loans):
@@ -286,8 +297,16 @@ def check_loans(network: str, key: int, max_loans: int = 500) -> list[dict[str, 
             break                                        # past the last loan
         if not st["open"]:
             continue
-        ltv = int.from_bytes(rpc.call(d["rpc"], d["market"], rpc.selector("ltvBps(uint256)")
-                                      + evm.encode((loan_id, "uint256")))[:32], "big")
+        now = time.time()
+        matured = bool(st.get("maturity")) and now > st["maturity"]
+        try:
+            ltv = int.from_bytes(rpc.call(d["rpc"], d["market"], rpc.selector("ltvBps(uint256)")
+                                          + evm.encode((loan_id, "uint256")))[:32], "big")
+        except RuntimeError as exc:                      # an old price: this loan waits, the others don't
+            if not matured:
+                out.append({"network": network, "loan_id": loan_id, "unpriced": str(exc)[:200]})
+                continue
+            ltv = 0
         lv = rpc.call(d["rpc"], d["market"], rpc.selector("levelsNow(uint256)") + evm.encode((loan_id, "uint256")))
         call_bps, liq_bps = int.from_bytes(lv[:32], "big"), int.from_bytes(lv[32:64], "big")
         target_bps = int.from_bytes(lv[64:96], "big")
@@ -299,8 +318,13 @@ def check_loans(network: str, key: int, max_loans: int = 500) -> list[dict[str, 
                                                  rpc.selector("marginCall(uint256)") + evm.encode((loan_id, "uint256")))
             except RuntimeError as exc:
                 row["margin_call_refused"] = str(exc)[:200]
-        now = time.time()
-        matured = bool(st.get("maturity")) and now > st["maturity"]
+        if st.get("call_deadline") and 0 < ltv <= call_bps:
+            # answered: clear it, or the old deadline would count against the borrower at the next fall
+            try:
+                row["call_cleared_tx"] = rpc.send(d["rpc"], d["chain_id"], key, d["market"],
+                                                  rpc.selector("refresh(uint256)") + evm.encode((loan_id, "uint256")))
+            except RuntimeError as exc:
+                row["call_clear_refused"] = str(exc)[:200]
         called_out = bool(st.get("call_deadline")) and now >= st["call_deadline"] and ltv > call_bps
         if ltv > liq_bps or called_out or matured:
             row["past_liquidation_level"] = ltv > liq_bps

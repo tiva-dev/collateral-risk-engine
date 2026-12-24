@@ -126,6 +126,8 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     /// a vault's open loan (loan id + 1) or pending request (request id + 1); 0 = none
     mapping(address => uint256) public loanOf;
     mapping(address => uint256) public requestOf;
+    /// lender => loan token => repayments its token refused to deliver (an issuer's blocklist)
+    mapping(address => mapping(address => uint256)) public owed;
 
     Offer[] internal _offers;
     Loan[] internal _loans;
@@ -149,6 +151,8 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     event Liquidated(uint256 indexed loanId, address asset, uint256 sold, uint256 proceeds, uint256 toLender,
                      uint256 toVault, uint256 debtLeft);
     event LoanClosed(uint256 indexed loanId);
+    event LenderOwed(address indexed lender, address loanToken, uint256 amount);
+    event LenderClaimed(address indexed lender, address loanToken, uint256 amount);
     event KeysSet(address riskSigner, address keeper);
     event AdapterSet(address adapter, bool allowed);
 
@@ -222,7 +226,11 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     function _fund(uint64 offerId, uint256 amount) internal {
         Offer storage o = _offers[offerId];
         if (!o.open) revert Closed();
-        if (o.automatic) o.loanToken.safeTransferFrom(msg.sender, address(this), amount);
+        if (o.automatic) {
+            uint256 before = o.loanToken.balanceOf(address(this));
+            o.loanToken.safeTransferFrom(msg.sender, address(this), amount);
+            amount = o.loanToken.balanceOf(address(this)) - before;      // a token may take a fee on the way
+        }
         o.available += amount;
         emit OfferFunded(offerId, amount);
     }
@@ -325,14 +333,17 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         emit RequestCancelled(requestId);
     }
 
-    /// Deposits need no call: send the token to the vault. A listed token the loan does not yet
-    /// count is added by anyone (it can only raise the collateral).
+    /// Deposits of a token the loan counts need no call: send it to the vault. The vault's owner adds
+    /// another listed token to the loan here; nobody else can, because it can't leave after that. Its
+    /// price must be fresh, or it would block the loan's own valuation.
     function includeAsset(uint256 loanId, address asset) external nonReentrant {
         Loan storage l = _loans[loanId];
         if (!l.open) revert Closed();
         Offer storage o = _offers[l.offerId];
+        if (LombardVault(payable(l.vault)).owner() != msg.sender) revert NotAllowed();
         AssetConfig storage c = _asset[asset][address(o.loanToken)];
         if (!c.listed || (!o.allAssets && !offerAccepts[l.offerId][asset])) revert NotAccepted(asset);
+        _valueOf(c, 1);
         if (_slot(l, asset) != l.assets.length) return;
         if (l.assets.length == MAX_ASSETS) revert TooMuch();
         l.assets.push(asset);
@@ -355,8 +366,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         Loan storage l = _loans[loanId];
         LombardVault v = LombardVault(payable(l.vault));
         if (!l.open || v.owner() != msg.sender || !v.withdrawalAddress(to)) revert NotAllowed();
-        // Only the loan's own collateral: anything else in the vault leaves by the owner's withdraw,
-        // which waits a card's hold (this path must not be a way around it).
+        // Only the loan's own collateral: anything else in the vault leaves by the owner's own withdraw.
         if (_slot(l, asset) == l.assets.length) revert NotAllowed();
         if (block.timestamp > deadline) revert Expired();
         if (usedNonce[nonce]) revert NonceUsed();
@@ -375,12 +385,24 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         if (!l.open) revert Closed();
         _accrue(l);
         if (amount > l.debt) amount = l.debt;
-        l.debt -= amount;
         Offer storage o = _offers[l.offerId];
-        o.loanToken.safeTransferFrom(msg.sender, o.lender, amount);
+        uint256 before = o.loanToken.balanceOf(address(this));
+        o.loanToken.safeTransferFrom(msg.sender, address(this), amount);
+        amount = o.loanToken.balanceOf(address(this)) - before;          // only what arrived pays the debt
+        l.debt -= amount;
+        _payLender(o.lender, o.loanToken, amount);
         emit Repaid(loanId, msg.sender, amount, l.debt);
         if (l.debt == 0) _close(loanId, l);
         else _clearCallIfCured(loanId, l);
+    }
+
+    /// A repayment that could not be delivered, on to its lender. Anyone may send it, only to the lender.
+    function claim(address lender, IERC20 loanToken) external nonReentrant {
+        uint256 amount = owed[lender][address(loanToken)];
+        if (amount == 0) revert TooMuch();
+        owed[lender][address(loanToken)] = 0;
+        loanToken.safeTransfer(lender, amount);
+        emit LenderClaimed(lender, address(loanToken), amount);
     }
 
     // ------------------------------------------------------------------ Lombard's risk engine
@@ -431,8 +453,9 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         if (amount > _held(l.vault, asset)) revert TooMuch();
         _accrue(l);
         Levels memory lv = _effective(l);
-        uint256 ltv = _ltv(l);
         bool matured = block.timestamp > l.maturity;
+        // after maturity the loan is due whatever its LTV: one asset's stopped price can't hold up the rest
+        uint256 ltv = matured ? 0 : _ltv(l);
         bool calledOut = l.callDeadline != 0 && block.timestamp >= l.callDeadline && ltv > lv.callBps;
         if (ltv <= lv.liquidationBps && !calledOut && !matured) revert NotLiquidatable();
         Offer storage o = _offers[l.offerId];
@@ -448,7 +471,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         uint256 toLender = proceeds < l.debt ? proceeds : l.debt;
         uint256 toVault = proceeds - toLender;
         l.debt -= toLender;
-        o.loanToken.safeTransfer(o.lender, toLender);
+        _payLender(o.lender, o.loanToken, toLender);
         if (toVault > 0) o.loanToken.safeTransfer(l.vault, toVault);
         emit Liquidated(loanId, asset, amount, proceeds, toLender, toVault, l.debt);
         if (l.debt == 0) _close(loanId, l);
@@ -469,6 +492,11 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         if (id == 0) return false;
         Loan storage l = _loans[id - 1];
         return _slot(l, token) != l.assets.length;
+    }
+
+    /// The vault has an open loan or a pending request.
+    function busy(address vault) external view returns (bool) {
+        return loanOf[vault] != 0 || requestOf[vault] != 0;
     }
 
     // ------------------------------------------------------------------ views
@@ -552,8 +580,10 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         emit LoanClosed(loanId);
     }
 
+    /// On an old price nothing is cleared and nothing fails: a repayment always goes through, and anyone
+    /// may ``refresh`` once the price is back.
     function _clearCallIfCured(uint256 loanId, Loan storage l) internal {
-        if (l.callDeadline != 0 && _ltv(l) <= _effective(l).callBps) {
+        if (l.callDeadline != 0 && _priced(l) && _ltv(l) <= _effective(l).callBps) {
             l.callDeadline = 0;
             emit MarginCallCleared(loanId);
         }
@@ -587,6 +617,27 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         (uint256 price, uint256 updatedAt) = c.oracle.latest();
         if (price == 0 || block.timestamp > updatedAt + c.maxOracleAge) revert StaleOracle();
         return amount * price / ORACLE_SCALE;
+    }
+
+    /// Every asset the vault holds for the loan has a fresh price.
+    function _priced(Loan storage l) internal view returns (bool) {
+        address lt = address(_offers[l.offerId].loanToken);
+        for (uint256 i; i < l.assets.length; ++i) {
+            AssetConfig storage c = _asset[l.assets[i]][lt];
+            (uint256 price, uint256 updatedAt) = c.oracle.latest();
+            if ((price == 0 || block.timestamp > updatedAt + c.maxOracleAge) && _held(l.vault, l.assets[i]) > 0) return false;
+        }
+        return true;
+    }
+
+    /// Pays the lender. If its token refuses (the issuer blocked the lender), the money waits here for it
+    /// instead of trapping the borrower's collateral.
+    function _payLender(address lender, IERC20 token, uint256 amount) internal {
+        if (amount == 0) return;
+        (bool ok, bytes memory out) = address(token).call(abi.encodeCall(IERC20.transfer, (lender, amount)));
+        if (ok && (out.length == 0 ? address(token).code.length != 0 : abi.decode(out, (bool)))) return;
+        owed[lender][address(token)] += amount;
+        emit LenderOwed(lender, address(token), amount);
     }
 
     function _ltv(Loan storage l) internal view returns (uint256) {

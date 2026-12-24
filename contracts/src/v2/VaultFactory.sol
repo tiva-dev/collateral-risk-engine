@@ -16,13 +16,14 @@ import {LombardVault} from "./LombardVault.sol";
 /// IMPLEMENTATION_DELAY after it is proposed (except the first, which bootstraps a new chain), so
 /// owners and anyone watching see what new vaults will run before they run it.
 ///
-/// The admin's lists bound what a vault may be pointed at: DeFi venues (Morpho, Aave), bridge
-/// adapters for cross-network sends, and card programs. Being listed never lets anyone move a vault's
+/// The admin's lists bound what a vault may be pointed at: DeFi venues (Morpho, Aave), and
+/// bridge adapters for cross-network sends. Being listed never lets anyone move a vault's
 /// tokens; only the owner can use them, and only with the vault's own rules. Not audited.
 contract VaultFactory {
     uint256 public constant IMPLEMENTATION_DELAY = 7 days;
 
-    address public immutable admin;
+    address public admin;
+    address public pendingAdmin;
     address public implementation;
     address public pendingImplementation;
     uint64 public pendingImplementationFrom;
@@ -37,17 +38,16 @@ contract VaultFactory {
     /// Adapters that carry a vault's tokens to another network (CCTP, USDT0, Across), each delivering
     /// only to the recipient the vault names.
     mapping(address => bool) public bridgeAdapter;
-    /// Card programs an owner may give a capped spending right (Tiva cards).
-    mapping(address => bool) public cardProgram;
 
     event VaultCreated(address indexed owner, address vault, address implementation);
+    event AdminTransferStarted(address from, address to);
+    event AdminTransferred(address from, address to);
     event MarketSet(address market);
     event WrappedNativeSet(address token);
     event ImplementationProposed(address implementation, uint64 activeFrom);
     event ImplementationActivated(address implementation);
     event DefiVenueSet(address venue, bool allowed);
     event BridgeAdapterSet(address adapter, bool allowed);
-    event CardProgramSet(address program, bool allowed);
 
     error AdminOnly();
     error AlreadySet();
@@ -63,6 +63,19 @@ contract VaultFactory {
     modifier onlyAdmin() {
         if (msg.sender != admin) revert AdminOnly();
         _;
+    }
+
+    /// To a multisig behind a timelock before real funds. The new admin must accept. The factory's address
+    /// comes from its first admin, so handing over changes no vault's address.
+    function transferAdmin(address to) external onlyAdmin {
+        pendingAdmin = to;
+        emit AdminTransferStarted(admin, to);
+    }
+
+    function acceptAdmin() external {
+        if (msg.sender != pendingAdmin) revert AdminOnly();
+        emit AdminTransferred(admin, msg.sender);
+        (admin, pendingAdmin) = (msg.sender, address(0));
     }
 
     // ------------------------------------------------------------------ chain setup (once)
@@ -114,11 +127,6 @@ contract VaultFactory {
     function setBridgeAdapter(address adapter, bool allowed) external onlyAdmin {
         bridgeAdapter[adapter] = allowed;
         emit BridgeAdapterSet(adapter, allowed);
-    }
-
-    function setCardProgram(address program, bool allowed) external onlyAdmin {
-        cardProgram[program] = allowed;
-        emit CardProgramSet(program, allowed);
     }
 
     // ------------------------------------------------------------------ vaults

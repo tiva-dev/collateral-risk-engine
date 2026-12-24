@@ -740,20 +740,6 @@ def test_vault_v2_native_coin_counts_as_the_wrapped_token(monkeypatch):
     assert R.held("https://x", "0xAa", "0xV", None) == 5
 
 
-def test_vault_v2_sends_wait_the_card_hold_when_a_card_is_on(monkeypatch):
-    from app.onchain import wallet as W
-    d = {"card_program": "0x" + "11" * 20}
-    data = W.bridge_calldata("0x" + "aa" * 20, "0x" + "bb" * 20, 1, "0x" + "cc" * 20, W.cctp_route(6))
-    monkeypatch.setattr(W, "card_state", lambda d, v: {"on": True, "hold_seconds": 600})
-    out = W.held_txs(d, "0x" + "dd" * 20, data, "Send USDC")
-    assert out["hold_seconds"] == 600 and len(out["transactions"]) == 1 and len(out["after_hold"]) == 1
-    assert out["transactions"][0]["data"].startswith("0x" + W.rpc.selector("queue(bytes32)").hex())
-    assert out["transactions"][0]["data"].endswith(W.evm.keccak256(data).hex())
-    monkeypatch.setattr(W, "card_state", lambda d, v: {"on": False})
-    assert W.held_txs(d, "0x" + "dd" * 20, data, "Send USDC") == {"transactions": [
-        {"to": "0x" + "dd" * 20, "data": "0x" + data.hex(), "value": "0x0", "label": "Send USDC"}]}
-
-
 def test_vault_v2_cctp_route_standard_and_fast():
     from app.onchain import wallet as W
     assert W.cctp_route(6) == W.evm.encode((6, "uint32"), (0, "uint256"), (2000, "uint32"))

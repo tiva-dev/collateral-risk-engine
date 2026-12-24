@@ -121,8 +121,8 @@ def _load_network_records() -> None:
             "borrowers": list(DEPLOYMENTS["robinhood-testnet"]["borrowers"]),
             "liquidity_factory": rec.get("liquidity_factory"), "liquidity_vaults": [],
         }
-        # vault v2 (16 Dec 2026): native coin, cross-network sends (CCTP), card programs
-        for k in ("wrapped_native", "vault_impl", "cctp_adapter", "cctp_usdc", "cctp_domain", "card_program",
+        # vault v2 (16 Dec 2026): native coin, cross-network sends (CCTP)
+        for k in ("wrapped_native", "vault_impl", "cctp_adapter", "cctp_usdc", "cctp_domain",
                   "morpho", "morpho_irm", "stock_markets", "stock_markets_opened"):
             if rec.get(k) is not None:
                 DEPLOYMENTS[key][k] = rec[k]
