@@ -95,7 +95,7 @@ Vaults already deployed on test networks use the earlier implementation. Main-ne
 
 ## 6. Static analysis (Slither 0.11.3, in CI)
 
-Slither runs on every contracts change (job `analysis` in `.github/workflows/contracts.yml`). On the scope it reports 2 High and about 37 Medium findings. We triaged them as follows:
+Slither runs on every contracts change (job `analysis` in `.github/workflows/contracts.yml`). On the contracts in scope it reports 116 findings: 2 High, 25 Medium and 89 Low. We triaged them as follows:
 
 - **High, arbitrary-send-erc20 in `QuoteAdapter.sell`: false positive.** The `from` is a maker on the owner's list, the maker signed the quote (EIP-712, any EIP-1271 wallet), and each nonce is used once.
 - **High, arbitrary-send-eth in `LombardVault.wrapNative`: false positive.** The ETH goes to the factory's wrapped native token, which the admin sets once.
@@ -103,6 +103,7 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
   - `CardSettlement.charge` is fixed (finding 3).
   - `LombardMarketV2.liquidate` is `nonReentrant` and keeper-only.
   - `StockMarkets.open` and `openWithOracle` call only Morpho Blue and a feed they just deployed.
+- **Medium, locked-ether (CctpAdapter, AcrossAdapter): false positive.** `bridge` is payable because the shared interface is (USDT0 needs a fee), but both adapters revert on any value (`NoValue`, tested).
 - **Medium, unused-return.** These are return values of Morpho and Aave calls whose effects are checked separately: balances measured before and after, positions read back.
 - **Medium, incorrect-equality.** These are deliberate zero checks (`t == 0`, `amount == 0`). None compare balances an attacker can change.
 - **Medium, uninitialized-local.** `value` in `borrow` is an accumulator that starts at zero.
@@ -110,7 +111,7 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
 
 ## 7. Tests
 
-- **Unit and fuzz tests.** `forge test`; 95+ tests on the last run. Fuzz tests cover:
+- **Unit and fuzz tests.** `forge test`: 98 passed and 0 failed on the last run, plus the bridge-adapter unit tests added since. The 10 skipped tests are the fork tests, which run in their own workflow. Fuzz tests cover:
   - the card never taking more than the allowance per period, and nobody but the card program pulling;
   - the lender never being paid more than the debt;
   - sale floors.
@@ -125,7 +126,19 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
   - Vault v2 is deployed on 14 networks.
   - An end-to-end CCTP send moved 1 USDC from a vault on Arc to the same vault address on Sepolia.
   - On Arc, 11 stock markets were opened on Morpho and the vault borrowed against 1 TSLA.
-- **Coverage.** `forge coverage` runs in the same CI job.
+- **Coverage.** `forge coverage` runs in the same CI job. On the last run, before the bridge-adapter unit tests were added, in-scope contracts had **87% line and 47% branch coverage**:
+
+| Contract | Lines | Branches |
+|---|---|---|
+| VaultFactory | 100% | 57% |
+| LombardVault | 83% | 71% |
+| LombardMarketV2 | 88% | 32% |
+| CardSettlement | 94% | 30% |
+| StockMarkets | 85% | 64% |
+| QuoteAdapter | 100% | 100% |
+| CctpAdapter | 100% | 0% |
+
+  Usdt0Adapter and AcrossAdapter were covered only by the fork tests until the unit tests in `test/BridgeAdapters.t.sol` were added. Branch coverage of LombardMarketV2 is the weakest: most of the uncovered branches are revert paths.
 
 ## 8. What we ask the auditors to focus on
 
