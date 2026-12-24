@@ -1,39 +1,43 @@
 # Smart-contract audit scope: Lombard vaults and Lombard Markets
 
-Prepared 24 December 2026 for an external security audit and sign-off. Borrowers hold collateral in their own vault, borrow against it from Lombard, Aave or Morpho, and move it between networks.
+Prepared 24 December 2026 for an external security audit. Borrowers hold collateral in their own vault, borrow against it from Lombard, Aave or Morpho, and move it between networks.
+
+**This replaces the package frozen earlier the same day at commit `2a13758`.** A security review of that package found one critical, two high, nine medium and nine low problems. It was not ready, and several statements in its scope document were wrong. All 21 findings are addressed here (section 5) and the wrong statements are corrected (section 6). This code has not been reviewed by anyone outside Lombard since those fixes.
 
 This is the whole Lombard vault product. The Tiva wallet infrastructure (user wallets, partner treasuries, the master wallet, card spending) is a separate product with its own contracts and its own audit later. Nothing outside Lombard Markets can spend from a Lombard vault.
 
-Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `2a137580c4d6eec51160abc50dec0c1b925f3677` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
+Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry 1.5.1, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `FREEZE_COMMIT` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
 
 ## 1. Contracts in scope
 
 | Contract | File | Lines (code) |
 |---|---|---|
-| VaultFactory | `src/v2/VaultFactory.sol` | 96 |
+| VaultFactory | `src/v2/VaultFactory.sol` | 125 |
 | Create3 | `src/v2/Create3.sol` | 25 |
-| LombardVault | `src/v2/LombardVault.sol` | 250 |
-| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 534 |
-| Usdt0Adapter | `src/bridges/Usdt0Adapter.sol` | 52 |
-| AcrossAdapter | `src/bridges/AcrossAdapter.sol` | 30 |
-| CctpAdapter | `src/bridges/CctpAdapter.sol` | 29 |
+| LombardVault | `src/v2/LombardVault.sol` | 273 |
+| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 588 |
+| Usdt0Adapter | `src/bridges/Usdt0Adapter.sol` | 64 |
+| AcrossAdapter | `src/bridges/AcrossAdapter.sol` | 50 |
+| CctpAdapter | `src/bridges/CctpAdapter.sol` | 41 |
 | QuoteAdapter | `src/adapters/QuoteAdapter.sol` | 66 |
-| PoolAdapter | `src/adapters/PoolAdapter.sol` | 61 |
-| Swapper | `src/adapters/Swapper.sol` | 24 |
-| PushOracle | `src/PushOracle.sol` | 27 |
-| StockMarkets | `src/stocks/StockMarkets.sol` | 124 |
-| StockPriceFeed | `src/stocks/StockPriceFeed.sol` | 36 |
+| PoolAdapter | `src/adapters/PoolAdapter.sol` | 63 |
+| Swapper | `src/adapters/Swapper.sol` | 26 |
+| ChainlinkOracle (new) | `src/ChainlinkOracle.sol` | 76 |
+| PushOracle | `src/PushOracle.sol` | 51 |
+| RollingLimit (new) | `src/RollingLimit.sol` | 34 |
+| StockMarkets | `src/stocks/StockMarkets.sol` | 134 |
+| StockPriceFeed | `src/stocks/StockPriceFeed.sol` | 42 |
 | DeFi (interfaces only) | `src/liquidity/DeFi.sol` | 74 |
 | Interfaces (interfaces only) | `src/Interfaces.sol` | 8 |
 
-In total 1,436 lines of code, not counting comments.
+In total 1,740 lines of code, not counting comments.
 
 **Out of scope:**
 - `src/LombardMarket.sol` (v1, superseded).
 - The rest of `src/liquidity/` (lender vaults; a second phase, when lending opens).
 - `src/stocks/StreamsStockFeed.sol` (Chainlink Data Streams is a paid product we don't use; the contract stays in the repository unused).
 - `src/testnet/*` (test tokens, a test wrapped-native token and a test interest-rate model).
-- Scripts and tests.
+- Scripts and tests, except `script/DeployMain.s.sol`, which fixes the main-network addresses and should be read.
 - The Solana programs in `solana/` (a separate scope, only needed if Solana vaults go live).
 
 Production runs with lending and automatic collateral sales off. They are in scope anyway, so the sign-off covers them when they are turned on.
@@ -41,123 +45,171 @@ Production runs with lending and automatic collateral sales off. They are in sco
 ## 2. What the system does
 
 **Vault.**
-- **Addresses.** Each owner gets one vault, at the same address on every EVM network: CREATE3 from the factory and the owner only. The factory has one address on every network, through CREATE2 salt `lombard-vault-factory-v2` and its first admin (section 10). A vault is an EIP-1167 clone of the factory's implementation at the moment it is created. Later implementations don't change existing vaults.
+- **Addresses.** Each owner gets one vault, at the same address on every EVM network with standard contract addresses (not ZK Stack chains such as ZKsync Era). The address is CREATE3 from the factory and the owner only. The factory has one address on every network, through CREATE2 salt `lombard-vault-factory-v2`, its first admin and its code. The code is stored in `contracts/deployments/VaultFactory.hex`, carries no metadata hash, and CI fails if a build differs from it.
+- **Implementations.** A vault is an EIP-1167 clone of the factory's implementation at the moment it is created. Later implementations don't change existing vaults. While a new implementation waits, only the owner can create their own vault. The admin can pause new vaults at once.
 - **Deposits.** Anyone can send tokens or the native coin to the vault address, even before the vault is deployed. The native coin counts as the wrapped native token and is wrapped when it is pledged or moved.
-- **Owner's withdrawals.** The owner moves tokens out only to saved withdrawal addresses, or to the vault's own address (or a saved address) on another network through a listed bridge adapter. A token pledged to an open Lombard loan or a pending request never leaves this way.
+- **Owner's withdrawals.** The owner moves tokens out only to saved withdrawal addresses, or to the vault's own address (or a saved address) on another network through a listed bridge adapter. After an ownership transfer, the vault no longer sends to its own address elsewhere, because that address belongs to the first owner, and the new owner starts with none of the old owner's saved addresses.
+- **Pledged collateral.** Every owner call that can move value ends by comparing the vault's holdings of each pledged asset with what it held before. A call that lowers one reverts. During a refinancing the owner's other calls are refused, and the market opens no loan and adds no asset for that vault, except as the refinancing itself.
 - **Market's power.** The market moves tokens only under LombardMarketV2's rules:
   - a collateral withdrawal Lombard's risk signer approved, which covers only the loan's own collateral and only goes to a saved address;
-  - a liquidation sale through a listed adapter, with an oracle-based floor.
+  - a liquidation sale through a listed adapter, with an oracle-based floor. What the adapter doesn't sell returns to the vault.
 - **DeFi.** With tokens no Lombard loan counts on, the owner can supply the vault's collateral to listed Morpho or Aave venues, borrow there to a saved address, and refinance between Morpho and Lombard in one transaction using Morpho's flash loan.
 
+**Loans.**
+- Interest is simple interest on the principal. It is written down only when money moves, so refreshing a loan neither loses nor compounds any.
+- A margin call or a sale goes ahead when one asset's price is old. That asset then counts at 150% of its last price, in the borrower's favour. A sale still needs a fresh price for the asset being sold. A price of zero stops both until the owner takes the asset off the list.
+- Signed level updates stay within 20 percentage points of the levels the loan opened with.
+- The key that sets a price can't sell at it.
+- A lender can write off what is left of a loan, which closes it and frees the vault.
+
+**Prices.**
+- `ChainlinkOracle` reads Chainlink's free price feeds for the market and for Morpho: a maximum age and a sane range per feed, and on layer-2 networks the sequencer feed with a one-hour grace period after an outage.
+- `PushOracle` holds prices Lombard's price key pushes. The owner sets the first price. After that the key can move the price at most 15% from any price of the last ten minutes, whatever the number and timing of pushes.
+
 **StockMarkets.**
-- Opens Morpho Blue markets for any tokenized stock. Morpho's governance must have enabled the IRM and LLTV.
-- Prices come from Chainlink's free price feeds where one exists (`openWithOracle`). Otherwise they come from a Lombard StockPriceFeed that the keeper pushes. Within any ten minutes the keeper may move a price at most 25%, however many updates it sends. The owner is exempt, for splits and corporate actions.
+- Opens Morpho Blue markets for any tokenized stock. Only the owner opens or retires one. Morpho's governance must have enabled the IRM and LLTV.
+- Prices come from Chainlink's free price feeds where one exists (`openWithOracle`). Otherwise they come from a Lombard StockPriceFeed that the updater pushes, under the same rolling limit. The step per market is the smaller of 25% and half of what the market's LLTV leaves. A price out of range is skipped, and the rest of the batch goes through. An owner's price, for a split, restarts the range.
 
 ## 3. Roles and what each can do
 
 | Role | Holder (test networks) | Can | Cannot |
 |---|---|---|---|
-| Factory admin | deployer `0x85f2…861F` | Propose an implementation (active after 7 days; the first one at once). Set the market and wrapped native token once each. Add or remove DeFi venues and bridge adapters. Hand over to a new admin (two steps). | Touch any vault's tokens. Change an existing vault's code or address. |
+| Factory admin | deployer `0x85f2…861F` | Propose an implementation (active after 7 days; the first one at once). Set the market and wrapped native token once each. Add DeFi venues and bridge adapters (usable after 2 days once a vault exists) and remove them at once. Pause new vaults. Hand over to a new admin (two steps). | Change an existing vault's code or address. Move a vault's pledged tokens through a listed venue. |
 | Vault owner | the borrower (EOA or passkey smart account) | Everything in §2 for their own vault. Add collateral to a loan. Transfer ownership (two steps). | Move pledged tokens. Send to an unsaved address. |
 | Market owner | deployer | List assets with their oracle, staleness and slippage. Allow sale adapters. Set the risk signer and keeper. | Move vault tokens directly. |
-| Risk signer | `0x99cf…8e4F` (back end) | Sign loan terms and collateral withdrawals. | Act without the owner's transaction. |
-| Keeper | `0x7b86…323a` | Liquidate loans past their thresholds, through allowed adapters above the floor. Push stock prices. | Sell below the floor. Sell more than the target needs. |
+| Risk signer | `0x99cf…8e4F` (back end) | Sign loan terms and collateral withdrawals, which need the owner's transaction. Sign level updates, which don't, within 20 points of the opening levels. | Move levels further than that. |
+| Keeper | `0x7b86…323a` | Liquidate loans past their thresholds, through allowed adapters above the floor. | Sell where it set the price. Sell more than the target needs, valued at the oracle's price. |
+| Price key | PRICE_KEY | Push prices to PushOracle and StockPriceFeed within the rolling limit. | Sell. Set a first price. |
+| Bridge adapter owner | deployer | List destinations and routes, with Across's minimum rate. | Touch money in transit, or lift the 0.5% cost ceiling on CCTP and USDT0. |
 
 ## 4. Trust assumptions the auditors should challenge
 
-1. **The market owner's oracle and adapter lists.** A malicious or compromised market owner could list a bad oracle or adapter and then liquidate at bad prices. Before main networks, the owner and the factory admin will be a multisig behind a timelock.
-2. **The risk signer.** It approves loans and collateral withdrawals. The contract re-checks the LTV after a withdrawal and limits it to the loan's own collateral.
-3. **The factory's lists.** A listed bridge adapter receives approval only for the amount the owner sends, inside the owner's own transaction.
-4. **The keeper's stock prices.** Only where Chainlink has no feed. The price can move at most 25% in ten minutes.
-5. **External protocols.** Circle CCTP V2, USDT0 (LayerZero OFT), Across V3, Morpho Blue, Aave V3 and Uniswap.
+1. **The market owner's oracle and adapter lists.** A malicious or compromised market owner could list a bad oracle or adapter and then have collateral sold at bad prices. Before main networks, the owner and the factory admin must be a multisig behind a timelock.
+2. **The first factory admin.** It is part of every address and controls every network not set up yet, for good. On main networks it must be the multisig from the start. `DeployMain.s.sol` refuses an admin with no code. The admin should set up every planned network before any address is published there.
+3. **The risk signer.** It approves loans and collateral withdrawals. The contract re-checks the LTV after a withdrawal and limits it to the loan's own collateral.
+4. **The factory's lists.** A listed bridge adapter receives approval only for the amount the owner sends, inside the owner's own transaction.
+5. **The price key.** Only where Chainlink has no feed. The limit slows a stolen key but doesn't stop it: it can move a price window after window until someone replaces it. Monitoring has to catch that.
+6. **External protocols.** Circle CCTP V2, USDT0 (LayerZero OFT), Across V3, Morpho Blue, Aave V3, Uniswap and Chainlink.
 
-## 5. Findings fixed before the audit (this review)
+## 5. The review's findings and what changed
 
-Each finding has a test that failed on the code before the fix. All are in `test/VaultPledge.t.sol` unless named.
+Each exploit is now a test that must fail, in `test/Review.t.sol` unless named. The review's own C-1 exploit, run unchanged against real Morpho Blue bytecode, also fails on this code.
 
-| # | Severity (our view) | Finding | Fix |
-|---|---|---|---|
-| 1 | High | An owner could repay a Morpho or Aave loan out of the vault with tokens pledged to a Lombard loan. | Repaying refuses pledged tokens. |
-| 2 | High | On networks whose gas coin is also a token (USDC on Arc), pledged dollars could leave through `withdrawNative`. | No gas-coin withdrawal while the vault has a loan or request, where the network has no wrapped coin. |
-| 3 | High | In a refinancing, flash-loaned money could be counted as the new loan's collateral and then leave to repay the flash loan. | The flash-loaned token can't be collateral of the new loan. |
-| 4 | High | A refinancing out of Lombard could draw on pledged tokens to pay another vault's loan. | The same check on the way out. |
-| 5 | Medium | A lender blocked by its token's issuer (USDC, USDT) could not be repaid, which trapped the borrower's collateral. | The repayment waits in the market for that lender (`owed`, `claim`), and the loan closes. |
-| 6 | Medium | Anyone could add a vault's unpledged token to its loan, which locked it. | Only the vault's owner can. |
-| 7 | Medium | One asset's old price stopped part repayments during a margin call, and the sale of the other collateral after maturity. | Neither depends on that price now. An asset can join a loan only with a fresh price. |
-| 8 | Medium | The keeper's 25% price step applied per update, so many updates in one transaction could move a price anywhere. | The limit applies per ten minutes. Test: `StockMarkets.t.sol`. |
-| 9 | Medium | Lombard's signed collateral withdrawal could move any token in the vault. | It moves only the loan's own collateral. Test: `LombardMarketV2.t.sol`. |
-| 10 | Low | Offers and repayments booked the amount asked for, not what arrived, for tokens that take a transfer fee. | They count what arrived. |
-| 11 | Low | Bridging wrapped ether with a fee in ether failed, because the fee was wrapped too. | The fee is left out of the wrapping. |
-| 12 | Low | An unlimited approval to Morpho was left after a refinancing. | It is cleared. |
-| 13 | Low | Usdt0Adapter declared the wrong return types for OFT `send`. | Corrected, and checked against the live contract on an Ethereum fork. |
-| 14 | Design | The factory's admin was permanent, so it could not move to a multisig. | It hands over in two steps, and no address changes. |
-| 15 | Design | The vault carried card allowances and holds. | Removed. |
+| ID | Finding | Change |
+|---|---|---|
+| C-1 | A loan could be opened against flash-loaned collateral. | The market refuses a loan or an added asset while the vault is refinancing, unless the vault itself is calling. The vault refuses every owner call during it. A refinancing out ends by checking that no loan or request is left open. |
+| H-1 | After an ownership transfer, the vault's address elsewhere belongs to the old owner. | A transferred vault can't bridge to its own address. Saved addresses don't carry over to the new owner. |
+| H-2 | One keeper key could set the price and sell. | Two keys. The market refuses a sale by the key that updates that asset's price. |
+| M-1 | One stopped price blocked calls and sales. | It counts at 150% of its last value instead. |
+| M-2 | The stock price could move 44% in one second. | A true rolling limit (`RollingLimit`), with a smaller step for high-LTV markets. A fuzz test checks every ten-minute span. |
+| M-3 | A split left the keeper on the old range. | The owner's price restarts the range. |
+| M-4 | The keeper could register any oracle, for good. | Only the owner opens markets, and can retire one. |
+| M-5 | Pledged Aave tokens could leave through `aaveWithdraw`. | The holdings check covers every owner call. Aave receipts can't be listed as collateral. |
+| M-6 | `aaveBorrow` could send out a pledged token. | It sends only what the pool paid in, and the holdings check applies. New venues wait two days. |
+| M-7 | The first admin controls every network not set up yet. | This can't be removed without changing the address design. The main-network script insists on a deployed multisig, and section 4 states the condition. |
+| M-8 | A comment changed every vault's address. | No metadata in the bytecode, a fixed compiler, EVM version and Foundry version, stored bytecode, and a CI check. |
+| M-9 | The risk signer alone could make a loan liquidatable. | Level updates stay within 20 points of the opening levels. |
+| L-1 | A margin call on a pending level could be wiped. | `refresh` compares with the lower of the two levels. |
+| L-2 | Interest could vanish or compound. | Simple interest on the principal, exact however often the loan is touched. |
+| L-3 | A blocked vault stopped a sale. | The surplus waits for the vault in `owed`. |
+| L-4 | Unsold collateral stayed in the sale adapters. | It goes back to the vault. |
+| L-5 | Anyone could fix a vault to outgoing code. | Only the owner can create their vault while an upgrade waits. Creation can be paused. |
+| L-6 | One price out of range blocked the batch. | It is skipped, with an event. |
+| L-7 | Bad debt couldn't be written off. | `writeOff`, for the lender only. |
+| L-8 | Native coin could leave through its own ERC-20. | The holdings check counts the native coin with the wrapped token. |
+| L-9 | Bridge routes had no limits. | Listed destinations. At most 0.5% cost for CCTP and USDT0, a minimum rate and a one-day limit for Across. |
 
-## 6. Static analysis (Slither 0.11.3, in CI)
+The review's notes are dealt with too:
+- A sale is now limited by the collateral's value at the oracle's price, not by its minimum price. After maturity it may sell enough to clear the debt even at the floor.
+- `ChainlinkOracle` covers sequencer outages.
+- CI now fails on a new High finding from Slither.
+- The remaining notes are listed as limitations in section 10.
 
-Slither runs on every contracts change (job `analysis` in `.github/workflows/contracts.yml`). On the contracts in scope it reports 116 findings: 1 High, 27 Medium and 88 Low. We triaged them as follows:
+Findings we fixed ourselves before the review, such as fee-on-transfer amounts, approvals and OFT return types, keep their tests in `test/VaultPledge.t.sol`.
+
+## 6. Corrections to the earlier scope document
+
+| The earlier document said | In fact, on that code |
+|---|---|
+| The keeper may move a price at most 25% within any ten minutes. | It could move 44% down or 56% up in one second, either side of a window. |
+| The factory admin can't touch any vault's tokens. | It could with a borrower's help, and on networks not set up yet. |
+| The risk signer can't act without the owner's transaction. | Level updates needed only its signature. They still do, now within a range. |
+| The keeper can't sell below the floor. | With PushOracle the keeper set the floor. |
+| Findings 3, 4, 7 and 8 are fixed. | Each could still be reached another way. |
+| The hostile-owner test covers both refinancings. | Every refinancing call in it reverted, so it tested neither. |
+
+## 7. Static analysis (Slither 0.11.3, in CI)
+
+Slither runs on every contracts change and fails the build on a High finding not listed here. It reports 143 findings: 1 High, 35 Medium and 107 Low.
 
 - **High, arbitrary-send-erc20 in `QuoteAdapter.sell`: false positive.** The `from` is a maker on the owner's list, the maker signed the quote (EIP-712, any EIP-1271 wallet), and each nonce is used once.
-- **Medium, reentrancy-no-eth.**
-  - `LombardMarketV2.liquidate` and `repay` are `nonReentrant`, as is every other function that changes a loan. `liquidate` is also keeper-only.
-  - `StockMarkets.open` and `openWithOracle` call only Morpho Blue and a feed they just deployed. `push` calls only feeds this contract deployed.
-- **Medium, locked-ether (CctpAdapter, AcrossAdapter): false positive.** `bridge` is payable because the shared interface is (USDT0 needs a fee), but both adapters revert on any value (`NoValue`, tested).
-- **Medium, unused-return.** These are return values of Morpho and Aave calls whose effects are checked separately: balances measured before and after, positions read back.
-- **Medium, incorrect-equality.** These are deliberate zero checks. None compare balances an attacker can change.
-- **Medium, uninitialized-local.** `value` in `borrow` is an accumulator that starts at zero.
-- **Low and informational.** Calls in loops (bounded by the loan's asset list), events after calls, and timestamps used for deadlines and holds. These are by design.
+- **Medium, reentrancy-no-eth (7).**
+  - `LombardMarketV2.liquidate` and `repay` are `nonReentrant`, as is every other function that changes a loan.
+  - The two refinancing functions set the vault's refinancing flag before the flash loan. That flag is what refuses other calls in the middle.
+  - `StockMarkets.open` and `openWithOracle` are owner-only and call only Morpho Blue and a feed they just deployed.
+- **Medium, locked-ether (CctpAdapter, AcrossAdapter): false positive.** Both revert on any value (`NoValue`, tested).
+- **Medium, unused-return (16).** Return values of Morpho, Aave, OFT and Chainlink calls. The effects are checked separately, or the ignored part isn't needed.
+- **Medium, incorrect-equality (7).** Deliberate zero checks and bucket comparisons.
+- **Medium, divide-before-multiply (2).** `_value` divides by the oracle scale before applying the 150% factor. The loss is under two of the loan token's smallest units per asset.
+- **Medium, uninitialized-local (1).** `value` in `borrow` is an accumulator that starts at zero.
+- **Low.** Calls in loops (bounded by the loan's asset list), events after calls, timestamps used for deadlines, zero-address checks and one shadowed name.
 
-## 7. Tests
+## 8. Tests
 
-- **Unit and fuzz tests.** `forge test`: 137 passed and 0 failed at the audit commit (15 of them are the market's own tests, which run a second time inside the refusal suite). The 10 skipped tests are the fork tests, which run in their own workflow. `test/VaultRefusals.t.sol` checks what the vault, market and factory must refuse. Fuzz tests cover:
-  - the lender never being paid more than the debt;
-  - sale floors.
-- **Randomised hostile owner.** `test/VaultInvariant.t.sol` makes 25,600 calls to 13 owner actions (withdrawals, bridging, Morpho, Aave repayment, both refinancings, adding collateral), in random order and amounts, with a loan open. The pledged collateral never leaves. With finding 1 put back, the test fails.
-- **Main-network fork tests.** Workflow `contracts-fork.yml`; no keys, no transactions:
-  - the vault's own `bridge()` through CCTP V2 (burns USDC for Base), USDT0 (locks USDT for Arbitrum, fee quoted on chain) and Across V3 (WETH for Arbitrum), each to the vault's own address on the other network;
+- **Unit and fuzz tests.** 168 pass and none fail. The 10 skipped tests are the fork tests, which run in their own workflow.
+- **Hostile owner.** `test/VaultHostileOwner.t.sol` runs random sequences of owner actions with a loan open, a token that calls back into the vault in the middle of a transfer, and refinancings that succeed in both directions. A separate test requires every action to have succeeded at least once, so a test in which everything reverts can't pass.
+- **Would the tests catch the old bugs?** We put them back one at a time:
+  - without the C-1 checks, the unit test and the random test both fail;
+  - without the holdings check, seven tests fail, the random one included;
+  - without the earlier check that flash-loaned money isn't collateral, only the unit test fails.
+- **Main-network fork tests.** Workflow `contracts-fork.yml`; no keys, no transactions. The simulated chain runs current rules, and our contracts keep the bytecode they ship with:
+  - the vault's own `bridge()` through CCTP V2, USDT0 and Across V3, each to the vault's own address on the other network;
   - the same vault address on Base, Ethereum and Robinhood Chain;
   - a passkey smart account owning a vault;
   - sale adapters against Uniswap;
   - custody of real tokenized stocks;
   - Morpho refinancing.
-- **On test networks**, with the audit version:
-  - It is deployed on 14 networks (section 10).
-  - An end-to-end CCTP send moved 1 USDC from a vault on Arc to the same vault address on Ethereum Sepolia (sent in `0x538c722ff7e2743782028159dd77830d93cadf421bde9e77457e785f7e471e2c`, received in `0x73454d0378f30d08e84c3c3c8358faa35b3fcc70144ae3a3c8671f0f1f4d9c69`).
-  - On Arc, 11 stock markets were opened on Morpho, and the vault borrowed against 1 TSLA.
-- **Coverage** of the contracts in scope: **96% of lines and 85% of branches**. `forge coverage` also runs in CI over the whole folder.
+- **Coverage** of the contracts in scope:
 
 | Contract | Lines | Branches |
 |---|---|---|
-| VaultFactory | 100% | 100% |
-| LombardVault | 90% | 69% |
-| LombardMarketV2 | 99% | 95% |
-| StockMarkets | 89% | 69% |
-| StockPriceFeed | 89% | 50% |
-| PushOracle, QuoteAdapter, CctpAdapter, Usdt0Adapter, AcrossAdapter | 100% | 100% |
-| PoolAdapter | 89% | 60% |
-| Swapper | 100% | 0% (one branch) |
+| LombardMarketV2 | 99% | 96% |
+| LombardVault | 99% | 60% |
+| VaultFactory | 100% | 93% |
+| ChainlinkOracle | 95% | 92% |
+| PushOracle, RollingLimit, QuoteAdapter, CctpAdapter, Usdt0Adapter | 100% | 100% |
+| AcrossAdapter | 100% | 60% |
+| StockMarkets | 89% | 67% |
+| StockPriceFeed | 90% | 50% |
+| PoolAdapter | 90% | 67% |
+| Swapper | 100% | 50% |
 | Create3 | 92% | 0% (two branches) |
 
-LombardVault's Aave paths are covered by the fork tests, which these figures leave out.
+The branches left are mostly refusals no test triggers. LombardVault's 60% is the figure we would most like the auditors to look behind.
 
-## 8. What we ask the auditors to focus on
+## 9. What we ask the auditors to focus on
 
 1. Can anything but the owner's own saved addresses or the market's two rules move a vault's tokens or native coin?
-2. Can the native coin, the DeFi paths or ownership transfer be used to move pledged collateral?
-3. Can liquidation, the oracle checks or the refinancing flash loan be abused (price staleness, rounding, rebasing or fee-on-transfer tokens)?
-4. Are the CREATE3 vault addresses and the implementation delay sound on every EVM chain, including chains where native-coin semantics differ?
-5. Are the adapters' integrations right: CCTP V2 `depositForBurn`, USDT0 `send` and Across `depositV3` (including refunds to the vault when a fill expires)?
+2. Is the holdings check complete? Can pledged value leave without lowering a balance it measures, or during a call it doesn't cover?
+3. Can anything useful happen between the start and the end of a refinancing, including through token callbacks or a listed venue?
+4. Can the 150% rule for old prices, the rolling limit or the level range be used against a lender or a borrower?
+5. Are the CREATE3 addresses, the stored bytecode and the main-network script sound, given that they can't be repaired later?
+6. Are the bridge integrations right, including refunds to the vault when an Across fill expires?
 
-## 9. Known limitations
+## 10. Known limitations
 
 - **Cross-currency lending** (a loan in one currency against collateral priced in another) is unsupported until independently validated. Naira loans against US-listed and crypto collateral are approved.
-- **Across.** The adapter calls `depositV3` with the route parameters from Across's quote. Across now recommends taking the deposit target from each quote. If Across retires `depositV3`, the adapter must be replaced. The fork test shows it works today.
-- **Admin keys.** The factory admin and market owner are single keys on test networks. They become a multisig with a timelock before main-network deployment.
+- **Admin keys.** The factory admin, market owner and bridge owner are single keys on test networks. See section 4 for main networks.
+- **The factory's market is set once.** A faulty market would mean a new factory and new vault addresses.
+- **StockPriceFeed has no age check for Morpho.** If pushes stop, Morpho keeps lending at the last price. `ChainlinkOracle` does refuse an old price.
+- **An old price favours the borrower.** The 150% rule can delay a justified margin call while a feed is down.
+- **A lender that is a contract** needs a way to call `writeOff`. LiquidityVault (out of scope) doesn't have one yet.
+- **A native coin with an ERC-20 of its own.** The holdings check covers the case the review described. Each new network should still be checked before it is set up.
+- **Across.** The adapter calls `depositV3` with the route parameters from Across's quote. Across now recommends taking the deposit target from each quote. If Across retires `depositV3`, the adapter must be replaced.
 - **A stolen owner key.** The owner can add a withdrawal address and use it at once. Only collateral pledged to a loan is protected from the owner's own key.
-- **The loan's token as collateral.** Finding 3's rule also refuses an honest refinancing whose new loan counts the flash-loaned token as collateral. The owner repays the Morpho loan first in that case.
-- **An answered margin call** is cleared by anyone calling `refresh`. If nobody does and the price falls again, the old deadline still stands. Lombard's keeper calls it on every pass (it did not before this review).
+- **The loan's token as collateral.** An honest refinancing whose new loan counts the flash-loaned token as collateral is refused. The owner repays the Morpho loan first in that case.
 
-## 10. Test-network deployment
+## 11. Test-network deployment
 
 The audit version runs on 14 test networks. On all of them:
 

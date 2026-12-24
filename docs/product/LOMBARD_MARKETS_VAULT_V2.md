@@ -6,7 +6,7 @@ It runs on test networks only. The contracts are not audited, and all of this jo
 
 ## One address, for good
 
-Each owner's vault has the same address on every EVM network. The address depends only on two things: the factory's address and the owner's address. It is created with CREATE3: the factory deploys a fixed 16-byte proxy with CREATE2, and the proxy creates the vault with its first nonce.
+Each owner's vault has the same address on every EVM network, except ZK Stack chains such as ZKsync Era, which compute addresses differently. The address depends only on two things: the factory's address and the owner's address. It is created with CREATE3: the factory deploys a fixed 16-byte proxy with CREATE2, and the proxy creates the vault with its first nonce.
 
 The factory is deployed through the standard CREATE2 deployer, with the same admin and salt (`lombard-vault-factory-v2`) everywhere. Its constructor takes only the admin, so the factory's code never changes when the vault's code changes.
 
@@ -20,7 +20,10 @@ Each vault is an immutable clone of the implementation that was active when it w
 
 - The first implementation on a network is active at once, to bootstrap it.
 - Every later one becomes active only 7 days after it is proposed, so owners see what new vaults will run before they run it.
+- While one waits, only the owner can create their own vault. The admin can pause new vaults at once.
 - A newer implementation never changes an existing vault.
+
+The factory's compiled code is stored in `contracts/deployments/VaultFactory.hex`, because every address depends on it. On main networks the first admin must be a multisig already deployed on that network.
 
 The implementation itself is also deployed with CREATE2 (salt `lombard-vault-impl-v2`), so it has one address for the same code everywhere.
 
@@ -39,8 +42,10 @@ On Arc and Stable the gas token is already a dollar token, so this doesn't apply
 `bridge(adapter, token, amount, recipient, data)` sends from the vault to another network. Only the owner can call it, and three checks apply:
 
 - the adapter must be on the factory's list;
-- the recipient must be the vault's own address, which belongs to the same owner on the destination, or one of its saved withdrawal addresses;
+- the recipient must be the vault's own address or one of its saved withdrawal addresses. A vault that has changed hands can't send to its own address, because on other networks that address still belongs to the first owner;
 - the token must not be pledged.
+
+Each adapter sends only to destinations its owner has listed, and refuses a route that costs too much: more than 0.5% for CCTP and USDT0, or less than the listed minimum rate for Across. New adapters and lending venues can be used two days after they are listed.
 
 Three adapters exist:
 
@@ -48,7 +53,7 @@ Three adapters exist:
 | --- | --- | --- | --- |
 | `CctpAdapter` | USDC, through Circle's CCTP V2 | domain, max fee, finality | Nobody is named to finish the transfer on arrival, so anyone can submit Circle's signed message there. |
 | `Usdt0Adapter` | USDT, through USDT0 / LayerZero | – | LayerZero's fee is sent with the call. Any excess is refunded to the vault. |
-| `AcrossAdapter` | Any token Across carries | Across's quote | Refunds go to the vault. **Not yet run against live Across:** Across now recommends taking the deposit target from each quote, so this adapter needs a fork test before any main-network listing. |
+| `AcrossAdapter` | Any token Across carries | Across's quote | Refunds go to the vault. Tested against live Across on a fork of Ethereum. Across now recommends taking the deposit target from each quote, so this adapter needs replacing if Across retires `depositV3`. |
 
 The back end builds the CCTP send and returns the receive transaction once Circle has signed off on the burn. On test networks it uses Circle's sandbox service for that.
 
