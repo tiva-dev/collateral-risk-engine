@@ -1,0 +1,57 @@
+name: Tiva wallet contracts
+
+# Builds, tests and scans the wallet infrastructure's contracts (wallets/). Not audited; no keys, no deploys.
+on:
+  push:
+    branches: ["**"]
+    paths: ["wallets/**", ".github/workflows/wallets.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wallets:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wallets
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.5.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependencies (pinned)
+        run: |
+          forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
+          forge install foundry-rs/forge-std@v1.9.4 --no-git
+          pip install slither-analyzer==0.11.3
+      - name: Build (sizes)
+        run: forge build --sizes --skip test
+      - name: Test
+        run: forge test -vvv --fuzz-runs 5000
+      - name: Slither (a new High finding fails)
+        run: |
+          slither . --compile-force-framework foundry --filter-paths "lib/|test/" --exclude-informational --exclude-optimization \
+            --json slither.json > slither.txt 2>&1 || true
+          python3 - <<'PY'
+          import collections, json
+          ds = (json.load(open("slither.json")).get("results") or {}).get("detectors") or []
+          print("SLITHER findings", len(ds))
+          for (i, c), n in sorted(collections.Counter((x["impact"], x["check"]) for x in ds).items()):
+              print("SLITHER", i, c, n)
+          for x in ds:
+              if x["impact"] in ("High", "Medium"):
+                  print("SLITHER-DETAIL", x["impact"], x["check"], " | ".join(x["description"].strip().splitlines())[:700])
+          # looked at 24 Dec 2026: transferFrom's sender is a user who signed Connect and approved the contract; a wallet
+          # sends its native coin only to its parent or an address its owner signed
+          known = ("ConnectedWallets.debit", "ConnectedWallets._sell", "TivaWallet._move")
+          new = [x["description"][:200] for x in ds if x["impact"] == "High" and not x["description"].startswith(known)]
+          assert ds, "Slither did not run"
+          assert not new, new
+          PY
+      - name: Coverage
+        run: forge coverage --report summary --ir-minimum --no-match-coverage "test" 2>&1 | tail -15

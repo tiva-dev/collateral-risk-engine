@@ -56,7 +56,7 @@ LOMBARD_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-
                "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
                "base-uri 'none'; form-action 'self'; object-src 'none'")
 PUBLIC_PATHS = {"/health", "/ready", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
-IDEMPOTENCY_REQUIRED_PREFIXES = ("/monitoring/accounts", "/webhooks", "/policies", "/admin")
+IDEMPOTENCY_REQUIRED_PREFIXES = ("/monitoring/accounts", "/webhooks", "/policies", "/admin", "/wallets/v1")
 LENDING_PATHS = ("/credit/originate", "/credit/draw/check")
 # Interfaces of the original architecture that decide (directive section 3): only the
 # successor (/product/...) is the current financial authority. Reads of historical records
@@ -1047,6 +1047,17 @@ def build_router(p: Platform) -> APIRouter:
 def build_internal_router(p: Platform) -> APIRouter:
     r = APIRouter(prefix="/internal")
 
+    @r.post("/wallets/tick")
+    def wallets_tick() -> dict[str, Any]:
+        """Settles sent transactions, records deposits, deploys wallets that got money and sweeps children."""
+        from app.wallets.routes import service
+        with p.db.transaction("*") as conn:
+            if not service().gw.networks() or not conn.try_advisory_lock("wallets-tick"):
+                return {"skipped": True}
+            settled = service().reconcile()
+        with p.db.transaction("*"):
+            return {"settled": settled, "seen": service().scan()}
+
     def _controls() -> dict[str, Any]:
         with p.db.transaction("*"):
             return ctl.effective(p.settings)
@@ -1298,6 +1309,9 @@ def create_app(settings: PlatformSettings | None = None, db: Database | None = N
     from app.onchain.routes import build_markets_router
     application.include_router(build_markets_router(platform))
     application.include_router(build_product_admin_router())
+    from app.wallets.routes import build_wallets_admin_router, build_wallets_router
+    application.include_router(build_wallets_router())
+    application.include_router(build_wallets_admin_router())
     application.include_router(build_internal_router(platform))
     application.include_router(build_product_internal_router(platform))
     application.include_router(engine_routes.router)

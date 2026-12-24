@@ -20,6 +20,7 @@ from app.product import credits as _credits
 from app.product import datasources as _sources
 from app.product import marketfeed as _feed
 from app.product import store as _product
+from app.wallets import schema as _wallets
 
 _TYPES = {
     "postgres": {"TS": "TIMESTAMPTZ", "SERIAL_PK": "BIGSERIAL PRIMARY KEY", "BIGINT": "BIGINT"},
@@ -433,6 +434,9 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (25, "Lombard Markets: each lender's sanctions-screening setting, changed only with the lender's signature",
      {"postgres": _screening.M25_SQL + _screening.M25_RLS + _grants() + _intel.revoke() + _credits.revoke()
       + _billing.revoke() + _sources.revoke(), "sqlite": _screening.M25_SQL}),
+    (26, "Tiva wallets: user wallets, treasuries, child wallets and their transactions",
+     {"postgres": _wallets.M26 + _wallets.rls() + _grants() + _intel.revoke() + _credits.revoke()
+      + _billing.revoke() + _sources.revoke(), "sqlite": _wallets.M26}),
 ]
 
 
