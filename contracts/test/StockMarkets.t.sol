@@ -104,7 +104,7 @@ contract StockMarketsTest is Test {
     }
 
     function _open() internal returns (bytes32 id, address feed) {
-        vm.prank(keeper);
+        vm.prank(owner);
         (id, feed) = sm.open(address(metax), address(usdc), "META", META_700, irm, 0.625e18);
     }
 
@@ -119,17 +119,17 @@ contract StockMarketsTest is Test {
         assertTrue(morpho.created(id) != 0);
         assertEq(StockPriceFeed(feed).price(), META_700);
         assertEq(StockPriceFeed(feed).symbol(), "META");
-        vm.prank(keeper);
+        vm.prank(owner);
         vm.expectRevert(StockMarkets.Exists.selector);
         sm.open(address(metax), address(usdc), "META", META_700, irm, 0.625e18);
     }
 
     function test_only_governance_enabled_models_and_ltvs_and_only_lombard() public {
-        vm.prank(keeper);
+        vm.prank(owner);
         vm.expectRevert(StockMarkets.NotEnabled.selector);
         sm.open(address(metax), address(usdc), "META", META_700, irm, 0.9e18);
-        vm.prank(borrower);
-        vm.expectRevert(StockMarkets.NotKeeper.selector);
+        vm.prank(keeper);
+        vm.expectRevert();
         sm.open(address(metax), address(usdc), "META", META_700, irm, 0.625e18);
     }
 
@@ -158,20 +158,20 @@ contract StockMarketsTest is Test {
         vm.prank(keeper);
         sm.push(f, p);
         assertEq(StockPriceFeed(feed).price(), META_700 * 110 / 100);
-        p[0] = META_700 * 80 / 100;                              // within 25% of where the window began
+        p[0] = META_700 * 85 / 100;                              // within 25% of where the window began
         vm.prank(keeper);
         sm.push(f, p);
-        p[0] = META_700 * 70 / 100;                              // small from the last push, 30% in the window
-        vm.prank(keeper);
-        vm.expectRevert(abi.encodeWithSelector(StockMarkets.BadPrice.selector, feed));
-        sm.push(f, p);
-        vm.warp(block.timestamp + 10 minutes);                   // the next window starts from the last price
+        p[0] = META_700 * 70 / 100;                              // small from the last push, 36% from the highest
         vm.prank(keeper);
         sm.push(f, p);
-        p[0] = META_700 / 10;                                    // a 90% drop in one push: refused
+        assertEq(StockPriceFeed(feed).price(), META_700 * 85 / 100);                // left out
+        vm.warp(block.timestamp + 20 minutes);                   // the high has aged out
         vm.prank(keeper);
-        vm.expectRevert(abi.encodeWithSelector(StockMarkets.BadPrice.selector, feed));
         sm.push(f, p);
+        p[0] = META_700 / 10;                                    // a 90% drop in one push: left out
+        vm.prank(keeper);
+        sm.push(f, p);
+        assertEq(StockPriceFeed(feed).price(), META_700 * 70 / 100);
         vm.prank(owner);                                         // a 10-for-1 split: the owner resets it
         sm.push(f, p);
         assertEq(StockPriceFeed(feed).price(), META_700 / 10);
@@ -188,7 +188,7 @@ contract StockMarketsTest is Test {
     function test_a_market_on_an_independent_feed_lombard_never_prices() public {
         StockPriceFeed chainlinkLike = new StockPriceFeed(address(metax), address(usdc));   // any IOracle
         chainlinkLike.init("META", META_700);
-        vm.prank(keeper);
+        vm.prank(owner);
         bytes32 id = sm.openWithOracle(address(metax), address(usdc), "META", address(chainlinkLike), irm, 0.77e18);
         assertTrue(morpho.created(id) != 0);
         (address feed,, uint256 lltv) = sm.opened(address(metax), address(usdc));

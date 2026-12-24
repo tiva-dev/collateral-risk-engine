@@ -14,13 +14,20 @@ import {LombardVault} from "./LombardVault.sol";
 /// Each vault is an immutable clone of the implementation that was active when it was created: a newer
 /// implementation never changes an existing vault. A new implementation becomes active only
 /// IMPLEMENTATION_DELAY after it is proposed (except the first, which bootstraps a new chain), so
-/// owners and anyone watching see what new vaults will run before they run it.
+/// owners and anyone watching see what new vaults will run before they run it. While one is waiting, only
+/// an owner can create their own vault, so nobody fixes someone else's to the outgoing code.
+///
+/// The first admin is part of the address, and it sets up every chain the factory reaches: on main
+/// networks it must be a multisig that controls the same address on each of them (DeployMain.s.sol),
+/// and vault addresses are published only for chains already set up.
 ///
 /// The admin's lists bound what a vault may be pointed at: DeFi venues (Morpho, Aave), and
-/// bridge adapters for cross-network sends. Being listed never lets anyone move a vault's
+/// bridge adapters for cross-network sends. Once the first vault exists an
+/// addition waits LIST_DELAY; a removal is immediate. Being listed never lets anyone move a vault's
 /// tokens; only the owner can use them, and only with the vault's own rules. Not audited.
 contract VaultFactory {
     uint256 public constant IMPLEMENTATION_DELAY = 7 days;
+    uint256 public constant LIST_DELAY = 2 days;
 
     address public admin;
     address public pendingAdmin;
@@ -32,12 +39,15 @@ contract VaultFactory {
     /// this token. Zero on chains whose gas token is already a token (Arc's USDC, Stable's USDT0).
     address public wrappedNative;
 
+    bool public paused;
+    uint256 public vaults;
     mapping(address => bool) public isVault;
     /// DeFi protocols vault owners may use with their vault (Morpho Blue, Aave pools on this chain).
-    mapping(address => bool) public defiVenue;
+    /// Each listed from this time on; zero: not listed.
+    mapping(address => uint256) public defiVenueFrom;
     /// Adapters that carry a vault's tokens to another network (CCTP, USDT0, Across), each delivering
     /// only to the recipient the vault names.
-    mapping(address => bool) public bridgeAdapter;
+    mapping(address => uint256) public bridgeAdapterFrom;
 
     event VaultCreated(address indexed owner, address vault, address implementation);
     event AdminTransferStarted(address from, address to);
@@ -46,13 +56,16 @@ contract VaultFactory {
     event WrappedNativeSet(address token);
     event ImplementationProposed(address implementation, uint64 activeFrom);
     event ImplementationActivated(address implementation);
-    event DefiVenueSet(address venue, bool allowed);
-    event BridgeAdapterSet(address adapter, bool allowed);
+    event DefiVenueSet(address venue, bool allowed, uint256 from);
+    event BridgeAdapterSet(address adapter, bool allowed, uint256 from);
+    event Paused(bool paused);
 
     error AdminOnly();
     error AlreadySet();
     error NotReady();
     error NoImplementation();
+    error CreationPaused();
+    error OwnerOnly();
 
     /// The constructor takes only the admin, so the factory's code, and its address, is the same on
     /// every chain and in every later version of the vault.
@@ -108,7 +121,7 @@ contract VaultFactory {
     }
 
     /// Anyone, once the delay has passed.
-    function activateImplementation() external {
+    function activateImplementation() public {
         address impl = pendingImplementation;
         if (impl == address(0) || block.timestamp < pendingImplementationFrom) revert NotReady();
         implementation = impl;
@@ -120,13 +133,37 @@ contract VaultFactory {
     // ------------------------------------------------------------------ lists
 
     function setDefiVenue(address venue, bool allowed) external onlyAdmin {
-        defiVenue[venue] = allowed;
-        emit DefiVenueSet(venue, allowed);
+        defiVenueFrom[venue] = allowed ? _from(defiVenueFrom[venue]) : 0;
+        emit DefiVenueSet(venue, allowed, defiVenueFrom[venue]);
     }
 
     function setBridgeAdapter(address adapter, bool allowed) external onlyAdmin {
-        bridgeAdapter[adapter] = allowed;
-        emit BridgeAdapterSet(adapter, allowed);
+        bridgeAdapterFrom[adapter] = allowed ? _from(bridgeAdapterFrom[adapter]) : 0;
+        emit BridgeAdapterSet(adapter, allowed, bridgeAdapterFrom[adapter]);
+    }
+
+    function defiVenue(address venue) external view returns (bool) {
+        return _listed(defiVenueFrom[venue]);
+    }
+
+    function bridgeAdapter(address adapter) external view returns (bool) {
+        return _listed(bridgeAdapterFrom[adapter]);
+    }
+
+    function _listed(uint256 from) internal view returns (bool) {
+        return from != 0 && block.timestamp >= from;
+    }
+
+    /// Already listed (or waiting): unchanged. Otherwise at once while no vault exists, else after the delay.
+    function _from(uint256 current) internal view returns (uint256) {
+        if (current != 0) return current;
+        return vaults == 0 ? block.timestamp : block.timestamp + LIST_DELAY;
+    }
+
+    /// Stops new vaults at once (a fault found in the code they would run). Existing vaults are untouched.
+    function setPaused(bool on) external onlyAdmin {
+        paused = on;
+        emit Paused(on);
     }
 
     // ------------------------------------------------------------------ vaults
@@ -137,11 +174,17 @@ contract VaultFactory {
 
     /// Anyone may deploy anyone's vault: it can only ever belong to ``owner``.
     function create(address owner) external returns (address vault) {
+        if (paused) revert CreationPaused();
+        if (pendingImplementation != address(0)) {
+            if (block.timestamp >= pendingImplementationFrom) activateImplementation();
+            else if (msg.sender != owner) revert OwnerOnly();
+        }
         address impl = implementation;
         if (market == address(0) || impl == address(0)) revert NotReady();
         vault = Create3.deploy(_salt(owner), Create3.cloneCode(impl));
         LombardVault(payable(vault)).initialize(owner, market);
         isVault[vault] = true;
+        ++vaults;
         emit VaultCreated(owner, vault, impl);
     }
 

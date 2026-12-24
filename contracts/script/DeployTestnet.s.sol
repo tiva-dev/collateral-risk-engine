@@ -30,7 +30,7 @@ contract DeployTestnet is Script {
             string[] memory a = vm.split(assets[i], ":");
             string[] memory p = vm.split(prices[i], ":");
             require(keccak256(bytes(a[0])) == keccak256(bytes(p[0])), "ASSETS and PRICES_E6 out of order");
-            PushOracle o = new PushOracle(deployer, keeper, a[0]);
+            PushOracle o = new PushOracle(deployer, vm.envAddress("PRICE_UPDATER"), a[0]);
             o.set(vm.parseUint(p[1]) * 1e18);          // $ x 1e6 tUSD units per 1e18 token units, x 1e36
             mkt.listAsset(vm.parseAddress(a[1]), address(usd), IPriceOracle(address(o)), 4 days, 500, true);
             console2.log(string.concat("MARKETSDEPLOY oracle ", a[0]), address(o));

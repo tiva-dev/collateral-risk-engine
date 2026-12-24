@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LiquidityVault} from "../src/liquidity/LiquidityVault.sol";
 import {MarketParams} from "../src/liquidity/DeFi.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 interface IMorphoPosition {
     function position(bytes32 id, address user) external view returns (uint256 supplyShares, uint128 borrowShares, uint128 collateral);
@@ -20,6 +21,7 @@ contract ForkLiquidityTest is Test {
     address allocator = address(0xA110);
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK_MORPHO", false)) {
             vm.skip(true);
             return;

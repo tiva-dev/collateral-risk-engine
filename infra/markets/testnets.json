@@ -207,7 +207,10 @@
       "https://rpc.testnet.arc.network"
     ],
     "cctp_usdc": "0x3600000000000000000000000000000000000000",
-    "cctp_domain": 26
+    "cctp_domain": 26,
+    "defi_venues": [
+      "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7"
+    ]
   },
   "stable-testnet": {
     "label": "Stable testnet",

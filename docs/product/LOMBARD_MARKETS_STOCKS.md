@@ -38,9 +38,11 @@ Morpho Blue lets anyone open a market for any token with any price feed. The int
 `StockMarkets` opens one market per tokenized stock and loan token on each network. It uses the most independent price available, in this order:
 
 1. **A Chainlink price feed for the token or the stock** (`openWithOracle`), wrapped by Morpho's Chainlink oracle.
-2. **Chainlink Data Streams** (`StreamsStockFeed`). Anyone can submit a signed v8 (RWA) report; Chainlink's verifier checks it on chain. The feed takes the price only if the report is for its own stream and newer than the last one. Lombard cannot set this price.
-   - Needs Tiva's Data Streams subscription. That is a founder step.
-3. **Lombard's own feed** (`StockPriceFeed` through `open`), only where neither exists. Lombard's keeper sets it from Alpaca. A single keeper update can move the price at most 25%, so the keeper takes big moves in steps. The owner can make larger changes, for example after a split.
+2. **Lombard's own feed** (`StockPriceFeed` through `open`), only where no Chainlink feed exists. Lombard's price key sets it from Alpaca, and that key can't sell collateral. It can move a price at most 25% from any price of the last ten minutes, or less on markets with a high LTV, so big moves go in steps. The owner can make larger changes, for example after a split.
+
+Chainlink Data Streams (`StreamsStockFeed`) is built but not used, because it needs a paid subscription.
+
+Only the owner opens or retires a market.
 
 Opening a market lends nothing. Lenders' money reaches it through Lombard's lender vaults (`LiquidityVault.supplyMorpho`) or Morpho vaults.
 

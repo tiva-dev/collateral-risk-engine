@@ -22,17 +22,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          version: v1.5.1
       - name: Dependencies (pinned)
         run: |
           forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
           forge install foundry-rs/forge-std@v1.9.4 --no-git
       - name: Build
-        run: forge build --sizes
+        run: forge build --sizes --skip test script
       - name: Test
-        run: forge test -vvv
+        # tests link the contracts instead of embedding them: minutes to compile, not tens of minutes
+        env:
+          FOUNDRY_DYNAMIC_TEST_LINKING: "true"
+        run: forge test -vvv --no-match-contract DeployNetworkTest
+      - name: Test the deploy script (its addresses need the ordinary build)
+        run: forge test -vvv --match-path test/DeployNetwork.t.sol
       - name: Gas report
-        run: forge test --gas-report | tail -40
+        env:
+          FOUNDRY_DYNAMIC_TEST_LINKING: "true"
+        run: forge test --gas-report --no-match-contract "DeployNetworkTest|VaultHostileOwnerTest" | tail -40
 
   # Audit preparation (24 Dec 2026): what an auditor runs first. Slither's findings on the contracts in
   # scope (dependencies, tests, scripts and test-network helpers excluded) and line/branch coverage.
@@ -45,7 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          version: v1.5.1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -68,7 +75,17 @@ jobs:
           for x in ds:
               if x['impact'] in ('High', 'Medium'):
                   print('SLITHER-DETAIL', x['impact'], x['check'], ' | '.join(x['description'].strip().splitlines())[:900])
+          # a High finding nobody has looked at fails the build
+          known = {'QuoteAdapter.sell', 'LombardVault._wrap'}
+          new = [x for x in ds if x['impact'] == 'High' and not any(k in x['description'].splitlines()[0] for k in known)]
+          assert ds, 'Slither did not run'
+          assert not new, 'new High findings: ' + str([x['description'][:200] for x in new])
           "
+      - name: The factory's bytecode is the stored one (every vault's address depends on it)
+        run: |
+          forge build --force --skip test script >/dev/null
+          jq -r .bytecode.object out/VaultFactory.sol/VaultFactory.json | sed 's/^0x//' | diff - deployments/VaultFactory.hex >/dev/null \
+            || { echo "::error::VaultFactory's bytecode differs from deployments/VaultFactory.hex"; exit 1; }
       - name: Coverage
         run: forge coverage --report summary --ir-minimum --no-match-coverage "(test|script|testnet)" 2>&1 | tail -60
       - uses: actions/upload-artifact@v4

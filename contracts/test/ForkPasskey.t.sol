@@ -8,6 +8,7 @@ import {LombardVault} from "../src/v2/LombardVault.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
 import {IPriceOracle} from "../src/Interfaces.sol";
 import {MockToken, MockOracle} from "./Mocks.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 interface ICoinbaseSmartWalletFactory {
     function createAccount(bytes[] calldata owners, uint256 nonce) external payable returns (address);
@@ -28,6 +29,7 @@ contract ForkPasskeyTest is Test {
     address constant FACTORY = 0x0BA5ED0c6AA8c49038F819E587E2633c4A9F428a;
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK_PASSKEY", false)) vm.skip(true);
     }
 

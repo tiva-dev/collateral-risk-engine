@@ -9,6 +9,7 @@ import {LombardVault, LoanTermsLite, LevelsLite} from "../src/v2/LombardVault.so
 import {IPriceOracle} from "../src/Interfaces.sol";
 import {MarketParams, IMorphoBlue} from "../src/liquidity/DeFi.sol";
 import {MockOracle} from "./Mocks.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 /// A Lombard vault against the real Morpho Blue and Aave v3 on a fork of Base (FORK_MORPHO=true;
 /// the Morpho market from Morpho's API, MB_*). Lombard's own market is deployed on the fork.
@@ -26,6 +27,7 @@ contract ForkVaultDefiTest is Test {
     uint64 offerId;
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK_MORPHO", false)) {
             vm.skip(true);
             return;

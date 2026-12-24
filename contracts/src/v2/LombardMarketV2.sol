@@ -29,8 +29,10 @@ import {VaultFactory} from "./VaultFactory.sol";
 ///     restore the target (all of the debt after maturity), through allow-listed adapters that
 ///     return at least the oracle value less the asset's slippage limit;
 ///   - proceeds pay the lender up to the debt; anything over goes back to the vault;
-///   - nothing lets the owner, the keeper or the risk signer take a vault's tokens or a
-///     lender's money.
+///   - no single key takes a vault's tokens or a lender's money: the keeper sells only at prices
+///     set by someone else, and the risk signer moves levels only within LEVEL_RANGE of the loan's
+///     own. The owner's lists (oracles, sale adapters) are trusted, so the owner is a multisig
+///     behind a timelock.
 /// One open loan (or pending request) per vault. Not audited. Not for real funds.
 contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step {
     using SafeERC20 for IERC20;
@@ -40,6 +42,11 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     uint256 internal constant YEAR = 365 days;
     uint256 public constant APPROVAL_WINDOW = 24 hours;
     uint256 public constant MAX_ASSETS = 16;
+    /// How far, in basis points, signed updates may take a loan's levels from those it opened with.
+    uint256 public constant LEVEL_RANGE = 2000;
+    /// An old price counts at this much of itself when a loan may be called or sold: the borrower has the
+    /// benefit of the doubt on that asset, and the others can still be sold.
+    uint256 public constant OLD_PRICE_BPS = 15_000;
 
     struct AssetConfig {
         IPriceOracle oracle;        // price of the asset in the loan token, scaled 1e36
@@ -80,6 +87,8 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         Levels pending;
         uint256 debt;
         address[] assets;           // the listed tokens of the vault that count for this loan
+        uint256 principal;          // the part of ``debt`` that bears interest
+        Levels opened;
     }
 
     struct Request {
@@ -126,7 +135,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     /// a vault's open loan (loan id + 1) or pending request (request id + 1); 0 = none
     mapping(address => uint256) public loanOf;
     mapping(address => uint256) public requestOf;
-    /// lender => loan token => repayments its token refused to deliver (an issuer's blocklist)
+    /// lender or vault => loan token => what the token refused to deliver to it (an issuer's blocklist)
     mapping(address => mapping(address => uint256)) public owed;
 
     Offer[] internal _offers;
@@ -150,6 +159,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     event Repaid(uint256 indexed loanId, address payer, uint256 amount, uint256 debtLeft);
     event Liquidated(uint256 indexed loanId, address asset, uint256 sold, uint256 proceeds, uint256 toLender,
                      uint256 toVault, uint256 debtLeft);
+    event WrittenOff(uint256 indexed loanId, uint256 debt);
     event LoanClosed(uint256 indexed loanId);
     event LenderOwed(address indexed lender, address loanToken, uint256 amount);
     event LenderClaimed(address indexed lender, address loanToken, uint256 amount);
@@ -171,6 +181,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     error BadLevels();
     error NotAccepted(address asset);
     error Short(address asset);
+    error SameKey();
 
     constructor(address owner_, address riskSigner_, address keeper_, VaultFactory factory_)
         EIP712("LombardMarket", "2") Ownable(owner_)
@@ -198,6 +209,9 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     function listAsset(address asset, address loanToken, IPriceOracle oracle, uint32 maxOracleAge,
                        uint16 maxSlippageBps, bool listed) external onlyOwner {
         if (maxSlippageBps >= BPS || asset == loanToken || address(oracle) == address(0)) revert NotAllowed();
+        // a lending receipt (aUSDC) can be redeemed or borrowed against where it was issued: never collateral
+        (bool ok, bytes memory out) = asset.staticcall(abi.encodeWithSignature("UNDERLYING_ASSET_ADDRESS()"));
+        if (listed && ok && out.length == 32) revert NotAllowed();
         _asset[asset][loanToken] = AssetConfig(oracle, maxOracleAge, maxSlippageBps, listed);
         emit AssetListed(asset, loanToken, address(oracle));
     }
@@ -268,7 +282,9 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         address owner_ = LombardVault(payable(vault)).owner();
         if ((msg.sender != owner_ && msg.sender != vault) || t.borrower != owner_) revert NotAllowed();
         if (loanOf[vault] != 0 || requestOf[vault] != 0) revert VaultBusy();
-        if (receiver == address(0) || assets.length == 0 || assets.length > MAX_ASSETS
+        // flash-loaned money passing through the vault is not collateral
+        if (msg.sender != vault && LombardVault(payable(vault)).refinancing()) revert VaultBusy();
+        if (receiver == address(0) || t.amount == 0 || assets.length == 0 || assets.length > MAX_ASSETS
             || assets.length != amounts.length || keccak256(abi.encode(vault, assets, amounts)) != t.portfolio) {
             revert NotAllowed();
         }
@@ -317,7 +333,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         o.available -= r.amount;
         id = _open(r.offerId, r.vault, r.amount, r.levels, r.assets);
         // the tokens never left the vault; the loan must still be within the call level now
-        if (_ltv(_loans[id]) >= r.levels.callBps) revert OverLtv();
+        if (_ltv(_loans[id], true) >= r.levels.callBps) revert OverLtv();
         o.loanToken.safeTransferFrom(msg.sender, r.receiver, r.amount);
         emit LoanOpened(id, r.offerId, r.vault, r.amount, r.receiver);
     }
@@ -340,7 +356,8 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         Loan storage l = _loans[loanId];
         if (!l.open) revert Closed();
         Offer storage o = _offers[l.offerId];
-        if (LombardVault(payable(l.vault)).owner() != msg.sender) revert NotAllowed();
+        LombardVault v = LombardVault(payable(l.vault));
+        if (v.owner() != msg.sender || v.refinancing()) revert NotAllowed();
         AssetConfig storage c = _asset[asset][address(o.loanToken)];
         if (!c.listed || (!o.allAssets && !offerAccepts[l.offerId][asset])) revert NotAccepted(asset);
         _valueOf(c, 1);
@@ -355,7 +372,6 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     function refresh(uint256 loanId) external nonReentrant {
         Loan storage l = _loans[loanId];
         if (!l.open) revert Closed();
-        _accrue(l);
         _clearCallIfCured(loanId, l);
     }
 
@@ -374,35 +390,46 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
                                                           deadline)));
         if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
         usedNonce[nonce] = true;
-        _accrue(l);
         v.release(asset, amount, to);
-        if (maxLtvBps >= _effective(l).callBps || l.debt * BPS > _value(l) * maxLtvBps) revert OverLtv();
+        if (maxLtvBps >= _effective(l).callBps || _owed(l) * BPS > _value(l, true) * maxLtvBps) revert OverLtv();
         emit CollateralWithdrawn(loanId, asset, amount, to);
     }
 
     function repay(uint256 loanId, uint256 amount) external nonReentrant {
         Loan storage l = _loans[loanId];
         if (!l.open) revert Closed();
+        if (amount == 0) revert NotAllowed();
         _accrue(l);
         if (amount > l.debt) amount = l.debt;
         Offer storage o = _offers[l.offerId];
         uint256 before = o.loanToken.balanceOf(address(this));
         o.loanToken.safeTransferFrom(msg.sender, address(this), amount);
         amount = o.loanToken.balanceOf(address(this)) - before;          // only what arrived pays the debt
-        l.debt -= amount;
-        _payLender(o.lender, o.loanToken, amount);
+        _reduce(l, amount);
+        _deliver(o.lender, o.loanToken, amount);
         emit Repaid(loanId, msg.sender, amount, l.debt);
         if (l.debt == 0) _close(loanId, l);
         else _clearCallIfCured(loanId, l);
     }
 
-    /// A repayment that could not be delivered, on to its lender. Anyone may send it, only to the lender.
+    /// Money a token refused to deliver to a lender or a vault. Anyone may send it on, only to them.
     function claim(address lender, IERC20 loanToken) external nonReentrant {
         uint256 amount = owed[lender][address(loanToken)];
         if (amount == 0) revert TooMuch();
         owed[lender][address(loanToken)] = 0;
         loanToken.safeTransfer(lender, amount);
         emit LenderClaimed(lender, address(loanToken), amount);
+    }
+
+    /// The lender gives up what is left (collateral sold out, or an agreement): the loan closes and the
+    /// vault is free.
+    function writeOff(uint256 loanId) external nonReentrant {
+        Loan storage l = _loans[loanId];
+        if (!l.open || _offers[l.offerId].lender != msg.sender) revert NotAllowed();
+        _accrue(l);
+        emit WrittenOff(loanId, l.debt);
+        _reduce(l, l.debt);
+        _close(loanId, l);
     }
 
     // ------------------------------------------------------------------ Lombard's risk engine
@@ -418,6 +445,8 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         if (ECDSA.recover(h, sig) != riskSigner) revert BadSignature();
         usedNonce[nonce] = true;
         _checkLevels(lv, 0);
+        if (_far(lv.callBps, l.opened.callBps) || _far(lv.liquidationBps, l.opened.liquidationBps)
+            || _far(lv.targetBps, l.opened.targetBps)) revert BadLevels();
         Levels memory now_ = _effective(l);
         l.levels = now_;
         if (lv.liquidationBps < now_.liquidationBps || lv.callBps < now_.callBps || lv.targetBps < now_.targetBps) {
@@ -435,8 +464,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         if (msg.sender != keeper) revert NotAllowed();
         Loan storage l = _loans[loanId];
         if (!l.open || l.callDeadline != 0) revert NotAllowed();
-        _accrue(l);
-        uint256 ltv = _ltv(l);
+        uint256 ltv = _ltv(l, false);
         Levels memory lv = _effective(l);
         uint16 callAt = l.pendingFrom != 0 && l.pending.callBps < lv.callBps ? l.pending.callBps : lv.callBps;
         if (ltv <= callAt) revert NotLiquidatable();
@@ -455,24 +483,31 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         Levels memory lv = _effective(l);
         bool matured = block.timestamp > l.maturity;
         // after maturity the loan is due whatever its LTV: one asset's stopped price can't hold up the rest
-        uint256 ltv = matured ? 0 : _ltv(l);
+        uint256 ltv = matured ? 0 : _ltv(l, false);
         bool calledOut = l.callDeadline != 0 && block.timestamp >= l.callDeadline && ltv > lv.callBps;
         if (ltv <= lv.liquidationBps && !calledOut && !matured) revert NotLiquidatable();
         Offer storage o = _offers[l.offerId];
         AssetConfig storage c = _asset[asset][address(o.loanToken)];
-        uint256 floor = _valueOf(c, amount) * (BPS - c.maxSlippageBps) / BPS;
-        uint256 maxRaise = matured ? l.debt : _toTarget(l.debt, _value(l), lv.targetBps);
-        if (floor > maxRaise + maxRaise / 1000 + 1) revert TooMuch();
+        _notSetBy(c.oracle, msg.sender);
+        uint256 worth = _valueOf(c, amount);                      // a fresh price: this asset is being sold
+        uint256 floor = worth * (BPS - c.maxSlippageBps) / BPS;
+        // no more than the target needs, at the oracle's price; after maturity, enough to clear the debt
+        // even at the floor
+        uint256 maxRaise = matured ? l.debt : _toTarget(l.debt, _value(l, false), lv.targetBps);
+        if ((matured ? floor : worth) > maxRaise + maxRaise / 1000 + 1) revert TooMuch();
         uint256 before = o.loanToken.balanceOf(address(this));
+        uint256 unsold = IERC20(asset).balanceOf(address(this));
         LombardVault(payable(l.vault)).release(asset, amount, address(adapter));
         adapter.sell(asset, address(o.loanToken), amount, floor, address(this), data);
         uint256 proceeds = o.loanToken.balanceOf(address(this)) - before;
         if (proceeds < floor) revert TooMuch();
+        unsold = IERC20(asset).balanceOf(address(this)) - unsold;     // a shallow pool gave some back
+        if (unsold > 0) IERC20(asset).safeTransfer(l.vault, unsold);
         uint256 toLender = proceeds < l.debt ? proceeds : l.debt;
         uint256 toVault = proceeds - toLender;
-        l.debt -= toLender;
-        _payLender(o.lender, o.loanToken, toLender);
-        if (toVault > 0) o.loanToken.safeTransfer(l.vault, toVault);
+        _reduce(l, toLender);
+        _deliver(o.lender, o.loanToken, toLender);
+        _deliver(l.vault, o.loanToken, toVault);
         emit Liquidated(loanId, asset, amount, proceeds, toLender, toVault, l.debt);
         if (l.debt == 0) _close(loanId, l);
         else _clearCallIfCured(loanId, l);
@@ -494,6 +529,14 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         return _slot(l, token) != l.assets.length;
     }
 
+    /// What the vault may not lose: the assets of its open loan or pending request, and what it holds of them.
+    function pledge(address vault) external view returns (address[] memory assets, uint256[] memory held) {
+        if (loanOf[vault] != 0) assets = _loans[loanOf[vault] - 1].assets;
+        else if (requestOf[vault] != 0) assets = _requests[requestOf[vault] - 1].assets;
+        held = new uint256[](assets.length);
+        for (uint256 i; i < assets.length; ++i) held[i] = _held(vault, assets[i]);
+    }
+
     /// The vault has an open loan or a pending request.
     function busy(address vault) external view returns (bool) {
         return loanOf[vault] != 0 || requestOf[vault] != 0;
@@ -507,7 +550,7 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
 
     function loan(uint256 id) external view returns (Loan memory l) {
         l = _loans[id];
-        if (l.open) l.debt = _debtNow(l.debt, l.rateBps, l.accruedAt);
+        if (l.open) l.debt += _interest(l.principal, l.rateBps, l.accruedAt);
     }
 
     /// A loan's collateral: the vault's balance of each token the loan counts.
@@ -520,10 +563,16 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
 
     function levelsNow(uint256 id) external view returns (Levels memory) { return _effective(_loans[id]); }
 
-    function ltvBps(uint256 id) external view returns (uint256) {
+    /// The loan's LTV on fresh prices (reverts if one is old).
+    function ltvBps(uint256 id) external view returns (uint256) { return _ltvNow(id, true); }
+
+    /// The LTV calls and sales go by: an old price counts at OLD_PRICE_BPS of itself.
+    function callLtvBps(uint256 id) external view returns (uint256) { return _ltvNow(id, false); }
+
+    function _ltvNow(uint256 id, bool strict) internal view returns (uint256) {
         Loan storage l = _loans[id];
-        uint256 v = _value(l);
-        return v == 0 ? type(uint256).max : _debtNow(l.debt, l.rateBps, l.accruedAt) * BPS / v;
+        uint256 v = _value(l, strict);
+        return v == 0 ? type(uint256).max : _owed(l) * BPS / v;
     }
 
     function portfolioHash(address vault, address[] calldata assets, uint256[] calldata amounts)
@@ -568,7 +617,8 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         l.rateBps = o.rateBps;
         l.open = true;
         l.levels = lv;
-        l.debt = amount;
+        (l.debt, l.principal) = (amount, amount);
+        l.opened = lv;
         l.assets = assets;
         loanOf[vault] = id + 1;
     }
@@ -583,7 +633,10 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
     /// On an old price nothing is cleared and nothing fails: a repayment always goes through, and anyone
     /// may ``refresh`` once the price is back.
     function _clearCallIfCured(uint256 loanId, Loan storage l) internal {
-        if (l.callDeadline != 0 && _priced(l) && _ltv(l) <= _effective(l).callBps) {
+        if (l.callDeadline == 0) return;
+        uint16 callAt = _effective(l).callBps;
+        if (l.pendingFrom != 0 && l.pending.callBps < callAt) callAt = l.pending.callBps;     // the level a call may use
+        if (_priced(l) && _ltv(l, true) <= callAt) {
             l.callDeadline = 0;
             emit MarginCallCleared(loanId);
         }
@@ -598,12 +651,31 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         for (; i < l.assets.length; ++i) if (l.assets[i] == a) return i;
     }
 
-    function _value(Loan storage l) internal view returns (uint256 v) {
+    /// ``strict``: every price must be fresh (new loans, withdrawals, clearing a call). Otherwise an old price
+    /// counts at OLD_PRICE_BPS of itself, so one stopped feed can't hold up a call or the sale of the rest.
+    /// A price of zero says nothing: it stops the sale until the owner takes the asset off the list, and
+    /// from then on it counts for nothing.
+    function _value(Loan storage l, bool strict) internal view returns (uint256 v) {
         address lt = address(_offers[l.offerId].loanToken);
         for (uint256 i; i < l.assets.length; ++i) {
             uint256 held = _held(l.vault, l.assets[i]);
-            if (held > 0) v += _valueOf(_asset[l.assets[i]][lt], held);
+            if (held == 0) continue;
+            AssetConfig storage c = _asset[l.assets[i]][lt];
+            (uint256 price, uint256 updatedAt) = c.oracle.latest();
+            bool old = price == 0 || block.timestamp > updatedAt + c.maxOracleAge;
+            if (old && (strict || (price == 0 && c.listed))) revert StaleOracle();
+            v += held * price / ORACLE_SCALE * (old ? OLD_PRICE_BPS : BPS) / BPS;
         }
+    }
+
+    /// The key that sells may not be the key that set the price (PushOracle, StockPriceFeed: ``updater``).
+    function _notSetBy(IPriceOracle oracle, address seller) internal view {
+        (bool ok, bytes memory out) = address(oracle).staticcall(abi.encodeWithSignature("updater()"));
+        if (ok && out.length == 32 && abi.decode(out, (address)) == seller) revert SameKey();
+    }
+
+    function _far(uint16 a, uint16 b) internal pure returns (bool) {
+        return a > b ? a - b > LEVEL_RANGE : b - a > LEVEL_RANGE;
     }
 
     /// What the vault holds of ``asset``: its token balance and, for the chain's wrapped native token,
@@ -630,9 +702,9 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         return true;
     }
 
-    /// Pays the lender. If its token refuses (the issuer blocked the lender), the money waits here for it
-    /// instead of trapping the borrower's collateral.
-    function _payLender(address lender, IERC20 token, uint256 amount) internal {
+    /// Pays a lender or a vault. If the token refuses (its issuer blocked them), the money waits here for
+    /// them instead of trapping the other side.
+    function _deliver(address lender, IERC20 token, uint256 amount) internal {
         if (amount == 0) return;
         (bool ok, bytes memory out) = address(token).call(abi.encodeCall(IERC20.transfer, (lender, amount)));
         if (ok && (out.length == 0 ? address(token).code.length != 0 : abi.decode(out, (bool)))) return;
@@ -640,9 +712,9 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         emit LenderOwed(lender, address(token), amount);
     }
 
-    function _ltv(Loan storage l) internal view returns (uint256) {
-        uint256 v = _value(l);
-        return v == 0 ? type(uint256).max : l.debt * BPS / v;
+    function _ltv(Loan storage l, bool strict) internal view returns (uint256) {
+        uint256 v = _value(l, strict);
+        return v == 0 ? type(uint256).max : _owed(l) * BPS / v;
     }
 
     function _toTarget(uint256 debt, uint256 value, uint16 targetBps) internal pure returns (uint256) {
@@ -651,12 +723,25 @@ contract LombardMarketV2 is IVaultMarket, EIP712, ReentrancyGuard, Ownable2Step 
         return (debt - keep) * BPS / (BPS - targetBps);
     }
 
-    function _debtNow(uint256 debt, uint16 rateBps, uint64 accruedAt) internal view returns (uint256) {
-        return debt + debt * rateBps * (block.timestamp - accruedAt) / (BPS * YEAR);
+    /// Simple interest on the principal alone, however often the loan is touched.
+    function _interest(uint256 principal, uint16 rateBps, uint64 from) internal view returns (uint256) {
+        return principal * rateBps * (block.timestamp - from) / (BPS * YEAR);
+    }
+
+    /// What is owed now. Interest is only written down when money moves, so looking at a loan, calling its
+    /// margin or refreshing it never costs the lender a fraction.
+    function _owed(Loan storage l) internal view returns (uint256) {
+        return l.debt + _interest(l.principal, l.rateBps, l.accruedAt);
     }
 
     function _accrue(Loan storage l) internal {
-        l.debt = _debtNow(l.debt, l.rateBps, l.accruedAt);
+        l.debt = _owed(l);
         l.accruedAt = uint64(block.timestamp);
+    }
+
+    /// A payment covers interest first, then principal.
+    function _reduce(Loan storage l, uint256 amount) internal {
+        l.debt -= amount;
+        if (l.principal > l.debt) l.principal = l.debt;
     }
 }

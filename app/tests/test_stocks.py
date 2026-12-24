@@ -113,3 +113,24 @@ def test_keeper_clears_an_answered_call_and_one_old_price_does_not_stop_the_rest
     out = K.check_loans("t", 1)
     assert "unpriced" in out[0] and out[1]["call_cleared_tx"] == "0xabc"
     assert sent == [K.rpc.selector("refresh(uint256)") + (1).to_bytes(32, "big")]
+
+
+def test_prices_and_sales_use_different_keys(monkeypatch):
+    from app.onchain import keeper as K
+    monkeypatch.delenv("CRI_MARKETS_PRICE_KEY", raising=False)
+    assert K.price_key({}, 7) == 7                               # deployed before the split
+    assert K.price_key({"price_updater": "0x1"}, 7) is None      # never the keeper's key instead
+    monkeypatch.setenv("CRI_MARKETS_PRICE_KEY", hex(9))
+    assert K.price_key({"price_updater": "0x1"}, 7) == 9
+
+
+def test_a_big_move_is_pushed_only_as_far_as_the_oracle_allows(monkeypatch):
+    from app.onchain import keeper as K
+    monkeypatch.setitem(K.DEPLOYMENTS, "t", {"rpc": "https://x", "chain_id": 1, "oracles": {"0xT": "0x" + "33" * 20},
+                                             "assets": {"0xT": {"symbol": "TSLA", "decimals": 18}}})
+    monkeypatch.setattr(K, "oracle_price", lambda url, o: (K.wanted_price(100.0), 0))
+    monkeypatch.setattr(K.rpc, "call", lambda url, to, data: K.wanted_price(85.0).to_bytes(32, "big") + K.wanted_price(115.0).to_bytes(32, "big"))
+    sent = []
+    monkeypatch.setattr(K.rpc, "send", lambda url, cid, key, to, data: sent.append(data) or "0xabc")
+    K.push_prices("t", {"TSLA": 60.0}, 1, now=1.0)
+    assert sent[0][4:] == K.wanted_price(85.0).to_bytes(32, "big")

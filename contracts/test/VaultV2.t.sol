@@ -58,11 +58,12 @@ contract VaultV2Test is Test {
         oEth.set(3000e6 * 1e18);                           // $3,000 an ETH: USDC units per wei, x1e36
         aEth = new MockAdapter(oEth);
         messenger = new MockMessenger();
-        cctp = new CctpAdapter(messenger, address(usdc));
+        cctp = new CctpAdapter(owner, messenger, address(usdc));
         vm.startPrank(owner);
         factory.proposeImplementation(impl);
         factory.setMarket(address(mkt));
         factory.setWrappedNative(address(weth));
+        cctp.setDestination(6, true);
         factory.setBridgeAdapter(address(cctp), true);
         mkt.listAsset(address(weth), address(usdc), IPriceOracle(address(oEth)), 3600, 300, true);
         mkt.setAdapter(address(aEth), true);

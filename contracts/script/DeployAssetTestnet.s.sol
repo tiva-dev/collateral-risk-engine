@@ -17,7 +17,7 @@ contract DeployAssetTestnet is Script {
         LombardMarketV2 mkt = LombardMarketV2(vm.envAddress("MARKET"));
         vm.startBroadcast(pk);
         TestToken t = new TestToken(deployer, vm.envString("NAME"), vm.envString("SYMBOL"), uint8(vm.envUint("DECIMALS")));
-        PushOracle o = new PushOracle(deployer, vm.envAddress("KEEPER"), vm.envString("PRICE_SYMBOL"));
+        PushOracle o = new PushOracle(deployer, vm.envAddress("PRICE_UPDATER"), vm.envString("PRICE_SYMBOL"));
         mkt.listAsset(address(t), vm.envAddress("TUSD"), IPriceOracle(address(o)), 4 days, 100, true);  // 1% sale slippage
         t.mint(vm.envAddress("SEND_TO"), vm.envUint("SEND_AMOUNT"));
         vm.stopBroadcast();

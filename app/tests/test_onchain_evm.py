@@ -172,6 +172,8 @@ def test_keeper_pushes_moved_or_stale_prices_and_calls_margins(monkeypatch):
             return evm.encode((price, "uint256"), (now - 60, "uint256"))
         if data[:4] == rpc.selector("ltvBps(uint256)"):
             return evm.encode((7000, "uint256"))
+        if data[:4] == rpc.selector("bounds()"):
+            raise RuntimeError("execution reverted")       # a deployment from before the limits
         if data[:4] == rpc.selector("levelsNow(uint256)"):
             return evm.encode((6500, "uint256"), (7500, "uint256"), (5500, "uint256"))
         raise AssertionError(data[:4].hex())
@@ -213,7 +215,7 @@ def test_keeper_sells_through_the_best_route_above_the_floor(monkeypatch):
     tsla = "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E"
     sent = []
     monkeypatch.setattr(rpc, "collateral", lambda url, m, i: ([tsla], [10 * 10**18]))
-    monkeypatch.setattr(keeper, "oracle_price", lambda url, o: (keeper.wanted_price(182.0), 0))
+    monkeypatch.setattr(keeper, "oracle_price", lambda url, o: (keeper.wanted_price(182.0), 1_800_000_000 - 60))
     monkeypatch.setattr(keeper, "_ensure_maker_allowance", lambda *a: None)
     monkeypatch.setattr(rpc, "send", lambda url, chain, key, to, data: sent.append((to, data)) or "0xliq")
     row = keeper.liquidate(d, 0x3A4E, 4, {"debt": 1_500_000_000}, 5500, False, 1_800_000_000)
@@ -231,6 +233,7 @@ def test_wallet_reads_offers_and_the_vault_from_the_chain(monkeypatch):
     pltr = "0x1FBE1a0e43594b3455993B5dE5Fd0A7A266298d0"
     vault = "0xF04f23B8600d9C39928596f052A024a06dC01301"
     owner = "0x85f2b87F17F8a9c911200E6364a1dd3dF229861F"
+    holder = [owner]
 
     def fake_call(url, to, data):
         sel = data[:4]
@@ -246,6 +249,8 @@ def test_wallet_reads_offers_and_the_vault_from_the_chain(monkeypatch):
             return evm.encode((150 * 10**6 * 10**36 // 10**18, "uint256"), (0, "uint256"))
         if sel in (rpc.selector("loanOf(address)"), rpc.selector("requestOf(address)")):
             return evm.encode((0, "uint256"))
+        if sel == rpc.selector("owner()"):
+            return evm.encode((holder[0], "address"))
         raise AssertionError(sel.hex())
 
     monkeypatch.setattr(rpc, "call", fake_call)
@@ -255,7 +260,9 @@ def test_wallet_reads_offers_and_the_vault_from_the_chain(monkeypatch):
     assert len(o) == 1 and o[0]["automatic"] and o[0]["rate_bps"] == 1200 and o[0]["available"] == 499_900
     v = wallet.vault(d, owner)
     assert v["vault"] == vault and v["exists"] and v["value"] == 300.0 and v["holdings"][0]["symbol"] == "PLTR"
-    assert v["loan"] is None and "create_tx" not in v
+    assert v["loan"] is None and "create_tx" not in v and v["transferred_to"] is None
+    holder[0] = vault                                      # handed to someone else: it is no longer this wallet's
+    assert wallet.vault(d, owner)["transferred_to"] == vault
     monkeypatch.setattr(rpc, "request", lambda url, m, p: "0x")
     v = wallet.vault(d, owner)
     assert not v["exists"] and v["create_tx"]["to"] == d["factory"]

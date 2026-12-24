@@ -323,7 +323,10 @@ contract VaultRefusalsTest is LombardMarketV2Test {
         vm.expectRevert(NO);
         mkt.marginCall(id);                                                        // one call at a time
         oTsla.setAt(182e24, block.timestamp - 3601);
-        vm.expectRevert(LombardMarketV2.StaleOracle.selector);
+        vm.expectRevert(LombardMarketV2.NotLiquidatable.selector);                // an old price counts for half as much again
+        mkt.liquidate(id, address(tsla), 1e18, aTsla, "");
+        oTsla.setAt(100e24, block.timestamp - 3601);
+        vm.expectRevert(LombardMarketV2.StaleOracle.selector);                    // and is never one to sell at
         mkt.liquidate(id, address(tsla), 1e18, aTsla, "");
         vm.stopPrank();
     }
@@ -382,6 +385,7 @@ contract VaultRefusalsTest is LombardMarketV2Test {
         vm.stopPrank();
         vm.prank(owner);
         factory.setBridgeAdapter(bad, true);
+        vm.warp(block.timestamp + 2 days);
         vm.prank(borrower);
         vm.expectRevert(LombardVault.NotAWithdrawalAddress.selector);
         v.bridge(bad, address(tsla), 1, address(0xDEAD), "");
@@ -441,13 +445,22 @@ contract VaultRefusalsTest is LombardMarketV2Test {
         vm.expectRevert(PushOracle.NotUpdater.selector);
         o.set(1);
         vm.prank(keeper);
-        o.set(2);
+        vm.expectRevert(PushOracle.BadPrice.selector);
+        o.set(2);                                                                  // the first price is the owner's
+        vm.startPrank(owner);
+        o.set(1000);
+        vm.expectRevert(PushOracle.BadStep.selector);
+        o.setMaxStep(2501);
+        o.setMaxStep(1000);
+        vm.stopPrank();
+        vm.prank(keeper);
+        o.set(1100);
         vm.prank(owner);
         o.setUpdater(bad);
         vm.prank(keeper);
         vm.expectRevert(PushOracle.NotUpdater.selector);
         o.set(3);
         (uint256 p,) = o.latest();
-        assertEq(p, 2);
+        assertEq(p, 1100);
     }
 }
