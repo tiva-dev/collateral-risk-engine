@@ -15,6 +15,8 @@ on:
       - "contracts/test/ForkCurated.t.sol"
       - "contracts/test/ForkSameAddress.t.sol"
       - "contracts/test/ForkBridges.t.sol"
+      - "contracts/test/ForkVaultBridges.t.sol"
+      - "contracts/src/bridges/**"
       - "contracts/test/ForkPasskey.t.sol"
       - "contracts/src/v2/**"
       - "contracts/src/liquidity/**"
@@ -86,6 +88,15 @@ jobs:
             FORK_BRIDGES=true forge test --match-path test/ForkBridges.t.sol --fork-url https://ethereum-rpc.publicnode.com \
               --fork-block-number $B --match-test usdt0 -vvvv 2>&1 | grep -vE "^\s*$" | tail -70; exit 1; }
           grep -E "PASS|FAIL|FORKBRIDGE" bridges.txt
+      - name: The vault's own cross-network sends (CCTP, USDT0, Across) on Ethereum
+        working-directory: contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          B=$(( $(cast block-number --rpc-url https://ethereum-rpc.publicnode.com) - 20 ))
+          FORK_VAULT_BRIDGES=true forge test --match-contract ForkVaultBridgesTest --fork-url https://ethereum-rpc.publicnode.com \
+            --fork-block-number $B -vvv | tee vbridges.txt || { grep -vE "^\s*$" vbridges.txt | tail -80; exit 1; }
+          grep -E "PASS|FAIL|FORKVAULTBRIDGES" vbridges.txt
       - name: A passkey account (Coinbase Smart Wallet) owns a vault and borrows, on Base
         working-directory: contracts
         shell: bash
