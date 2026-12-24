@@ -168,6 +168,8 @@ contract VaultPledgeTest is Test {
         MockAave aave = new MockAave();
         vm.prank(owner);
         factory.setDefiVenue(address(aave), true);
+        vm.warp(block.timestamp + 2 days);
+        oUsdc.set(oUsdc.price());
         aave.setDebt(address(v), 10_000e6);
         usdc.mint(address(v), 10_000e6);
         _borrow(offerId, address(usdc), 10_000e6, 9_000_000e6);
@@ -339,6 +341,7 @@ contract VaultPledgeTest is Test {
         factory.setWrappedNative(address(weth));
         factory.setBridgeAdapter(address(b), true);
         vm.stopPrank();
+        vm.warp(block.timestamp + 2 days);
         vm.deal(address(v), 1 ether);
         vm.deal(borrower, 0.01 ether);
         vm.prank(borrower);

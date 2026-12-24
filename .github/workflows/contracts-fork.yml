@@ -40,7 +40,7 @@ jobs:
           python-version: "3.12"
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          version: v1.5.1
       - name: Dependencies (pinned)
         working-directory: contracts
         run: |
@@ -52,7 +52,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          FORK_POOLS=true forge test --match-contract ForkPoolsTest --fork-url https://base-rpc.publicnode.com -vv \
+          FORK_POOLS=true FOUNDRY_DYNAMIC_TEST_LINKING=true forge test --match-contract ForkPoolsTest --fork-url https://base-rpc.publicnode.com -vv \
             | tee pools.txt
           grep -E "PASS|FAIL|FORKPOOLS" pools.txt
       - name: One-click conversion against Uniswap on Ethereum
@@ -60,7 +60,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          FORK_SWAP=true forge test --match-contract ForkSwapTest --fork-url https://ethereum-rpc.publicnode.com -vv | tee swap.txt
+          FORK_SWAP=true FOUNDRY_DYNAMIC_TEST_LINKING=true forge test --match-contract ForkSwapTest --fork-url https://ethereum-rpc.publicnode.com -vv | tee swap.txt
           grep -E "PASS|FAIL|FORKSWAP" swap.txt
       - name: Same vault address on every chain (Base, Ethereum, Robinhood Chain testnet)
         working-directory: contracts
@@ -94,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           B=$(( $(cast block-number --rpc-url https://ethereum-rpc.publicnode.com) - 20 ))
-          FORK_VAULT_BRIDGES=true forge test --match-contract ForkVaultBridgesTest --fork-url https://ethereum-rpc.publicnode.com \
+          FORK_VAULT_BRIDGES=true FOUNDRY_DYNAMIC_TEST_LINKING=true forge test --match-contract ForkVaultBridgesTest --fork-url https://ethereum-rpc.publicnode.com \
             --fork-block-number $B -vvv | tee vbridges.txt || { grep -vE "^\s*$" vbridges.txt | tail -80; exit 1; }
           grep -E "PASS|FAIL|FORKVAULTBRIDGES" vbridges.txt
       - name: A passkey account (Coinbase Smart Wallet) owns a vault and borrows, on Base

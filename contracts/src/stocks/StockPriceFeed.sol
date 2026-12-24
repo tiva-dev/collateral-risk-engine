@@ -3,6 +3,10 @@ pragma solidity 0.8.24;
 
 import {IPriceOracle} from "../Interfaces.sol";
 
+interface IStockKeeper {
+    function keeper() external view returns (address);
+}
+
 /// @title One tokenized stock's price, for Morpho Blue markets and Lombard's own market
 /// @notice ``price()`` is Morpho's oracle interface: loan-token units per collateral-token unit, times
 /// 1e36 (so it already accounts for both tokens' decimals). ``latest()`` is the same price with its
@@ -47,6 +51,11 @@ contract StockPriceFeed is IPriceOracle {
     /// Morpho Blue's IOracle.
     function price() external view returns (uint256) {
         return _price;
+    }
+
+    /// Who pushes this price. LombardMarketV2 refuses a sale by the same key.
+    function updater() external view returns (address) {
+        return IStockKeeper(markets).keeper();
     }
 
     function latest() external view returns (uint256, uint256) {

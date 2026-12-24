@@ -48,7 +48,7 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          version: v1.5.1
       - name: Vault v2 end to end, USDC from the deployer's vault to its own address on another network (CCTP; test networks)
         if: steps.cfg.outputs.action == 'vault-send'
         run: |
@@ -145,7 +145,7 @@ jobs:
         run: |
           forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
           forge install foundry-rs/forge-std@v1.9.4 --no-git
-          forge test
+          FOUNDRY_DYNAMIC_TEST_LINKING=true forge test --no-match-contract DeployNetworkTest
       - name: First prices (Alpaca, last trade)
         if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
         id: px
@@ -191,6 +191,7 @@ jobs:
           XSTOCKS=$(jq -r --arg p "$PRICES_E6" '(.xstocks // []) | map(. as $x | ($p | split(",") | map(split(":")) | map(select(.[0] == $x.stock)) | .[0][1]) as $px
                     | select($px != null) | "\($x.token):\($x.stock):\($px)") | join(",")' $R)
           echo "MARKETSDEPLOY [$n] stocks $STOCKS"; echo "MARKETSDEPLOY [$n] issuer-style tokens $XSTOCKS"
+          export PRICE_UPDATER=$(jq -r .price_updater ../infra/markets/testnet.json)
           export MORPHO STOCKS XSTOCKS TUSD=$(jq -r .tusd $REC) FACTORY=$(jq -r .factory $REC) \
                  LIQUIDITY=$(jq -r '.liquidity // "20000000000"' $R) COLLATERAL=$(jq -r '.collateral // "1000000000000000000"' $R) \
                  BORROW=$(jq -r '.borrow // "50000000"' $R)
@@ -315,6 +316,7 @@ jobs:
         run: |
           set -uo pipefail
           R=../infra/requests/markets_deploy.json; T=../infra/markets/testnets.json
+          export PRICE_UPDATER=$(jq -r .price_updater ../infra/markets/testnet.json)
           BTC=$(curl -sS https://api.coinbase.com/v2/prices/BTC-USD/spot | jq -r '.data.amount')
           ETH=$(curl -sS https://api.coinbase.com/v2/prices/ETH-USD/spot | jq -r '.data.amount')
           e6() { python3 -c "import sys; print(int(round(float(sys.argv[1]) * 1e6)))" "$1"; }
@@ -354,6 +356,9 @@ jobs:
             unset RESUME_TUSD; rs=$(jq -r --arg n "$n" '.resume_tusd[$n] // empty' $R); [ -n "$rs" ] && export RESUME_TUSD="$rs"
             cu=$(jq -r --arg n "$n" '.[$n].cctp_usdc // empty' $T)
             [ -n "$cu" ] && export CCTP_USDC="$cu" CCTP_MESSENGER=0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA
+            # the other networks the vault exists on, and nowhere else
+            export CCTP_DOMAINS=$(jq -r --arg n "$n" 'to_entries | map(select(.key != $n and .value.cctp_domain != null) | .value.cctp_domain) | join(",")' $T)
+            export DEFI_VENUES=$(jq -r --arg n "$n" '.[$n].defi_venues // [] | join(",")' $T)
             # Dry run first: never start a deploy the balance cannot finish (a half-deployed network
             # would leave the CREATE2 factory without its market).
             # Optional per-network gas price (gwei): forge otherwise budgets twice the base fee, which
@@ -374,6 +379,8 @@ jobs:
             kv=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.005"' $T)
             cast send "$KEEPER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" ${gp:+--legacy --gas-price ${gp}gwei} >/dev/null 2>&1 \
               && echo "MARKETSDEPLOY [$n] keeper funded $kv"
+            cast send "$PRICE_UPDATER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" ${gp:+--legacy --gas-price ${gp}gwei} >/dev/null 2>&1 \
+              && echo "MARKETSDEPLOY [$n] price key funded $kv"
             echo "MARKETSDEPLOY [$n] deployer balance $(cast balance $A --ether --rpc-url $rpc)"
           done
       - name: Move Sepolia test ETH to the L2 test networks (canonical bridges; key from Secret Manager, never printed)

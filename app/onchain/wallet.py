@@ -155,6 +155,9 @@ def vault(d: dict[str, Any], owner: str) -> dict[str, Any]:
                            "loan_token": next(iter(d["loan_tokens"]))}
     if exists:
         lo = _w(rpc.call(d["rpc"], d["market"], rpc.selector("loanOf(address)") + evm.encode((v, "address"))), 0)
+        # a vault handed to another owner is no longer this wallet's, here or as an address elsewhere
+        holder = _addr(rpc.call(d["rpc"], v, rpc.selector("owner()")), 0)
+        out["transferred_to"] = holder if holder.lower() != owner.lower() else None
         rq = _w(rpc.call(d["rpc"], d["market"], rpc.selector("requestOf(address)") + evm.encode((v, "address"))), 0)
         out["loan"] = loan(d, lo - 1) if lo else None
         out["request_id"] = rq - 1 if rq else None

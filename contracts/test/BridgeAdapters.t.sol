@@ -60,18 +60,19 @@ contract BridgeAdaptersTest is Test {
 
     function test_usdt0_sends_to_the_recipient_with_the_fee_and_refunds_to_the_sender() public {
         MockOft oft = new MockOft(IERC20(address(usdt)));
-        Usdt0Adapter a = new Usdt0Adapter(oft, address(usdt));
+        Usdt0Adapter a = new Usdt0Adapter(address(this), oft, address(usdt));
+        a.setDestination(30110, true);
         usdt.mint(vault, 100e6);
         vm.deal(vault, 1 ether);
         vm.startPrank(vault);
         usdt.approve(address(a), 100e6);
-        a.bridge{value: 0.01 ether}(address(usdt), 100e6, there, abi.encode(uint32(30110), uint256(99e6), bytes("")));
+        a.bridge{value: 0.01 ether}(address(usdt), 100e6, there, abi.encode(uint32(30110), uint256(99.5e6), bytes("")));
         vm.stopPrank();
         (uint32 eid, bytes32 to, uint256 amt, uint256 minAmt,,,) = oft.last();
         assertEq(eid, 30110);
         assertEq(to, bytes32(uint256(uint160(there))));
         assertEq(amt, 100e6);
-        assertEq(minAmt, 99e6);
+        assertEq(minAmt, 99.5e6);
         assertEq(oft.fee(), 0.01 ether);
         assertEq(oft.refund(), vault);
         assertEq(usdt.balanceOf(address(a)), 0);
@@ -79,14 +80,15 @@ contract BridgeAdaptersTest is Test {
     }
 
     function test_usdt0_refuses_another_token() public {
-        Usdt0Adapter a = new Usdt0Adapter(new MockOft(IERC20(address(usdt))), address(usdt));
+        Usdt0Adapter a = new Usdt0Adapter(address(this), new MockOft(IERC20(address(usdt))), address(usdt));
         vm.expectRevert(Usdt0Adapter.NotUsdt.selector);
         a.bridge(address(usdc), 1, there, abi.encode(uint32(1), uint256(1), bytes("")));
     }
 
     function test_across_deposits_for_the_recipient_and_refunds_go_to_the_sender() public {
         MockSpoke spoke = new MockSpoke();
-        AcrossAdapter a = new AcrossAdapter(spoke);
+        AcrossAdapter a = new AcrossAdapter(address(this), spoke);
+        a.setRoute(address(weth), 42161, address(0xA4), 0.98e18);
         weth.mint(vault, 1 ether);
         vm.startPrank(vault);
         weth.approve(address(a), 1 ether);
@@ -104,8 +106,8 @@ contract BridgeAdaptersTest is Test {
     }
 
     function test_across_and_cctp_refuse_native_value() public {
-        AcrossAdapter a = new AcrossAdapter(new MockSpoke());
-        CctpAdapter c = new CctpAdapter(new MockMessengerB(), address(usdc));
+        AcrossAdapter a = new AcrossAdapter(address(this), new MockSpoke());
+        CctpAdapter c = new CctpAdapter(address(this), new MockMessengerB(), address(usdc));
         vm.deal(vault, 1 ether);
         vm.startPrank(vault);
         vm.expectRevert(AcrossAdapter.NoValue.selector);

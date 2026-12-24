@@ -10,6 +10,7 @@ import {MarketParams, IMorphoBlue, IAavePool} from "../liquidity/DeFi.sol";
 interface IVaultMarket {
     function pledged(address vault, address token) external view returns (bool);
     function busy(address vault) external view returns (bool);
+    function pledge(address vault) external view returns (address[] memory assets, uint256[] memory held);
 }
 
 /// The market calls a vault makes for its owner (refinancing).
@@ -66,7 +67,11 @@ struct LoanTermsLite {
 ///     is pledged or moved (``wrapNative``, which anyone may call: it changes nothing but the form).
 ///   - The owner moves tokens out only to its saved withdrawal addresses, or to the vault's own
 ///     address (or a saved address) on another network through a listed bridge adapter, and never
-///     a token pledged to an open loan or a pending request.
+///     a token pledged to an open loan or a pending request. Whatever the owner calls, and whatever a
+///     bridge, venue or token does in the middle of it, the call fails if at its end the vault holds
+///     less of anything pledged than before (``keepsPledge``).
+///   - "The vault's own address" on another network belongs to the vault's first owner. After a
+///     transfer of ownership the vault no longer sends there.
 ///   - The market moves tokens out only under LombardMarketV2's rules (a withdrawal Lombard's risk
 ///     check approved, a liquidation sale). It has no other power over the vault.
 /// No card and no other Lombard or Tiva product can spend from this vault.
@@ -78,7 +83,11 @@ contract LombardVault is Initializable {
     address public pendingOwner;
     IVaultMarket public market;
     IVaultFactoryLists public factory;
-    mapping(address => bool) public withdrawalAddress;
+    /// The owner this vault's address comes from: on every other network the address is theirs.
+    address public firstOwner;
+    /// Saved withdrawal addresses, per owner: a new owner starts with only their own.
+    uint256 internal _era;
+    mapping(uint256 => mapping(address => bool)) internal _saved;
 
     event WithdrawalAddressSet(address indexed to, bool allowed);
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
@@ -95,6 +104,7 @@ contract LombardVault is Initializable {
     error NotAVenue();
     error NotABridge();
     error NotFlashing();
+    error Refinancing();
 
     constructor() { _disableInitializers(); }
 
@@ -103,26 +113,48 @@ contract LombardVault is Initializable {
         owner = owner_;
         market = IVaultMarket(market_);
         factory = IVaultFactoryLists(msg.sender);
-        withdrawalAddress[owner_] = true;
+        firstOwner = owner_;
+        _saved[0][owner_] = true;
         emit OwnershipTransferred(address(0), owner_);
         emit WithdrawalAddressSet(owner_, true);
     }
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
+        if (_flash != 0) revert Refinancing();               // nothing else in the middle of a refinancing
         _;
+    }
+
+    /// The last word on the owner's calls: everything pledged is still here, and nothing was newly pledged
+    /// in the middle of the call against tokens that were on their way out.
+    modifier keepsPledge() {
+        (address[] memory a, uint256[] memory h) = market.pledge(address(this));
+        _;
+        (address[] memory a2, uint256[] memory h2) = market.pledge(address(this));
+        if (a2.length != a.length) revert Pledged();
+        for (uint256 i; i < a.length; ++i) if (a2[i] != a[i] || h2[i] < h[i]) revert Pledged();
+    }
+
+    /// Where the owner may send tokens.
+    function withdrawalAddress(address to) public view returns (bool) {
+        return _saved[_era][to];
+    }
+
+    /// The market opens no loan and adds no collateral meanwhile, unless this vault itself asks.
+    function refinancing() external view returns (bool) {
+        return _flash != 0;
     }
 
     // ------------------------------------------------------------------ the owner's own moves
 
     /// Where the owner may send tokens: their own account, an exchange deposit address...
     function setWithdrawalAddress(address to, bool allowed) external onlyOwner {
-        withdrawalAddress[to] = allowed;
+        _saved[_era][to] = allowed;
         emit WithdrawalAddressSet(to, allowed);
     }
 
-    function withdraw(address token, uint256 amount, address to) external onlyOwner {
-        if (!withdrawalAddress[to]) revert NotAWithdrawalAddress();
+    function withdraw(address token, uint256 amount, address to) external onlyOwner keepsPledge {
+        if (!withdrawalAddress(to)) revert NotAWithdrawalAddress();
         _wrapIf(token);
         _free(token);
         IERC20(token).safeTransfer(to, amount);
@@ -130,8 +162,8 @@ contract LombardVault is Initializable {
     }
 
     /// The native coin, as the coin: from what the vault holds natively, then by unwrapping.
-    function withdrawNative(uint256 amount, address payable to) external onlyOwner {
-        if (!withdrawalAddress[to]) revert NotAWithdrawalAddress();
+    function withdrawNative(uint256 amount, address payable to) external onlyOwner keepsPledge {
+        if (!withdrawalAddress(to)) revert NotAWithdrawalAddress();
         address w = factory.wrappedNative();
         if (w != address(0)) {
             _free(w);
@@ -146,14 +178,14 @@ contract LombardVault is Initializable {
         emit Withdrawn(address(0), to, amount);
     }
 
-    /// To another network: the vault's own address there (the same address, the same owner), or one
-    /// of its saved withdrawal addresses, through a bridge adapter on the factory's list. Any fee the
+    /// To another network: the vault's own address there (only while the vault is still its first owner's:
+    /// the address there is always theirs), or one of its saved withdrawal addresses, through a bridge adapter on the factory's list. Any fee the
     /// route charges in the native coin is sent with the call.
     function bridge(address adapter, address token, uint256 amount, address recipient, bytes calldata data)
-        external payable onlyOwner
+        external payable onlyOwner keepsPledge
     {
         if (!factory.bridgeAdapter(adapter)) revert NotABridge();
-        if (recipient != address(this) && !withdrawalAddress[recipient]) revert NotAWithdrawalAddress();
+        if (recipient == address(this) ? owner != firstOwner : !withdrawalAddress(recipient)) revert NotAWithdrawalAddress();
         _free(token);
         // the route's fee came with this call: it is not the vault's coin to wrap
         if (token == factory.wrappedNative()) _wrap(token, address(this).balance - msg.value);
@@ -211,7 +243,7 @@ contract LombardVault is Initializable {
     uint256 private _flash;          // 1: Morpho to Lombard, 2: Lombard to Morpho (set only during a refinancing)
     address private _flashFrom;      // the Morpho the vault itself called (only it may call back)
 
-    function morphoSupplyCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner {
+    function morphoSupplyCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner keepsPledge {
         _venue(morpho);
         _wrapIf(p.collateralToken);
         _free(p.collateralToken);
@@ -219,14 +251,14 @@ contract LombardVault is Initializable {
         IMorphoBlue(morpho).supplyCollateral(p, assets, address(this), "");
     }
 
-    function morphoBorrow(address morpho, MarketParams calldata p, uint256 assets, address receiver) external onlyOwner {
+    function morphoBorrow(address morpho, MarketParams calldata p, uint256 assets, address receiver) external onlyOwner keepsPledge {
         _venue(morpho);
-        if (!withdrawalAddress[receiver]) revert NotAWithdrawalAddress();
+        if (!withdrawalAddress(receiver)) revert NotAWithdrawalAddress();
         IMorphoBlue(morpho).borrow(p, assets, 0, address(this), receiver);
     }
 
     /// Repays from what the vault holds (send the loan token to the vault first). ``shares`` 0: by assets.
-    function morphoRepay(address morpho, MarketParams calldata p, uint256 assets, uint256 shares) external onlyOwner {
+    function morphoRepay(address morpho, MarketParams calldata p, uint256 assets, uint256 shares) external onlyOwner keepsPledge {
         _venue(morpho);
         _wrapIf(p.loanToken);
         _free(p.loanToken);
@@ -235,12 +267,12 @@ contract LombardVault is Initializable {
         IERC20(p.loanToken).forceApprove(morpho, 0);
     }
 
-    function morphoWithdrawCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner {
+    function morphoWithdrawCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner keepsPledge {
         _venue(morpho);
         IMorphoBlue(morpho).withdrawCollateral(p, assets, address(this), address(this));    // back into the vault
     }
 
-    function aaveSupply(address pool, address asset, uint256 amount) external onlyOwner {
+    function aaveSupply(address pool, address asset, uint256 amount) external onlyOwner keepsPledge {
         _venue(pool);
         _wrapIf(asset);
         _free(asset);
@@ -248,14 +280,16 @@ contract LombardVault is Initializable {
         IAavePool(pool).supply(asset, amount, address(this), 0);
     }
 
-    function aaveBorrow(address pool, address asset, uint256 amount, address receiver) external onlyOwner {
+    function aaveBorrow(address pool, address asset, uint256 amount, address receiver) external onlyOwner keepsPledge {
         _venue(pool);
-        if (!withdrawalAddress[receiver]) revert NotAWithdrawalAddress();
+        if (!withdrawalAddress(receiver)) revert NotAWithdrawalAddress();
+        uint256 before = IERC20(asset).balanceOf(address(this));
         IAavePool(pool).borrow(asset, amount, 2, 0, address(this));
-        IERC20(asset).safeTransfer(receiver, amount);
+        // only what the pool paid goes on, never what the vault already held
+        IERC20(asset).safeTransfer(receiver, IERC20(asset).balanceOf(address(this)) - before);
     }
 
-    function aaveRepay(address pool, address asset, uint256 amount) external onlyOwner {
+    function aaveRepay(address pool, address asset, uint256 amount) external onlyOwner keepsPledge {
         _venue(pool);
         _wrapIf(asset);
         _free(asset);
@@ -264,7 +298,7 @@ contract LombardVault is Initializable {
         IERC20(asset).forceApprove(pool, 0);
     }
 
-    function aaveWithdraw(address pool, address asset, uint256 amount) external onlyOwner {
+    function aaveWithdraw(address pool, address asset, uint256 amount) external onlyOwner keepsPledge {
         _venue(pool);
         IAavePool(pool).withdraw(asset, amount, address(this));                              // back into the vault
     }
@@ -319,6 +353,9 @@ contract LombardVault is Initializable {
             IERC20(p.collateralToken).forceApprove(morpho, collateral);
             IMorphoBlue(morpho).supplyCollateral(p, collateral, address(this), "");
             IMorphoBlue(morpho).borrow(p, borrowAssets, 0, address(this), address(this));
+            // last, after every outside call: the Lombard loan is gone, and no token's hook opened another
+            // one against the flash-loaned money in between
+            if (market.busy(address(this))) revert Pledged();
             IERC20(p.loanToken).forceApprove(morpho, assets);
         } else {
             revert NotFlashing();
@@ -342,7 +379,9 @@ contract LombardVault is Initializable {
         emit OwnershipTransferred(owner, msg.sender);
         owner = msg.sender;
         pendingOwner = address(0);
-        withdrawalAddress[msg.sender] = true;
+        ++_era;                                               // the old owner's saved addresses end with them
+        _saved[_era][msg.sender] = true;
+        emit WithdrawalAddressSet(msg.sender, true);
     }
 
     /// Native coin from anyone (an exchange withdrawal, a wrapped token being unwrapped, a refund).

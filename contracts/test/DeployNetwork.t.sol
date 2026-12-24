@@ -21,6 +21,7 @@ contract DeployNetworkTest is Test {
         vm.deal(deployer, 100 ether);
         vm.setEnv("PRIVATE_KEY", vm.toString(pk));
         vm.setEnv("KEEPER", vm.toString(address(0x7EE)));
+        vm.setEnv("PRICE_UPDATER", vm.toString(address(0x7EF)));
         vm.setEnv("RISK_SIGNER", vm.toString(address(0x515)));
         vm.setEnv("ASSETS", "TSLA:18:410000000,BTC:8:90000000000");
         vm.setEnv("DEMO", "TSLA:2000000000000000000,BTC:5000000");

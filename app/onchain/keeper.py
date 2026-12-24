@@ -24,6 +24,7 @@ from app.onchain.deployments import DEPLOYMENTS
 
 PUSH_MOVE = 0.005           # 0.5%
 PUSH_AGE = 6 * 3600         # seconds
+MAX_PRICE_AGE = 4 * 86400    # the assets' maxOracleAge
 TEST_MAKER_DISCOUNT_BPS = 50   # the test market maker buys 0.5% under Lombard's price
 QUOTE_TTL = 120                # seconds
 QUOTE_TYPE = (b"Quote(address maker,address collateralToken,address loanToken,uint256 amountIn,uint256 amountOut,"
@@ -32,6 +33,15 @@ QUOTE_TYPE = (b"Quote(address maker,address collateralToken,address loanToken,ui
 
 def keeper_key() -> int | None:
     raw = os.environ.get("CRI_MARKETS_KEEPER_KEY")
+    return evm.parse_private_key(raw) if raw and raw != "UNSET" else None
+
+
+def price_key(d: dict[str, Any], keeper: int) -> int | None:
+    """The key that sets prices. The market refuses a sale by the key that set the price, so on every
+    deployment that names a ``price_updater`` it is its own secret (CRI_MARKETS_PRICE_KEY); None if missing."""
+    if not d.get("price_updater"):
+        return keeper                                    # deployed before the split (24 Dec 2026)
+    raw = os.environ.get("CRI_MARKETS_PRICE_KEY")
     return evm.parse_private_key(raw) if raw and raw != "UNSET" else None
 
 
@@ -81,6 +91,8 @@ def push_prices(network: str, prices: dict[str, float], key: int, now: float | N
         moved = abs(want - have) / have if have else 1.0
         if moved < PUSH_MOVE and now - at < PUSH_AGE:
             continue
+        lo, hi = _bounds(d["rpc"], oracle, b"")            # a big move is taken in steps; the next tick continues
+        want = max(lo, min(want, hi))
         tx = rpc.send(d["rpc"], d["chain_id"], key, oracle, rpc.selector("set(uint256)") + evm.encode((want, "uint256")))
         out.append({"network": network, "symbol": info["symbol"], "price": px, "moved": round(moved, 5), "tx": tx})
     return out
@@ -115,9 +127,15 @@ def stock_feed_pushes(d: dict[str, Any], prices: dict[str, float], now: float, r
 
 def feed_bounds(d: dict[str, Any], feed: str) -> tuple[int, int]:
     """The least and most StockMarkets lets the keeper set this feed to now."""
+    return _bounds(d["rpc"], d["stock_markets"], evm.encode((feed, "address")))
+
+
+def _bounds(url: str, contract: str, arg: bytes) -> tuple[int, int]:
     try:
-        out = rpc.call(d["rpc"], d["stock_markets"], rpc.selector("bounds(address)") + evm.encode((feed, "address")))
-    except RuntimeError:                       # deployed before the window (24 Dec 2026): a per-push step only
+        out = rpc.call(url, contract, rpc.selector("bounds(address)" if arg else "bounds()") + arg)
+    except RuntimeError:                       # deployed before the limits (24 Dec 2026)
+        return 0, 2**256 - 1
+    if len(out) < 64:
         return 0, 2**256 - 1
     return int.from_bytes(out[:32], "big"), int.from_bytes(out[32:64], "big")
 
@@ -253,7 +271,9 @@ def liquidate(d: dict[str, Any], key: int, loan_id: int, st: dict[str, Any], tar
         oracle = lookup_oracle(d, a)
         if not q or not oracle:
             continue
-        price, _ = oracle_price(d["rpc"], oracle)
+        price, at = oracle_price(d["rpc"], oracle)
+        if now - at > MAX_PRICE_AGE:
+            continue                                      # the market won't sell at an old price; it sells the others
         held.append((q * price // 10**36, a, q, price))
     if not held:
         return {"sale": "nothing to sell"}
@@ -287,6 +307,10 @@ def lookup_oracle(d: dict[str, Any], token: str) -> str | None:
     return None
 
 
+def _ltv(d: dict[str, Any], loan_id: int, view: str) -> int:
+    return int.from_bytes(rpc.call(d["rpc"], d["market"], rpc.selector(view) + evm.encode((loan_id, "uint256")))[:32], "big")
+
+
 def check_loans(network: str, key: int, max_loans: int = 100_000) -> list[dict[str, Any]]:
     d = DEPLOYMENTS[network]
     out = []
@@ -300,8 +324,8 @@ def check_loans(network: str, key: int, max_loans: int = 100_000) -> list[dict[s
         now = time.time()
         matured = bool(st.get("maturity")) and now > st["maturity"]
         try:
-            ltv = int.from_bytes(rpc.call(d["rpc"], d["market"], rpc.selector("ltvBps(uint256)")
-                                          + evm.encode((loan_id, "uint256")))[:32], "big")
+            # what the contract calls and sells by: one stopped price does not hold up the rest
+            ltv = _ltv(d, loan_id, "callLtvBps(uint256)" if d.get("price_updater") else "ltvBps(uint256)")
         except RuntimeError as exc:                      # an old price: this loan waits, the others don't
             if not matured:
                 out.append({"network": network, "loan_id": loan_id, "unpriced": str(exc)[:200]})
@@ -409,11 +433,16 @@ def tick(prices: dict[str, float]) -> dict[str, Any]:
     for network, d in DEPLOYMENTS.items():
         if not d.get("test_network") or d.get("chain") == "solana":
             continue                                     # Solana prices and sales come later
+        pk = price_key(d, key)
         try:
             if not set((d.get("oracles") or {}).values()) <= done_oracles:
-                pushed += push_prices(network, prices, key)
+                if pk is not None:
+                    pushed += push_prices(network, prices, pk)
                 done_oracles |= set((d.get("oracles") or {}).values())
-            pushed += push_stock_feeds(network, prices, key)
+            if pk is not None:
+                pushed += push_stock_feeds(network, prices, pk)
+            else:
+                errors.append(f"{network}: no price key, so no prices were pushed")
             loans += check_loans(network, key)
             allocated += allocate(d, key)
             allocated += allocate_defi(d, key)

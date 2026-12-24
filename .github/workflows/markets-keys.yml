@@ -44,7 +44,7 @@ jobs:
             jq -j --arg re "$2" '(if type=="object" and has("data") then .data else . end) | (if type=="array" then .[0] else . end) | to_entries
               | map(select(.key | test($re; "i")))[0].value // ""' "$1"
           }
-          for name in deployer risk-signer keeper; do
+          for name in deployer risk-signer keeper price; do
             secret="markets-testnet-$name-key"
             n=$(gcloud secrets versions list "$secret" --project "$P" --format='value(name)' | wc -l)
             # replace-invalid: the 11 Dec run stored an unparsed value; a new version supersedes it

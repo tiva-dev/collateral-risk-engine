@@ -122,7 +122,7 @@ def _load_network_records() -> None:
             "liquidity_factory": rec.get("liquidity_factory"), "liquidity_vaults": [],
         }
         # vault v2 (16 Dec 2026): native coin, cross-network sends (CCTP)
-        for k in ("wrapped_native", "vault_impl", "cctp_adapter", "cctp_usdc", "cctp_domain",
+        for k in ("wrapped_native", "vault_impl", "cctp_adapter", "cctp_usdc", "cctp_domain", "price_updater",
                   "morpho", "morpho_irm", "stock_markets", "stock_markets_opened"):
             if rec.get(k) is not None:
                 DEPLOYMENTS[key][k] = rec[k]

@@ -30,16 +30,26 @@ import {CctpAdapter, ITokenMessengerV2} from "../src/bridges/CctpAdapter.sol";
 /// DEMO_NATIVE (wei of native coin the demo vault receives), CCTP_MESSENGER and CCTP_USDC (the CCTP
 /// bridge adapter for cross-network sends).
 contract DeployNetworkTestnet is Script {
+    address updater;                                   // pushes prices; never the keeper (LombardMarketV2 refuses it)
+
     function run() external {
         uint256 pk = vm.envUint("PRIVATE_KEY");
         address deployer = vm.addr(pk);
         address keeper = vm.envAddress("KEEPER");
+        updater = vm.envAddress("PRICE_UPDATER");
+        require(updater != keeper, "the key that sets prices must not be the key that sells");
         string[] memory assets = vm.split(vm.envString("ASSETS"), ",");
         string[] memory demo = vm.split(vm.envString("DEMO"), ",");
 
         vm.startBroadcast(pk);
         (TestUSD usd, VaultFactory factory, LombardMarketV2 mkt) = _core(deployer, keeper);
         console2.log("MARKETSDEPLOY vault_impl", factory.implementation());
+        console2.log("MARKETSDEPLOY price_updater", updater);
+        // before the first vault exists the factory's lists take effect at once
+        string[] memory venues = vm.split(vm.envOr("DEFI_VENUES", string("")), ",");
+        for (uint256 i; i < venues.length; ++i) {
+            if (bytes(venues[i]).length != 0) factory.setDefiVenue(vm.parseAddress(venues[i]), true);
+        }
         console2.log("MARKETSDEPLOY tusd", address(usd));
         console2.log("MARKETSDEPLOY factory", address(factory));
         console2.log("MARKETSDEPLOY market", address(mkt));
@@ -48,7 +58,7 @@ contract DeployNetworkTestnet is Script {
             string[] memory a = vm.split(assets[i], ":");
             uint8 dec = uint8(vm.parseUint(a[1]));
             TestToken t = new TestToken(deployer, string.concat("Lombard Test ", a[0]), a[0], dec);
-            PushOracle o = new PushOracle(deployer, keeper, a[0]);
+            PushOracle o = new PushOracle(deployer, updater, a[0]);
             o.set(vm.parseUint(a[2]) * 10 ** (36 - uint256(dec)));   // tUSD units per token unit, x1e36
             mkt.listAsset(address(t), address(usd), IPriceOracle(address(o)), 4 days, 500, true);
             t.mint(deployer, 1_000 * 10 ** uint256(dec));
@@ -64,8 +74,6 @@ contract DeployNetworkTestnet is Script {
         usd.approve(address(mkt), type(uint256).max);
         uint64 offerId = mkt.postOffer(IERC20(address(usd)), true, new address[](0), 0, 1200, 90 days, 1 days, true, 500_000e6);
         console2.log("MARKETSDEPLOY offer", uint256(offerId));
-        factory.create(deployer);
-        console2.log("MARKETSDEPLOY vault", vault);
         QuoteAdapter quotes = new QuoteAdapter(deployer);
         quotes.setCaller(address(mkt), true);
         mkt.setAdapter(address(quotes), true);
@@ -76,10 +84,16 @@ contract DeployNetworkTestnet is Script {
         console2.log("MARKETSDEPLOY liquidity_factory", address(lf));
         address cctpUsdc = vm.envOr("CCTP_USDC", address(0));
         if (cctpUsdc != address(0)) {
-            CctpAdapter cctp = new CctpAdapter(ITokenMessengerV2(vm.envAddress("CCTP_MESSENGER")), cctpUsdc);
+            CctpAdapter cctp = new CctpAdapter(deployer, ITokenMessengerV2(vm.envAddress("CCTP_MESSENGER")), cctpUsdc);
+            string[] memory to = vm.split(vm.envOr("CCTP_DOMAINS", string("")), ",");
+            for (uint256 i; i < to.length; ++i) {
+                if (bytes(to[i]).length != 0) cctp.setDestination(uint32(vm.parseUint(to[i])), true);
+            }
             factory.setBridgeAdapter(address(cctp), true);
             console2.log("MARKETSDEPLOY cctp_adapter", address(cctp));
         }
+        factory.create(deployer);
+        console2.log("MARKETSDEPLOY vault", vault);
         vm.stopBroadcast();
     }
 
@@ -115,7 +129,7 @@ contract DeployNetworkTestnet is Script {
             if (w.code.length == 0) w = address(new WrappedNative{salt: salt}(name, tick));   // an earlier deploy's is reused
         }
         factory.setWrappedNative(w);
-        PushOracle o = new PushOracle(deployer, keeper, string.concat("W", sym));
+        PushOracle o = new PushOracle(deployer, updater, string.concat("W", sym));
         o.set(vm.envUint("NATIVE_PRICE_E6") * 1e18);         // tUSD (6 decimals) per wei, x1e36
         mkt.listAsset(w, address(usd), IPriceOracle(address(o)), 4 days, 500, true);
         console2.log(string.concat("MARKETSDEPLOY asset W", sym, " 18"), w);

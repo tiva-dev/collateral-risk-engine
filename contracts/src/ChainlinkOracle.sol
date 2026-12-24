@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.24;
+
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {IPriceOracle} from "./Interfaces.sol";
+
+interface IAggregatorV3 {
+    function decimals() external view returns (uint8);
+    function latestRoundData() external view
+        returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound);
+}
+
+/// @title Chainlink's free price feeds, for LombardMarketV2 (``latest``) and for Morpho markets (``price``)
+/// @notice Loan-token units per asset unit, times 1e36, from the asset's USD feed and, unless the loan
+/// token is taken at one dollar, the loan token's own USD feed. Nobody can set it.
+///   - Each feed has its own longest age and the range its answer must be in (a feed pinned at its
+///     limit, or a wrong feed, falls outside it).
+///   - On a layer 2, ``sequencer`` is Chainlink's uptime feed: while the network was down, and for
+///     GRACE after, the price counts as old, so nobody is sold before they could react.
+/// A refused answer comes back with a time of zero, which the market treats as an old price.
+contract ChainlinkOracle is IPriceOracle {
+    uint256 public constant GRACE = 1 hours;
+
+    struct Feed {
+        IAggregatorV3 aggregator;
+        uint32 maxAge;             // the feed's heartbeat and a margin
+        uint128 min;               // answers outside [min, max] are refused
+        uint128 max;
+    }
+
+    address public immutable token;
+    address public immutable loanToken;
+    IAggregatorV3 public immutable sequencer;
+    uint256 internal immutable _numerator;
+    uint256 internal immutable _denominator;
+    Feed internal _asset;
+    Feed internal _loan;           // aggregator zero: the loan token is taken at one dollar
+
+    error BadFeed();
+    error NoPrice();
+
+    constructor(address token_, address loanToken_, Feed memory asset_, Feed memory loan_, IAggregatorV3 sequencer_) {
+        if (address(asset_.aggregator) == address(0) || asset_.maxAge == 0 || asset_.min == 0 || asset_.max <= asset_.min) {
+            revert BadFeed();
+        }
+        bool priced = address(loan_.aggregator) != address(0);
+        if (priced && (loan_.maxAge == 0 || loan_.min == 0 || loan_.max <= loan_.min)) revert BadFeed();
+        (token, loanToken, sequencer, _asset, _loan) = (token_, loanToken_, sequencer_, asset_, loan_);
+        _numerator = 10 ** (36 + IERC20Metadata(loanToken_).decimals() + (priced ? loan_.aggregator.decimals() : 0));
+        _denominator = 10 ** (uint256(IERC20Metadata(token_).decimals()) + asset_.aggregator.decimals());
+        (, uint256 at) = latest();
+        if (at == 0) revert BadFeed();                     // it must work on the day it is deployed
+    }
+
+    function feeds() external view returns (Feed memory assetFeed, Feed memory loanFeed) {
+        return (_asset, _loan);
+    }
+
+    function latest() public view returns (uint256 price, uint256 updatedAt) {
+        (uint256 a, uint256 at) = _read(_asset);
+        uint256 l = 1;
+        if (address(_loan.aggregator) != address(0)) {
+            uint256 lt;
+            (l, lt) = _read(_loan);
+            if (lt < at) at = lt;
+        }
+        if (a == 0 || l == 0) return (0, 0);
+        price = a * _numerator / (_denominator * l);
+        updatedAt = _sequencerUp() ? at : 0;
+    }
+
+    /// Morpho Blue's oracle. No price stops new loans and liquidations there; repaying never needs one.
+    function price() external view returns (uint256 p) {
+        uint256 at;
+        (p, at) = latest();
+        if (p == 0 || at == 0) revert NoPrice();
+    }
+
+    /// The answer, and its time or zero if it is refused.
+    function _read(Feed storage f) internal view returns (uint256 answer, uint256 at) {
+        try f.aggregator.latestRoundData() returns (uint80, int256 a, uint256, uint256 updated, uint80) {
+            if (a <= 0) return (0, 0);
+            answer = uint256(a);
+            bool good = answer >= f.min && answer <= f.max && updated <= block.timestamp && block.timestamp - updated <= f.maxAge;
+            return (answer, good ? updated : 0);
+        } catch {
+            return (0, 0);
+        }
+    }
+
+    /// Chainlink's uptime feed answers 0 while the sequencer is up, and says since when.
+    function _sequencerUp() internal view returns (bool) {
+        if (address(sequencer) == address(0)) return true;
+        try sequencer.latestRoundData() returns (uint80, int256 a, uint256 since, uint256, uint80) {
+            return a == 0 && since != 0 && block.timestamp >= since + GRACE;
+        } catch {
+            return false;
+        }
+    }
+}

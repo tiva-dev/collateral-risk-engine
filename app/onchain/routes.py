@@ -356,6 +356,12 @@ def build_markets_router(platform: Any) -> APIRouter:
         cache[("offers", network)] = (time.time(), out)
         return out
 
+    def _own_vault(d: dict[str, Any], owner: str) -> dict[str, Any]:
+        v: dict[str, Any] = _read(wallet.vault, d, owner)
+        if v.get("transferred_to"):
+            raise HTTPException(409, "this vault was transferred to another owner: do not send anything to its address")
+        return v
+
     @r.get("/vaults/{network}/{owner}")
     def vault(network: str, owner: str) -> dict[str, Any]:
         """A borrower's vault: address (the same before it exists), holdings at Lombard's prices,
@@ -711,7 +717,7 @@ def build_markets_router(platform: Any) -> APIRouter:
         d = _chain(network)
         if d.get("chain") == "solana" or "factory" not in d:
             raise HTTPException(404, "vault DeFi: vault markets on EVM networks")
-        v = _read(wallet.vault, d, owner)
+        v = _own_vault(d, owner)
         p = body.params
         try:
             if body.action == "refinance_to_lombard":
@@ -733,7 +739,7 @@ def build_markets_router(platform: Any) -> APIRouter:
         d = _chain(network)
         if d.get("chain") == "solana" or "factory" not in d:
             raise HTTPException(404, "Morpho positions: vault markets on EVM networks")
-        v = _read(wallet.vault, d, owner)
+        v = _own_vault(d, owner)
         try:
             return {"network": network, "vault": v["vault"],
                     **_read(wallet.morpho_position, d["rpc"], str(body.params["morpho"]), body.params["params"], v["vault"])}
@@ -746,7 +752,7 @@ def build_markets_router(platform: Any) -> APIRouter:
         d = _chain(network)
         if d.get("chain") == "solana":
             raise HTTPException(404, "Solana: use the vault program's AddWithdrawalAddress")
-        v = _read(wallet.vault, d, owner)
+        v = _own_vault(d, owner)
         return {"network": network, "transactions": [wallet.saved_address_tx(v["vault"], body.address, body.allowed)]}
 
     # ------------------------------------------------------------------ vault v2 (16 Dec 2026)
@@ -757,7 +763,7 @@ def build_markets_router(platform: Any) -> APIRouter:
             raise HTTPException(404, "vault v2: vault markets on EVM networks")
         if not d.get("vault_impl"):
             raise HTTPException(409, f"{network} still runs the first vault version (no native coin or sends)")
-        return d, _read(wallet.vault, d, owner)
+        return d, _own_vault(d, owner)
 
     @r.post("/vaults/{network}/{owner}/send")
     def vault_send(network: str, owner: str, body: VaultSendIn) -> dict[str, Any]:
@@ -857,7 +863,7 @@ def build_markets_router(platform: Any) -> APIRouter:
         d = _chain(network)
         if d.get("chain") == "solana" or "factory" not in d:
             raise HTTPException(404, "stock borrowing: vault markets on EVM networks")
-        v = _read(wallet.vault, d, owner)
+        v = _own_vault(d, owner)
         tok = body.collateral_token.lower()
         m = body.market
         if m is None:

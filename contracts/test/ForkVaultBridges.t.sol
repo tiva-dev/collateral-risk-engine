@@ -41,9 +41,12 @@ contract ForkVaultBridgesTest is Test {
         factory = new VaultFactory(owner);
         address impl = address(new LombardVault());
         LombardMarketV2 mkt = new LombardMarketV2(owner, address(0x5157), address(0x4EE9), factory);
-        cctp = new CctpAdapter(ITokenMessengerV2(CCTP_MESSENGER), USDC);
-        usdt0 = new Usdt0Adapter(IOFT(USDT0_ADAPTER), USDT);
-        across = new AcrossAdapter(ISpokePool(ACROSS_SPOKE));
+        cctp = new CctpAdapter(address(this), ITokenMessengerV2(CCTP_MESSENGER), USDC);
+        usdt0 = new Usdt0Adapter(address(this), IOFT(USDT0_ADAPTER), USDT);
+        across = new AcrossAdapter(address(this), ISpokePool(ACROSS_SPOKE));
+        cctp.setDestination(6, true);
+        usdt0.setDestination(ARBITRUM_EID, true);
+        across.setRoute(WETH, 42161, ARB_WETH, 0.99e18);
         vm.startPrank(owner);
         factory.proposeImplementation(impl);
         factory.setMarket(address(mkt));
@@ -68,13 +71,13 @@ contract ForkVaultBridgesTest is Test {
     function test_usdt0_sends_the_vaults_usdt_to_its_address_on_arbitrum() public {
         if (!vm.envOr("FORK_VAULT_BRIDGES", false)) return;
         deal(USDT, vault, 1_000e6, false);
-        SendParam memory p = SendParam(ARBITRUM_EID, bytes32(uint256(uint160(vault))), 1_000e6, 990e6, "", "", "");
+        SendParam memory p = SendParam(ARBITRUM_EID, bytes32(uint256(uint160(vault))), 1_000e6, 995e6, "", "", "");
         MessagingFee memory fee = IOFTQuote(USDT0_ADAPTER).quoteSend(p, false);
         vm.deal(borrower, fee.nativeFee * 2);
         uint256 locked = IERC20(USDT).balanceOf(USDT0_ADAPTER);
         vm.prank(borrower);
         LombardVault(payable(vault)).bridge{value: fee.nativeFee}(address(usdt0), USDT, 1_000e6, vault,
-            abi.encode(ARBITRUM_EID, uint256(990e6), bytes("")));
+            abi.encode(ARBITRUM_EID, uint256(995e6), bytes("")));
         assertEq(IERC20(USDT).balanceOf(vault), 0);
         assertEq(IERC20(USDT).balanceOf(USDT0_ADAPTER), locked + 1_000e6, "locked on Ethereum for Arbitrum");
         console2.log("FORKVAULTBRIDGES usdt0 ok, fee", fee.nativeFee);

@@ -73,6 +73,9 @@ contract PoolAdapter is ISwapAdapter, Ownable2Step {
             amountOut = IRouter02(router).exactInput(IRouter02.ExactInputParams(data, to, amountIn, minOut));
         }
         IERC20(collateralToken).forceApprove(router, 0);
+        // a pool that ran out of depth takes only part: the rest goes back to the caller
+        uint256 left = IERC20(collateralToken).balanceOf(address(this));
+        if (left > 0) IERC20(collateralToken).safeTransfer(msg.sender, left < amountIn ? left : amountIn);
         if (amountOut < minOut) revert TooLittle(amountOut, minOut);
         emit Sold(collateralToken, loanToken, amountIn, amountOut, to);
     }

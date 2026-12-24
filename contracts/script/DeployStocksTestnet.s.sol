@@ -41,7 +41,7 @@ contract DeployStocksTestnet is Script {
     function run() external {
         uint256 pk = vm.envUint("PRIVATE_KEY");
         address deployer = vm.addr(pk);
-        address keeper = vm.envAddress("KEEPER");
+        address keeper = vm.envAddress("PRICE_UPDATER");      // pushes the prices; not the loan market's keeper
         IMorphoAdmin morpho = IMorphoAdmin(vm.envAddress("MORPHO"));
         address tusd = vm.envAddress("TUSD");
         VaultFactory factory = VaultFactory(vm.envAddress("FACTORY"));
@@ -55,7 +55,7 @@ contract DeployStocksTestnet is Script {
         if (!morpho.isLltvEnabled(LLTV)) morpho.enableLltv(LLTV);
         if (!morpho.isLltvEnabled(0.77e18)) morpho.enableLltv(0.77e18);
         StockMarkets sm = new StockMarkets(deployer, IMorphoCreate(address(morpho)), keeper);
-        factory.setDefiVenue(address(morpho), true);
+        if (!factory.defiVenue(address(morpho))) factory.setDefiVenue(address(morpho), true);      // two days, once vaults exist
         console2.log("MARKETSDEPLOY morpho", address(morpho));
         console2.log("MARKETSDEPLOY morpho_irm", address(irm));
         console2.log("MARKETSDEPLOY stock_markets", address(sm));

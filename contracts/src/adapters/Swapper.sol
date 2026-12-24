@@ -32,6 +32,8 @@ contract Swapper {
         IERC20(tokenIn).forceApprove(router, amountIn);
         amountOut = IRouter02(router).exactInput(IRouter02.ExactInputParams(path, msg.sender, amountIn, minOut));
         IERC20(tokenIn).forceApprove(router, 0);
+        uint256 left = IERC20(tokenIn).balanceOf(address(this));      // what a shallow pool did not take
+        if (left > 0) IERC20(tokenIn).safeTransfer(msg.sender, left < amountIn ? left : amountIn);
         emit Swapped(msg.sender, tokenIn, tokenOut, amountIn, amountOut);
     }
 }
