@@ -126,6 +126,8 @@ USDT0: dict[str, dict[str, Any]] = {
                 "token": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F", "rpc": "https://polygon-bor-rpc.publicnode.com"},
     "unichain": {"eid": 30320, "oft": "0xc07bE8994D035631c36fb4a89C918CeFB2f03EC3",
                  "token": "0x9151434b16b9763660705744891fA906F660EcC5", "rpc": "https://mainnet.unichain.org"},
+    "ink": {"eid": 30339, "oft": "0x1cb6de532588fca4a21b7209de7c456af8434a65",
+            "token": "0x0200c29006150606b650577bbe7b6248f58470c1", "rpc": "https://rpc-gel.inkonchain.com"},
     "monad": {"eid": 30390, "oft": "0x9151434b16b9763660705744891fA906F660EcC5",
               "token": "0xe7cd86e13AC4309349F30B3435a9d337750fC82D", "rpc": "https://rpc.monad.xyz"},
     "plasma": {"eid": 30383, "oft": "0x02ca37966753bDdDf11216B73B16C1dE756A7CF9",

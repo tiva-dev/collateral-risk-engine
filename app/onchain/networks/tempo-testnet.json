@@ -1,0 +1,81 @@
+{
+  "key": "tempo-testnet",
+  "label": "Tempo testnet",
+  "chain_id": 42431,
+  "rpc": "https://rpc.moderato.tempo.xyz",
+  "gas": "pathUSD",
+  "explorer": "https://explore.testnet.tempo.xyz",
+  "mark": "tempo",
+  "order": 15,
+  "deployed_run": "51606939730",
+  "tusd": "0x1F2047A0ae7909900a372F97AEaa6129d4b09EB1",
+  "factory": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+  "market": "0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D",
+  "vault": "0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED",
+  "quote_adapter": "0x043f17107e521da7421C60Bc395782D2A4C5b30A",
+  "liquidity_factory": "0x337CA196D36Df87D0bc9617d7D852B9F5fBa9940",
+  "vault_impl": "0x7D250429Af97303dC3eFA04296ADeD0890f63f0d",
+  "price_updater": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+  "assets": [
+    {
+      "symbol": "AAPL",
+      "decimals": 18,
+      "token": "0x267137b26d7722Ff14DC357457Bb8B89Eb334e7B",
+      "oracle": "0x9CEb1a859487A371C758474d3cEc8A55B0bB24e9"
+    },
+    {
+      "symbol": "AMD",
+      "decimals": 18,
+      "token": "0x1332a3ab38A0BFB997a22b0d3AC9f2586Baf9622",
+      "oracle": "0x85b53f576D2AcA74e2dE8a8E3df49C2aE7eFCe10"
+    },
+    {
+      "symbol": "AMZN",
+      "decimals": 18,
+      "token": "0x4B67a0295CF9977c754116652EFD2aF98eb360DE",
+      "oracle": "0xB71d4aE2FA0877F88BB477665098Efa9D4dCec65"
+    },
+    {
+      "symbol": "BTC",
+      "decimals": 8,
+      "token": "0x15f79086EC868F66e3DF96c2d92d0B9d4aC7BD76",
+      "oracle": "0x7a2392eEE44807faAeC989795E944670fb68FDa6"
+    },
+    {
+      "symbol": "ETH",
+      "decimals": 18,
+      "token": "0xAAd4Fc688b0A1f3AFbD0b2E2B16209b2F42FCdaf",
+      "oracle": "0x58D0652f65Fe21eCFa69C3f272D8C3C450c4dC90"
+    },
+    {
+      "symbol": "MSFT",
+      "decimals": 18,
+      "token": "0x9A8F1A7C47963960e32Dfa96E49Aa46624440912",
+      "oracle": "0x3ee9fA6993Ed44d68e5f5629c6b7843FC992AfcF"
+    },
+    {
+      "symbol": "NFLX",
+      "decimals": 18,
+      "token": "0xD0391652EB882808194c7589fBd8EA8c8045b58B",
+      "oracle": "0x67AC3cDB2eDA880E248930d353f2fd5A7F5D3eA5"
+    },
+    {
+      "symbol": "NVDA",
+      "decimals": 18,
+      "token": "0x0ecAC01A8776FFa251F3fC454b1638A21fb99659",
+      "oracle": "0x1DaA8737e04f9F839F20FB51aAaDfC1f249dd4A1"
+    },
+    {
+      "symbol": "PLTR",
+      "decimals": 18,
+      "token": "0x1008Ae8A0210C1f983b4d3062db276CC913FA062",
+      "oracle": "0x1D37Ef2d31Ad9F83905C050D26a0f5d31226513B"
+    },
+    {
+      "symbol": "TSLA",
+      "decimals": 18,
+      "token": "0x755ffc4AB785102b834354F250116e7b64363f91",
+      "oracle": "0x9360d4839D65f87Bc44ca610843eC63F9F42ECbE"
+    }
+  ]
+}

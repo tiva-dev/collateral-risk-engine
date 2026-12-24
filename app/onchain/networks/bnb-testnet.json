@@ -7,81 +7,82 @@
   "explorer": "https://testnet.bscscan.com",
   "mark": "bsc",
   "order": 9,
-  "deployed_run": "51552871519",
-  "tusd": "0x37732BC60970f609ae8D12f2BB1C46a922C4700F",
-  "factory": "0x29569497A114f0F6abACc191AbA6B0a49a291feF",
-  "market": "0x17c2Dc18A2794807936CB6F4F937Ed1915b6521B",
-  "vault": "0x43DB1A332B4965c21e1e9c459c0385ecEf2cA7D6",
-  "quote_adapter": "0x6359521A7BbAB23BB664268C91023B74a86eAf08",
-  "liquidity_factory": "0x3096D372F97af023d7a9EB08E21eCD65012451ad",
-  "vault_impl": "0x13Ca3b08692FEAcEb429f96648ae435526709F21",
-  "wrapped_native": "0x5f1e68CCd2B0b5A65133C0e017c5Ec7B36db830B",
+  "deployed_run": "51606939730",
+  "tusd": "0xb4Ea9c4656B4E6D886f74a725F1239Dc02eE8106",
+  "factory": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
+  "market": "0x6EC1fA93c589D4350Bf888C11B9ed702bFEB72a1",
+  "vault": "0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED",
+  "quote_adapter": "0x235224F0AfBA3BB9792728D570402f8db35334bF",
+  "liquidity_factory": "0x405Cc0b197CD16F9EbB703493eF13aAfa6bB5eB9",
+  "vault_impl": "0x7D250429Af97303dC3eFA04296ADeD0890f63f0d",
+  "price_updater": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+  "wrapped_native": "0x4996e13a43945836ebC9A71876474f1B13622A22",
   "assets": [
     {
       "symbol": "AAPL",
       "decimals": 18,
-      "token": "0x8601b7802834C2bc9Aa9307e24AEFce1cBfB5708",
-      "oracle": "0x7ef0fE882094e05588b7010608E382695882783D"
+      "token": "0x4E3375D3d506db74dD996C5c3db941A2059657eF",
+      "oracle": "0x6B0D74bFe05eE968e776fde773347811AA000961"
     },
     {
       "symbol": "AMD",
       "decimals": 18,
-      "token": "0x86d0E73b0ae387f513BbB88EDf6B2d36Df37c8f6",
-      "oracle": "0xDc88af303Ab345DB290b8E771959C37ca55F03fd"
+      "token": "0x51F1C152D28F0C6D3D44cC5da2f01D2d68F13B75",
+      "oracle": "0x1Db88dD543b17BAD2b1E9281a8834534804A96f3"
     },
     {
       "symbol": "AMZN",
       "decimals": 18,
-      "token": "0x4773fc35b0aA89FD8dc519c7A42a4Aa331C89787",
-      "oracle": "0xA5569a1fA8FDEA325fee2be2dD2F1162795eb48D"
+      "token": "0x058e2d151C10f9D9194E2d412cfB668D730E91d4",
+      "oracle": "0xbACaC4e793236fFE6E1B876B2D8A70a716bB7feb"
     },
     {
       "symbol": "BTC",
       "decimals": 8,
-      "token": "0xb33e3e94863a90b937896387e8040035c41120d2",
-      "oracle": "0x52f7A8C0e36853897dDEE1De1c2f31DF612DF9be"
+      "token": "0xcAACCCC173e45AB7D43777fE53030480bA4Cd99E",
+      "oracle": "0x83dbaD5EB9e0712E6fFB1893C0F1244E50cbc443"
     },
     {
       "symbol": "ETH",
       "decimals": 18,
-      "token": "0xeCB5391035f438fF81F0e585a05C6B1375a6e919",
-      "oracle": "0xe0D654AbD3630D2B3c187a58E2E6C890E54269BE"
+      "token": "0x6CB842FFb4FbC0eE085cdFB4f5D19bCc4db45C8C",
+      "oracle": "0x2cD6AdD162dB83372F6DeA69586bd40E62FA8F38"
     },
     {
       "symbol": "MSFT",
       "decimals": 18,
-      "token": "0x6B912dCe9bf862E97fDAa234D149D361eB76cA1B",
-      "oracle": "0xeCb3f3E615C17824D21ff578565b9a12676b7609"
+      "token": "0x3136B1DBE0864C71Fe5688283959faDD45B3df9C",
+      "oracle": "0x567562fF0934EBeb8C32A84614F11F4b426e1f8A"
     },
     {
       "symbol": "NFLX",
       "decimals": 18,
-      "token": "0xE63b250452c29a3Bd1d9315b8E988c7cfa1343Fa",
-      "oracle": "0x6e2ca3B93626f2acF48a2f2284aDBce5aee538a8"
+      "token": "0x5032530e09A4544c0195cC3744D610BA2D8aecEa",
+      "oracle": "0x6d521c7704C2CD824C6D1Df31aE6C629fE000432"
     },
     {
       "symbol": "NVDA",
       "decimals": 18,
-      "token": "0x6C4ef9c1Cbf70e8c44C0f845Da472421DD3d84D8",
-      "oracle": "0xE7dE919DC953e473F6492AF721D3f37441738992"
+      "token": "0x5A2Ed386F8D85E5959C1cb4900F20692eD8Ec060",
+      "oracle": "0x800686a5e4aa74c53B5791e832e57892e0b51A38"
     },
     {
       "symbol": "PLTR",
       "decimals": 18,
-      "token": "0x41A345B7633dCB5BF22C3Dd9Aea441035BFa9371",
-      "oracle": "0x451F7A9fc170633095598451aBE33A1C2F762C4A"
+      "token": "0x3B4FDf29348e515Be7e1c05e19f58Af0978d6724",
+      "oracle": "0x7C2F1B542Fc4E98B263c4ADe626B931034a0A19B"
     },
     {
       "symbol": "TSLA",
       "decimals": 18,
-      "token": "0xFA0f0530df4e59A12650FFFfbCD3a280F024A0a8",
-      "oracle": "0x0dBC9dA600E05ea5df3d890d1813FF336757F2b6"
+      "token": "0x3bC77Bd94f7e5c046b908f4D31f972c3Ed907a39",
+      "oracle": "0x7a44c2bb9ACA03D2BCa7d90d318bFA79432d712b"
     },
     {
       "symbol": "WBNB",
       "decimals": 18,
-      "token": "0x5f1e68CCd2B0b5A65133C0e017c5Ec7B36db830B",
-      "oracle": "0xB5151223b244cF151772187C651c67920fdfA185"
+      "token": "0x4996e13a43945836ebC9A71876474f1B13622A22",
+      "oracle": "0x15eB61fBCfaa39ACeD5ba208901D631Dabf7D8DC"
     }
   ]
 }
