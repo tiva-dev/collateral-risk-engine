@@ -1,24 +1,68 @@
 {
- "action": "deploy-network",
+ "action": "balances",
  "network": "all",
- "networks": [
-  "ethereum-sepolia"
+ "assets": {},
+ "inspect": [
+  {
+   "network": "monad-testnet",
+   "to": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+   "sig": "nonce"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x7a2392eEE44807faAeC989795E944670fb68FDa6",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+   "sig": "nonce"
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0x7a2392eEE44807faAeC989795E944670fb68FDa6",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "arc-testnet",
+   "to": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+   "sig": "nonce"
+  },
+  {
+   "network": "arc-testnet",
+   "to": "0x5eF251ce96f34F51c6a2208D1fa684c3ab185268",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "base-sepolia",
+   "to": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+   "sig": "nonce"
+  },
+  {
+   "network": "base-sepolia",
+   "to": "0x6CB842FFb4FbC0eE085cdFB4f5D19bCc4db45C8C",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "polygon-amoy",
+   "to": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+   "sig": "nonce"
+  },
+  {
+   "network": "polygon-amoy",
+   "to": "0x65aCB0733c5674dBA11C27859619405391209618",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "xlayer-testnet",
+   "to": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
+   "sig": "nonce"
+  },
+  {
+   "network": "xlayer-testnet",
+   "to": "0x52f7A8C0e36853897dDEE1De1c2f31DF612DF9be",
+   "sig": "latest()(uint256,uint256)"
+  }
  ],
- "assets": {
-  "TSLA": "",
-  "NVDA": "",
-  "AAPL": "",
-  "AMZN": "",
-  "MSFT": "",
-  "PLTR": "",
-  "NFLX": "",
-  "AMD": ""
- },
- "demo": {
-  "TSLA": "2000000000000000000",
-  "NVDA": "2000000000000000000",
-  "PLTR": "2000000000000000000",
-  "BTC": "5000000"
- },
- "note": "24 Dec 2026: Ethereum Sepolia, waiting up to five hours for its gas price to come down."
+ "note": "24 Dec 2026: is the separate price key pushing prices?"
 }
