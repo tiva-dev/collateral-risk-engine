@@ -31,10 +31,14 @@ contract ForkSameAddressTest is Test {
         factory = address(bytes20(out));
         assertEq(factory, vm.computeCreate2Address(SALT, keccak256(init), CREATE2_DEPLOYER));
         VaultFactory f = VaultFactory(factory);
-        (bool ok2, bytes memory out2) = CREATE2_DEPLOYER.call(abi.encodePacked(IMPL_SALT, type(LombardVault).creationCode));
-        require(ok2 && out2.length == 20, "implementation deploy failed");
+        // on a network Lombard has already deployed to, the implementation is at this address already
+        address code = vm.computeCreate2Address(IMPL_SALT, keccak256(type(LombardVault).creationCode), CREATE2_DEPLOYER);
+        if (code.code.length == 0) {
+            (bool ok2,) = CREATE2_DEPLOYER.call(abi.encodePacked(IMPL_SALT, type(LombardVault).creationCode));
+            require(ok2 && code.code.length != 0, "implementation deploy failed");
+        }
         vm.startPrank(ADMIN);
-        f.proposeImplementation(address(bytes20(out2)));
+        f.proposeImplementation(code);
         f.setMarket(address(0xBEEF));                          // each chain's own market; not part of the address
         vm.stopPrank();
         vault = f.create(OWNER);

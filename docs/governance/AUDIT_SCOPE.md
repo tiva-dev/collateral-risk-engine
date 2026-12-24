@@ -6,7 +6,7 @@ Prepared 24 December 2026 for an external security audit. Borrowers hold collate
 
 This is the whole Lombard vault product. The Tiva wallet infrastructure (user wallets, partner treasuries, the master wallet, card spending) is a separate product with its own contracts and its own audit later. Nothing outside Lombard Markets can spend from a Lombard vault.
 
-Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry 1.5.1, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `e98be816505f129ccd318b3dce9f5dbc3789e9f6` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
+Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry 1.5.1, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `d16b2c7d5b99022fe5b68e07149e23379f1e0d10` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
 
 ## 1. Contracts in scope
 
@@ -141,7 +141,7 @@ Findings we fixed ourselves before the review, such as fee-on-transfer amounts, 
 
 ## 7. Static analysis (Slither 0.11.3, in CI)
 
-Slither runs on every contracts change and fails the build on a High finding not listed here. It reports 143 findings: 1 High, 35 Medium and 107 Low.
+Slither runs on every contracts change and fails the build on a High finding not listed here. It reports 142 findings: 1 High, 35 Medium and 106 Low.
 
 - **High, arbitrary-send-erc20 in `QuoteAdapter.sell`: false positive.** The `from` is a maker on the owner's list, the maker signed the quote (EIP-712, any EIP-1271 wallet), and each nonce is used once.
 - **Medium, reentrancy-no-eth (7).**
@@ -157,7 +157,7 @@ Slither runs on every contracts change and fails the build on a High finding not
 
 ## 8. Tests
 
-- **Unit and fuzz tests.** 168 pass and none fail. The 10 skipped tests are the fork tests, which run in their own workflow.
+- **Unit and fuzz tests.** 169 pass and none fail. The 10 skipped tests are the fork tests, which run in their own workflow.
 - **Hostile owner.** `test/VaultHostileOwner.t.sol` runs random sequences of owner actions with a loan open, a token that calls back into the vault in the middle of a transfer, and refinancings that succeed in both directions. A separate test requires every action to have succeeded at least once, so a test in which everything reverts can't pass.
 - **Would the tests catch the old bugs?** We put them back one at a time:
   - without the C-1 checks, the unit test and the random test both fail;
@@ -174,7 +174,7 @@ Slither runs on every contracts change and fails the build on a High finding not
 
 | Contract | Lines | Branches |
 |---|---|---|
-| LombardMarketV2 | 99% | 96% |
+| LombardMarketV2 | 99% | 95% |
 | LombardVault | 99% | 60% |
 | VaultFactory | 100% | 93% |
 | ChainlinkOracle | 95% | 92% |
