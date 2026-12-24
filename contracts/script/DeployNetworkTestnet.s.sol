@@ -38,13 +38,8 @@ contract DeployNetworkTestnet is Script {
         string[] memory demo = vm.split(vm.envString("DEMO"), ",");
 
         vm.startBroadcast(pk);
-        TestUSD usd = new TestUSD(deployer);
-        LombardVault impl = new LombardVault{salt: keccak256("lombard-vault-impl-v2")}();
-        VaultFactory factory = new VaultFactory{salt: keccak256("lombard-vault-factory-v2")}(deployer);
-        factory.proposeImplementation(address(impl));
-        LombardMarketV2 mkt = new LombardMarketV2(deployer, vm.envAddress("RISK_SIGNER"), keeper, factory);
-        factory.setMarket(address(mkt));
-        console2.log("MARKETSDEPLOY vault_impl", address(impl));
+        (TestUSD usd, VaultFactory factory, LombardMarketV2 mkt) = _core(deployer, keeper);
+        console2.log("MARKETSDEPLOY vault_impl", factory.implementation());
         console2.log("MARKETSDEPLOY tusd", address(usd));
         console2.log("MARKETSDEPLOY factory", address(factory));
         console2.log("MARKETSDEPLOY market", address(mkt));
@@ -86,6 +81,23 @@ contract DeployNetworkTestnet is Script {
             console2.log("MARKETSDEPLOY cctp_adapter", address(cctp));
         }
         vm.stopBroadcast();
+    }
+
+    /// The test dollars, factory and market. RESUME_TUSD (the test dollars of a run that stopped right after
+    /// these) picks that run up: its factory and market are read back from the chain.
+    function _core(address deployer, address keeper) internal returns (TestUSD usd, VaultFactory factory, LombardMarketV2 mkt) {
+        address resume = vm.envOr("RESUME_TUSD", address(0));
+        if (resume != address(0)) {
+            factory = VaultFactory(vm.computeCreate2Address(keccak256("lombard-vault-factory-v2"),
+                keccak256(abi.encodePacked(type(VaultFactory).creationCode, abi.encode(deployer))), CREATE2_FACTORY));
+            return (TestUSD(resume), factory, LombardMarketV2(factory.market()));
+        }
+        usd = new TestUSD(deployer);
+        LombardVault impl = new LombardVault{salt: keccak256("lombard-vault-impl-v2")}();
+        factory = new VaultFactory{salt: keccak256("lombard-vault-factory-v2")}(deployer);
+        factory.proposeImplementation(address(impl));
+        mkt = new LombardMarketV2(deployer, vm.envAddress("RISK_SIGNER"), keeper, factory);
+        factory.setMarket(address(mkt));
     }
 
     /// The native coin as collateral: its wrapped token (the chain's own, or a test one), listed at the

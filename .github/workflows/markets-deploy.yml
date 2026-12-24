@@ -351,6 +351,7 @@ jobs:
               if [ -n "$px" ]; then export NATIVE_SYMBOL="$gas" NATIVE_PRICE_E6=$(e6 "$px") DEMO_NATIVE=100000000000000
                 echo "MARKETSDEPLOY [$n] native $gas at $px USD"; fi;;
             esac
+            unset RESUME_TUSD; rs=$(jq -r --arg n "$n" '.resume_tusd[$n] // empty' $R); [ -n "$rs" ] && export RESUME_TUSD="$rs"
             cu=$(jq -r --arg n "$n" '.[$n].cctp_usdc // empty' $T)
             [ -n "$cu" ] && export CCTP_USDC="$cu" CCTP_MESSENGER=0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA
             # Dry run first: never start a deploy the balance cannot finish (a half-deployed network
@@ -368,7 +369,7 @@ jobs:
               echo "$sim" | grep -E "Error|error|revert" | head -5 | sed "s/^/[$n] /" || true   # the runner shell has -e
               [ -n "$need" ] || echo "$sim" | tail -8 | sed "s/^/[$n] dry run: /" || true
               continue; fi
-            forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX --broadcast --slow 2>&1 \
+            forge script script/DeployNetworkTestnet.s.sol --rpc-url "$rpc" $GPX --broadcast --slow --compute-units-per-second 60 2>&1 \
               | grep -E "MARKETSDEPLOY|Error|error|revert|Total Paid" | sed "s/^/[$n] /" || true
             kv=$(jq -r --arg n "$n" '.[$n].keeper_gas // "0.005"' $T)
             cast send "$KEEPER" --value "${kv}ether" --rpc-url "$rpc" --private-key "$PRIVATE_KEY" ${gp:+--legacy --gas-price ${gp}gwei} >/dev/null 2>&1 \
