@@ -4,7 +4,7 @@ Prepared 24 December 2026 for an external security audit and sign-off. Borrowers
 
 This is the whole Lombard vault product. The Tiva wallet infrastructure (user wallets, partner treasuries, the master wallet, card spending) is a separate product with its own contracts and its own audit later. Nothing outside Lombard Markets can spend from a Lombard vault.
 
-Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is the tag `audit-2026-12-a` on `consolidated/institutional`. No later commit is covered.
+Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `2a137580c4d6eec51160abc50dec0c1b925f3677` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
 
 ## 1. Contracts in scope
 
