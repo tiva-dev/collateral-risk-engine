@@ -111,7 +111,7 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
 
 ## 7. Tests
 
-- **Unit and fuzz tests.** `forge test`: 98 passed and 0 failed on the last run, plus the bridge-adapter unit tests added since. The 10 skipped tests are the fork tests, which run in their own workflow. Fuzz tests cover:
+- **Unit and fuzz tests.** `forge test`: 102 passed and 0 failed at the audit commit. The 10 skipped tests are the fork tests, which run in their own workflow. Fuzz tests cover:
   - the card never taking more than the allowance per period, and nobody but the card program pulling;
   - the lender never being paid more than the debt;
   - sale floors.
@@ -126,7 +126,7 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
   - Vault v2 is deployed on 14 networks.
   - An end-to-end CCTP send moved 1 USDC from a vault on Arc to the same vault address on Sepolia.
   - On Arc, 11 stock markets were opened on Morpho and the vault borrowed against 1 TSLA.
-- **Coverage.** `forge coverage` runs in the same CI job. On the last run, before the bridge-adapter unit tests were added, in-scope contracts had **87% line and 47% branch coverage**:
+- **Coverage.** `forge coverage` runs in the same CI job. At the audit commit, in-scope contracts have **89% line and 48% branch coverage**:
 
 | Contract | Lines | Branches |
 |---|---|---|
@@ -136,9 +136,9 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
 | CardSettlement | 94% | 30% |
 | StockMarkets | 85% | 64% |
 | QuoteAdapter | 100% | 100% |
-| CctpAdapter | 100% | 0% |
+| CctpAdapter, Usdt0Adapter, AcrossAdapter | 100% | 100% |
 
-  Usdt0Adapter and AcrossAdapter were covered only by the fork tests until the unit tests in `test/BridgeAdapters.t.sol` were added. Branch coverage of LombardMarketV2 is the weakest: most of the uncovered branches are revert paths.
+  Branch coverage is weakest in LombardMarketV2 and CardSettlement. Most of the uncovered branches there are revert paths.
 
 ## 8. What we ask the auditors to focus on
 
