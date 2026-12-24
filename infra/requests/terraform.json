@@ -1,1 +1,1 @@
-{"environment": "staging", "action": "plan", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "24 Dec 2026, plan: a separate test-network key for on-chain prices (security review: the key that sells must not set the price)."}
+{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "24 Dec 2026, apply (planned earlier today: 4 added, none destroyed): a separate test-network key for on-chain prices (security review: the key that sells must not set the price)."}

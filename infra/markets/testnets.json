@@ -226,5 +226,20 @@
     "rpc_fallbacks": [
       "https://stable-testnet.drpc.org"
     ]
+  },
+  "tempo-testnet": {
+    "label": "Tempo testnet",
+    "chain_id": 42431,
+    "rpc": "https://rpc.moderato.tempo.xyz",
+    "gas": "pathUSD",
+    "mainnet": "Tempo",
+    "explorer": "https://explore.testnet.tempo.xyz",
+    "mark": "tempo",
+    "order": 15,
+    "min_wei": "0",
+    "keeper_gas": "0",
+    "no_native_coin": true,
+    "fee_token": "0x20c0000000000000000000000000000000000000",
+    "faucet_rpc": "tempo_fundAddress"
   }
 }
