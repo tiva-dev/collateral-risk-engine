@@ -9,6 +9,7 @@ import {VaultFactory} from "../src/v2/VaultFactory.sol";
 import {CctpAdapter, ITokenMessengerV2} from "../src/bridges/CctpAdapter.sol";
 import {Usdt0Adapter, IOFT, SendParam, MessagingFee} from "../src/bridges/Usdt0Adapter.sol";
 import {AcrossAdapter, ISpokePool} from "../src/bridges/AcrossAdapter.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 interface IOFTQuote {
     function quoteSend(SendParam calldata p, bool payInLzToken) external view returns (MessagingFee memory);
@@ -37,6 +38,7 @@ contract ForkVaultBridgesTest is Test {
     AcrossAdapter across;
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK_VAULT_BRIDGES", false)) return;
         factory = new VaultFactory(owner);
         address impl = address(new LombardVault());

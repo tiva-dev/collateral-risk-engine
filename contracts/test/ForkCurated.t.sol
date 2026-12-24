@@ -4,6 +4,7 @@ pragma solidity 0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MarketParams, IMorphoBlue} from "../src/liquidity/DeFi.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 interface IMetaMorphoFactory {
     function createMetaMorpho(address initialOwner, uint256 initialTimelock, address asset, string memory name, string memory symbol,
@@ -29,6 +30,7 @@ contract ForkCuratedTest is Test {
     address constant MORPHO = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK_CURATED", false)) vm.skip(true);
     }
 

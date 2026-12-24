@@ -3,6 +3,7 @@ pragma solidity 0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 interface ITokenMessengerV2 {
     function depositForBurn(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken,
@@ -58,6 +59,7 @@ contract ForkBridgesTest is Test {
     address constant REC = address(0xB0B0B);
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK_BRIDGES", false)) vm.skip(true);
     }
 

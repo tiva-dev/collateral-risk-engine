@@ -512,9 +512,7 @@ locals {
     "markets-testnet-deployer-key"    = [google_service_account.deployer.email]
     "markets-testnet-risk-signer-key" = [google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
     "markets-testnet-keeper-key"      = [google_service_account.jobs.email]
-    # Sets on-chain prices. Not the keeper's key: the market refuses a sale by the key that set the price
-    # (security review, 24 Dec 2026).
-    "markets-testnet-price-key"       = [google_service_account.jobs.email]
+    "markets-testnet-price-key"       = [google_service_account.jobs.email] # sets prices; the key that sells must be another
     # Solana devnet (11 Dec 2026): deployer, the two program keys (upgrades keep their
     # addresses) and Lombard's Ed25519 risk signer for Solana terms.
     "markets-devnet-solana-deployer-key"       = [google_service_account.deployer.email]

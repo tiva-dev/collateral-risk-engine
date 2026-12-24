@@ -9,6 +9,7 @@ import {LombardVault} from "../src/v2/LombardVault.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
 import {IPriceOracle} from "../src/Interfaces.sol";
 import {MockToken, MockOracle, MockAdapter} from "./Mocks.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 /// The vault version with a real tokenized stock (FORK=true, FORK_TOKEN, FORK_HOLDER; same matrix as
 /// ForkCustody.t.sol). The collateral never goes to the market: the holder sends it to their own
@@ -33,6 +34,7 @@ contract ForkCustodyV2Test is Test {
     uint64 nonce = 1;
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK", false)) {
             vm.skip(true);
             return;

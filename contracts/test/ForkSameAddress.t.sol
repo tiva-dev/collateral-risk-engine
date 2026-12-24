@@ -4,6 +4,7 @@ pragma solidity 0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
 import {LombardVault} from "../src/v2/LombardVault.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 /// One borrower, one vault address on every EVM chain (FORK_SAME_ADDRESS=true): the factory is
 /// deployed through the standard CREATE2 deployer with the same admin and salt, so its address,
@@ -17,6 +18,7 @@ contract ForkSameAddressTest is Test {
     address constant OWNER = address(0xB0B0B);
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK_SAME_ADDRESS", false)) vm.skip(true);
     }
 

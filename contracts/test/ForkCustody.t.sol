@@ -7,6 +7,7 @@ import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IER
 import {LombardMarket} from "../src/LombardMarket.sol";
 import {IPriceOracle} from "../src/Interfaces.sol";
 import {MockToken, MockOracle, MockAdapter} from "./Mocks.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 /// Can the market contract hold a real tokenized stock? Runs only on a fork of a live chain
 /// (FORK=true, FORK_TOKEN, FORK_HOLDER), from the "Lombard Markets fork custody" workflow.
@@ -33,6 +34,7 @@ contract ForkCustodyTest is Test {
     uint64 nonce = 1;
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK", false)) {
             vm.skip(true);
             return;

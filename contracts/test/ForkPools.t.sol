@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolAdapter} from "../src/adapters/PoolAdapter.sol";
 import {Swapper} from "../src/adapters/Swapper.sol";
+import {ICurrentEvm} from "./ICurrentEvm.sol";
 
 /// The pool adapter against Uniswap's real router and pools on a fork of Base (FORK_POOLS=true,
 /// from the fork workflow). Sells 1 WETH for USDC through the 0.05% pool; no keys, nothing sent.
@@ -15,6 +16,7 @@ contract ForkPoolsTest is Test {
     PoolAdapter pools;
 
     function setUp() public {
+        ICurrentEvm(address(vm)).setEvmVersion("cancun"); // live contracts use it; ours stay compiled for shanghai
         if (!vm.envOr("FORK_POOLS", false)) {
             vm.skip(true);
             return;
