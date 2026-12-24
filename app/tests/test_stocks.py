@@ -88,3 +88,28 @@ def test_keeper_push_stays_inside_the_contracts_window(monkeypatch):
     monkeypatch.setattr(K.rpc, "send", lambda rpc, cid, key, to, data: sent.setdefault("data", data) and "0xabc")
     assert [r["symbol"] for r in K.push_stock_feeds("t", {}, 1)] == ["META", "NVDA"]
     assert sent["data"][-64:-32] == (125).to_bytes(32, "big") and sent["data"][-32:] == (80).to_bytes(32, "big")
+
+
+def test_keeper_clears_an_answered_call_and_one_old_price_does_not_stop_the_rest(monkeypatch):
+    from app.onchain import keeper as K
+    monkeypatch.setitem(K.DEPLOYMENTS, "t", {"rpc": "https://x", "chain_id": 1, "market": "0x" + "11" * 20})
+
+    def state(rpc, market, i):
+        if i > 1:
+            raise RuntimeError("no such loan")
+        return {"open": True, "call_deadline": 10, "maturity": 4_000_000_000}
+
+    def call(rpc, to, data):
+        if data[:4] == K.rpc.selector("ltvBps(uint256)"):
+            if int.from_bytes(data[4:], "big") == 0:
+                raise RuntimeError("StaleOracle")
+            return (5000).to_bytes(32, "big")
+        return b"".join(x.to_bytes(32, "big") for x in (6500, 7500, 5500))
+
+    sent = []
+    monkeypatch.setattr(K.rpc, "loan_state", state)
+    monkeypatch.setattr(K.rpc, "call", call)
+    monkeypatch.setattr(K.rpc, "send", lambda rpc, cid, key, to, data: sent.append(data) or "0xabc")
+    out = K.check_loans("t", 1)
+    assert "unpriced" in out[0] and out[1]["call_cleared_tx"] == "0xabc"
+    assert sent == [K.rpc.selector("refresh(uint256)") + (1).to_bytes(32, "big")]

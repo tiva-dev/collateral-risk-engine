@@ -1,6 +1,23 @@
 {
- "action": "stocks-testnet",
- "network": "arc-testnet",
+ "action": "deploy-network",
+ "network": "all",
+ "networks": [
+  "robinhood-testnet",
+  "ethereum-sepolia",
+  "base-sepolia",
+  "arbitrum-sepolia",
+  "optimism-sepolia",
+  "unichain-sepolia",
+  "ink-sepolia",
+  "polygon-amoy",
+  "avalanche-fuji",
+  "bnb-testnet",
+  "monad-testnet",
+  "plasma-testnet",
+  "xlayer-testnet",
+  "arc-testnet",
+  "stable-testnet"
+ ],
  "assets": {
   "TSLA": "",
   "NVDA": "",
@@ -9,9 +26,7 @@
   "MSFT": "",
   "PLTR": "",
   "NFLX": "",
-  "AMD": "",
-  "META": "",
-  "SPY": ""
+  "AMD": ""
  },
  "demo": {
   "TSLA": "2000000000000000000",
@@ -19,22 +34,5 @@
   "PLTR": "2000000000000000000",
   "BTC": "5000000"
  },
- "xstocks": [
-  {
-   "token": "NVDAx",
-   "stock": "NVDA"
-  },
-  {
-   "token": "METAon",
-   "stock": "META"
-  },
-  {
-   "token": "SPYx",
-   "stock": "SPY"
-  }
- ],
- "liquidity": "20000000000",
- "collateral": "1000000000000000000",
- "borrow": "50000000",
- "note": "23 Dec 2026: every tokenized stock on Morpho, proved on Arc testnet: Lombard's own Morpho Blue instance, a market per test stock and issuer-style token (NVDAx, METAon, SPYx) on Lombard's price feed, 20,000 tUSD of lenders' money in each, and the deployer's vault borrowing 50 tUSD against 1 TSLA. Retry: cast send flags before --create."
+ "note": "24 Dec 2026: the vault version for the audit, on every test network that has the gas."
 }

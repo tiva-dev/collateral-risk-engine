@@ -112,7 +112,7 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
 - **Unit and fuzz tests.** `forge test`: 137 passed and 0 failed at the audit commit (15 of them are the market's own tests, which run a second time inside the refusal suite). The 10 skipped tests are the fork tests, which run in their own workflow. `test/VaultRefusals.t.sol` checks what the vault, market and factory must refuse. Fuzz tests cover:
   - the lender never being paid more than the debt;
   - sale floors.
-- **Randomised hostile owner.** `test/VaultInvariant.t.sol` makes 25,600 calls to every function a vault owner has, in random order and amounts, with a loan open. The pledged collateral never leaves. With finding 1 put back, the test fails.
+- **Randomised hostile owner.** `test/VaultInvariant.t.sol` makes 25,600 calls to 13 owner actions (withdrawals, bridging, Morpho, Aave repayment, both refinancings, adding collateral), in random order and amounts, with a loan open. The pledged collateral never leaves. With finding 1 put back, the test fails.
 - **Main-network fork tests.** Workflow `contracts-fork.yml`; no keys, no transactions:
   - the vault's own `bridge()` through CCTP V2 (burns USDC for Base), USDT0 (locks USDT for Arbitrum, fee quoted on chain) and Across V3 (WETH for Arbitrum), each to the vault's own address on the other network;
   - the same vault address on Base, Ethereum and Robinhood Chain;
@@ -121,7 +121,7 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
   - custody of real tokenized stocks;
   - Morpho refinancing.
 - **On test networks.**
-  - Vault v2 is deployed on 14 networks.
+  - The earlier version of the vault ran on 13 networks. The audit version is in section 10.
   - An end-to-end CCTP send moved 1 USDC from a vault on Arc to the same vault address on Sepolia.
   - On Arc, 11 stock markets were opened on Morpho and the vault borrowed against 1 TSLA.
 - **Coverage** of the contracts in scope: **96% of lines and 85% of branches**. `forge coverage` also runs in CI over the whole folder.
@@ -155,7 +155,7 @@ LombardVault's Aave paths are covered by the fork tests, which these figures lea
 - **Admin keys.** The factory admin and market owner are single keys on test networks. They become a multisig with a timelock before main-network deployment.
 - **A stolen owner key.** The owner can add a withdrawal address and use it at once. Only collateral pledged to a loan is protected from the owner's own key.
 - **The loan's token as collateral.** Finding 3's rule also refuses an honest refinancing whose new loan counts the flash-loaned token as collateral. The owner repays the Morpho loan first in that case.
-- **An answered margin call** is cleared by anyone calling `refresh`. If nobody does and the price falls again, the old deadline still stands. Lombard's keeper calls it.
+- **An answered margin call** is cleared by anyone calling `refresh`. If nobody does and the price falls again, the old deadline still stands. Lombard's keeper calls it on every pass (it did not before this review).
 
 ## 10. Test-network deployment
 
