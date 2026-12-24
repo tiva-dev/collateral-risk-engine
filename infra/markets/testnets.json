@@ -59,7 +59,8 @@
     "cctp_usdc": "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
     "cctp_domain": 3,
     "gas_multiplier": "110",
-    "price_gas": "0.0004"
+    "price_gas": "0.0004",
+    "gas_price_gwei": "0.1"
   },
   "optimism-sepolia": {
     "label": "OP Sepolia",
