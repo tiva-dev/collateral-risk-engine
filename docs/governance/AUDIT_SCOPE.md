@@ -120,10 +120,10 @@ Slither runs on every contracts change (job `analysis` in `.github/workflows/con
   - sale adapters against Uniswap;
   - custody of real tokenized stocks;
   - Morpho refinancing.
-- **On test networks.**
-  - The earlier version of the vault ran on 13 networks. The audit version is in section 10.
-  - An end-to-end CCTP send moved 1 USDC from a vault on Arc to the same vault address on Sepolia.
-  - On Arc, 11 stock markets were opened on Morpho and the vault borrowed against 1 TSLA.
+- **On test networks**, with the audit version:
+  - It is deployed on 14 networks (section 10).
+  - An end-to-end CCTP send moved 1 USDC from a vault on Arc to the same vault address on Ethereum Sepolia (sent in `0x538c722ff7e2743782028159dd77830d93cadf421bde9e77457e785f7e471e2c`, received in `0x73454d0378f30d08e84c3c3c8358faa35b3fcc70144ae3a3c8671f0f1f4d9c69`).
+  - On Arc, 11 stock markets were opened on Morpho, and the vault borrowed against 1 TSLA.
 - **Coverage** of the contracts in scope: **96% of lines and 85% of branches**. `forge coverage` also runs in CI over the whole folder.
 
 | Contract | Lines | Branches |
