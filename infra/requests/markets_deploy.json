@@ -1,25 +1,9 @@
 {
- "action": "deploy-network",
+ "action": "vault-send",
  "network": "all",
- "networks": [
-  "xlayer-testnet",
-  "ethereum-sepolia"
- ],
- "assets": {
-  "TSLA": "",
-  "NVDA": "",
-  "AAPL": "",
-  "AMZN": "",
-  "MSFT": "",
-  "PLTR": "",
-  "NFLX": "",
-  "AMD": ""
- },
- "demo": {
-  "TSLA": "2000000000000000000",
-  "NVDA": "2000000000000000000",
-  "PLTR": "2000000000000000000",
-  "BTC": "5000000"
- },
- "note": "24 Dec 2026: the last two test networks: X Layer on its current public server, Sepolia from where a gas price spike stopped it."
+ "from": "arc-testnet",
+ "to": "avalanche-fuji",
+ "amount_raw": "1000000",
+ "assets": {},
+ "note": "24 Dec 2026: the reviewed version end to end: 1 test USDC from the vault on Arc to the same vault address on Avalanche Fuji over CCTP."
 }
