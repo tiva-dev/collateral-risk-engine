@@ -28,6 +28,11 @@ contract MockMessenger is ITokenMessengerV2 {
     }
 }
 
+/// Claims to be a vault and sends nothing.
+contract FakeVault {
+    function cardPull(address, uint256) external {}
+}
+
 /// v2 vaults (16 Dec 2026): addresses that never change, native coins as collateral, cross-network
 /// sends, and card payments with a withdrawal hold.
 contract VaultV2Test is Test {
@@ -428,5 +433,20 @@ contract VaultV2Test is Test {
         vm.prank(who);
         vm.expectRevert(LombardVault.NotACard.selector);
         LombardVault(payable(vault)).cardPull(address(usdc), 1);
+    }
+
+    /// A contract that only claims to be a vault can't book a charge (and so a refund out of the USDC
+    /// waiting for settlement) for tokens it never sent.
+    function test_a_charge_counts_only_what_the_vault_actually_sent() public {
+        _cardOn(100e6);
+        usdc.mint(vault, 100e6);
+        vm.prank(tiva);
+        card.charge(keccak256("auth-1"), vault, address(usdc), 60e6, ISwapAdapter(address(0)), "", 60e6);
+        FakeVault fake = new FakeVault();
+        vm.prank(tiva);
+        vm.expectRevert(CardSettlement.TooLittle.selector);
+        card.charge(keccak256("auth-fake"), address(fake), address(usdc), 60e6, ISwapAdapter(address(0)), "", 60e6);
+        assertEq(card.chargedVault(keccak256("auth-fake")), address(0));
+        assertEq(usdc.balanceOf(address(card)), 60e6);
     }
 }

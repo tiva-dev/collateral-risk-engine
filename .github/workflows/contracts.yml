@@ -67,10 +67,10 @@ jobs:
           for (imp, chk), n in sorted(c.items()): print('SLITHER', imp, chk, n)
           for x in ds:
               if x['impact'] in ('High', 'Medium'):
-                  print('SLITHER-DETAIL', x['impact'], x['check'], x['description'].strip().splitlines()[0][:300])
+                  print('SLITHER-DETAIL', x['impact'], x['check'], ' | '.join(x['description'].strip().splitlines())[:900])
           "
       - name: Coverage
-        run: forge coverage --report summary --no-match-coverage "(test|script|testnet)" 2>&1 | grep -E "^\| (src|File|Total)" | head -40
+        run: forge coverage --report summary --ir-minimum --no-match-coverage "(test|script|testnet)" 2>&1 | tail -60
       - uses: actions/upload-artifact@v4
         with:
           name: slither
