@@ -6,7 +6,7 @@ Prepared 25 December 2026. Borrowers hold collateral in their own vault, borrow 
 
 This is the whole Lombard vault product. The Tiva wallet infrastructure (user wallets, partner treasuries, the master wallet, card spending) is a separate product with its own contracts (`wallets/`), described in `docs/product/TIVA_WALLETS.md`. Nothing outside Lombard Markets can spend from a Lombard vault.
 
-Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry 1.5.1, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `FREEZE` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
+Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `contracts/` (Foundry 1.5.1, Solidity 0.8.24, OpenZeppelin 5.1.0). The audit freeze is commit `d0d3758` on `consolidated/institutional`, for everything in `contracts/`. No later change to `contracts/` is covered.
 
 ## 1. Contracts in scope
 
@@ -252,34 +252,33 @@ The branches left are mostly refusals no test triggers. LombardVault's 76% is th
 
 ## 11. Test-network deployment
 
-This version runs on 16 test networks, all from the stored bytecode. On all of them:
+This version runs on 13 test networks, all from the stored bytecode. On all of them:
 
-- Factory: `0xFCAc5095d1b8292E397559529A283de1FC4206f2`
-- Vault implementation: `0x7D250429Af97303dC3eFA04296ADeD0890f63f0d`
-- The test deployer's vault: `0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED`
+- Factory: `0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1`
+- Vault implementation: `0x6c4C59e214Dcc9f69282c2Df2790E70101544360`
+- The test deployer's vault: `0x35782DeF85081549d29acB22471a3348BAc51BFF`
 
 | Network | Chain id | Market | CCTP adapter |
 |---|---|---|---|
-| Arbitrum Sepolia | 421614 | `0x7a44c2bb9ACA03D2BCa7d90d318bFA79432d712b` | `0x73FfB01279738F8D2672DacDD21B912D9CF82cF8` |
-| Arc testnet | 5042002 | `0x76dA1b0E0972Ab76aA9138546418483Ae734d5E1` | `0x49d705Bb2822D6cc44391bb10612e1d6c8d44264` |
-| Avalanche Fuji | 43113 | `0x941AE4Bdcf657487C76b777Bcf5be52d453ca729` | `0x4791e7FCCc78F7CCE57c8A899b49e17Dd1c1D84d` |
-| BNB Chain testnet | 97 | `0x6EC1fA93c589D4350Bf888C11B9ed702bFEB72a1` | – |
-| Base Sepolia | 84532 | `0x941AE4Bdcf657487C76b777Bcf5be52d453ca729` | `0x4791e7FCCc78F7CCE57c8A899b49e17Dd1c1D84d` |
-| Ethereum Sepolia | 11155111 | `0x058e2d151C10f9D9194E2d412cfB668D730E91d4` | `0x235224F0AfBA3BB9792728D570402f8db35334bF` |
-| Ink Sepolia | 763373 | `0xfB0D669708118b4655126c1d60C60a8CcF9bAa5C` | `0x577c5c309d258e2F7e3a84cD5fCb1B4963bd64da` |
-| Monad testnet | 10143 | `0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D` | `0xE58EcfC93c70a2d708B21C4f333606385dF01e83` |
-| OP Sepolia | 11155420 | `0xfB0D669708118b4655126c1d60C60a8CcF9bAa5C` | `0x577c5c309d258e2F7e3a84cD5fCb1B4963bd64da` |
-| Plasma testnet | 9746 | `0x941AE4Bdcf657487C76b777Bcf5be52d453ca729` | `0x4791e7FCCc78F7CCE57c8A899b49e17Dd1c1D84d` |
-| Polygon Amoy | 80002 | `0x0aeCb0a39430419A0715b1D98f032b72859f4852` | `0xFA0f0530df4e59A12650FFFfbCD3a280F024A0a8` |
-| Robinhood Chain testnet | 46630 | `0x7F76a706E172D8b42507B9332d24D06E77eF28B4` | – |
-| Stable testnet | 2201 | `0x1BF5D1F6E80009065836B102f919E12B35737B64` | – |
-| Tempo testnet | 42431 | `0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D` | – |
-| Unichain Sepolia | 1301 | `0x7a44c2bb9ACA03D2BCa7d90d318bFA79432d712b` | `0x73FfB01279738F8D2672DacDD21B912D9CF82cF8` |
-| X Layer testnet | 1952 | `0x17c2Dc18A2794807936CB6F4F937Ed1915b6521B` | `0x6359521A7BbAB23BB664268C91023B74a86eAf08` |
+| Arc testnet | 5042002 | `0x189d70AFA3cD12A73aFc617a4705fcca416d6086` | `0x81612d1cE0D39dE598082976FfB076B3f39a9f96` |
+| Avalanche Fuji | 43113 | `0x365e8CA90F3C62dc9A67a3D73E06557B82B3A799` | `0x002A899D1ffEe4778c14D2D02efE31299aF55eCd` |
+| BNB Chain testnet | 97 | `0xCF5A70D11498f5a93e222331Fe4d68933a7879b8` | – |
+| Base Sepolia | 84532 | `0xF6E46A7e09b18F69DD14A80b95C8a217b73473bF` | `0x002A899D1ffEe4778c14D2D02efE31299aF55eCd` |
+| Ink Sepolia | 763373 | `0x3Ff5D0c6EDEB9B43CC17e458F1DCB0368C8f728D` | `0x32D9917FF10C9F7E4D1De22Ed9A31485CFCC8af1` |
+| OP Sepolia | 11155420 | `0x3Ff5D0c6EDEB9B43CC17e458F1DCB0368C8f728D` | `0x32D9917FF10C9F7E4D1De22Ed9A31485CFCC8af1` |
+| Plasma testnet | 9746 | `0xF6E46A7e09b18F69DD14A80b95C8a217b73473bF` | `0x32D9917FF10C9F7E4D1De22Ed9A31485CFCC8af1` |
+| Polygon Amoy | 80002 | `0x3a5bAB21Ad2Dd80531b7957e9bC379BFA8A7d866` | `0x3cAd75FFcC9643fAB75f1ca1A0b9C261F65613a8` |
+| Robinhood Chain testnet | 46630 | `0x4354b10cAB063a4a75D202039a3172605863F05D` | – |
+| Stable testnet | 2201 | `0xE96AA642c4717B653F9CF3Dafd579660817535e4` | – |
+| Tempo testnet | 42431 | `0xaF71148af54756D91fe7eAe0BB0ca030443734D3` | – |
+| Unichain Sepolia | 1301 | `0xd6C4e8d34dae256c33d5DC85D8F42816358dEC76` | `0x73fE1a5CA32A8F52D8B0cb883e351d2518721A00` |
+| X Layer testnet | 1952 | `0x5A2Ed386F8D85E5959C1cb4900F20692eD8Ec060` | `0x577c5c309d258e2F7e3a84cD5fCb1B4963bd64da` |
 
-On Arc testnet, StockMarkets is `0x6A9Cb774e6FcD9508d7c73771aa6994B4Fa965bF` with 11 markets, priced by the separate price key, and the test vault borrowed 50 test dollars against 1 TSLA there.
+Ethereum Sepolia, Arbitrum Sepolia and Monad testnet still run the version of 24 December, because the test deployer has too little of their test coins. Their vault addresses are therefore different from the others'.
 
-An end-to-end CCTP send moved 1 USDC from the vault on Arc to the same vault address on Avalanche Fuji (sent in `0x499d8d8fdd111932267f1705e2e319bc210efa8d15272d9c7895d50664ccf0a7`, received in `0x83c77fd3db4b177c79f39c3690f9779949527e3d6df1626ec617ac9fb047c7ca`).
+ARCSTOCKS
+
+An end-to-end CCTP send with the version of 24 December moved 1 USDC from the vault on Arc to the same vault address on Avalanche Fuji (sent in `0x499d8d8fdd111932267f1705e2e319bc210efa8d15272d9c7895d50664ccf0a7`, received in `0x83c77fd3db4b177c79f39c3690f9779949527e3d6df1626ec617ac9fb047c7ca`).
 
 The factory's address comes from its first admin and its code. Main networks will therefore have a different address from these, again the same on every network.
 
