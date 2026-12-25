@@ -86,7 +86,7 @@ def main() -> None:
             if not uptime and not (quote == "USD" and (base in COINS or is_stock)):
                 continue
             row = {"network": net, "chain_id": said, "pair": r["name"], "address": address, "heartbeat": r.get("heartbeat"), "deviation": r.get("threshold"),
-                   "tier": r.get("feedCategory"), "hours": docs.get("marketHours"), "class": docs.get("assetClass") or docs.get("productSubType"), "sequencer": uptime}
+                   "tier": r.get("feedCategory"), "path": r.get("path"), "variant": r.get("secondaryProxyAddress") and "svr", "hours": docs.get("marketHours"), "class": docs.get("assetClass") or docs.get("productSubType"), "sequencer": uptime}
             if url:
                 try:
                     c = feed(url, address)
