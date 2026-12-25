@@ -1,7 +1,39 @@
 {
- "action": "balances",
- "network": "all",
- "assets": {},
- "inspect": [],
- "note": "25 Dec 2026: balances before the audited version is deployed."
+  "action": "deploy-network",
+  "network": "all",
+  "networks": [
+    "monad-testnet",
+    "tempo-testnet",
+    "ethereum-sepolia",
+    "robinhood-testnet",
+    "optimism-sepolia",
+    "unichain-sepolia",
+    "ink-sepolia",
+    "polygon-amoy",
+    "avalanche-fuji",
+    "bnb-testnet",
+    "plasma-testnet",
+    "xlayer-testnet",
+    "arc-testnet",
+    "stable-testnet",
+    "base-sepolia",
+    "arbitrum-sepolia"
+  ],
+  "assets": {
+    "TSLA": "",
+    "NVDA": "",
+    "AAPL": "",
+    "AMZN": "",
+    "MSFT": "",
+    "PLTR": "",
+    "NFLX": "",
+    "AMD": ""
+  },
+  "demo": {
+    "TSLA": "2000000000000000000",
+    "NVDA": "2000000000000000000",
+    "PLTR": "2000000000000000000",
+    "BTC": "5000000"
+  },
+  "note": "25 Dec 2026: the vault and market after the agents' audit (four rounds), on all 16 test networks."
 }
