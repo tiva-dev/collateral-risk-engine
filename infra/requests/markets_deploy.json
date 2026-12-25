@@ -1,169 +1,169 @@
 {
-  "action": "balances",
-  "network": "all",
-  "assets": {},
-  "inspect": [
-    {
-      "network": "arbitrum-sepolia",
-      "to": "0x784c8Cad65f91c7379aa6D2c0102D5949b2AaA39",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "arbitrum-sepolia",
-      "to": "0x7a44c2bb9ACA03D2BCa7d90d318bFA79432d712b",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "arc-testnet",
-      "to": "0xF14E5f8A312c88e998642f279c70CEF97995A4D2",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "arc-testnet",
-      "to": "0x189d70AFA3cD12A73aFc617a4705fcca416d6086",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "avalanche-fuji",
-      "to": "0xE6E73b75009705F85983ce1D2B3BF00E81f61A2D",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "avalanche-fuji",
-      "to": "0x365e8CA90F3C62dc9A67a3D73E06557B82B3A799",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "base-sepolia",
-      "to": "0x799005f68342f972951EFAb49e5476c8D3e4528A",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "base-sepolia",
-      "to": "0xF6E46A7e09b18F69DD14A80b95C8a217b73473bF",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "bnb-testnet",
-      "to": "0x034B695ACA55781E02A81A8DefAA7E3D3Fe3FFC0",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "bnb-testnet",
-      "to": "0xCF5A70D11498f5a93e222331Fe4d68933a7879b8",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "ethereum-sepolia",
-      "to": "0x51F1C152D28F0C6D3D44cC5da2f01D2d68F13B75",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "ethereum-sepolia",
-      "to": "0x058e2d151C10f9D9194E2d412cfB668D730E91d4",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "ink-sepolia",
-      "to": "0xD93d4ED5938737fd7A473f4dEB7d68d893766280",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "ink-sepolia",
-      "to": "0x3Ff5D0c6EDEB9B43CC17e458F1DCB0368C8f728D",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "monad-testnet",
-      "to": "0x7a2392eEE44807faAeC989795E944670fb68FDa6",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "monad-testnet",
-      "to": "0x97947ACE81a8f6e4d8dF80Aa66382DC51518C58D",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "optimism-sepolia",
-      "to": "0xD93d4ED5938737fd7A473f4dEB7d68d893766280",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "optimism-sepolia",
-      "to": "0x3Ff5D0c6EDEB9B43CC17e458F1DCB0368C8f728D",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "plasma-testnet",
-      "to": "0x799005f68342f972951EFAb49e5476c8D3e4528A",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "plasma-testnet",
-      "to": "0xF6E46A7e09b18F69DD14A80b95C8a217b73473bF",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "polygon-amoy",
-      "to": "0x1BF5D1F6E80009065836B102f919E12B35737B64",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "polygon-amoy",
-      "to": "0x3a5bAB21Ad2Dd80531b7957e9bC379BFA8A7d866",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "robinhood-testnet",
-      "to": "0xC2ca043f8830a2fadb56Fb96858feB80C40eaDF6",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "robinhood-testnet",
-      "to": "0x4354b10cAB063a4a75D202039a3172605863F05D",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "stable-testnet",
-      "to": "0x27ffFbaE694E26eB81cd31f16fB43d99abc9584c",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "stable-testnet",
-      "to": "0xE96AA642c4717B653F9CF3Dafd579660817535e4",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "tempo-testnet",
-      "to": "0x6de9A7630287621039405da18AfdDFf16A45BE38",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "tempo-testnet",
-      "to": "0xaF71148af54756D91fe7eAe0BB0ca030443734D3",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "unichain-sepolia",
-      "to": "0x49d705Bb2822D6cc44391bb10612e1d6c8d44264",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "unichain-sepolia",
-      "to": "0xd6C4e8d34dae256c33d5DC85D8F42816358dEC76",
-      "sig": "loanCount()(uint256)"
-    },
-    {
-      "network": "xlayer-testnet",
-      "to": "0x98D97d4b33c198a7fBf9E9C90f70650Bcb52FD7F",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "xlayer-testnet",
-      "to": "0x5A2Ed386F8D85E5959C1cb4900F20692eD8Ec060",
-      "sig": "loanCount()(uint256)"
-    }
-  ],
-  "note": "25 Dec 2026: does the staging watcher push to the audited markets?",
-  "watcher_hours": 2
+ "action": "balances",
+ "network": "all",
+ "assets": {},
+ "inspect": [
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x16377EEcDB9f26DC9658Bc3bbA4144DC3902De1b",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x16377EEcDB9f26DC9658Bc3bbA4144DC3902De1b",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "arc-testnet",
+   "to": "0x859C68F24Ad12244616ca269b89D80001F57f18D",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "arc-testnet",
+   "to": "0x859C68F24Ad12244616ca269b89D80001F57f18D",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "avalanche-fuji",
+   "to": "0x5429E65095BFdE142dEbc136252e13E13cd62590",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "avalanche-fuji",
+   "to": "0x5429E65095BFdE142dEbc136252e13E13cd62590",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "base-sepolia",
+   "to": "0x4354b10cAB063a4a75D202039a3172605863F05D",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "base-sepolia",
+   "to": "0x4354b10cAB063a4a75D202039a3172605863F05D",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0xc1B0132c2731a2cbeD8164A1A4b567a8AcF87413",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "bnb-testnet",
+   "to": "0xc1B0132c2731a2cbeD8164A1A4b567a8AcF87413",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x83dbaD5EB9e0712E6fFB1893C0F1244E50cbc443",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x83dbaD5EB9e0712E6fFB1893C0F1244E50cbc443",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "ink-sepolia",
+   "to": "0xfB807cc701eC04c0D934f00a67c117447291A7A3",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "ink-sepolia",
+   "to": "0xfB807cc701eC04c0D934f00a67c117447291A7A3",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x58D0652f65Fe21eCFa69C3f272D8C3C450c4dC90",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x58D0652f65Fe21eCFa69C3f272D8C3C450c4dC90",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0xfB807cc701eC04c0D934f00a67c117447291A7A3",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "optimism-sepolia",
+   "to": "0xfB807cc701eC04c0D934f00a67c117447291A7A3",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "plasma-testnet",
+   "to": "0x4354b10cAB063a4a75D202039a3172605863F05D",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "plasma-testnet",
+   "to": "0x4354b10cAB063a4a75D202039a3172605863F05D",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "polygon-amoy",
+   "to": "0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "polygon-amoy",
+   "to": "0xAbD2A99A21C03FE6A8323f4910d3D75C9C2bCDd2",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "robinhood-testnet",
+   "to": "0xcBb62e98c67FC61AFF71Bbc8Cd3a655aD8Ba0198",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "robinhood-testnet",
+   "to": "0xcBb62e98c67FC61AFF71Bbc8Cd3a655aD8Ba0198",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "stable-testnet",
+   "to": "0xEd63A2f83Ad7749C96f5ed46F2B9e2E968EE6689",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "stable-testnet",
+   "to": "0xEd63A2f83Ad7749C96f5ed46F2B9e2E968EE6689",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0x4449Fca715aAb0aA2ad2b209ff4aa4242BCa98DF",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "tempo-testnet",
+   "to": "0x4449Fca715aAb0aA2ad2b209ff4aa4242BCa98DF",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "unichain-sepolia",
+   "to": "0x4DCA5D73bf1C8637344D26065e3C3B90eEd22e6a",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "unichain-sepolia",
+   "to": "0x4DCA5D73bf1C8637344D26065e3C3B90eEd22e6a",
+   "sig": "updater()(address)"
+  },
+  {
+   "network": "xlayer-testnet",
+   "to": "0xf661813cdFEE85E43b97758BFA25C323b194e9d2",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "xlayer-testnet",
+   "to": "0xf661813cdFEE85E43b97758BFA25C323b194e9d2",
+   "sig": "updater()(address)"
+  }
+ ],
+ "note": "25 Dec 2026: the audited markets' ETH prices, and who may set them.",
+ "watcher_hours": 2
 }
