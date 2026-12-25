@@ -400,7 +400,7 @@ def holdings(d: dict[str, Any], loan_id: int, loan_token: str, now: float) -> tu
         value += q * counted // 10**36
         held.append({"asset": a, "held": q, "price": price, "at": at, "fresh": fresh, "worth": q * price // 10**36,
                      "counted": q * counted // 10**36, "last": q * cfg["last_price"] // 10**36,
-                     "slippage_bps": cfg["slippage_bps"]})
+                     "slippage_bps": cfg["slippage_bps"], "listed": cfg["listed"]})
     return value, held
 
 
@@ -427,6 +427,7 @@ def judge(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote
       - a live quote counts as it is;
       - a last trade from before (a closed stock market) at STALE_GAIN over it, or OLD_GAIN after a long weekend;
       - one this service has not seen quoted since it started at Lombard's last stored close, and OLD_GAIN over it;
+      - one taken off the list as the contract counts it, unless there is a live quote;
       - an asset with none of these at UNKNOWN times what the chain says, whose price may be the thief's. Dust stays dust.
         Something was then listed which nobody quotes and Lombard has no history of. It is reported every pass."""
     worth, doubt = 0, {}
@@ -437,17 +438,23 @@ def judge(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote
             continue
         sym = info.get("symbol") or f"{h['asset']} (not in Lombard's records)"
         try:
-            q = price_of(info, prices, fetch, now) or Q.last_close(info.get("market", "US"), info.get("symbol", ""), now)
+            q, close = price_of(info, prices, fetch, now), False
+            if q is None:
+                q = Q.last_close(info.get("market", "US"), info.get("symbol", ""), now)
+                close = q is not None
             live = 0 if q is None else wanted_price(token_dollars(d, h["asset"], info, q.price),
                                                     decimals(d, h["asset"]), decimals(d, loan_token))
         except Exception as exc:  # noqa: BLE001 - can't compare
-            q, live = None, 0
+            q, live, close = None, 0, False
             doubt[h["asset"]] = f"{sym}: {type(exc).__name__}: {str(exc)[:120]}"
-        if q is None or live <= 0:
+        if not h["listed"] and (q is None or close or now - q.at > Q.MAX_ACT_AGE):       # the owner ended the benefit of the doubt
+            worth += h["counted"]
+            doubt.setdefault(h["asset"], f"{sym}: off the list, and no live price")
+        elif q is None or live <= 0:
             worth += UNKNOWN * max(h["counted"], h["last"])
             doubt.setdefault(h["asset"], f"{sym}: no live price to compare with the one on chain")
-        elif now - q.at > Q.MAX_ACT_AGE:
-            gain = STALE_GAIN if now - q.at <= STALE_FOR else OLD_GAIN
+        elif close or now - q.at > Q.MAX_ACT_AGE:
+            gain = OLD_GAIN if close or now - q.at > STALE_FOR else STALE_GAIN
             worth += h["held"] * live // 10**36 * gain // 100
             doubt[h["asset"]] = f"{sym}: no live price to compare with the one on chain"
         else:
@@ -625,12 +632,13 @@ def _check_loan(d: dict[str, Any], network: str, key: int, loan_id: int, st: dic
             row["margin_call_held_back"] = _held_back(st["debt"], worth, call_bps, doubt)
         else:
             send("margin_call", "marginCall(uint256)")
-    if ltv <= call_bps and now - _compared.get((network, loan_id), float("-inf")) >= LOOK_WHILE_FINE:
+    seen_as = liq_bps if deadline and not lapsed else call_bps                    # the level that matters next
+    if ltv <= seen_as and now - _compared.get((network, loan_id), float("-inf")) >= LOOK_WHILE_FINE:
         # a price kept too high hides a bad loan: nothing can be called on it, but it is said
         _compared[(network, loan_id)] = now
         loan_token = next(iter(d["loan_tokens"]))
         worth, _ = judge(d, holdings(d, loan_id, loan_token, now)[1], prices, now, loan_token)
-        if worth and st["debt"] * 10_000 > worth * call_bps:
+        if worth and st["debt"] * 10_000 > worth * seen_as:
             row["looks_better_on_chain"] = f"{st['debt'] / worth:.1%} by the live prices, {ltv / 100:.1f}% on chain"
     called_out = bool(deadline) and not lapsed and now >= deadline and ltv > call_bps
     if ltv > liq_bps or called_out or matured:

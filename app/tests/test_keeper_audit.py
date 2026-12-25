@@ -508,6 +508,22 @@ def test_a_bad_loan_that_the_chain_calls_healthy_is_said(chain: Chain) -> None:
     assert "96.2% by the live prices, 55.5% on chain" in row["looks_better_on_chain"] and not chain.sent
     assert "looks_better_on_chain" not in K.check_loans("t", 1, live(coin=52_000.0), NOW + 60)[0]          # every ten minutes
     assert "looks_better_on_chain" not in K.check_loans("t", 1, live(), NOW + 700)[0]
+    chain.deadline, chain.ltv = NOW + 86_400, 7_200                                              # called, and on chain not yet to be sold
+    assert "looks_better_on_chain" in K.check_loans("t", 1, live(coin=52_000.0), NOW + 1_400)[0]
+
+
+def test_an_asset_off_the_list_gets_no_benefit_and_a_close_is_never_live(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    held = [{"asset": COIN, "held": 10**8, "price": K.wanted_price(2_000.0, 8), "at": NOW, "fresh": True, "worth": 2_000 * 10**6,
+             "counted": 2_000 * 10**6, "last": 2_000 * 10**6, "slippage_bps": 500, "listed": False}]
+    old = {"CRYPTO:BTC": Quote(90_000.0, NOW - 80 * 86_400)}
+    d = K.DEPLOYMENTS["t"]
+    assert K.judge(d, held, old, NOW, USD, lambda s, now: None)[0] == 2_000 * 10**6
+    held[0]["listed"] = True
+    assert K.judge(d, held, old, NOW, USD, lambda s, now: None)[0] == 135_000 * 10**6
+    monkeypatch.setattr(K.Q, "_known", {})
+    monkeypatch.setattr(K.Q, "closes", lambda market, symbol: Quote(100.0, NOW + 86_400))
+    worth, doubt = K.judge(d, held, {}, NOW, USD, lambda s, now: None)
+    assert worth == 150 * 10**6 and doubt
 
 
 def test_the_price_service_alone_never_waits_for_a_large_move(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:

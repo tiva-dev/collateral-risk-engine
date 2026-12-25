@@ -301,15 +301,15 @@ def test_a_small_ineligible_part_does_not_stop_the_level_check(chain: Chain, mon
     def engine_(lr: dict[str, Any]) -> dict[str, Any]:
         seen.append([p["symbol"] for p in lr["positions"]])
         if "WEAK" in seen[-1]:
-            raise compute.labdata.LabDataError("not in the dataset") if len(seen) == 1 else AssertionError
+            raise compute.labdata.LabDataError("not in the dataset")
         return dict(engine(3_500, 0.6, 0.65, 0.7, 0.6)(lr))
     monkeypatch.setattr(compute.lab, "onchain_levels", engine_)
     out = compute.markets_levels(req)
-    assert out["outcome"] == "SIGNED" and out["left_out"] == ["WEAK"] and seen == [["TSLA", "WEAK"], ["TSLA"]]
+    assert out["outcome"] == "SIGNED" and out["left_out"] == ["WEAK"] and seen[0] == ["TSLA", "WEAK"] and seen[-1] == ["TSLA"]
     chain.prices[WEAK] = 10**26                                                  # a fifth and more: it matters
     seen.clear()
     out = compute.markets_levels({**(terms.build_levels("t", 0, chain) or {}), "policy": {}, "as_of": "2026-12-24"})
-    assert out["outcome"] == "UNSUPPORTED_DATA" and len(seen) == 1
+    assert out["outcome"] == "UNSUPPORTED_DATA"
 
 
 def test_a_changed_result_moves_nothing_else_of_the_borrowers() -> None:

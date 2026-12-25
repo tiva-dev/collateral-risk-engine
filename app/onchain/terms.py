@@ -608,7 +608,7 @@ def build_levels(network: str, loan_id: int, reader: Any = None) -> dict[str, An
                         "version": int(d.get("version", 1)), "opened": list(st["opened"]), "levels": _levels_now(d, loan_id, reader),
                         "pending": st.get("pending"),
                         "left_out": left_out, "worths": [_chain_worth(d, a, q, lt["address"], reader) / 10 ** int(lt["decimals"]) for a, q in known], "chain_value": _chain_value(d, known, lt["address"], int(lt["decimals"]), reader),
-                        "ceilings": _ceilings(d, [a for a, _ in known], o["loan_token"], 0, reader)}}
+                        "ceilings": _ceilings(d, [a for a, *_ in held], o["loan_token"], 0, reader)}}
 
 
 def compute_levels(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:

@@ -15,7 +15,7 @@ Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `c
 | VaultFactory | `src/v2/VaultFactory.sol` | 130 |
 | Create3 | `src/v2/Create3.sol` | 25 |
 | LombardVault | `src/v2/LombardVault.sol` | 294 |
-| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 692 |
+| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 699 |
 | Usdt0Adapter | `src/bridges/Usdt0Adapter.sol` | 64 |
 | AcrossAdapter | `src/bridges/AcrossAdapter.sol` | 50 |
 | CctpAdapter | `src/bridges/CctpAdapter.sol` | 41 |
@@ -30,7 +30,7 @@ Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `c
 | DeFi (interfaces only) | `src/liquidity/DeFi.sol` | 74 |
 | Interfaces (interfaces only) | `src/Interfaces.sol` | 8 |
 
-In total 1,906 lines of code, not counting comments.
+In total 1,913 lines of code, not counting comments.
 
 **Out of scope:**
 - `src/LombardMarket.sol` (v1, superseded).
@@ -45,7 +45,7 @@ Production runs with lending and automatic collateral sales off. They are in sco
 
 **Vault.**
 - **Addresses.** Each owner gets one vault, at the same address on every EVM network with standard contract addresses (not ZK Stack chains such as ZKsync Era). The address is CREATE3 from the factory and the owner only. The factory has one address on every network, through CREATE2 salt `lombard-vault-factory-v2`, its first admin and its code. The code carries no metadata hash.
-- **Stored bytecode.** The compiled code of VaultFactory, LombardVault and LombardMarketV2 is stored in `contracts/deployments/*.hex`, and only that code is deployed. It matters: solc's output for the same LombardMarketV2 source changes with the other files compiled beside it (it is 24,110 bytes of a 24,576 limit as stored). CI rebuilds with `forge build --force --skip test script`, compares, and checks the size.
+- **Stored bytecode.** The compiled code of VaultFactory, LombardVault and LombardMarketV2 is stored in `contracts/deployments/*.hex`, and only that code is deployed. It matters: solc's output for the same LombardMarketV2 source changes with the other files compiled beside it (it is 24,298 bytes of a 24,576 limit as stored). CI rebuilds with `forge build --force --skip test script`, compares, and checks the size.
 - **Implementations.** A vault is an EIP-1167 clone of the factory's implementation at the moment it is created. Later implementations don't change existing vaults. Only the owner can create their own vault, because its code can't change later. The admin can pause new vaults at once.
 - **Deposits.** Anyone can send tokens or the native coin to the vault address, even before the vault is deployed. The native coin counts as the wrapped native token and is wrapped when it is pledged or moved.
 - **Owner's withdrawals.** The owner moves tokens out only to saved withdrawal addresses, or to the vault's own address (or a saved address) on another network through a listed bridge adapter. After an ownership transfer, the vault no longer sends to its own address elsewhere, because that address belongs to the first owner, and the new owner starts with none of the old owner's saved addresses.
@@ -155,7 +155,17 @@ Every finding below that is marked fixed has a test that fails if the problem co
 | A price kept too high hid a bad loan; dust stopped a loan's daily level check; a very long pass held back the last loans. | Low | Reported; left out; quotes are renewed. |
 | Any wallet can sign for itself, so fresh wallets could fill the queue kept for signed requests. | Low | Open. It needs a vault with collateral each, and today only invited wallets can ask. |
 
-FOURTHROUND
+**Agents' audit, fourth round, 25 December 2026** (a new agent, told to break the third round's fixes; the same agent then checked what was changed for it):
+
+| Finding | Severity | Change |
+|---|---|---|
+| A stored quote with a true middle and a made-up spread got a healthy loan's levels tightened. | High | Only a narrow quote that the signer sees itself is used. |
+| Replacing the signer a second time brought a stolen signer's dead levels back. | High | Each update remembers which signer signed it. |
+| Hours of walking a pushed price, then one failed quote request, still made the keeper sell a healthy loan. | High | The keeper remembers every quote it has seen, and falls back to the last stored close. |
+| A small part of a loan in an asset with no quote stopped its sale. | Medium | Same change. What is left: an asset with no quote and no stored close. |
+| Reports that missed some loans, dust the engine can't judge, finished jobs added to the queue, a pushed price whose key was set to zero, old prices of an asset taken off the list. | Low | Fixed. |
+
+After these changes the same agent found nothing High or Medium left in the lending contracts, the keeper or the signer. It had no access to live networks, real price providers or the cloud settings.
 
 ## 6. Main networks: what must be true first
 
@@ -182,7 +192,7 @@ Slither runs on every contracts change and fails the build on a High finding not
 
 ## 8. Tests
 
-- **Unit and fuzz tests.** TESTN pass and none fail. The 10 skipped tests are the fork tests, which run in their own workflow.
+- **Unit and fuzz tests.** 213 pass and none fail. The 10 skipped tests are the fork tests, which run in their own workflow.
 - **Hostile owner.** `test/VaultHostileOwner.t.sol` runs random sequences of owner actions with a loan open, a token that calls back into the vault in the middle of a transfer, and refinancings that succeed in both directions. A separate test requires every action to have succeeded at least once, so a test in which everything reverts can't pass.
 - **Would the tests catch the old bugs?** We put them back one at a time:
   - without the C-1 checks, the unit test and the random test both fail;
@@ -199,19 +209,20 @@ Slither runs on every contracts change and fails the build on a High finding not
 
 | Contract | Lines | Branches |
 |---|---|---|
-| LombardMarketV2 | 99% | 95% |
-| LombardVault | 99% | 60% |
-| VaultFactory | 100% | 93% |
-| ChainlinkOracle | 95% | 92% |
-| PushOracle, RollingLimit, QuoteAdapter, CctpAdapter, Usdt0Adapter | 100% | 100% |
+| LombardMarketV2 | 99% | 94% |
+| LombardVault | 99% | 76% |
+| VaultFactory | 100% | 87% |
+| ChainlinkOracle | 94% | 100% |
+| PushOracle, RollingLimit, CctpAdapter, Usdt0Adapter | 100% | 100% |
+| QuoteAdapter | 100% | 88% |
 | AcrossAdapter | 100% | 60% |
-| StockMarkets | 89% | 67% |
-| StockPriceFeed | 90% | 50% |
-| PoolAdapter | 90% | 67% |
+| StockMarkets | 92% | 68% |
+| StockPriceFeed | 100% | 50% |
+| PoolAdapter | 92% | 67% |
 | Swapper | 100% | 50% |
 | Create3 | 92% | 0% (two branches) |
 
-The branches left are mostly refusals no test triggers. LombardVault's 60% is the figure we would most like the auditors to look behind.
+The branches left are mostly refusals no test triggers. LombardVault's 76% is the figure we would most like the auditors to look behind.
 
 ## 9. What we ask the auditors to focus on
 

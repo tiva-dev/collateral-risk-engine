@@ -525,6 +525,10 @@ def grant_watch(conn: Any) -> None:
             conn.execute(f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON {t} FROM {WATCH_ROLE}")
             if t in WATCH_ADDS:                          # not the result
                 conn.execute(f"GRANT INSERT ({WATCH_ADDS[t]}) ON {t} TO {WATCH_ROLE}")
+                conn.execute(f"DROP POLICY IF EXISTS watch_adds ON {t}")
+                # nor what borrowers ask for themselves, or the view of other markets that the site shows
+                conn.execute(f"CREATE POLICY watch_adds ON {t} AS RESTRICTIVE FOR INSERT TO {WATCH_ROLE} "
+                             "WITH CHECK (kind NOT IN ('markets_terms','markets_withdrawal','markets_view'))")
     for t in NOT_FOR_WATCH:
         if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
             conn.execute(f"REVOKE ALL ON {t} FROM {WATCH_ROLE}")
