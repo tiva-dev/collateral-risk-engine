@@ -164,5 +164,6 @@
       "sig": "loanCount()(uint256)"
     }
   ],
-  "note": "25 Dec 2026: the live prices on the audited markets, once more."
+  "note": "25 Dec 2026: does the staging watcher push to the audited markets?",
+  "watcher_hours": 2
 }

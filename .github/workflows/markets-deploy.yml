@@ -141,6 +141,34 @@ jobs:
             else v=$(timeout 20 cast call "$to" "$sig" $args --rpc-url "$rpc" 2>&1 | tr "\n" " " | head -c 200 || true); fi
             echo "MARKETSDEPLOY inspect $n $to $sig $args => $v"
           done
+      - name: What the staging watcher pushed and refused (read only)
+        if: steps.cfg.outputs.action == 'balances'
+        run: |
+          set -uo pipefail
+          H=$(jq -r '.watcher_hours // 0' infra/requests/markets_deploy.json)
+          [[ "$H" =~ ^[1-9][0-9]?$ ]] || { echo "not asked for"; exit 0; }
+          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-watcher" AND (textPayload:"markets" OR jsonPayload.watcher:"markets")' \
+            --project tiva-cri-stg-cda9 --freshness="${H}h" --limit=1000 --format=json > "$RUNNER_TEMP/w.json"
+          python3 - "$RUNNER_TEMP/w.json" <<'PY' | python3 infra/scripts/redact.py | cut -c1-400
+          import collections, json, sys
+          rows = json.load(open(sys.argv[1]))
+          kinds, errors, first = collections.Counter(), collections.Counter(), {}
+          print("WATCHER entries", len(rows), "from", rows[-1]["timestamp"] if rows else "-", "to", rows[0]["timestamp"] if rows else "-")
+          for r in rows:
+              p = r.get("jsonPayload")
+              if p is None:
+                  kinds["cut short"] += 1
+                  continue
+              kinds[p.get("watcher", "?")] += 1
+              for x in p.get("pushed") or []:
+                  print("WATCHER pushed", r["timestamp"][:19], json.dumps(x, sort_keys=True))
+              for e in p.get("errors") or ([p["error"]] if p.get("error") else []):
+                  errors[str(e)[:300]] += 1
+                  first.setdefault(str(e)[:300], r["timestamp"][:19])
+          print("WATCHER kinds", dict(kinds))
+          for e, n in errors.most_common(60):
+              print("WATCHER error", n, "times, last", first[e], e)
+          PY
       - name: Dependencies (pinned) and tests
         if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
         working-directory: contracts
