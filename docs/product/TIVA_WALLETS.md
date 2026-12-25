@@ -43,13 +43,15 @@ On-chain, a sale can't bring less than the price minus a limit (5% unless set lo
 
 | Key | What a thief could do | What stops it |
 |---|---|---|
-| Operator (Tiva's service) | Debit any wallet, but only to the Master wallet or a listed one. Burn part of customers' other assets through bad sales: at most the limit on each sale, and at most $10,000 a day over all wallets, connected ones included (twice that around midnight UTC). The owner can change the figure. | The guardian removes it at once. |
+| Operator (Tiva's service) | Debit any wallet, but only to the Master wallet or a listed one. Burn part of customers' other assets through bad sales: at most the limit on each sale, and at most $10,000 a day over all wallets, connected ones included (twice that around midnight UTC). The owner halves the figure at once; any other change waits two days. The limit is shared by all customers: once it is used up, sales stop until midnight UTC and payments from USDC go on. | The guardian removes it at once. |
 | Price signer | Nothing alone. Together with the operator key: sell any asset that has no feed for next to nothing, and the day's limit wouldn't notice. The two keys must live in two services. | The guardian removes it at once. |
 | Hub owner (a multisig) | Queue changes: a new destination, operator, price signer, sale route or price source, a lower loss limit, or taking anything of Tiva's off a list (two days each, and at most ten additions a day); a new owner (four days); a new guardian (seven days). | The guardian cancels each at once, except a new guardian. |
-| Guardian | Take things off the lists, so payments stop until the owner puts them back. It can't add anything or move money. | Whatever was there when the hub opened, or has worked for 30 days, the owner puts back at once, and the guardian can't take it off again for seven days. By then the owner has replaced it. |
+| Guardian | Take things off the lists, so payments stop until the owner puts them back. It can't add anything or move money. | Whatever was there when the hub opened, or has worked for 30 days, the owner puts back at once (within three days). While a new guardian waits, the old one can't take it off again. So: propose a new guardian first, then put everything back. For 30 days after a new operator is listed this doesn't cover it, unless an older second operator is listed too. |
 | Owner and guardian together | Everything, after two days. | Nothing on the network. They are two multisigs, held by different people. |
 
 **The guardian** is a second multisig held by other people. Without it a stolen owner key would win after the delays, because nobody else could undo its changes. If the owner's key is stolen, the thief needs seven days to bring in a guardian of its own and two more to list an operator. In that time Tiva's own operator goes on working, sales included. Whoever still holds the same key can start the seven days again, so someone has to watch for `GuardianProposed` at all times.
+
+After the guardian took off a stolen key, the owner clears it for good with `setOperator(key, false)`. The operator key must be used by nothing but the wallet service, on any network: its transactions are numbered here.
 
 Owner, guardian, operator and price signer are four different keys. The contract refuses anything else.
 

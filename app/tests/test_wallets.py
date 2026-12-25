@@ -49,6 +49,7 @@ class FakeChain:
         self.read_at: list[int] = []
         self.filled: list[int] = []
         self.paid_amount: int | None = None
+        self.listed = True
         self.pending, self.latest = 0, 0                    # the network's counts of the operator's transactions
         self.busy = self.unset = False
 
@@ -105,8 +106,13 @@ class FakeChain:
     def dearer(self, n: str, to: str, data: bytes, nonce: int, gas: int, price: int) -> Signed:
         return self.sign(n, to, data, nonce, gas, price * 2)
 
-    def paid(self, n: str, wallet: str, did: bytes) -> int | None:
+    def paid(self, n: str, wallet: str, did: bytes) -> int:
+        if self.paid_amount is None:
+            raise RuntimeError("no log of it")
         return self.paid_amount
+
+    def never(self, n: str, sender: str, block: int, done: Any) -> bool:
+        return not self.listed
 
     def fill(self, n: str, nonce: int) -> None:
         self.filled.append(nonce)
@@ -492,6 +498,8 @@ def test_a_payment_whose_record_was_lost_is_found_on_the_chain_not_declined(w: W
     w.fund(a, USDC, 100)
     w.chain.refuse = True                                                    # the contract: this id is done
     w.chain.done.add(("base", a["address"].lower(), chain.debited_calldata(chain.debit_id(a["wallet_id"], "tap"))))
+    w.debit(a, "10", "tap", 503)                                             # how much it paid isn't known yet
+    w.chain.paid_amount = 10 * 10**6
     t = w.debit(a, "10", "tap")
     assert (t["status"], t["reason"], w.chain.sent) == ("confirmed", "found_on_chain", [])
 
@@ -585,6 +593,7 @@ def test_a_payment_made_on_another_network_is_not_made_again(w: World, monkeypat
     w.fund(a, USDC, 100, "arbitrum")                                         # base was emptied by the payment whose record is gone
     did = chain.debited_calldata(chain.debit_id(a["wallet_id"], "tap"))
     w.chain.done.add(("base", a["address"].lower(), did))
+    w.chain.paid_amount = 10 * 10**6
     t = w.debit(a, "10", "tap")
     assert (t["status"], t["reason"], t["network"], w.chain.sent) == ("confirmed", "found_on_chain", "base", [])
     monkeypatch.setenv("CRI_WALLETS_AFTER_RESTORE", "true")                  # then every network has to answer
@@ -1056,6 +1065,10 @@ def test_an_old_operators_transactions_are_only_sent_again(w: World, monkeypatch
     monkeypatch.setattr(w.chain, "operator", lambda: "0x" + "0a" * 20)       # the key was replaced
     w.tick()
     assert w.chain.filled == [] and len(w.chain.sent) == 1
+    assert w.debit(a, "95", "t2")["status"] == "declined"                    # its money is still promised
+    w.chain.listed = False                                                   # off the hub's list: it can't happen any more
+    assert w.tick()[0]["failed"] == 1
+    assert w.debit(a, "95", "t3")["status"] == "submitted"
 
 
 def test_what_waits_is_settled_before_what_failed(w: World):
@@ -1080,7 +1093,55 @@ def test_a_wallet_whose_transfers_keep_failing_waits(w: World):
     for _ in range(5):
         w.chain.state[_sign(w, _start(w, a, "1")["tx_id"])["tx_hash"]] = "failed"
         w.tick()
-    assert _start(w, a, "1", 429)["detail"]["code"] == "too_many_failed"
+    assert _start(w, a, "1", 429)["detail"]["code"] == "too_many_transfers"
+    b = w.wallet(ref="u2")
+    w.fund(b, USDC, 100)
+    many = [_start(w, b, "1")["tx_id"] for _ in range(7)]                    # started first, signed after
+    got = [w.call("a", "POST", f"/wallets/v1/transfers/{x}/signature", {"signature": "0x" + "01" * 65}).get("status") for x in many]
+    assert got == ["submitted"] * 5 + [None] * 2
+
+
+def test_a_hung_network_takes_nothing_from_the_others(w: World, monkeypatch: pytest.MonkeyPatch):
+    import threading
+
+    from app.wallets.service import WalletError
+    monkeypatch.setattr("app.wallets.service.READ_WAIT", 0.3)
+    monkeypatch.setattr("app.wallets.service.SLOW_WAIT", 0.05)
+    s, go = routes.service(), threading.Event()
+    for _ in range(40):                                                      # more than all threads of one network
+        with pytest.raises(WalletError):
+            s._ask("arbitrum", lambda: go.wait(5))
+    t0 = time.monotonic()
+    assert s._ask("base", lambda: 7) == 7 and time.monotonic() - t0 < 0.2
+    go.set()
+    time.sleep(0.2)
+    s._hung.clear()
+    assert s._ask("arbitrum", lambda: 8) == 8                                # and it is itself again once it answers
+
+
+def test_a_block_refused_in_any_words_is_set_aside_but_not_an_outage(w: World, monkeypatch: pytest.MonkeyPatch):
+    w.wallet()
+    w.tick()
+    w.chain.block += 20
+    real, down = w.chain.deposits, [True]
+    bad = w.chain.block - 8
+
+    def deposits(n: str, wallets: list[str], first: int, last: int, small: bool = False) -> Any:
+        if n == "base" and (down[0] or first <= bad <= last):
+            raise RuntimeError("query timeout exceeded")
+        return real(n, wallets, first, last)
+    monkeypatch.setattr(w.chain, "deposits", deposits)
+
+    def aside() -> list[int]:
+        with w.db.transaction("*") as c:
+            return [r["block"] for r in c.fetchall("SELECT block FROM wallet_scan WHERE network LIKE 'base:missed:%'")]
+    for _ in range(15):
+        w.tick()
+    assert aside() == []                                                     # nothing answers: that isn't about a block
+    down[0] = False
+    for _ in range(25):
+        w.tick()
+    assert aside() == [bad]
 
 
 def test_a_slow_network_costs_a_signature_seconds_not_a_place(w: World, monkeypatch: pytest.MonkeyPatch):
@@ -1129,10 +1190,15 @@ def test_the_estimate_is_for_the_block_the_balance_was_read_at(monkeypatch: pyte
             asked.append(p)
             if len(p) == 2 and len(asked) == 1:
                 raise RuntimeError("invalid params: too many arguments")
-        return hex(30_000)
+        return hex(gas[0])
+    gas = [100_000]
     g = _gateway(monkeypatch, answer)
-    assert g.estimate("base", SHOP, b"", 77)[0] == 120_000                   # and never less than a wallet's call can cost
+    assert g.estimate("base", SHOP, b"x", 77)[0] == 130_000
     assert asked[0][1] == hex(77) and len(asked[1]) == 1
+    gas[0] = 36_865                                                          # what a call to an address with no contract costs
+    with pytest.raises(RuntimeError, match="doesn't have the wallet"):
+        g.estimate("base", SHOP, b"x")
+    assert g.estimate("base", SHOP, b"")[0] > 0                              # a filler has no data
 
 
 def test_a_voided_transfer_is_asked_about_and_a_childs_parent_is_locked(w: World, monkeypatch: pytest.MonkeyPatch):

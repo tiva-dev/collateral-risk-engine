@@ -51,7 +51,6 @@ contract WalletHub is Ownable2Step, EIP712 {
     uint256 public constant BACK_FOR = 3 days;
     uint256 public constant MOST_ADDED = 10;                // to the lists in a day: a guardian has to be able to look at each
     uint256 public constant FIRST_LOSS_LIMIT = 10_000;      // USDC
-    uint256 public constant LEAST_LOSS_LIMIT = 1_000;       // USDC: down to this, a lower limit works at once
     uint256 public constant QUOTE_AGE = 2 minutes;
     uint256 public constant CLOCK_SKEW = 15 seconds;
     uint16 public constant DEFAULT_LOSS_BPS = 500;
@@ -78,6 +77,7 @@ contract WalletHub is Ownable2Step, EIP712 {
     /// operator key could burn (around midnight, twice). At the limit sales stop until the next day; payments from
     /// USDC go on.
     uint256 public dailyLossLimit;
+    uint256 public baseLossLimit;  // the last one that waited: a lower limit works at once down to half of it
     uint256 public nextDailyLossLimit;
     uint256 public nextDailyLossLimitFrom;
     uint256 public lostToday;
@@ -148,7 +148,7 @@ contract WalletHub is Ownable2Step, EIP712 {
         if (usdc_.code.length == 0 || implementation_.code.length == 0) revert BadValue();
         (usdc, wrappedNative, implementation) = (usdc_, wrappedNative_, implementation_);
         oneUsdc = 10 ** IERC20Metadata(usdc_).decimals();
-        dailyLossLimit = FIRST_LOSS_LIMIT * oneUsdc;
+        dailyLossLimit = baseLossLimit = FIRST_LOSS_LIMIT * oneUsdc;
         emit SetUp(usdc_, wrappedNative_, implementation_);
     }
 
@@ -268,12 +268,19 @@ contract WalletHub is Ownable2Step, EIP712 {
         if (++addedToday > MOST_ADDED) revert TooMany();
     }
 
-    /// The most that sales may lose in a day, in USDC units. Lower works at once, but not so low that sales stop.
+    /// The most that sales may lose in a day, in USDC units. Half as much works at once, against a stolen operator key;
+    /// less waits, or a stolen owner key could all but stop sales.
     function setDailyLossLimit(uint256 limit) external onlyOwner {
-        dailyLossLimit = _lossLimit();
+        _foldLossLimit();
         (nextDailyLossLimit, nextDailyLossLimitFrom) = (limit, _from());
-        if (limit <= dailyLossLimit && limit >= LEAST_LOSS_LIMIT * oneUsdc) (dailyLossLimit, nextDailyLossLimitFrom) = (limit, 0);
+        if (limit <= dailyLossLimit && limit >= baseLossLimit / 2) (dailyLossLimit, nextDailyLossLimitFrom) = (limit, 0);
         emit DailyLossLimitSet(limit, nextDailyLossLimitFrom == 0 ? block.timestamp : nextDailyLossLimitFrom);
+    }
+
+    function _foldLossLimit() internal {
+        if (nextDailyLossLimitFrom != 0 && block.timestamp >= nextDailyLossLimitFrom) {
+            (dailyLossLimit, baseLossLimit, nextDailyLossLimitFrom) = (nextDailyLossLimit, nextDailyLossLimit, 0);
+        }
     }
 
     function _lossLimit() internal view returns (uint256) {
@@ -368,7 +375,7 @@ contract WalletHub is Ownable2Step, EIP712 {
     }
 
     function dropDailyLossLimit() external onlyGuardian {
-        dailyLossLimit = _lossLimit();
+        _foldLossLimit();
         nextDailyLossLimitFrom = 0;
         emit DailyLossLimitSet(dailyLossLimit, block.timestamp);
     }
@@ -422,7 +429,9 @@ contract WalletHub is Ownable2Step, EIP712 {
 
     /// Sold again as it was before the guardian stopped it.
     function resumeAsset(address token) external onlyOwner {
-        (_asset[token],) = asset(token);
+        (Asset memory a, bool stopped) = asset(token);
+        if (!stopped) revert BadValue();
+        _asset[token] = a;
         (_stopped[token], assetShield[token]) = (false, block.timestamp + GUARDIAN_DELAY);
         emit AssetResumed(token);
     }
