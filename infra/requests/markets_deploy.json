@@ -1,9 +1,28 @@
 {
- "action": "bridge",
- "network": "all",
- "assets": {},
- "amounts": {
-  "base-sepolia": "0.0003"
- },
- "note": "25 Dec 2026: test ether for Base Sepolia, which ran short at the end of its deploy."
+  "action": "deploy-network",
+  "network": "all",
+  "networks": [
+    "base-sepolia",
+    "xlayer-testnet"
+  ],
+  "assets": {
+    "TSLA": "",
+    "NVDA": "",
+    "AAPL": "",
+    "AMZN": "",
+    "MSFT": "",
+    "PLTR": "",
+    "NFLX": "",
+    "AMD": ""
+  },
+  "demo": {
+    "TSLA": "2000000000000000000",
+    "NVDA": "2000000000000000000",
+    "PLTR": "2000000000000000000",
+    "BTC": "5000000"
+  },
+  "note": "25 Dec 2026: Base Sepolia from where it ran out of gas; X Layer through its other address.",
+  "finish": [
+    "base-sepolia"
+  ]
 }

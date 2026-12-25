@@ -367,6 +367,7 @@ jobs:
                 echo "MARKETSDEPLOY [$n] native $gas at $px USD"; fi;;
             esac
             unset RESUME_TUSD; rs=$(jq -r --arg n "$n" '.resume_tusd[$n] // empty' $R); [ -n "$rs" ] && export RESUME_TUSD="$rs"
+            export FINISH=$(jq -r --arg n "$n" '(.finish // []) | any(. == $n)' $R)
             cu=$(jq -r --arg n "$n" '.[$n].cctp_usdc // empty' $T)
             [ -n "$cu" ] && export CCTP_USDC="$cu" CCTP_MESSENGER=0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA
             # the other networks the vault exists on, and nowhere else

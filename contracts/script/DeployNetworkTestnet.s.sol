@@ -42,6 +42,11 @@ contract DeployNetworkTestnet is Stored {
         string[] memory demo = vm.split(vm.envString("DEMO"), ",");
 
         vm.startBroadcast(pk);
+        if (vm.envOr("FINISH", false)) {               // a run that ran out of gas after the market and its adapters
+            _tail(VaultFactory(at(FACTORY_SALT, factoryCode(deployer))), deployer, keeper);
+            vm.stopBroadcast();
+            return;
+        }
         (TestUSD usd, VaultFactory factory, LombardMarketV2 mkt) = _core(deployer, keeper);
         console2.log("MARKETSDEPLOY vault_impl", factory.implementation());
         console2.log("MARKETSDEPLOY price_updater", updater);
@@ -81,6 +86,11 @@ contract DeployNetworkTestnet is Stored {
         quotes.setMaker(keeper, true);
         usd.mint(keeper, 200_000e6);
         console2.log("MARKETSDEPLOY quote_adapter", address(quotes));
+        _tail(factory, deployer, keeper);
+        vm.stopBroadcast();
+    }
+
+    function _tail(VaultFactory factory, address deployer, address keeper) internal {
         LiquidityVaultFactory lf = new LiquidityVaultFactory(keeper);
         console2.log("MARKETSDEPLOY liquidity_factory", address(lf));
         address cctpUsdc = vm.envOr("CCTP_USDC", address(0));
@@ -94,8 +104,7 @@ contract DeployNetworkTestnet is Stored {
             console2.log("MARKETSDEPLOY cctp_adapter", address(cctp));
         }
         factory.create(deployer);
-        console2.log("MARKETSDEPLOY vault", vault);
-        vm.stopBroadcast();
+        console2.log("MARKETSDEPLOY vault", factory.vaultOf(deployer));
     }
 
     /// The test dollars, factory and market. RESUME_TUSD (the test dollars of a run that stopped right after
