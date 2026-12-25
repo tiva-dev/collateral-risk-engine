@@ -728,7 +728,7 @@ contract AgentAuditTest is ReviewBase {
         mkt.setKeys(address(0x9999), keeper);
         assertEq(mkt.loan(id).pendingFrom, 0);
         vm.prank(keeper);
-        vm.expectRevert(LombardMarketV2.NotAllowed.selector);
+        vm.expectRevert(LombardMarketV2.NotLiquidatable.selector);
         mkt.marginCall(id);                                                                     // nor called on them
         vm.warp(vm.getBlockTimestamp() + 1 days);
         oUsdc.set(1500e36);
