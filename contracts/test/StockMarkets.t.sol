@@ -193,6 +193,21 @@ contract StockMarketsTest is Test {
         sm.push(f, p, _now());
     }
 
+    function test_an_older_quote_never_replaces_a_newer_one() public {
+        (, address feed) = _open();
+        (address[] memory f, uint256[] memory p, uint256[] memory at) = (new address[](1), new uint256[](1), new uint256[](1));
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        (f[0], p[0], at[0]) = (feed, META_700 * 102 / 100, vm.getBlockTimestamp());
+        vm.startPrank(keeper);
+        sm.push(f, p, at);
+        (p[0], at[0]) = (META_700, vm.getBlockTimestamp() - 60);
+        sm.push(f, p, at);                                       // skipped, not refused: the rest of a batch goes on
+        (uint256 now_, uint256 when) = StockPriceFeed(feed).latest();
+        assertEq(now_, META_700 * 102 / 100);
+        assertEq(when, vm.getBlockTimestamp());
+        vm.stopPrank();
+    }
+
     function test_a_market_on_an_independent_feed_lombard_never_prices() public {
         StockPriceFeed chainlinkLike = new StockPriceFeed(address(metax), address(usdc));   // any IOracle
         chainlinkLike.init("META", META_700);

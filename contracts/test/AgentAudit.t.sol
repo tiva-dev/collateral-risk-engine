@@ -513,6 +513,24 @@ contract AgentAuditTest is ReviewBase {
         vm.stopPrank();
     }
 
+    /// Announced and taken back within the delay: no vault ever could use it, so none may "leave" it.
+    function test_a_venue_that_never_was_listed_is_not_known() public {
+        _vault(bob);                                                                           // so that the lists wait
+        GreedyVenue g = new GreedyVenue();
+        vm.startPrank(admin);
+        factory.setDefiVenue(address(g), true);
+        factory.setDefiVenue(address(g), false);
+        vm.stopPrank();
+        assertFalse(factory.defiVenueKnown(address(g)));
+        vm.prank(admin);
+        factory.setDefiVenue(address(g), true);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
+        assertTrue(factory.defiVenue(address(g)));
+        vm.prank(admin);
+        factory.setDefiVenue(address(g), false);
+        assertTrue(factory.defiVenueKnown(address(g)));
+    }
+
     /// Taken off the list because it turned hostile: a repayment gives it that much and no more.
     function test_a_repayment_lets_the_venue_take_only_that() public {
         GreedyVenue g = new GreedyVenue();
@@ -683,6 +701,24 @@ contract AgentAuditTest is ReviewBase {
         assertEq(mkt.assetConfig(address(usdc), address(ngn)).lastPrice, 900e36);
         oUsdc.setAt(0, 0);
         assertEq(mkt.callLtvBps(id), uint256(9_000_000) * 10_000 / 13_500_000);
+    }
+
+    /// Off the list, an asset backs no withdrawal, whatever its feed still says.
+    function test_a_delisted_asset_backs_no_withdrawal() public {
+        (MockToken x, MockOracle ox) = _stock(18, 1e30);
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 10_000e6);
+        uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 6_000_000e6);           // 40%
+        x.mint(address(v), 100e18);                                                             // 100m more
+        vm.prank(bob);
+        mkt.includeAsset(id, address(x));
+        _list(x, ox, false);
+        uint64 dl = uint64(vm.getBlockTimestamp() + 600);
+        bytes32 h = keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, address(usdc), uint256(5_000e6), uint16(6500), uint64(9911), dl));
+        bytes memory sig = _sign(h);
+        vm.prank(bob);
+        vm.expectRevert(LombardMarketV2.OverLtv.selector);
+        mkt.withdrawCollateral(id, address(usdc), 5_000e6, bob, 6500, 9911, dl, sig);
     }
 
     /// Friday's call, a holiday on Monday, prices again on Tuesday: the keeper can still sell.

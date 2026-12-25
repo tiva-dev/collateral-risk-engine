@@ -167,6 +167,34 @@ contract AdaptersTest is Test {
         assertEq(tsla.balanceOf(vault), 10e18);
     }
 
+    /// The keeper's own minimum, tighter than the market's floor: a pool pushed around in between can't use up the rest.
+    function test_the_sellers_own_minimum_holds() public {
+        uint256 id = _open();
+        uint256 fair = 3e18 * oTsla.price() / 1e36;
+        router.setHaircut(200);                                  // 2% off: over the market's floor of 3%
+        bytes memory path = abi.encodePacked(fair * 995 / 1000, address(tsla), uint24(3000), address(usdc));
+        vm.prank(keeper);
+        vm.expectRevert(bytes("Too little received"));
+        mkt.liquidate(id, address(tsla), 3e18, pools, path);
+        vm.prank(keeper);
+        mkt.liquidate(id, address(tsla), 3e18, pools, _path());
+    }
+
+    /// A maker signed for 1, and a token that taxes its transfers delivers less: no sale.
+    function test_a_maker_is_not_given_less_than_it_signed_for() public {
+        vm.prank(owner);
+        quotes.setCaller(address(this), true);
+        bytes memory q = _quote(1e18, 100e6, 21);
+        vm.prank(exchange);
+        tsla.transfer(address(quotes), 0.99e18);
+        vm.expectRevert(QuoteAdapter.BadQuote.selector);
+        quotes.sell(address(tsla), address(usdc), 1e18, 0, address(this), q);
+        vm.prank(exchange);
+        tsla.transfer(address(quotes), 0.0095e18);               // within a thousandth
+        quotes.sell(address(tsla), address(usdc), 1e18, 0, address(this), q);
+        assertEq(usdc.balanceOf(address(this)), 100e6);
+    }
+
     function test_a_path_to_another_token_is_refused() public {
         uint256 id = _open();
         MockToken other = new MockToken("OTHER", 6);

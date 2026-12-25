@@ -860,6 +860,14 @@ contract ChainlinkOracleTest is ReviewBase {
         _refused(o);
     }
 
+    /// Chainlink's uptime feed says "up, since 0" while a round is not finished: not an answer.
+    function test_an_uptime_feed_without_a_start_is_not_an_answer() public {
+        ChainlinkOracle o = _btc(address(usdc), false);
+        o.price();
+        up.set(0, 0, vm.getBlockTimestamp());
+        _refused(o);
+    }
+
     function test_a_wrong_setup_is_refused() public {
         ChainlinkOracle.Feed memory none;
         vm.expectRevert(ChainlinkOracle.BadFeed.selector);

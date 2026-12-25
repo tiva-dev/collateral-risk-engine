@@ -10,7 +10,7 @@ Wallets for individuals, for partners and for Tiva itself, on every EVM network,
 |---|---|---|
 | User | A person or company | Holding and spending any asset. Cards can be connected. |
 | Treasury | A partner | The partner's central balance. |
-| Child | Its parent's owner | A partner's customer or deposit address. It either lets anyone push what it receives on to its parent, or holds its own balance. Tiva's debits and the owner's signed transfers work on both. |
+| Child | Its parent's owner | A partner's customer or deposit address. It either sweeps what it receives into its parent, or holds its own balance. Tiva's debits and the owner's signed transfers work on both. |
 | Master | Tiva | Where debits land. It can have children of its own. |
 | Connected | The user | A wallet the user already has. The money stays there until the tap. |
 
@@ -43,11 +43,14 @@ On-chain, a sale can't bring less than the price minus a limit (5% unless set lo
 
 | Key | What a thief could do | What stops it |
 |---|---|---|
-| Operator (Tiva's service) | Debit any wallet, but only to the Master wallet or a listed one. Sell assets for payments, losing at most the limit on each sale. | Remove the operator: at once. |
-| Price signer | Nothing alone. | Remove it: at once. |
-| Hub owner (a multisig) | Add a destination, an operator, a price signer, a sale adapter or a new price source, each working only after two days. | The two days. Sales of an asset can be stopped at once. |
+| Operator (Tiva's service) | Debit any wallet, but only to the Master wallet or a listed one. Burn part of customers' other assets through bad sales: at most the limit on each sale, and at most $10,000 a day over all wallets (the owner can change it). | The guardian removes it at once. |
+| Price signer | Nothing alone. | The owner or the guardian removes it at once. |
+| Hub owner (a multisig) | Queue changes: a new destination, operator, price signer, sale route or price source, or taking Tiva's own operator off the list (two days each); a new owner (four days); a new guardian (seven days). | The guardian cancels each at once, except a new guardian. |
+| Guardian | Take things off the lists, so payments stop until they are back on (two days). It can't add anything or move money. | The owner replaces it after seven days. |
 
-Because a new operator or price signer also waits two days, a spare of each must be listed from the start.
+**The guardian** is a second multisig held by other people. Without it a stolen owner key would win after the delays, because nobody else could undo its changes. If the owner's key is stolen for good, Tiva has at least seven days, with its own operator still working, to move customers' money to a safe listed wallet.
+
+Because a new operator or price signer also waits two days, a spare of each must be listed from the start. No wallet can be created on a network until its lists, operator and guardian are in place.
 
 USDC is spent first, then the user's chosen order, then the cheapest to sell. One payment uses one network, and the money lands in the Master wallet's address there.
 
@@ -77,7 +80,10 @@ Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.d
 
 - Every decision about a wallet is made one at a time, against its balance less everything already promised.
 - A payment's reference gives it a fixed id, and the contract accepts an id once, so a retry can't pay twice.
-- A transaction is saved in the database before it is sent. If the answer is lost, the money stays reserved until the network shows what happened, three blocks deep, and the wallet itself is asked whether it paid.
+- A transaction is saved in the database before it is sent. If the answer is lost, the money stays reserved until the network shows what happened, a few seconds' worth of blocks deep, and the wallet itself is asked whether it paid.
+- A payment is never called failed until ten minutes have passed with no trace of it, so an owner isn't led to pay twice.
+- If a transaction waits more than five minutes, it is sent again with the same number and a higher fee.
+- **After restoring the database from a backup,** set `CRI_WALLETS_AFTER_RESTORE=true` until everything is reconciled. Payments are then refused unless every network has confirmed it hasn't already made them.
 - Nothing is sent to a wallet that isn't deployed yet, because such a call would look successful and move nothing.
 
 ## Not done yet
@@ -86,5 +92,6 @@ Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.d
 2. Live prices, depth and sale routes for assets other than USDC. Until then the API counts only USDC as spendable.
 3. The API for connected wallets.
 4. Balances kept in memory. Today a debit reads each network first, which is too slow for a card's one-second limit.
-5. Deposits of a network's own coin show in the balance but aren't recorded as transactions, and aren't swept automatically.
-6. Card payments on top, an external audit, and legal review.
+5. Deposits of a network's own coin show in the balance but aren't recorded as transactions, and aren't swept automatically. The same goes for money sent to an address before its wallet was created with us.
+6. Known limits: an NFT sent to a wallet can't be taken out. Deposits under a dollar are recorded, but don't set up a contract or get swept. A network added later starts with the hub's first owner, so that key must stay safe even after it is replaced.
+7. Card payments on top, an external audit, and legal review.
