@@ -29,6 +29,7 @@ contract VaultRefusalsTest is LombardMarketV2Test {
     function _ready(bool automatic) internal returns (uint64 offerId, address[] memory a, uint256[] memory q) {
         vm.prank(exchange);
         tsla.transfer(vault, 10e18);
+        vm.prank(borrower);
         factory.create(borrower);
         offerId = _offer(automatic);
         (a, q) = _one(address(tsla), 10e18);
@@ -40,7 +41,7 @@ contract VaultRefusalsTest is LombardMarketV2Test {
     }
 
     function _wsig(uint256 id, address asset, uint256 amount, uint16 max, uint64 n, uint64 dl) internal view returns (bytes memory) {
-        return _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, asset, amount, max, n, dl)));
+        return _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, asset, amount, max, mkt.loan(id).withdrawals, n, dl)));
     }
 
     function test_only_the_owner_configures_and_not_wrongly() public {
@@ -272,9 +273,11 @@ contract VaultRefusalsTest is LombardMarketV2Test {
         assertEq(mkt.levelsNow(id).callBps, 6600);                                 // looser: at once
         vm.expectRevert(LombardMarketV2.NonceUsed.selector);
         mkt.updateLevels(id, lv, 800, dl, sig);
+        ++dl;
         sig = _levels(id, 7600, 7600, 5600, 801, dl);
         vm.expectRevert(LombardMarketV2.BadLevels.selector);
         mkt.updateLevels(id, _lv(7600, 7600, 5600), 801, dl, sig);
+        ++dl;
         sig = _levels(id, 6000, 7000, 5000, 802, dl);
         mkt.updateLevels(id, _lv(6000, 7000, 5000), 802, dl, sig);
         assertEq(mkt.levelsNow(id).liquidationBps, 7600);                          // tighter: after the cure window
@@ -339,6 +342,7 @@ contract VaultRefusalsTest is LombardMarketV2Test {
     // ---------------------------------------------------------------- the vault and the factory
 
     function test_the_vault_refuses_strangers_and_unsaved_addresses() public {
+        vm.prank(borrower);
         LombardVault v = LombardVault(payable(factory.create(borrower)));
         MarketParams memory p = MarketParams(address(usdc), address(tsla), address(1), address(1), 1);
         bytes4 no = LombardVault.NotOwner.selector;
@@ -383,6 +387,7 @@ contract VaultRefusalsTest is LombardMarketV2Test {
         vm.expectRevert(venue);
         v.aaveWithdraw(bad, address(tsla), 1);
         vm.stopPrank();
+        vm.etch(bad, hex"00");
         vm.prank(owner);
         factory.setBridgeAdapter(bad, true);
         vm.warp(block.timestamp + 2 days);
@@ -396,6 +401,7 @@ contract VaultRefusalsTest is LombardMarketV2Test {
         WrappedNative w = new WrappedNative("Wrapped Ether", "WETH");
         vm.prank(owner);
         factory.setWrappedNative(address(w));
+        vm.prank(borrower);
         LombardVault v = LombardVault(payable(factory.create(borrower)));
         vm.deal(address(v), 2 ether);
         assertEq(v.wrapNative(), 2 ether);
@@ -434,9 +440,10 @@ contract VaultRefusalsTest is LombardMarketV2Test {
         vm.expectRevert(VaultFactory.NoImplementation.selector);
         factory.proposeImplementation(bad);
         VaultFactory empty = new VaultFactory(owner);
+        vm.stopPrank();
+        vm.prank(borrower);
         vm.expectRevert(VaultFactory.NotReady.selector);
         empty.create(borrower);
-        vm.stopPrank();
     }
 
     function test_the_pushed_price_is_set_only_by_its_updater_or_owner() public {

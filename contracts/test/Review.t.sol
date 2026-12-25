@@ -102,7 +102,10 @@ abstract contract ReviewBase is Test {
         mkt.updateLevels(id, lv, n, dl, _sign(keccak256(abi.encode(mkt.LEVEL_UPDATE_TYPEHASH(), id, lh, n, dl))));
     }
 
-    function _vault(address who) internal returns (LombardVault) { return LombardVault(payable(factory.create(who))); }
+    function _vault(address who) internal returns (LombardVault) {
+        vm.prank(who);
+        return LombardVault(payable(factory.create(who)));
+    }
 }
 
 /// A worthless token anyone can deploy. Its transferFrom gives its maker control in the middle of the refinancing.
@@ -238,7 +241,7 @@ contract ReviewTest is ReviewBase {
     // ---------------------------------------------------------------- H-2: one key, two powers
 
     function test_H2_the_key_that_sets_a_price_cannot_sell_at_it() public {
-        PushOracle o = new PushOracle(admin, keeper, "BTC");
+        PushOracle o = new PushOracle(admin, address(0x1234), "BTC");
         uint256 fair = oBtc.price();
         vm.prank(admin);
         o.set(fair);
@@ -251,13 +254,15 @@ contract ReviewTest is ReviewBase {
         LombardVault v = _vault(bob);
         btc.mint(address(v), 5e8);
         uint256 id = _borrow(bob, ngnOffer, v, address(btc), 5e8, 425_000_000e6);
+        vm.prank(admin);
+        o.setUpdater(keeper);                                                   // the roles mixed up later
         vm.startPrank(keeper);
         vm.expectRevert(PushOracle.BadPrice.selector);
         o.set(1);                                                               // at most 15% in ten minutes
         o.set(fair * 86 / 100);
         vm.warp(vm.getBlockTimestamp() + 20 minutes);
         o.set(fair * 74 / 100);
-        bytes memory path = abi.encodePacked(address(btc), uint24(3000), address(ngn));
+        bytes memory path = abi.encodePacked(uint256(0), address(btc), uint24(3000), address(ngn));
         vm.expectRevert(LombardMarketV2.SameKey.selector);
         mkt.liquidate(id, address(btc), 1e8, ISwapAdapter(address(pa)), path);
         vm.stopPrank();
@@ -278,7 +283,7 @@ contract ReviewTest is ReviewBase {
         LombardVault v = _vault(bob);
         usdc.mint(address(v), 10_000e6);
         uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_000_000e6);
-        stock.mint(address(v), 1);
+        stock.mint(address(v), 1e18);
         vm.prank(bob);
         mkt.includeAsset(id, address(stock));
         MockAdapter sale = new MockAdapter(oUsdc);
@@ -291,16 +296,13 @@ contract ReviewTest is ReviewBase {
         mkt.liquidate(id, address(usdc), 1_000e6, sale, "");
         assertEq(usdc.balanceOf(address(v)), 9_000e6);
         os.setAt(0, 0);                                                         // no price at all
-        vm.expectRevert(LombardMarketV2.StaleOracle.selector);
-        mkt.liquidate(id, address(usdc), 1_000e6, sale, "");
+        mkt.liquidate(id, address(usdc), 1_000e6, sale, "");                    // the last price used here, half as much again
         vm.stopPrank();
         vm.prank(admin);
         mkt.listAsset(address(stock), address(ngn), IPriceOracle(address(os)), 3600, 300, false);
         vm.prank(keeper);
         mkt.liquidate(id, address(usdc), 1_000e6, sale, "");                    // off the list, it counts for nothing
-        vm.expectRevert(LombardMarketV2.StaleOracle.selector);
-        mkt.ltvBps(id);
-        assertGt(mkt.callLtvBps(id), 0);
+        assertEq(mkt.ltvBps(id), mkt.callLtvBps(id));
     }
 
     /// The borrower has the benefit of the doubt on an old price: half as much again.
@@ -423,7 +425,7 @@ contract ReviewTest is ReviewBase {
         oBtc.set(oBtc.price());
         bytes memory path = abi.encodePacked(address(btc), uint24(3000), address(ngn));
         vm.prank(keeper);
-        mkt.liquidate(id, address(btc), 0.5e8, ISwapAdapter(address(pa)), path);
+        mkt.liquidate(id, address(btc), 0.5e8, ISwapAdapter(address(pa)), abi.encodePacked(uint256(0), path));
         assertEq(btc.balanceOf(address(pa)), 0);
         assertEq(btc.balanceOf(address(mkt)), 0);
         assertEq(btc.balanceOf(address(v)), 0.51e8);
@@ -456,7 +458,7 @@ contract ReviewTest is ReviewBase {
 
     function test_a_sale_does_not_overshoot_the_target() public {
         vm.prank(admin);
-        mkt.listAsset(address(btc), address(ngn), IPriceOracle(address(oBtc)), 3600, 2000, true);
+        mkt.listAsset(address(btc), address(ngn), IPriceOracle(address(oBtc)), 3600, 1500, true);
         LombardVault v = _vault(bob);
         btc.mint(address(v), 1e8);
         uint256 id = _borrow(bob, ngnOffer, v, address(btc), 1e8, 85_000_000e6);
@@ -468,7 +470,7 @@ contract ReviewTest is ReviewBase {
         uint256 raise = (85_000_000e6 - value * 6000 / 10000) * 10000 / 4000;
         vm.prank(keeper);
         vm.expectRevert(LombardMarketV2.TooMuch.selector);
-        mkt.liquidate(id, address(btc), raise * 1e8 / value * 10000 / 8000, sale, "");
+        mkt.liquidate(id, address(btc), raise * 1e8 / value * 10000 / 8500, sale, "");
         vm.prank(keeper);
         mkt.liquidate(id, address(btc), raise * 1e8 / value, sale, "");
         assertApproxEqAbs(mkt.ltvBps(id), 6000, 2);
@@ -513,23 +515,27 @@ contract ReviewTest is ReviewBase {
     }
 
     function test_M6_additions_to_the_lists_wait_and_removals_do_not() public {
+        for (uint160 i = 0x51; i < 0x54; ++i) vm.etch(address(i), hex"00");
         vm.prank(admin);
-        factory.setDefiVenue(address(1), true);
-        assertTrue(factory.defiVenue(address(1)), "before the first vault: at once");
+        vm.expectRevert(VaultFactory.NotReady.selector);                         // nothing is there
+        factory.setDefiVenue(address(0x54), true);
+        vm.prank(admin);
+        factory.setDefiVenue(address(0x51), true);
+        assertTrue(factory.defiVenue(address(0x51)), "before the first vault: at once");
         _vault(bob);
         vm.startPrank(admin);
-        factory.setDefiVenue(address(2), true);
-        factory.setBridgeAdapter(address(3), true);
-        assertFalse(factory.defiVenue(address(2)));
+        factory.setDefiVenue(address(0x52), true);
+        factory.setBridgeAdapter(address(0x53), true);
+        assertFalse(factory.defiVenue(address(0x52)));
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        factory.setDefiVenue(address(2), true);                                  // asking again changes nothing
+        factory.setDefiVenue(address(0x52), true);                                  // asking again changes nothing
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        assertTrue(factory.defiVenue(address(2)));
-        assertTrue(factory.bridgeAdapter(address(3)));
-        factory.setDefiVenue(address(2), false);
-        factory.setBridgeAdapter(address(3), false);
-        assertFalse(factory.defiVenue(address(2)));
-        assertFalse(factory.bridgeAdapter(address(3)));
+        assertTrue(factory.defiVenue(address(0x52)));
+        assertTrue(factory.bridgeAdapter(address(0x53)));
+        factory.setDefiVenue(address(0x52), false);
+        factory.setBridgeAdapter(address(0x53), false);
+        assertFalse(factory.defiVenue(address(0x52)));
+        assertFalse(factory.bridgeAdapter(address(0x53)));
         vm.stopPrank();
     }
 
@@ -563,7 +569,7 @@ contract ReviewTest is ReviewBase {
         vm.prank(lender);
         factory.create(lender);                                                  // one's own, still possible
         vm.warp(vm.getBlockTimestamp() + 7 days);
-        vm.prank(thief);
+        vm.prank(bob);
         address v = factory.create(bob);                                         // due: it activates by itself
         assertEq(factory.implementation(), next);
         bytes memory c = v.code;
@@ -582,6 +588,7 @@ contract ReviewTest is ReviewBase {
         factory.create(bob);
         vm.prank(admin);
         factory.setPaused(false);
+        vm.prank(bob);
         factory.create(bob);
     }
 
@@ -649,17 +656,24 @@ contract ReviewStocksTest is ReviewBase {
     function setUp() public override {
         super.setUp();
         morpho = new MiniMorpho(irm);
-        sm = new StockMarkets(admin, IMorphoCreate(address(morpho)), keeper);
+        sm = new StockMarkets(admin, IMorphoCreate(address(morpho)), keeper, true);
+        vm.prank(admin);
+        sm.setMaxStep(2500);
         nvda = new MockToken("NVDAx", 18);
         vm.prank(admin);
         (, feed) = sm.open(address(nvda), address(usdc), "NVDA", P, irm, 0.625e18);
         vm.warp(vm.getBlockTimestamp() + 1 days);
     }
 
+    function _now(uint256 n) internal view returns (uint256[] memory ats) {
+        ats = new uint256[](n);
+        for (uint256 i; i < n; ++i) ats[i] = vm.getBlockTimestamp();
+    }
+
     function _push(address who, uint256 p) internal {
         (address[] memory f, uint256[] memory q) = _one(feed, p);
         vm.prank(who);
-        sm.push(f, q);
+        sm.push(f, q, _now(f.length));
     }
 
     function test_M2_two_pushes_either_side_of_a_window_stay_within_the_step() public {
@@ -694,7 +708,7 @@ contract ReviewStocksTest is ReviewBase {
         MockToken amd = new MockToken("AMDx", 18);
         vm.prank(admin);
         (, address f77) = sm.open(address(amd), address(usdc), "AMD", P, irm, 0.77e18);
-        assertEq(sm.stepOf(feed), 2500);
+        assertEq(sm.stepOf(feed), 3000);                                         // and never more than maxStepBps
         assertEq(sm.stepOf(f77), 1493);                                          // half of the 29.87% above 77%
     }
 
@@ -745,14 +759,14 @@ contract ReviewStocksTest is ReviewBase {
         vm.expectEmit();
         emit StockMarkets.Skipped(f2, P * 70 / 100);
         vm.prank(keeper);
-        sm.push(f, q);
+        sm.push(f, q, _now(f.length));
         assertEq(StockPriceFeed(f2).price(), P);
         assertEq(StockPriceFeed(feed).price(), P * 101 / 100);
         assertEq(StockPriceFeed(feed).updater(), keeper);
         f[0] = address(oBtc);
         vm.prank(keeper);
         vm.expectRevert(abi.encodeWithSelector(StockMarkets.BadPrice.selector, address(oBtc)));
-        sm.push(f, q);
+        sm.push(f, q, _now(f.length));
     }
 }
 
@@ -816,7 +830,7 @@ contract ChainlinkOracleTest is ReviewBase {
         _refused(o);                                                              // BTC's answer is old
         btcUsd.set(90_000e8, 1, t);
         (, uint256 at) = o.latest();
-        assertEq(at, t - 2 hours);                                                // the older of the two feeds
+        assertEq(at, t);                                                          // each feed within its own age: a price for now
         btcUsd.set(999e8, 1, t);
         _refused(o);
         btcUsd.set(-1, 1, t);
@@ -843,6 +857,14 @@ contract ChainlinkOracleTest is ReviewBase {
         vm.warp(t + 1 hours);
         o.price();
         up.kill();
+        _refused(o);
+    }
+
+    /// Chainlink's uptime feed says "up, since 0" while a round is not finished: not an answer.
+    function test_an_uptime_feed_without_a_start_is_not_an_answer() public {
+        ChainlinkOracle o = _btc(address(usdc), false);
+        o.price();
+        up.set(0, 0, vm.getBlockTimestamp());
         _refused(o);
     }
 

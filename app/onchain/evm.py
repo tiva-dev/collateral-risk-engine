@@ -46,9 +46,9 @@ def _f1600(a: list[list[int]]) -> None:
 
 def keccak256(data: bytes) -> bytes:
     rate = 136
-    msg = bytearray(data) + b"\x01" + b"\x00" * ((-len(data) - 2) % rate) + b"\x80"
-    if len(msg) % rate:  # data of rate-1 bytes: the 0x01 and 0x80 share one byte
-        raise AssertionError("padding")
+    msg = bytearray(data) + b"\0" * (rate - len(data) % rate)
+    msg[len(data)] ^= 0x01
+    msg[-1] ^= 0x80                      # the same byte when only one is left to pad (135 mod 136): 0x81
     a = [[0] * 5 for _ in range(5)]
     for off in range(0, len(msg), rate):
         block = msg[off:off + rate]
@@ -279,10 +279,12 @@ def level_update_digest(chain_id: int, market: str, *, loan_id: int, levels: tup
 
 
 def withdrawal_digest(chain_id: int, market: str, *, loan_id: int, asset: str, amount: int, max_ltv_bps: int,
-                      nonce: int, deadline: int, version: int = 1) -> bytes:
-    sh = keccak256(keccak256(WITHDRAWAL_TYPE) + encode(
-        (loan_id, "uint256"), (asset, "address"), (amount, "uint256"), (max_ltv_bps, "uint16"), (nonce, "uint64"),
-        (deadline, "uint64")))
+                      nonce: int, deadline: int, version: int = 1, count: int | None = None) -> bytes:
+    """``count``: how many withdrawals the loan has had (markets of 25 Dec 2026; None before)."""
+    kind = WITHDRAWAL_TYPE if count is None else WITHDRAWAL_TYPE.replace(b"uint64 nonce", b"uint64 count,uint64 nonce")
+    sh = keccak256(keccak256(kind) + encode(
+        (loan_id, "uint256"), (asset, "address"), (amount, "uint256"), (max_ltv_bps, "uint16"),
+        *([] if count is None else [(count, "uint64")]), (nonce, "uint64"), (deadline, "uint64")))
     return typed_digest(market_domain(chain_id, market, version), sh)
 
 
@@ -318,5 +320,7 @@ def sign_legacy_tx(private_key: int, *, nonce: int, gas_price: int, gas: int, to
     to_b = bytes.fromhex(to.removeprefix("0x"))
     unsigned = rlp([nonce, gas_price, gas, to_b, value, data, chain_id, 0, 0])
     sig = sign_digest(private_key, keccak256(unsigned))
+    if recover(keccak256(unsigned), sig.r.to_bytes(32, "big") + sig.s.to_bytes(32, "big") + bytes([sig.v])) != address_of(private_key):
+        raise RuntimeError("the signature does not lead back to its key: nothing is sent")
     v = (sig.v - 27) + chain_id * 2 + 35
     return rlp([nonce, gas_price, gas, to_b, value, data, v, sig.r, sig.s])

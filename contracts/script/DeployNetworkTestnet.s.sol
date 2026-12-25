@@ -61,6 +61,7 @@ contract DeployNetworkTestnet is Stored {
             PushOracle o = new PushOracle(deployer, updater, a[0]);
             o.set(vm.parseUint(a[2]) * 10 ** (36 - uint256(dec)));   // tUSD units per token unit, x1e36
             mkt.listAsset(address(t), address(usd), IPriceOracle(address(o)), 4 days, 500, true);
+            _ceiling(mkt, address(t), address(usd), a[0]);
             t.mint(deployer, 1_000 * 10 ** uint256(dec));
             for (uint256 j; j < demo.length; ++j) {
                 string[] memory dm = vm.split(demo[j], ":");
@@ -114,6 +115,12 @@ contract DeployNetworkTestnet is Stored {
         factory.setMarket(address(mkt));
     }
 
+    /// Bitcoin and ether may be lent against up to 85%; everything else stays at the market's own 75%.
+    function _ceiling(LombardMarketV2 mkt, address asset, address usd, string memory sym) internal {
+        bytes32 h = keccak256(bytes(sym));
+        if (h == keccak256("BTC") || h == keccak256("ETH")) mkt.setMaxLtv(asset, usd, 8500);
+    }
+
     /// The native coin as collateral: its wrapped token (the chain's own, or a test one), listed at the
     /// coin's price, and a little of the coin itself in the demo vault (it counts without being wrapped).
     function _native(VaultFactory factory, LombardMarketV2 mkt, TestUSD usd, address deployer, address keeper,
@@ -132,6 +139,7 @@ contract DeployNetworkTestnet is Stored {
         PushOracle o = new PushOracle(deployer, updater, string.concat("W", sym));
         o.set(vm.envUint("NATIVE_PRICE_E6") * 1e18);         // tUSD (6 decimals) per wei, x1e36
         mkt.listAsset(w, address(usd), IPriceOracle(address(o)), 4 days, 500, true);
+        _ceiling(mkt, w, address(usd), sym);
         console2.log(string.concat("MARKETSDEPLOY asset W", sym, " 18"), w);
         console2.log(string.concat("MARKETSDEPLOY oracle W", sym), address(o));
         uint256 demoNative = vm.envOr("DEMO_NATIVE", uint256(0));

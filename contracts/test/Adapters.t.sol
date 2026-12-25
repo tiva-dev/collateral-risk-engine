@@ -111,6 +111,7 @@ contract AdaptersTest is Test {
     function _open() internal returns (uint256 id) {
         vm.prank(exchange);
         tsla.transfer(vault, 10e18);
+        vm.prank(borrower);
         factory.create(borrower);
         vm.prank(lender);
         uint64 offerId = mkt.postOffer(IERC20(address(usdc)), true, new address[](0), 0, 1200, 90 days, 1 days, true,
@@ -131,7 +132,7 @@ contract AdaptersTest is Test {
     }
 
     function _path() internal view returns (bytes memory) {
-        return abi.encodePacked(address(tsla), uint24(3000), address(usdc));
+        return abi.encodePacked(uint256(0), address(tsla), uint24(3000), address(usdc));
     }
 
     function _quote(uint256 amountIn, uint256 amountOut, uint256 n) internal view returns (bytes memory) {
@@ -154,7 +155,7 @@ contract AdaptersTest is Test {
         assertLt(mkt.ltvBps(id), 7500);
         assertEq(tsla.balanceOf(address(pools)), 0);
         assertEq(tsla.allowance(address(pools), address(router)), 0);
-        assertEq(router.lastPath(), _path());
+        assertEq(router.lastPath(), abi.encodePacked(address(tsla), uint24(3000), address(usdc)));
     }
 
     function test_a_pool_paying_below_the_markets_floor_is_refused() public {
@@ -166,13 +167,41 @@ contract AdaptersTest is Test {
         assertEq(tsla.balanceOf(vault), 10e18);
     }
 
+    /// The keeper's own minimum, tighter than the market's floor: a pool pushed around in between can't use up the rest.
+    function test_the_sellers_own_minimum_holds() public {
+        uint256 id = _open();
+        uint256 fair = 3e18 * oTsla.price() / 1e36;
+        router.setHaircut(200);                                  // 2% off: over the market's floor of 3%
+        bytes memory path = abi.encodePacked(fair * 995 / 1000, address(tsla), uint24(3000), address(usdc));
+        vm.prank(keeper);
+        vm.expectRevert(bytes("Too little received"));
+        mkt.liquidate(id, address(tsla), 3e18, pools, path);
+        vm.prank(keeper);
+        mkt.liquidate(id, address(tsla), 3e18, pools, _path());
+    }
+
+    /// A maker signed for 1, and a token that taxes its transfers delivers less: no sale.
+    function test_a_maker_is_not_given_less_than_it_signed_for() public {
+        vm.prank(owner);
+        quotes.setCaller(address(this), true);
+        bytes memory q = _quote(1e18, 100e6, 21);
+        vm.prank(exchange);
+        tsla.transfer(address(quotes), 0.99e18);
+        vm.expectRevert(QuoteAdapter.BadQuote.selector);
+        quotes.sell(address(tsla), address(usdc), 1e18, 0, address(this), q);
+        vm.prank(exchange);
+        tsla.transfer(address(quotes), 0.0095e18);               // within a thousandth
+        quotes.sell(address(tsla), address(usdc), 1e18, 0, address(this), q);
+        assertEq(usdc.balanceOf(address(this)), 100e6);
+    }
+
     function test_a_path_to_another_token_is_refused() public {
         uint256 id = _open();
         MockToken other = new MockToken("OTHER", 6);
         vm.prank(keeper);
         vm.expectRevert(PoolAdapter.BadPath.selector);
-        mkt.liquidate(id, address(tsla), 3e18, pools, abi.encodePacked(address(tsla), uint24(3000), address(other)));
-        bytes memory twoHops = abi.encodePacked(address(tsla), uint24(3000), address(other), uint24(500), address(usdc));
+        mkt.liquidate(id, address(tsla), 3e18, pools, abi.encodePacked(uint256(0), address(tsla), uint24(3000), address(other)));
+        bytes memory twoHops = abi.encodePacked(uint256(0), address(tsla), uint24(3000), address(other), uint24(500), address(usdc));
         vm.prank(keeper);
         mkt.liquidate(id, address(tsla), 3e18, pools, twoHops);  // via another token, ending in the loan token: fine
     }
@@ -193,7 +222,7 @@ contract AdaptersTest is Test {
         vm.stopPrank();
         uint256 id = _open();
         vm.prank(keeper);
-        mkt.liquidate(id, address(tsla), 3e18, slip, abi.encodePacked(address(tsla), uint24(100), address(usdc)));
+        mkt.liquidate(id, address(tsla), 3e18, slip, abi.encodePacked(uint256(0), address(tsla), uint24(100), address(usdc)));
         assertEq(tsla.balanceOf(vault), 7e18);
     }
 

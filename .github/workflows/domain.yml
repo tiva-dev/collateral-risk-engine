@@ -38,7 +38,7 @@ jobs:
       P: tiva-cri-stg-cda9
       REGION: europe-west1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: cfg
         run: |
           echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
@@ -47,13 +47,13 @@ jobs:
           echo "hosts=$(jq -r '.hosts | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
           echo "all=$(jq -r '(.hosts + (.demo_hosts // [])) | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
       - id: auth
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
           token_format: access_token
           access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
         with:
           install_components: beta
       - name: Site-verification token
@@ -114,7 +114,7 @@ jobs:
       REGION: europe-west1
       PROD_SA: cri-deployer@tiva-cri-prd-cda9.iam.gserviceaccount.com
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: cfg
         run: |
           echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
@@ -122,13 +122,13 @@ jobs:
           echo "hosts=$(jq -r '.hosts | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
           echo "demo=$(jq -r '(.demo_hosts // []) | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
       - id: auth
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
           token_format: access_token
           access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
         with:
           install_components: beta
       - name: Add the production deployer as an owner of the domain
@@ -170,16 +170,16 @@ jobs:
       P: tiva-cri-prd-cda9
       REGION: europe-west1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: cfg
         run: |
           echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
           echo "hosts=$(jq -r '.hosts | join(" ")' infra/requests/domain.json)" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-prd-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
         with:
           install_components: beta
       - name: Create the production mappings

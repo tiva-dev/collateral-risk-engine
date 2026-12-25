@@ -11,9 +11,8 @@ interface IStockKeeper {
 /// @notice ``price()`` is Morpho's oracle interface: loan-token units per collateral-token unit, times
 /// 1e36 (so it already accounts for both tokens' decimals). ``latest()`` is the same price with its
 /// time, as LombardMarketV2 reads it. Only the StockMarkets contract that created it sets the price.
-/// It never reverts on read: Morpho would then block repayments' collateral withdrawals and
-/// liquidations alike, so a stale price is guarded where it is set (Lombard's keeper, every few
-/// minutes in market hours; the last close outside them), not where it is read.
+/// An old price doesn't make ``price()`` revert: Morpho would then block collateral withdrawals and
+/// liquidations alike. A pause does (a split, a halt, a stolen key), on purpose, until the owner sets a price.
 contract StockPriceFeed is IPriceOracle {
     address public immutable markets;
     address public immutable collateral;     // the tokenized stock
@@ -21,10 +20,13 @@ contract StockPriceFeed is IPriceOracle {
     string public symbol;                    // the underlying stock (NVDA)
     uint256 internal _price;
     uint256 internal _updatedAt;
+    bool public paused;
 
     event PriceSet(uint256 price, uint256 updatedAt);
+    event Paused(bool on);
 
     error NotMarkets();
+    error OnPause();
 
     /// Only the stock and loan token, so the feed's address depends on nothing else (CREATE2).
     constructor(address collateral_, address loanToken_) {
@@ -41,15 +43,22 @@ contract StockPriceFeed is IPriceOracle {
         emit PriceSet(price_, block.timestamp);
     }
 
-    function set(uint256 price_) external {
+    /// ``at``: when the quote was made.
+    function set(uint256 price_, uint256 at) external {
         if (msg.sender != markets) revert NotMarkets();
-        _price = price_;
-        _updatedAt = block.timestamp;
-        emit PriceSet(price_, block.timestamp);
+        (_price, _updatedAt) = (price_, at);
+        emit PriceSet(price_, at);
+    }
+
+    function setPaused(bool on) external {
+        if (msg.sender != markets) revert NotMarkets();
+        paused = on;
+        emit Paused(on);
     }
 
     /// Morpho Blue's IOracle.
     function price() external view returns (uint256) {
+        if (paused) revert OnPause();
         return _price;
     }
 
@@ -59,6 +68,6 @@ contract StockPriceFeed is IPriceOracle {
     }
 
     function latest() external view returns (uint256, uint256) {
-        return (_price, _updatedAt);
+        return (_price, paused ? 0 : _updatedAt);
     }
 }

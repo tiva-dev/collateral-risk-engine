@@ -66,7 +66,8 @@ def _do(f: Callable[..., dict[str, Any]], *a: Any, **k: Any) -> dict[str, Any]:
     try:
         return f(*a, **k)
     except WalletError as exc:
-        raise HTTPException(exc.status, {"code": exc.code, "message": exc.message}) from exc
+        soon = {"Retry-After": "3"} if exc.code in ("wallet_deploying", "payment_pending") else None
+        raise HTTPException(exc.status, {"code": exc.code, "message": exc.message}, headers=soon) from exc
     except (RuntimeError, OSError) as exc:                  # 503 undoes the whole request, so a retry is clean
         raise HTTPException(503, {"code": "network_unavailable", "message": "a network could not be read; try again"}) from exc
 

@@ -174,6 +174,7 @@ contract LiquidityVaultTest is Test {
         // a borrower's vault holds 10 TSLAx and borrows 1,500 from the institution's offer
         address bv = factory.vaultOf(borrower);
         tsla.mint(bv, 10e18);
+        vm.prank(borrower);
         factory.create(borrower);
         address[] memory a = new address[](1);
         uint256[] memory q = new uint256[](1);

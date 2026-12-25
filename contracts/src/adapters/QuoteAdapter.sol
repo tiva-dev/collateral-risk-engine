@@ -74,9 +74,13 @@ contract QuoteAdapter is ISwapAdapter, Ownable2Step, EIP712 {
         if (used[q.maker][q.nonce]) revert Used();
         if (!SignatureChecker.isValidSignatureNow(q.maker, quoteDigest(q), sig)) revert BadSignature();
         used[q.maker][q.nonce] = true;
-        IERC20(collateralToken).safeTransfer(q.maker, amountIn);
+        // what arrived: some tokens deliver a unit less than was sent
+        uint256 got = IERC20(collateralToken).balanceOf(address(this));
+        if (got > amountIn) got = amountIn;
+        if (got + amountIn / 1000 + 1 < amountIn) revert BadQuote();
+        IERC20(collateralToken).safeTransfer(q.maker, got);
         IERC20(loanToken).safeTransferFrom(q.maker, to, q.amountOut);
-        emit Filled(q.maker, collateralToken, loanToken, amountIn, q.amountOut, q.nonce, to);
+        emit Filled(q.maker, collateralToken, loanToken, got, q.amountOut, q.nonce, to);
         return q.amountOut;
     }
 

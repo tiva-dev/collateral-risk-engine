@@ -101,6 +101,7 @@ contract VaultDefiTest is Test {
         offerId = mkt.postOffer(IERC20(address(usdc)), true, new address[](0), 0, 1000, 90 days, 1 days, true, 500_000e6);
         vm.stopPrank();
         btc.mint(factory.vaultOf(borrower), 1e8);             // 1 coin, $90,000
+        vm.prank(borrower);
         v = LombardVault(payable(factory.create(borrower)));
         p = MarketParams(address(usdc), address(btc), address(0x0AC1E), address(0x1A3), 0.86e18);
     }

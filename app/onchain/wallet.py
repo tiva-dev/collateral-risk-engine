@@ -33,12 +33,25 @@ def _tx(to: str, data: bytes, label: str) -> dict[str, Any]:
 
 # ---------------------------------------------------------------------------- reads
 
+def newest(d: dict[str, Any], count: str, most: int) -> range:
+    """The newest `most` ids of what the market counts (loanCount(), offerCount(), requestCount()). A market
+    that can't say (before 25 Dec 2026) is read from 0 until it refuses."""
+    try:
+        raw = rpc.call(d["rpc"], d["market"], rpc.selector(count))
+    except rpc.Reverted:
+        return range(most)
+    if len(raw) < 32:
+        return range(most)
+    n = _w(raw, 0)
+    return range(max(0, n - most), n)
+
+
 def offers(d: dict[str, Any], max_offers: int = 200) -> list[dict[str, Any]]:
     out = []
-    for i in range(max_offers):
+    for i in newest(d, "offerCount()", max_offers):
         try:
             o = rpc.call(d["rpc"], d["market"], rpc.selector("offer(uint64)") + evm.encode((i, "uint64")))
-        except (RuntimeError, OSError):
+        except rpc.Reverted:          # past the last one; a network that didn't answer is an error, not a short list
             break
         if len(o) < 320:
             break
@@ -245,7 +258,9 @@ def vault_defi_tx(vault: str, action: str, p: dict[str, Any]) -> dict[str, Any]:
             data = rpc.selector(f"morphoBorrow(address,{MP},uint256,address)") + head + evm.encode((int(p["assets"]), "uint256"),
                                                                                                     (str(p["receiver"]), "address"))
             return _tx(vault, data, "Borrow on Morpho")
-        if action == "morpho_repay":
+        if action == "morpho_repay":                     # with ``shares`` (all of the debt), ``assets`` is the most to take
+            if int(p.get("shares") or 0) and not int(p.get("assets") or 0):
+                raise ValueError("say the most the repayment may take (assets)")
             data = rpc.selector(f"morphoRepay(address,{MP},uint256,uint256)") + head + evm.encode((int(p.get("assets") or 0), "uint256"),
                                                                                                    (int(p.get("shares") or 0), "uint256"))
             return _tx(vault, data, "Repay on Morpho")
@@ -316,6 +331,13 @@ def wrap_native_tx(vault: str) -> dict[str, Any]:
 def cctp_route(domain: int, fast: bool = False, max_fee: int = 0) -> bytes:
     """CctpAdapter's route: abi.encode(uint32 domain, uint256 maxFee, uint32 minFinalityThreshold)."""
     return evm.encode((int(domain), "uint32"), (int(max_fee) if fast else 0, "uint256"), (1000 if fast else 2000, "uint32"))
+
+
+def vault_owner(d: dict[str, Any], vault: str) -> str | None:
+    """Who owns the vault at this address on this network. None: nothing is deployed there yet."""
+    if str(rpc.request(d["rpc"], "eth_getCode", [vault, "latest"])) in ("0x", ""):
+        return None
+    return _addr(rpc.call(d["rpc"], vault, rpc.selector("owner()")), 0)
 
 
 def bridge_calldata(adapter: str, token: str, amount: int, recipient: str, route: bytes) -> bytes:

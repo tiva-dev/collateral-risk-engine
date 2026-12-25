@@ -43,6 +43,7 @@ def main() -> None:
             continue
         r = REG[n]
         out = {"key": KEYS.get(n, n), "label": r["label"], "chain_id": r["chain_id"], "rpc": r["rpc"], "gas": r["gas"],
+               "price_times": True,          # prices carry their quote's time (contracts of 25 Dec 2026)
                "explorer": r.get("explorer"), "mark": r.get("mark"), "order": r.get("order", 50),
                "deployed_run": sys.argv[1], **{k: rec[k] for k in KEYS_RECORDED if k in rec},
                **({"wrapped_native": next(a["token"] for a in rec["assets"].values() if a["symbol"] == "W" + r["gas"])}

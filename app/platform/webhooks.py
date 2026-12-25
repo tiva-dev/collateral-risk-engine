@@ -93,7 +93,16 @@ def resolve_destination(url: str, allow_http: bool = False) -> tuple[str, int, l
 
 
 def validate_url(url: str, allow_http: bool = False) -> None:
-    resolve_destination(url, allow_http)
+    if any(ord(c) <= 32 or ord(c) == 127 for c in url):
+        raise WebhookError("webhook URL must not contain spaces or control characters")
+    _host, _port, addresses = resolve_destination(url, allow_http)
+    try:
+        import httpx
+        httpx.URL(pinned_request(url, addresses[0])[0])          # what the sender itself would refuse is refused here
+    except ImportError:  # pragma: no cover - minimal local environments
+        return
+    except Exception as exc:
+        raise WebhookError(f"webhook URL is not usable: {exc}") from exc
 
 
 def pinned_request(url: str, address: str) -> tuple[str, dict[str, str], dict[str, Any]]:
@@ -215,62 +224,76 @@ def backoff(attempts: int) -> timedelta:
     return timedelta(seconds=min(30 * (2 ** max(0, attempts - 1)), 6 * 3600))
 
 
-def deliver_one(db: Database, delivery_id: str, settings: PlatformSettings,
-                client: httpx.Client | None = None) -> dict[str, Any]:
-    try:
-        import httpx
+SEND_WITHIN = 15.0               # seconds for a whole call, however slowly the receiver answers
+CLAIM = timedelta(seconds=60)    # while one is being sent, the sweep leaves it alone
 
-        http_errors: tuple[type[BaseException], ...] = (httpx.HTTPError,)
-    except ImportError:  # pragma: no cover - minimal local environments with an injected client
-        httpx = None  # type: ignore[assignment]
-        http_errors = (OSError,)
 
+def _claim(db: Database, delivery_id: str, due_only: bool) -> dict[str, Any] | None:
+    now = datetime.now(UTC)
     with db.transaction("*") as conn:
         conn.advisory_lock(f"delivery:{delivery_id}")
         row = conn.fetchone(
-            "SELECT d.delivery_id, d.tenant_id, d.event_id, d.payload, d.status, d.attempts, e.url, e.signing_secret, "
+            "SELECT d.delivery_id, d.tenant_id, d.event_id, d.payload, d.status, d.attempts, d.next_attempt_at, e.url, e.signing_secret, "
             "e.active FROM webhook_deliveries d JOIN webhook_endpoints e ON e.endpoint_id=d.endpoint_id "
             "WHERE d.delivery_id=%s FOR UPDATE", (delivery_id,))
         if row is None or row["status"] != "pending":
-            return {"delivery_id": delivery_id, "skipped": True}
-        attempts = int(row["attempts"]) + 1
-        status_code: int | None = None
-        error: str | None = None
-        if not row["active"]:
-            error = "endpoint deactivated"
-        else:
-            body = row["payload"].encode()
-            ts = str(int(time.time()))
-            headers = {
-                "Content-Type": "application/json",
-                "User-Agent": "CRI-Webhooks/1",
-                "X-CRI-Event-Id": row["event_id"],
-                "X-CRI-Delivery-Id": row["delivery_id"],
-                "X-CRI-Timestamp": ts,
-                "X-CRI-Signature": sign(row["signing_secret"], ts, body),
-            }
-            try:
-                _host, _port, addresses = resolve_destination(row["url"], settings.webhook_allow_http)
-                http = client or httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False,
-                                              trust_env=False)
-                try:
-                    if client is None:
-                        target, extra_headers, extensions = pinned_request(row["url"], addresses[0])
-                        resp = http.post(target, content=body, headers={**headers, **extra_headers},
-                                         extensions=extensions)
-                    else:
-                        resp = http.post(row["url"], content=body, headers=headers)
-                finally:
-                    if client is None:
-                        http.close()
-                status_code = resp.status_code
-                if 300 <= resp.status_code < 400:
-                    error = f"HTTP {resp.status_code}: redirects are not followed"
-                elif not 200 <= resp.status_code < 300:
-                    error = f"HTTP {resp.status_code}"
-            except (*http_errors, WebhookError) as exc:  # type: ignore[misc]
-                error = f"{type(exc).__name__}: {exc}"[:500]
-        now = datetime.now(UTC)
+            return None
+        due = row["next_attempt_at"]
+        if due_only and (datetime.fromisoformat(due) if isinstance(due, str) else due) > now:
+            return None                                          # another worker has it
+        conn.execute("UPDATE webhook_deliveries SET next_attempt_at=%s WHERE delivery_id=%s", ((now + CLAIM).isoformat(), delivery_id))
+    return row
+
+
+def _post(url: str, address: str, body: bytes, headers: dict[str, str]) -> int:
+    """The answer's status. Its body is not read, and the whole call has a limit, not each read of it."""
+    import asyncio
+
+    import httpx
+    target, extra_headers, extensions = pinned_request(url, address)
+
+    async def go() -> int:
+        async with (httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False, trust_env=False) as http,
+                    http.stream("POST", target, content=body, headers={**headers, **extra_headers}, extensions=extensions) as resp):
+            return int(resp.status_code)
+    return asyncio.run(asyncio.wait_for(go(), SEND_WITHIN))
+
+
+def deliver_one(db: Database, delivery_id: str, settings: PlatformSettings,
+                client: httpx.Client | None = None, due_only: bool = False) -> dict[str, Any]:
+    """Claimed, sent and recorded: no transaction is open while a receiver takes its time. (A worker that dies in
+    between leaves it to the sweep, so an event can arrive twice; receivers tell by its id.)"""
+    row = _claim(db, delivery_id, due_only)
+    if row is None:
+        return {"delivery_id": delivery_id, "skipped": True}
+    attempts = int(row["attempts"]) + 1
+    status_code: int | None = None
+    error: str | None = None
+    if not row["active"]:
+        error = "endpoint deactivated"
+    else:
+        body = row["payload"].encode()
+        ts = str(int(time.time()))
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "CRI-Webhooks/1",
+            "X-CRI-Event-Id": row["event_id"],
+            "X-CRI-Delivery-Id": row["delivery_id"],
+            "X-CRI-Timestamp": ts,
+            "X-CRI-Signature": sign(row["signing_secret"], ts, body),
+        }
+        try:
+            _host, _port, addresses = resolve_destination(row["url"], settings.webhook_allow_http)
+            status_code = (_post(row["url"], addresses[0], body, headers) if client is None
+                           else client.post(row["url"], content=body, headers=headers).status_code)
+            if 300 <= status_code < 400:
+                error = f"HTTP {status_code}: redirects are not followed"
+            elif not 200 <= status_code < 300:
+                error = f"HTTP {status_code}"
+        except Exception as exc:  # noqa: BLE001 - whatever it is, it is this delivery's failure and no other's
+            error = f"{type(exc).__name__}: {exc}"[:500]
+    now = datetime.now(UTC)
+    with db.transaction("*") as conn:
         if error is None:
             conn.execute(
                 "UPDATE webhook_deliveries SET status='delivered', attempts=%s, last_status_code=%s, last_error=NULL, "
@@ -282,23 +305,41 @@ def deliver_one(db: Database, delivery_id: str, settings: PlatformSettings,
                                      "tenant_id": row["tenant_id"], "attempts": attempts, "error": error}))
         conn.execute(
             "UPDATE webhook_deliveries SET status=%s, attempts=%s, last_status_code=%s, last_error=%s, "
-            "next_attempt_at=%s WHERE delivery_id=%s",
+            "next_attempt_at=%s WHERE delivery_id=%s AND status='pending'",
             ("dead" if dead else "pending", attempts, status_code, error,
              (now + backoff(attempts)).isoformat(), delivery_id))
-        return {"delivery_id": delivery_id, "status": "dead" if dead else "retrying", "attempts": attempts,
-                "error": error}
+    return {"delivery_id": delivery_id, "status": "dead" if dead else "retrying", "attempts": attempts,
+            "error": error}
 
 
-def due_deliveries(db: Database, limit: int = 100) -> list[str]:
+def due_deliveries(db: Database, limit: int = 100, each: int = 20) -> list[str]:
+    """The oldest due, at most ``each`` of one endpoint: a slow one can't fill a sweep."""
     with db.transaction("*") as conn:
         rows = conn.fetchall(
-            "SELECT delivery_id FROM webhook_deliveries WHERE status='pending' AND next_attempt_at <= %s "
-            "ORDER BY next_attempt_at LIMIT %s", (datetime.now(UTC).isoformat(), limit))
+            "SELECT delivery_id FROM (SELECT delivery_id, next_attempt_at, ROW_NUMBER() OVER (PARTITION BY endpoint_id ORDER BY next_attempt_at) "
+            "AS place FROM webhook_deliveries WHERE status='pending' AND next_attempt_at <= %s) q WHERE place <= %s "
+            "ORDER BY next_attempt_at LIMIT %s", (datetime.now(UTC).isoformat(), each, limit))
     return [r["delivery_id"] for r in rows]
 
 
-def dispatch_due(db: Database, settings: PlatformSettings, client: httpx.Client | None = None) -> dict[str, Any]:
-    results = [deliver_one(db, d, settings, client) for d in due_deliveries(db)]
+def dispatch_due(db: Database, settings: PlatformSettings, client: httpx.Client | None = None,
+                 budget_seconds: float = 90.0) -> dict[str, Any]:
+    due, end = due_deliveries(db), time.monotonic() + budget_seconds
+
+    def one(d: str) -> dict[str, Any]:
+        if time.monotonic() > end:
+            return {"delivery_id": d, "status": "next sweep"}
+        try:
+            return deliver_one(db, d, settings, client, due_only=True)
+        except Exception as exc:
+            logger.warning("webhook delivery %s failed", d, exc_info=True)
+            return {"delivery_id": d, "status": "error", "error": str(exc)[:200]}
+    if db.dialect == "postgres" and len(due) > 1:        # side by side: one slow endpoint delays only its own events
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(one, due))
+    else:
+        results = [one(d) for d in due]
     summary: dict[str, int] = {}
     for r in results:
         key = str(r.get("status", "skipped"))

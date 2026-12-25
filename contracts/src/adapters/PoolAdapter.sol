@@ -34,8 +34,9 @@ interface IRouterV1 {
 /// @notice Sells collateral through on-chain pools (concentrated-liquidity routers) for the
 ///         market's liquidations, and for one-click conversions. No exchange account: the router
 ///         swaps against public pools in the same transaction.
-/// @dev `data` is the router path (token, fee or tick spacing, token, ...). It must start at the
-///      collateral and end at the loan token. Only allow-listed callers (the markets) can sell; the
+/// @dev `data` is 32 bytes, the least the caller will take (from a quote it just read: tighter than the
+///      market's own floor, so a sale can't be sandwiched down to it), then the router path (token,
+///      fee or tick spacing, token, ...). The path must start at the collateral and end at the loan token. Only allow-listed callers (the markets) can sell; the
 ///      caller sends the tokens in first, in the same transaction, and enforces its own floor too.
 contract PoolAdapter is ISwapAdapter, Ownable2Step {
     using SafeERC20 for IERC20;
@@ -64,8 +65,13 @@ contract PoolAdapter is ISwapAdapter, Ownable2Step {
     function sell(address collateralToken, address loanToken, uint256 amountIn, uint256 minOut, address to,
                   bytes calldata data) external returns (uint256 amountOut) {
         if (!callers[msg.sender]) revert NotCaller();
+        if (data.length < 32) revert BadPath();
+        if (uint256(bytes32(data[:32])) > minOut) minOut = uint256(bytes32(data[:32]));
+        data = data[32:];
         if (data.length < 43 || (data.length - 20) % 23 != 0 || address(bytes20(data[:20])) != collateralToken
             || address(bytes20(data[data.length - 20:])) != loanToken) revert BadPath();
+        uint256 got = IERC20(collateralToken).balanceOf(address(this));     // some tokens deliver a unit less than was sent
+        if (got < amountIn) amountIn = got;
         IERC20(collateralToken).forceApprove(router, amountIn);
         if (legacy) {
             amountOut = IRouterV1(router).exactInput(IRouterV1.ExactInputParams(data, to, block.timestamp, amountIn, minOut));

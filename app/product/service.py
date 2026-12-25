@@ -1141,6 +1141,8 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
         print(json.dumps({"product_job": job_id, "tenant": tenant_id, "kind": job["kind"], "event": "start",
                           "attempt": int(r["attempts"]) + 1}), flush=True)
         try:
+            if job["kind"] in SIGNED_JOBS:                   # what gets signed rests on the chain and on Lombard's data as they are now
+                _from_the_source(db, tenant_id, job)
             result = _compute(job)
         except Exception as exc:  # noqa: BLE001 - recorded on the job
             error = f"{type(exc).__name__}: {exc}"
@@ -1160,6 +1162,23 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
                                              "failed" if error else "succeeded"), "error": error}
     finally:
         reset_principal(token)
+
+
+SIGNED_JOBS = {"markets_terms": "terms", "markets_withdrawal": "withdrawal", "markets_levels": "levels"}
+
+
+def _from_the_source(db: Any, tenant_id: str, job: dict[str, Any]) -> None:
+    import time
+
+    from app.onchain import terms
+    req = terms.rebuild(SIGNED_JOBS[job["kind"]], job["request"])
+    req = {k: v for k, v in req.items() if k not in ("feed_supplement", "feed_quotes", "fx_history")}
+    with db.transaction(tenant_id):
+        req["as_of"] = clock(str(req["market"])).isoformat()
+        more: dict[str, Any] = {"feed_supplement": _feed_supplement(req)}
+        stored = _feed_quotes(req)
+    more["feed_quotes"] = terms.own_check(stored, req["holdings"], str(req["market"]), time.time())
+    job["request"] = {**req, **{k: v for k, v in more.items() if v}}
 
 
 def _prices_on_demand(db: Any, tenant_id: str, job: dict[str, Any]) -> None:
@@ -1207,12 +1226,15 @@ def _compute(job: dict[str, Any]) -> dict[str, Any]:
         return compute.with_supplement(req, compute.markets_withdrawal)
     if job["kind"] == "markets_view":
         return compute.with_supplement(req, compute.markets_view)
+    if job["kind"] == "markets_levels":
+        return compute.with_supplement(req, compute.markets_levels)
     raise ProductError(f"unknown job kind {job['kind']}")
 
 
 # F50: urgent risk work first (recovery plans, then transaction assessments), then
 # capacity refreshes and conditional assessments, then new origination.
-JOB_PRIORITY = {"recovery_plan": 0, "transaction": 1, "markets_terms": 1, "markets_withdrawal": 1, "markets_view": 4, "conditional_risk": 2, "evaluation": 3}
+PUBLIC_JOBS = {"markets_terms", "markets_withdrawal", "markets_view"}      # anyone may ask: at most half of a pass
+JOB_PRIORITY = {"recovery_plan": 0, "transaction": 1, "markets_levels": 1, "markets_terms": 2, "markets_withdrawal": 2, "markets_view": 4, "conditional_risk": 2, "evaluation": 3}
 
 
 def partition() -> tuple[int, int]:
@@ -1235,10 +1257,14 @@ def pending_jobs(db: Any, limit: int = 20, part: tuple[int, int] | None = None) 
     """Runnable jobs by priority, fair across tenants (round-robin within a priority level),
     restricted to this worker's partition (by tenant)."""
     with db.transaction("*") as conn:
+        # the oldest of each kind from each tenant: a thousand of one can't hide another's urgent one
         rows = conn.fetchall(
-            "SELECT p.tenant_id, p.job_id, p.created_by, p.kind, p.request, t.kind AS tenant_kind FROM product_jobs p "
-            "JOIN tenants t ON t.tenant_id=p.tenant_id WHERE p.status='queued' OR (p.status='running' AND "
-            "p.lease_until < %s) ORDER BY p.created_at LIMIT %s", (_now(), max(limit * 10, 200)))
+            "SELECT tenant_id, job_id, created_by, kind, request, tenant_kind FROM ("
+            "SELECT p.tenant_id, p.job_id, p.created_by, p.kind, p.request, p.created_at, t.kind AS tenant_kind, "
+            "ROW_NUMBER() OVER (PARTITION BY p.tenant_id, p.kind ORDER BY p.created_at) AS place FROM product_jobs p "
+            "JOIN tenants t ON t.tenant_id=p.tenant_id WHERE t.status='active' AND "
+            "(p.status='queued' OR (p.status='running' AND p.lease_until < %s))) q "
+            "WHERE place <= %s ORDER BY created_at", (_now(), limit))
     rows = [r for r in rows if in_partition(r["tenant_id"], part)]
 
     def prio(r: dict[str, Any]) -> int:
@@ -1256,6 +1282,9 @@ def pending_jobs(db: Any, limit: int = 20, part: tuple[int, int] | None = None) 
             for t in sorted(by_t):
                 if by_t[t]:
                     out.append(by_t[t].pop(0))
+    public = [r for r in out if r["kind"] in PUBLIC_JOBS]
+    late = {id(r) for r in public[limit // 2:]}
+    out = [r for r in out if id(r) not in late] + public[limit // 2:]
     return [{k: v for k, v in r.items() if k != "request"} for r in out[:limit]]
 
 

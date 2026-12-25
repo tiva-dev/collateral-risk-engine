@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from app.onchain.quotes import Quote, tight, unix
+
 COINBASE_WS = "wss://ws-feed.exchange.coinbase.com"
 KRAKEN_WS = "wss://ws.kraken.com/v2"
 ALPACA_WS = "wss://stream.data.alpaca.markets/v2/{feed}"
@@ -150,8 +152,32 @@ class Watch:
 
 # --------------------------------------------------------------------------- the streams
 
-def coinbase_ticker(msg: dict[str, Any]) -> tuple[str, float, float | None, float | None] | None:
-    """(symbol, last, bid, ask) from a Coinbase ``ticker`` message for a USD product."""
+Tick = tuple[str, float, float | None, float | None, datetime | None]       # symbol, last, bid, ask, when it was made
+
+
+def _made(text: Any) -> datetime | None:
+    """The message's own time, never one from the future: a stream sends its last price again on every connection."""
+    if not text:
+        return None
+    at = datetime.fromisoformat(str(text))
+    return min(at if at.tzinfo else at.replace(tzinfo=UTC), datetime.now(UTC))
+
+
+def onchain_prices(quotes: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Quote]:
+    """The quotes good enough to act on on-chain: each with the time it was made (a stream that stopped must look
+    stopped on chain too), none with a wide bid and ask, and coins at the middle of theirs."""
+    out: dict[str, Quote] = {}
+    for (m, s), q in quotes.items():
+        if not q.get("last"):
+            continue
+        bid, ask = float(q.get("bid") or q["last"]), float(q.get("ask") or q["last"])
+        if tight(bid, ask):
+            out[s if m == "US" else f"{m}:{s}"] = Quote((bid + ask) / 2 if m == "CRYPTO" else float(q["last"]), unix(q["quoted_at"]))
+    return out
+
+
+def coinbase_ticker(msg: dict[str, Any]) -> Tick | None:
+    """From a Coinbase ``ticker`` message for a USD product."""
     if msg.get("type") != "ticker" or not str(msg.get("product_id", "")).endswith("-USD"):
         return None
     try:
@@ -160,7 +186,7 @@ def coinbase_ticker(msg: dict[str, Any]) -> tuple[str, float, float | None, floa
         return None
     bid = float(msg["best_bid"]) if msg.get("best_bid") else None
     ask = float(msg["best_ask"]) if msg.get("best_ask") else None
-    return str(msg["product_id"]).split("-")[0], last, bid, ask
+    return str(msg["product_id"]).split("-")[0], last, bid, ask, _made(msg.get("time"))
 
 
 class Book:
@@ -189,8 +215,8 @@ class Book:
         return sum(p * q for p, q in self.bids.items() if p >= mid * (1 - band))
 
 
-def kraken_ticker(msg: dict[str, Any]) -> list[tuple[str, float, float | None, float | None]]:
-    """(symbol, last, bid, ask) from a Kraken v2 ticker message (tokenized stocks: "TSLAx/USD"
+def kraken_ticker(msg: dict[str, Any]) -> list[Tick]:
+    """From a Kraken v2 ticker message (tokenized stocks: "TSLAx/USD"
     -> TSLAX, the symbol Lombard uses)."""
     if msg.get("channel") != "ticker" or msg.get("type") not in ("snapshot", "update"):
         return []
@@ -199,18 +225,18 @@ def kraken_ticker(msg: dict[str, Any]) -> list[tuple[str, float, float | None, f
         sym = str(d.get("symbol", "")).split("/")[0].upper()
         if sym and d.get("last"):
             out.append((sym, float(d["last"]), float(d["bid"]) if d.get("bid") else None,
-                        float(d["ask"]) if d.get("ask") else None))
+                        float(d["ask"]) if d.get("ask") else None, _made(d.get("timestamp"))))
     return out
 
 
-def alpaca_prices(msgs: list[dict[str, Any]]) -> list[tuple[str, float, float | None, float | None]]:
-    """(symbol, last, bid, ask) from Alpaca stream messages: trades ("t") and quotes ("q")."""
-    out: list[tuple[str, float, float | None, float | None]] = []
+def alpaca_prices(msgs: list[dict[str, Any]]) -> list[Tick]:
+    """From Alpaca stream messages: trades ("t") and quotes ("q")."""
+    out: list[Tick] = []
     for m in msgs:
         if m.get("T") == "t" and m.get("p"):
-            out.append((str(m["S"]), float(m["p"]), None, None))
-        elif m.get("T") == "q" and m.get("bp") and m.get("ap"):
-            out.append((str(m["S"]), (float(m["bp"]) + float(m["ap"])) / 2, float(m["bp"]), float(m["ap"])))
+            out.append((str(m["S"]), float(m["p"]), None, None, _made(m.get("t"))))
+        elif m.get("T") == "q" and m.get("bp") and m.get("ap") and tight(float(m["bp"]), float(m["ap"])):
+            out.append((str(m["S"]), (float(m["bp"]) + float(m["ap"])) / 2, float(m["bp"]), float(m["ap"]), _made(m.get("t"))))
     return out
 
 
@@ -224,14 +250,15 @@ class Watcher:
         self.queue: asyncio.Queue[tuple[LoanWatch, str]] = asyncio.Queue()
         self.stats: dict[str, int] = {"prices": 0, "rechecks": 0, "errors": 0}
 
-    def _quote(self, market: str, symbol: str, last: float, bid: float | None, ask: float | None) -> None:
+    def _quote(self, market: str, symbol: str, last: float, bid: float | None, ask: float | None, at: datetime | None = None) -> None:
         self.quotes[(market, symbol)] = {"market": market, "symbol": symbol, "last": last, "bid": bid or last,
-                                         "ask": ask or last, "quoted_at": datetime.now(UTC).isoformat()}
+                                         "ask": ask or last, "quoted_at": (at or datetime.now(UTC)).isoformat()}
 
-    def on_price(self, market: str, symbol: str, last: float, bid: float | None = None, ask: float | None = None
-                 ) -> None:
+    def on_price(self, market: str, symbol: str, last: float, bid: float | None = None, ask: float | None = None,
+                 at: datetime | None = None) -> None:
+        """``at``: when the price was made, if the source says (now, for a live stream)."""
         self.stats["prices"] += 1
-        self._quote(market, symbol, last, bid, ask)
+        self._quote(market, symbol, last, bid, ask, at)
         for item in self.watch.price(market, symbol, last, time.monotonic()):
             self.queue.put_nowait(item)
 
@@ -313,7 +340,7 @@ class Watcher:
                         m = json.loads(raw)
                         t = coinbase_ticker(m)
                         if t:
-                            self.on_price("CRYPTO", t[0], t[1], t[2], t[3])
+                            self.on_price("CRYPTO", *t)
                         elif m.get("type") in ("snapshot", "l2update"):
                             sym = str(m.get("product_id", "")).split("-")[0]
                             b = books.setdefault(sym, Book())
@@ -349,8 +376,8 @@ class Watcher:
                     await ws.send(json.dumps({"method": "subscribe", "params": {"channel": "ticker", "symbol": names}}))
                     started = time.monotonic()
                     async for raw in ws:
-                        for s_, last, bid, ask in kraken_ticker(json.loads(raw)):
-                            self.on_price("CRYPTO", s_, last, bid, ask)
+                        for k in kraken_ticker(json.loads(raw)):
+                            self.on_price("CRYPTO", *k)
                         if time.monotonic() - started > 300 and sorted(self.watch.symbols().get("CRYPTO", set()) & set(pairs)) != syms:
                             break
             except Exception as exc:  # noqa: BLE001 - reconnect
@@ -363,7 +390,7 @@ class Watcher:
         feed = os.environ.get("ALPACA_STREAM_FEED", "iex")
         cap = int(os.environ.get("ALPACA_STREAM_SYMBOLS", "30"))
         while True:
-            syms = sorted(self.watch.symbols().get("US", set()) | self._markets_symbols())[:cap]
+            syms = self._us_stream(cap)[0]
             if not syms:
                 await asyncio.sleep(15)
                 continue
@@ -374,14 +401,37 @@ class Watcher:
                     await ws.send(json.dumps({"action": "subscribe", "trades": syms, "quotes": syms}))
                     started = time.monotonic()
                     async for raw in ws:
-                        for s, last, bid, ask in alpaca_prices(json.loads(raw)):
-                            self.on_price("US", s, last, bid, ask)
-                        if time.monotonic() - started > 300 and sorted(
-                                self.watch.symbols().get("US", set()) | self._markets_symbols())[:cap] != syms:
+                        for a in alpaca_prices(json.loads(raw)):
+                            self.on_price("US", *a)
+                        if time.monotonic() - started > 300 and self._us_stream(cap)[0] != syms:
                             break
             except Exception as exc:  # noqa: BLE001
                 print(json.dumps({"watcher": "alpaca_reconnect", "error": str(exc)[:200]}), flush=True)
                 await asyncio.sleep(10)
+
+    def _us_stream(self, cap: int) -> tuple[list[str], list[str]]:
+        """(streamed, left out). The on-chain markets' stocks come first: contracts act on those prices by themselves."""
+        markets, loans = self._markets_symbols(), self.watch.symbols().get("US", set())
+        syms = sorted(markets) + sorted(loans - markets)
+        return syms[:cap], syms[cap:]
+
+    async def _alpaca_left_out(self, every: float = 60.0) -> None:
+        """Stocks over the stream's limit: their last trade, every minute, with the trade's own time."""
+        from app.platform.ingestion import _alpaca_latest_trades
+        cap = int(os.environ.get("ALPACA_STREAM_SYMBOLS", "30"))
+        while True:
+            await asyncio.sleep(every)
+            left = self._us_stream(cap)[1]
+            if not left:
+                continue
+            print(json.dumps({"watcher": "alpaca_over_the_limit", "polled_instead": left[:50]}), flush=True)
+            for i in range(0, len(left), 100):
+                try:
+                    for s, (px, at) in (await asyncio.to_thread(_alpaca_latest_trades, left[i:i + 100])).items():
+                        self.on_price("US", s, px, at=at)
+                except Exception as exc:  # noqa: BLE001 - tried again in a minute
+                    self.stats["errors"] += 1
+                    print(json.dumps({"watcher": "alpaca_poll_failed", "error": str(exc)[:200]}), flush=True)
 
     @staticmethod
     def _markets_symbols() -> set[str]:
@@ -392,19 +442,32 @@ class Watcher:
         staging, which runs the keeper for the test networks, keeps the connection (16 Dec 2026)."""
         try:
             from app.onchain import keeper
-            return keeper.symbols() if keeper.keeper_key() is not None else set()
+            return keeper.symbols() if keeper.enabled() and keeper.role() != "sales" else set()
         except Exception:  # noqa: BLE001
             return set()
+
+    def _last_close(self, market: str, symbol: str) -> Quote | None:
+        with self.platform.db.transaction("*") as c:
+            r = c.fetchone("SELECT bar_date, close FROM product_market_bars WHERE market=%s AND symbol=%s "
+                           "ORDER BY bar_date DESC, revision DESC LIMIT 1", (market, symbol))
+        return Quote(float(r["close"]), unix(f"{r['bar_date']}T00:00:00+00:00")) if r else None
 
     async def _markets(self) -> None:
         """Lombard Markets (11 Dec 2026): every minute, push live prices to the on-chain oracles and
         check every loan held in the market contracts (app.onchain.keeper)."""
-        from app.onchain import keeper
-        if keeper.keeper_key() is None:
+        from app.onchain import keeper, quotes
+        if not keeper.enabled():
             return
+        quotes.closes = self._last_close
         while True:
             await asyncio.sleep(60)
-            prices = {(s_ if m == "US" else f"{m}:{s_}"): float(q["last"]) for (m, s_), q in self.quotes.items() if q.get("last")}
+            prices = onchain_prices(self.quotes)
+            if keeper.role() == "sales":
+                try:
+                    prices = await asyncio.to_thread(quotes.own, keeper.symbols())
+                except Exception as exc:  # noqa: BLE001 - with nothing to compare with, the keeper holds back and says so
+                    prices = {}
+                    print(json.dumps({"watcher": "own_quotes_failed", "error": str(exc)[:300]}), flush=True)
             try:
                 from app.onchain import solana_keeper
                 sol = await asyncio.to_thread(solana_keeper.tick, prices)
@@ -419,6 +482,12 @@ class Watcher:
                                                                    if r.get("margin_call_tx") or r.get("past_liquidation_level")]
                 if acted:
                     print(json.dumps({"watcher": "markets", **out}, default=str)[:4000], flush=True)
+                from app.onchain import levels
+                key = keeper.keeper_key()
+                changed = [] if key is None else await asyncio.to_thread(
+                    levels.step, self.platform.db, levels.open_loans_of(out.get("loans") or []), key)
+                if changed:
+                    print(json.dumps({"watcher": "markets_levels", "loans": changed}, default=str)[:4000], flush=True)
                 self.stats["markets_ticks"] = self.stats.get("markets_ticks", 0) + 1
             except Exception as exc:  # noqa: BLE001
                 self.stats["errors"] += 1
@@ -457,8 +526,11 @@ class Watcher:
             await server.serve_forever()
 
     async def run(self) -> None:
+        if os.environ.get("CRI_MARKETS_ROLE") == "sales":          # cri-keeper: margin calls and sales, nothing else
+            await asyncio.gather(self._health(), self._markets())
+            return
         await asyncio.gather(self._health(), self._refresh_loop(), self._rechecks(), self._coinbase(),
-                             self._kraken(), self._alpaca(), self._ngx(), self._markets())
+                             self._kraken(), self._alpaca(), self._alpaca_left_out(), self._ngx(), self._markets())
 
 
 def main() -> None:

@@ -13,6 +13,10 @@ on:
 permissions:
   actions: read
   contents: read
+# What someone typed reaches the scripts only as variables, never as part of the script.
+env:
+  IN_SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -51,13 +55,13 @@ jobs:
         # uncapped capacity and resolve unconfirmed amounts, so shards are kept near two hours.
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       with:
         fetch-depth: 0     # attr829 runs the original v0.3.1 commit in a worktree
     - id: req
       run: 'src=$(jq -r ''.source_run_id // "45681534542"'' infra/requests/validation.json 2>/dev/null || echo 45681534542)
 
-        [ -n "${{ inputs.source_run_id }}" ] && src="${{ inputs.source_run_id }}"
+        [ -n "${IN_SOURCE_RUN_ID}" ] && src="${IN_SOURCE_RUN_ID}"
 
         want=$(jq -r ''(.parts // null) | if . == null then "all" else join(",") end'' infra/requests/validation.json 2>/dev/null || echo all)
 
@@ -72,20 +76,20 @@ jobs:
         '
     - if: steps.req.outputs.run != 'true'
       run: echo "part not requested"
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
       with:
         python-version: '3.11'
       if: steps.req.outputs.run == 'true'
     - run: pip install -r requirements.txt -c release/CRI-1.0.0-rc1/constraints.txt
       if: steps.req.outputs.run == 'true'
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
       with:
         name: official-provider-validation-evidence
         run-id: ${{ env.SOURCE_RUN }}
         github-token: ${{ github.token }}
         path: data
       if: steps.req.outputs.run == 'true'
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
       with:
         name: historical-data-snapshot
         run-id: ${{ env.SOURCE_RUN }}
@@ -97,7 +101,7 @@ jobs:
       run: |
         echo "run_id=$(jq -r '.crypto_dataset_run // ""' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
         echo "intraday=$(jq -r 'if .replay_intraday then "1" else "" end' infra/requests/validation.json)" >> "$GITHUB_OUTPUT"
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
       if: steps.req.outputs.run == 'true' && (contains(matrix.part, 'CRYPTO') || matrix.part == 'layers-US') && steps.cry.outputs.run_id != ''
       with:
         name: crypto-research-dataset
@@ -133,7 +137,7 @@ jobs:
 
         '
       if: steps.req.outputs.run == 'true'
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
       if: always() && steps.req.outputs.run == 'true'
       with:
         name: candidate-validation-${{ matrix.part }}-${{ matrix.shard }}

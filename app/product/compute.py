@@ -355,6 +355,36 @@ def markets_withdrawal(req: dict[str, Any]) -> dict[str, Any]:
     return {**out, "seconds": time.perf_counter() - t0}
 
 
+MOST_OF_IT = 0.8                 # of a loan's collateral has to be something the engine can judge
+
+
+def markets_levels(req: dict[str, Any]) -> dict[str, Any]:
+    """Lombard Markets: an open loan's margin-call and sale levels for the collateral it has today."""
+    from app.onchain import terms
+    pol = req["policy"]
+    dropped: list[str] = []
+
+    def levels(held: list[dict[str, Any]]) -> dict[str, Any]:
+        lr = _lab_request(pol, req["market"], held, 0.0, date.fromisoformat(req["as_of"]), "admissible")
+        lr["time_to_cash"] = pol.get("time_to_cash") or {}
+        try:
+            return dict(lab.onchain_levels(lr))
+        except labdata.LabDataError as exc:
+            return {"status": "UNSUPPORTED", "message": str(exc)}
+    worths = req["onchain"].get("worths") or [1.0] * len(req["holdings"])
+    held = list(zip(worths, req["holdings"], strict=True))
+    lv = levels(req["holdings"])
+    if lv.get("status") != "LEVELS" and len(held) > 1:
+        # a small part that the engine can't lend against, which any borrower can add, doesn't stop the check of the rest
+        good = [(w, h) for w, h in held if levels([h]).get("status") == "LEVELS"]
+        if good and len(good) < len(held) and sum(w for w, _ in good) >= MOST_OF_IT * sum(worths):
+            dropped = [h["symbol"] for w, h in held if (w, h) not in good]
+            held, lv = good, levels([h for _, h in good])
+    if dropped and lv.get("status") == "LEVELS":
+        req = {**req, "onchain": {**req["onchain"], "chain_value": sum(w for w, _ in held) if req["onchain"].get("chain_value") else None}}
+    return {**terms.compute_levels(req, lambda _r: lv), **({"left_out": dropped} if dropped else {})}
+
+
 def markets_view(req: dict[str, Any]) -> dict[str, Any]:
     """Lombard Markets (12 Dec 2026): Lombard's own view of each collateral that Aave and Morpho
     markets lend against, where Lombard covers it: the most it would lend, its margin-call and

@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import logging
 import os
 import re
 import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("cri.db")
 
 _current: contextvars.ContextVar[Connection | None] = contextvars.ContextVar(
     "cri_db_connection", default=None
@@ -29,6 +32,12 @@ class Connection:
     def __init__(self, raw: Any, dialect: str) -> None:
         self.raw = raw
         self.dialect = dialect
+        self.after: list[Callable[[], None]] = []
+
+    def after_commit(self, f: Callable[[], None]) -> None:
+        """Runs once this transaction is saved, outside it, and never if it is undone: for what can't be taken back
+        (a signed transaction sent to a network). Its own errors are logged, since the record already stands."""
+        self.after.append(f)
 
     def _sql(self, sql: str) -> str:
         if self.dialect == "sqlite":
@@ -71,11 +80,20 @@ class Connection:
         return bool(r and r["ok"])
 
 
+def run_all(after: list[Any]) -> None:
+    for f in after:
+        try:
+            f()
+        except Exception:
+            logger.warning("work after a commit failed", exc_info=True)
+
+
 class Database:
     def __init__(self, url: str) -> None:
         self.url = url
         if url.startswith("sqlite:"):
             self.dialect = "sqlite"
+            self.pool_size = 64
             path = url.split("sqlite:///", 1)[-1] or ":memory:"
             if path != ":memory:":
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -100,6 +118,7 @@ class Database:
             # Override with CRI_DB_POOL_MAX.
             role = os.environ.get("CRI_SERVICE_ROLE", "")
             size = int(os.environ.get("CRI_DB_POOL_MAX") or {"api": 10, "worker": 6, "job": 3}.get(role, 8))
+            self.pool_size = size
             self._pool = ConnectionPool(
                 url, min_size=1, max_size=size, kwargs={"autocommit": False}, open=True
             )
@@ -107,7 +126,8 @@ class Database:
             raise ValueError("CRI_DATABASE_URL must be a sqlite:/// or postgresql:// URL")
 
     @contextlib.contextmanager
-    def transaction(self, tenant_id: str | None = None) -> Iterator[Connection]:
+    def transaction(self, tenant_id: str | None = None, later: list[Any] | None = None) -> Iterator[Connection]:
+        """``later``: the caller runs what waits for the commit itself (``run_all``), off the event loop."""
         existing = _current.get()
         if existing is not None:
             # Nested use joins the outer transaction.
@@ -126,6 +146,10 @@ class Database:
                     raise
                 finally:
                     _current.reset(token)
+            if later is None:
+                run_all(conn.after)
+            else:
+                later.extend(conn.after)
             return
         assert self._pool is not None
         with self._pool.connection() as raw:
@@ -140,6 +164,10 @@ class Database:
                 raise
             finally:
                 _current.reset(token)
+        if later is None:
+            run_all(conn.after)
+        else:
+            later.extend(conn.after)
 
     @contextlib.contextmanager
     def snapshot(self, tenant_id: str | None = None) -> Iterator[Connection]:

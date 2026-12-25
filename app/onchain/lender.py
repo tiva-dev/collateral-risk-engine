@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.onchain import evm, rpc
-from app.onchain.wallet import _addr, _array, _tx, _w, offers
+from app.onchain.wallet import _addr, _array, _tx, _w, newest, offers
 
 APPROVAL_WINDOW = 24 * 3600
 
@@ -22,10 +22,10 @@ def _call(d: dict[str, Any], to: str, sig: str, *args: tuple[Any, str]) -> bytes
 def requests(d: dict[str, Any], max_n: int = 500) -> list[dict[str, Any]]:
     """Every request (approval offers) with its decoded fields; newest last."""
     out = []
-    for i in range(max_n):
+    for i in newest(d, "requestCount()", max_n):
         try:
             raw = _call(d, d["market"], "request(uint256)", (i, "uint256"))
-        except (RuntimeError, OSError):
+        except rpc.Reverted:
             break
         t = raw[_w(raw, 0):]
         a_off = _w(t, 9)
@@ -50,14 +50,17 @@ def _vault_value(d: dict[str, Any], vault: str, assets: list[str]) -> float:
 def loans(d: dict[str, Any], offer_ids: set[int], max_n: int = 500) -> list[dict[str, Any]]:
     dec = int(next(iter(d["loan_tokens"].values())).get("decimals", 6))
     out = []
-    for i in range(max_n):
+    for i in newest(d, "loanCount()", max_n):
         try:
             st = rpc.loan_state(d["rpc"], d["market"], i)
-        except (RuntimeError, OSError, IndexError):
+        except (rpc.Reverted, IndexError):
             break
         if st["offer_id"] not in offer_ids:
             continue
-        ltv = _w(_call(d, d["market"], "ltvBps(uint256)", (i, "uint256")), 0) if st["open"] else None
+        try:
+            ltv = _w(_call(d, d["market"], "ltvBps(uint256)", (i, "uint256")), 0) if st["open"] else None
+        except rpc.Reverted:            # a price is too old to say; the loan is still listed
+            ltv = None
         out.append({"loan_id": i, "offer_id": st["offer_id"], "vault": st["owner_or_vault"], "open": st["open"],
                     "debt": st["debt"] / 10**dec, "ltv_bps": ltv, "call_deadline": st.get("call_deadline") or None,
                     "maturity": st.get("maturity"),

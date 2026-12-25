@@ -54,7 +54,7 @@ contract DeployStocksTestnet is Script {
         if (!morpho.isIrmEnabled(address(irm))) morpho.enableIrm(address(irm));
         if (!morpho.isLltvEnabled(LLTV)) morpho.enableLltv(LLTV);
         if (!morpho.isLltvEnabled(0.77e18)) morpho.enableLltv(0.77e18);
-        StockMarkets sm = new StockMarkets(deployer, IMorphoCreate(address(morpho)), keeper);
+        StockMarkets sm = new StockMarkets(deployer, IMorphoCreate(address(morpho)), keeper, true);
         if (!factory.defiVenue(address(morpho))) factory.setDefiVenue(address(morpho), true);      // two days, once vaults exist
         console2.log("MARKETSDEPLOY morpho", address(morpho));
         console2.log("MARKETSDEPLOY morpho_irm", address(irm));

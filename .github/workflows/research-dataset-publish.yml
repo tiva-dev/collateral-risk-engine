@@ -25,6 +25,10 @@ concurrency:
   group: research-dataset-publish
   cancel-in-progress: false
 
+# What someone typed reaches the scripts only as variables, never as part of the script.
+env:
+  IN_MARKET: ${{ inputs.market }}
+
 jobs:
   publish:
     strategy:
@@ -43,14 +47,14 @@ jobs:
       - name: Select market
         id: sel
         run: |
-          if [ "${{ inputs.market }}" = both ] || [ "${{ inputs.market }}" = "${{ matrix.market }}" ]; then
+          if [ "${IN_MARKET}" = both ] || [ "${IN_MARKET}" = "${{ matrix.market }}" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         if: steps.sel.outputs.run == 'true'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         if: steps.sel.outputs.run == 'true'
         with:
           python-version: "3.11"
@@ -61,7 +65,7 @@ jobs:
           pip install -r requirements.txt
       - name: Download evidence artifact
         if: steps.sel.outputs.run == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: official-provider-validation-evidence
           run-id: ${{ matrix.source_run }}
@@ -69,7 +73,7 @@ jobs:
           path: data
       - name: Download snapshot artifact
         if: steps.sel.outputs.run == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: historical-data-snapshot
           run-id: ${{ matrix.source_run }}
@@ -106,12 +110,12 @@ jobs:
       - id: cfg
         if: steps.sel.outputs.run == 'true'
         run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         if: steps.sel.outputs.run == 'true'
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
         if: steps.sel.outputs.run == 'true'
       - name: Publish (create-only; existing versions are never overwritten)
         if: steps.sel.outputs.run == 'true'
@@ -155,8 +159,8 @@ jobs:
       ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
       ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.11"
       - name: Install dependencies
@@ -170,18 +174,18 @@ jobs:
           python -m app.learning.datasets verify ds
           echo "id=$(python -c 'import json;print(json.load(open("ds/DATASET.json"))["dataset_id"])')" >> "$GITHUB_OUTPUT"
           python -c 'import json;m=json.load(open("ds/DATASET.json"));print("excluded:", m["excluded_other_market_symbols"])'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: crypto-research-dataset
           path: ds/
           retention-days: 90
       - id: cfg
         run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
       - name: Publish (create-only; existing versions are never overwritten)
         run: |
           tok=$(gcloud auth print-access-token)
@@ -216,8 +220,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.11"
       - name: Install dependencies
@@ -226,15 +230,15 @@ jobs:
           pip install -r requirements.txt
       - id: cfg
         run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
       # The current NGX dataset, rebuilt exactly from its recorded source run (content-addressed:
       # the rebuilt id must equal the one Lombard runs on).
       - name: Download evidence artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: official-provider-validation-evidence
           run-id: "45681534542"
@@ -263,7 +267,7 @@ jobs:
           short = {k: v for k, v in m["added"].items() if v["sessions"] < 300}
           print("ADDED_UNDER_300_SESSIONS", len(short), json.dumps(short)[:3000])
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: ngx-all-research-dataset
           path: ds/
@@ -305,8 +309,8 @@ jobs:
       ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
       CURRENT: examined/US/us-7e52490d642809f8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.11"
       - name: Install dependencies
@@ -314,7 +318,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Download evidence artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: official-provider-validation-evidence
           run-id: "45873299276"
@@ -345,11 +349,11 @@ jobs:
           du -sh ds
       - id: cfg
         run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
       - name: Publish (create-only; existing versions are never overwritten)
         run: |
           export TOK=$(gcloud auth print-access-token)
@@ -385,8 +389,8 @@ jobs:
       ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
       CURRENT: crypto-f463cf4481da8cc2
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.11"
       - name: Install dependencies
@@ -414,11 +418,11 @@ jobs:
           PY
       - id: cfg
         run: echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
       - name: Publish (create-only; existing versions are never overwritten)
         run: |
           tok=$(gcloud auth print-access-token)

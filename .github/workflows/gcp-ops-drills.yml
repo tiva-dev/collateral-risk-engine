@@ -32,7 +32,7 @@ jobs:
       tf_sa: ${{ steps.r.outputs.tf_sa }}
       ops_number: ${{ steps.r.outputs.ops_number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: r
         run: |
           env=$(jq -r .environment infra/requests/drill.json)
@@ -50,12 +50,12 @@ jobs:
       P: ${{ needs.request.outputs.project }}
       REGION: europe-west1
     steps:
-      - uses: actions/checkout@v4
-      - uses: google-github-actions/auth@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ needs.request.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@${{ needs.request.outputs.project }}.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
       - name: Rollback drill
         if: contains(fromJSON(needs.request.outputs.drills), 'rollback')
         run: |
@@ -80,18 +80,18 @@ jobs:
           t3=$(date +%s)
           echo "ROLLBACK_RESULT {\"revision_before\":\"$serving\",\"rolled_back_to\":\"$prev\",\"sha_before\":\"$before\",\"sha_after_rollback\":\"$rb\",\"ready_after_rollback\":\"$ready\",\"rollback_command_s\":$((t1-t0)),\"rollback_observed_s\":$((t1b-t0)),\"roll_forward_s\":$((t3-t2)),\"sha_after_roll_forward\":\"$after\"}"
           ok=false; [ "$rb" != "$before" ] && [ "$ready" = "ready" ] && [ "$after" = "$before" ] && ok=true
-          ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project $P)
+          ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project $P); echo "::add-mask::$ADMIN"
           curl -fsS -X POST "$URL/admin/drills" -H "Authorization: Bearer $ADMIN" -H "Idempotency-Key: drill-rb-${{ github.run_id }}" \
             -H "Content-Type: application/json" -d "{\"kind\":\"rollback\",\"source\":\"gcp-ops-drills run ${{ github.run_id }}\",\"passed\":$ok,\"result\":{\"revision_before\":\"$serving\",\"rolled_back_to\":\"$prev\",\"sha_before\":\"$before\",\"sha_after_rollback\":\"$rb\",\"ready_after_rollback\":\"$ready\",\"rollback_observed_s\":$((t1b-t0)),\"roll_forward_s\":$((t3-t2))}}"
           $ok
       - name: Load test
         if: contains(fromJSON(needs.request.outputs.drills), 'load')
         run: |
-          pip install -q httpx
+          pip install -q --no-deps $(grep -oE '^(httpx|httpcore|h11|anyio|certifi|idna|sniffio|typing-extensions)==[^ ;]+' requirements.lock)
           URL=$(gcloud run services describe cri-api --project $P --region $REGION --format='value(status.url)')
-          ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project $P)
+          ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project $P); echo "::add-mask::$ADMIN"
           python infra/scripts/load_test.py --url "$URL" --admin-key "$ADMIN" --accounts 100 --seconds 45 --hold-seconds 330 | tee load.json
-          jq -c --arg src "gcp-ops-drills run ${{ github.run_id }}" '{kind:"load_test",source:$src,passed:([.mixed_read_and_explain[].errors_5xx_or_network]|add==0),result:.}' load.json | \
+          jq -c --arg src "gcp-ops-drills run ${{ github.run_id }}" '{kind:"load_test",source:$src,passed:([.mixed_read_and_explain[]|.errors_5xx_or_network + .unexpected]|add==0),result:.}' load.json | \
             curl -fsS -X POST "$URL/admin/drills" -H "Authorization: Bearer $ADMIN" -H "Idempotency-Key: drill-load-${{ github.run_id }}" -H "Content-Type: application/json" -d @-
           echo "Cloud Run 95th percentile request latency during the window (from logs):"
           gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-api" AND httpRequest.latency:*' \
@@ -104,7 +104,7 @@ jobs:
         if: contains(fromJSON(needs.request.outputs.drills), 'security')
         id: probe
         continue-on-error: true
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ needs.request.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-dev-cda9.iam.gserviceaccount.com
@@ -113,7 +113,7 @@ jobs:
         if: contains(fromJSON(needs.request.outputs.drills), 'security')
         id: probe2
         continue-on-error: true
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ needs.request.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: terraform-prod@tiva-cri-ops-cda9.iam.gserviceaccount.com
@@ -136,12 +136,12 @@ jobs:
       INSTANCE: cri-${{ needs.request.outputs.environment }}-pg
       CLOUDSDK_BILLING_QUOTA_PROJECT: ${{ needs.request.outputs.project }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: google-github-actions/auth@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ needs.request.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: ${{ needs.request.outputs.tf_sa }}@tiva-cri-ops-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
       - name: Remove leftover drill clones
         if: contains(fromJSON(needs.request.outputs.drills), 'dr')
         run: |
@@ -164,7 +164,7 @@ jobs:
           #    restored to exactly that instant, so later writes cannot show up as differences.
           SNAP=""; PIT=""
           if gcloud run jobs execute cri-migrate --project $P --region $REGION --wait --args="-m,app.platform.cli,dr-snapshot"; then
-            line=$(joblog | grep -o 'DR_SNAPSHOT {.*}' | head -1); echo "$line"
+            line=$(joblog | grep -o 'DR_SNAPSHOT {.*}' | head -1); echo "$line" | python3 infra/scripts/redact.py
             SNAP=$(echo "${line#DR_SNAPSHOT }" | jq -r .snapshot_id); PIT=$(echo "${line#DR_SNAPSHOT }" | jq -r .at)
             PIT="${PIT:0:23}Z"   # milliseconds
           fi
@@ -184,8 +184,8 @@ jobs:
           gcloud run jobs execute cri-migrate --project $P --region $REGION --wait --args="-m,app.platform.cli,dr-verify,$IP${SNAP:+,$SNAP}"
           rc=$?
           EXEC=$(gcloud run jobs executions list --job cri-migrate --project $P --region $REGION --limit 1 --format='value(metadata.name)')
-          joblog | tee job.log | tail -60
-          grep '"tables"' job.log | head -1 | sed 's/^/DR_RESULT /' || true
+          joblog | tee job.log | python3 infra/scripts/redact.py | tail -60
+          grep '"tables"' job.log | head -1 | python3 infra/scripts/redact.py | sed 's/^/DR_RESULT /' || true
           [ "$rc" = 0 ] || gcloud run jobs executions describe "$EXEC" --project $P --region $REGION --format='yaml(status.conditions,status.failedCount)' || true
           exit $rc
       - name: Delete drill clone

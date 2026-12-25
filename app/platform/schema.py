@@ -10,6 +10,7 @@ applies to it.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 from app.learning import store as _intel
 from app.onchain import screening as _screening
@@ -381,6 +382,13 @@ ALTER TABLE shadow_evaluations ADD COLUMN approved_ltv DOUBLE PRECISION;
 ALTER TABLE shadow_evaluations ADD COLUMN uncapped_capacity_ltv DOUBLE PRECISION;
 """
 
+# Answers to /admin requests were stored whole for replays, new keys and signing secrets included.
+M27 = """
+UPDATE idempotency_keys SET response_body='{{"detail": "this answer held a secret and was not kept"}}'
+  WHERE replace(replace(response_body, '"api_key"', ''), '"signing_secret"', '') <> response_body;
+CREATE INDEX IF NOT EXISTS idempotency_keys_created ON idempotency_keys(created_at);
+"""
+
 MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (1, "initial platform schema", {"postgres": _M1, "sqlite": _M1}),
     (2, "append-only audit and row-level security", {"postgres": _M2_POSTGRES + _rls_statements(), "sqlite": ""}),
@@ -437,6 +445,11 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (26, "Tiva wallets: user wallets, treasuries, child wallets and their transactions",
      {"postgres": _wallets.M26 + _wallets.rls() + _grants() + _intel.revoke() + _credits.revoke()
       + _billing.revoke() + _sources.revoke(), "sqlite": _wallets.M26}),
+    (27, "levels of open on-chain loans (product jobs); no stored answer keeps a key or signing secret",
+     {"postgres": _product.M27_POSTGRES + M27, "sqlite": M27}),
+    (28, "the wallet operator's transaction numbers; a sent transaction always has its number",
+     {"postgres": _wallets.M28 + _wallets.M28_PG + _grants() + _intel.revoke() + _credits.revoke() + _billing.revoke() + _sources.revoke(),
+      "sqlite": _wallets.M28}),
 ]
 
 
@@ -456,6 +469,71 @@ def _split(sql: str) -> list[str]:
     if tail:
         parts.append(tail)
     return parts
+
+
+# The price and keeper services' own login (agents' audit, 25 Dec 2026): it reads what it watches and records what it
+# finds, and can't touch who may do what, API keys, wallets or where webhooks go.
+WATCH_ROLE = "cri_watch"
+NOT_FOR_WATCH = ("api_keys", "tenants", "product_key_roles", "platform_controls", "console_identities", "console_sessions", "product_members",
+                 "product_member_invitations", "webhook_endpoints", "markets_lender_settings", "wallet_accounts", "wallet_scan",
+                 "wallet_transactions", "wallet_numbers", "idempotency_keys", "schema_migrations")
+# What the risk signer goes by, and its answers: the services that hold the price and keeper keys add jobs, and change
+# none; they write live quotes, which the signer checks against its own, and nothing else it takes prices from.
+WATCH_ADDS = {"product_jobs": "tenant_id, job_id, kind, loan_id, status, request, request_sha256, engine, created_by, created_at"}
+WATCH_ONLY_READS = ("market_bars", "product_market_bars", "product_client_bars", "product_client_quotes", "product_data_sources", "fx_rates",
+                    "product_fx_rates", "product_clock")
+WATCH_READS = {"tenants": "", "product_key_roles": "", "platform_controls": "",
+               "webhook_endpoints": " (endpoint_id, tenant_id, event_types, active)"}
+
+
+def plain_logins(conn: Any) -> list[str]:
+    """Cloud SQL makes every login it creates a member of cloudsqlsuperuser, able to create roles and so to become the
+    tables' owner, whom row-level security doesn't bind. Takes that away from the services' logins. Returns what is still
+    wrong: a deploy prints it."""
+    if conn.dialect != "postgres":
+        return []
+    left = []
+    for role in (*APP_ROLES, WATCH_ROLE):
+        if not conn.fetchone("SELECT 1 AS x FROM pg_roles WHERE rolname=%s", (role,)):
+            continue
+        for sql in (f"REVOKE cloudsqlsuperuser FROM {role}", f"ALTER ROLE {role} NOCREATEROLE NOCREATEDB"):
+            conn.execute("SAVEPOINT plain_login")
+            try:
+                conn.execute(sql)
+                conn.execute("RELEASE SAVEPOINT plain_login")
+            except Exception:  # noqa: BLE001 - not Cloud SQL, or not ours to change: what counts is how it is afterwards
+                conn.execute("ROLLBACK TO SAVEPOINT plain_login")
+        r = conn.fetchone("SELECT rolcreaterole OR rolcreatedb OR rolsuper OR rolbypassrls AS more, ARRAY(SELECT g.rolname::text FROM pg_auth_members m "
+                          "JOIN pg_roles g ON g.oid=m.roleid WHERE m.member=r.oid) AS groups FROM pg_roles r WHERE rolname=%s", (role,))
+        if r["more"] or r["groups"]:
+            left.append(f"{role} still has rights beyond its tables (groups: {', '.join(r['groups']) or 'none'})")
+    return left
+
+
+def grant_watch(conn: Any) -> None:
+    """Runs with every migration, so a login made after the tables, or a table made after the login, is covered."""
+    if conn.dialect != "postgres" or not conn.fetchone("SELECT 1 AS x FROM pg_roles WHERE rolname=%s", (WATCH_ROLE,)):
+        return
+    conn.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {WATCH_ROLE}")
+    conn.execute(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {WATCH_ROLE}")
+    for t in ("audit_log", "market_quote_history", "product_credits", "product_subscriptions", "product_data_sources", "product_fx_rates",
+              "intel_events", "schema_migrations"):          # as the application's own logins: added to, never changed
+        if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
+            conn.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON {t} FROM {WATCH_ROLE}")
+    for t in (*WATCH_ADDS, *WATCH_ONLY_READS):
+        if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
+            conn.execute(f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON {t} FROM {WATCH_ROLE}")
+            if t in WATCH_ADDS:                          # not the result
+                conn.execute(f"GRANT INSERT ({WATCH_ADDS[t]}) ON {t} TO {WATCH_ROLE}")
+                conn.execute(f"DROP POLICY IF EXISTS watch_adds ON {t}")
+                # nor what borrowers ask for themselves, or the view of other markets that the site shows
+                conn.execute(f"CREATE POLICY watch_adds ON {t} AS RESTRICTIVE FOR INSERT TO {WATCH_ROLE} "
+                             "WITH CHECK (kind NOT IN ('markets_terms','markets_withdrawal','markets_view'))")
+    for t in NOT_FOR_WATCH:
+        if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
+            conn.execute(f"REVOKE ALL ON {t} FROM {WATCH_ROLE}")
+            if t in WATCH_READS:
+                conn.execute(f"GRANT SELECT{WATCH_READS[t]} ON {t} TO {WATCH_ROLE}")
 
 
 def migrate(db: Database) -> list[int]:
@@ -480,4 +558,7 @@ def migrate(db: Database) -> list[int]:
                 (version, description, datetime.now(UTC).isoformat()),
             )
             applied.append(version)
+        grant_watch(conn)
+        for trouble in plain_logins(conn):
+            print(f"DATABASE LOGIN: {trouble}", flush=True)
     return applied

@@ -3,8 +3,10 @@
 FROM python:3.11-slim AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /service
-COPY requirements.txt ./
-RUN pip install -r requirements.txt
+# requirements.lock is requirements.txt resolved, every file by its hash: the image that holds the keys takes
+# nothing newer than what was tested. Refresh: uv pip compile requirements.txt --python-version 3.11 --generate-hashes -o requirements.lock
+COPY requirements.lock ./
+RUN pip install --require-hashes -r requirements.lock
 COPY app ./app
 COPY shadow_engines ./shadow_engines
 COPY research/__init__.py ./research/__init__.py

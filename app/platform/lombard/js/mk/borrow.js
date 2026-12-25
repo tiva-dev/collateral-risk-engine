@@ -5,6 +5,7 @@
 // Lombard's demo vault read-only). Nothing moves until your wallet signs.
 import { h, icon, pct, chip, toast, segmented, drawer } from "../ui.js";
 import {
+  signedByOwner,
   W, EVM, EVM_NETS, SOL, netByKey, netByChain, DOLLARS, UNIVERSE, api, poll, send, sendAll, solSend, button, guard, short, usd, compact, bps, amt, norm,
   mark, chainMark, tokenMark, sourceMark, lombardMark, connectEvm, connectSol, startDemo, addressBlock, labelled, readOnly,
 } from "./core.js";
@@ -468,7 +469,13 @@ function lombardAction(o, hs, chosen, d) {
     result.replaceChildren(h("div", { class: "mk-pending" }, "Lombard is pricing what you chose…"));
     let r;
     if (o.family === "evm") {
-      const q = await api("POST", `/terms/${o.net.key}`, { borrower: W.evm, offer_id: o.raw.offer_id, assets: pick.map((x) => x.token), amount: String(Math.round(a * 1e6)) });
+      const ask = { borrower: W.evm, offer_id: o.raw.offer_id, assets: pick.map((x) => x.token), amount: String(Math.round(a * 1e6)) };
+      let q;
+      try { q = await api("POST", `/terms/${o.net.key}`, ask); }
+      catch (e) {            // others are filling the queue: the owner's signature has its own place in it
+        if (e.status !== 429) throw e;
+        q = await api("POST", `/terms/${o.net.key}`, await signedByOwner("terms", o.net.key, ask));
+      }
       r = await poll(`${q.poll}?receiver=${encodeURIComponent(to.value.trim() || W.evm)}`);
     } else {
       const q = await api("POST", `/terms/${SOL.key}`, { borrower: W.sol, offer: o.raw.offer, assets: pick.map((x) => x.mint), amount: String(Math.round(a * 1e6)) });
@@ -638,7 +645,8 @@ function takeBackDrawer() {
         const l = B.vaults[x.net.key]?.loan;
         if (!l) throw new Error("No loan is open: move it out from your vault's page in your wallet, or repay first.");
         const rawAmt = BigInt(Math.round(q * 1e6)) * 10n ** BigInt(Math.max(0, x.decimals - 6));
-        const job = await api("POST", `/withdrawals/${x.net.key}`, { loan_id: l.loan_id, asset: x.token, amount: rawAmt.toString() });
+        const job = await api("POST", `/withdrawals/${x.net.key}`,
+          await signedByOwner("withdrawal", x.net.key, { loan_id: l.loan_id, asset: x.token, amount: rawAmt.toString() }));
         r = await poll(`${job.poll}?to=${encodeURIComponent(to.value.trim() || W.evm)}`);
       } else {
         const job = await api("POST", `/withdrawals/${SOL.key}`, { owner: W.sol, asset: x.mint, amount: String(Math.round(q * 10 ** x.decimals)) });

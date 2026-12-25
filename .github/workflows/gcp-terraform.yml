@@ -30,6 +30,11 @@ concurrency:
   group: terraform
   cancel-in-progress: false
 
+# What someone typed reaches the scripts only as variables, never as part of the script.
+env:
+  IN_ENVIRONMENT: ${{ inputs.environment }}
+  IN_ACTION: ${{ inputs.action }}
+
 jobs:
   request:
     runs-on: ubuntu-latest
@@ -37,14 +42,14 @@ jobs:
       environment: ${{ steps.r.outputs.environment }}
       action: ${{ steps.r.outputs.action }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: r
         run: |
-          case "${{ github.ref }}" in refs/tags/*) echo "::error::refusing to run from a tag ref (${{ github.ref }})"; exit 1;; esac
-          if [ "${{ github.event_name }}" = "push" ]; then
+          case "${GITHUB_REF}" in refs/tags/*) echo "::error::refusing to run from a tag ref (${GITHUB_REF})"; exit 1;; esac
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             env=$(jq -r .environment infra/requests/terraform.json); act=$(jq -r .action infra/requests/terraform.json)
           else
-            env="${{ inputs.environment }}"; act="${{ inputs.action }}"
+            env="${IN_ENVIRONMENT}"; act="${IN_ACTION}"
           fi
           case "$env" in dev|staging|production) ;; *) echo "bad environment"; exit 1;; esac
           case "$act" in plan|apply) ;; *) echo "bad action"; exit 1;; esac
@@ -53,7 +58,7 @@ jobs:
           if [ -f infra/MIGRATION_FREEZE ] && [ "$act" = "apply" ]; then
             echo "::error::Terraform apply is frozen: $(head -1 infra/MIGRATION_FREEZE)"; exit 1
           fi
-          if [ "$env" = "production" ] && [ "$act" = "apply" ] && [ "${{ github.ref }}" != "refs/heads/main" ]; then
+          if [ "$env" = "production" ] && [ "$act" = "apply" ] && [ "${GITHUB_REF}" != "refs/heads/main" ]; then
             echo "::error::production apply runs only from main"; exit 1
           fi
           echo "environment=$env" >> "$GITHUB_OUTPUT"; echo "action=$act" >> "$GITHUB_OUTPUT"
@@ -68,15 +73,15 @@ jobs:
       run:
         working-directory: infra/terraform/envs/${{ needs.request.outputs.environment }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: ops
         working-directory: .
         run: echo "number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.ops.outputs.number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: ${{ needs.request.outputs.environment == 'production' && 'terraform-prod' || format('terraform-{0}', needs.request.outputs.environment) }}@tiva-cri-ops-cda9.iam.gserviceaccount.com
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3
         with:
           terraform_version: 1.9.8
       - run: terraform init -input=false
@@ -92,6 +97,7 @@ jobs:
         run: |
           url=$(jq -r '.probe_url // ""' infra/requests/terraform.json)
           if [ -n "$url" ]; then
+            [[ "$url" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "::error::probe_url must be a plain https address"; exit 1; }
             nohup bash -c "while true; do c=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' $url/ready); echo \"\$(date -u +%s) \$c\" >> /tmp/probe.log; sleep 2; done" >/dev/null 2>&1 &
             echo $! > /tmp/probe.pid
           fi

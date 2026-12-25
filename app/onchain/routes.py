@@ -4,6 +4,8 @@ the terms to LombardMarket. No API key: on test networks only invited wallets ge
 before real money)."""
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from typing import Any
 
@@ -24,8 +26,14 @@ from app.onchain import (
 )
 from app.onchain.deployments import DEPLOYMENTS, MARKETS_POLICY, MARKETS_TENANT
 from app.platform.context import Principal, reset_principal, set_principal
+from app.platform.db import current_connection
 
 PRINCIPAL = Principal(tenant_id=MARKETS_TENANT, role="system", key_id="markets-api", tenant_kind="internal")
+
+
+MAX_FOR_ONE = 3                  # and how many of them about one borrower or loan
+MAX_WAITING = 40                 # jobs Lombard Markets may have waiting at once
+_asked: dict[str, tuple[str, float]] = {}
 
 
 class TermsIn(BaseModel):
@@ -38,6 +46,8 @@ class TermsIn(BaseModel):
     amounts: list[str] = Field(default_factory=list, max_length=16)   # vault markets read the vault instead
     amount: str = Field(..., min_length=1, max_length=40)
     loan_token: str | None = None
+    signature: str | None = Field(None, max_length=2_000)        # the borrower's, over app.onchain.asked.message
+    issued_at: int | None = None
 
 
 class RepayIn(BaseModel):
@@ -116,6 +126,8 @@ class WithdrawalIn(BaseModel):
     owner: str | None = Field(None, max_length=44)              # Solana: the vault's owner
     asset: str = Field(..., min_length=32, max_length=44)
     amount: str = Field(..., min_length=1, max_length=40)
+    signature: str | None = Field(None, max_length=2_000)        # the owner's, over app.onchain.asked.message
+    issued_at: int | None = None
 
 
 def _epoch(t: Any) -> float:
@@ -164,6 +176,20 @@ def build_markets_router(platform: Any) -> APIRouter:
         out.sort(key=lambda x: (x["family"] == "solana", x["order"], x["label"]))
         return {"networks": out, "test_networks_only": True}
 
+    def _room(kind: str, network: str, req: dict[str, Any]) -> None:
+        """Anyone may ask, without a key. A few questions about one borrower or loan wait at once, and so many in all;
+        those the owner signed are counted apart, so that strangers' can't keep an owner out."""
+        def who(r: dict[str, Any]) -> tuple[Any, ...]:
+            oc = r.get("onchain") or {}
+            return oc.get("network"), str(oc.get("borrower") or oc.get("owner") or oc.get("loan_id")).lower()
+        rows = current_connection().fetchall("SELECT kind, request FROM product_jobs WHERE tenant_id=%s AND status='queued'", (MARKETS_TENANT,))
+        waiting = [(r["kind"], json.loads(r["request"]) if isinstance(r["request"], str) else r["request"]) for r in rows]
+        signed = bool((req.get("onchain") or {}).get("by_owner"))
+        alike = [(k, r) for k, r in waiting if k != "markets_levels" and bool((r.get("onchain") or {}).get("by_owner")) == signed]
+        if len(alike) >= MAX_WAITING or sum(k == kind and who(r) == who(req) for k, r in alike) >= MAX_FOR_ONE:
+            raise HTTPException(429, "many requests are being worked on; try again in a minute"
+                                + ("" if signed else ", or sign this one with the owner's wallet"), headers={"Retry-After": "60"})
+
     def _queue(kind: str, network: str, req: dict[str, Any], poll: str) -> dict[str, Any]:
         from app.product import service as S
         _tenant()
@@ -171,7 +197,16 @@ def build_markets_router(platform: Any) -> APIRouter:
         try:
             with platform.db.transaction(MARKETS_TENANT):
                 req = {**req, "policy": MARKETS_POLICY, "as_of": S.clock(req["market"]).isoformat()}
+                # anyone may ask, without a key: the same question gets the same job, and only so many wait
+                same = {k: v for k, v in req.items() if k != "asked"}
+                fp = hashlib.sha256(json.dumps([kind, same], sort_keys=True, default=str).encode()).hexdigest()
+                if (known := _asked.get(fp)) and time.time() - known[1] < 60:
+                    return {"job_id": known[0], "status": "queued", "poll": f"/markets/v1/{poll}/{network}/{known[0]}"}
+                _room(kind, network, req)
                 job = S.create_job(kind, None, req)
+                current_connection().after_commit(lambda: _asked.__setitem__(fp, (job["job_id"], time.time())))      # not a job that was undone
+                for k in [k for k, (_, at) in _asked.items() if time.time() - at > 60]:
+                    del _asked[k]
                 st = platform.settings
                 if st.gcp_project:
                     from app.platform import gcp
@@ -290,7 +325,10 @@ def build_markets_router(platform: Any) -> APIRouter:
         _tenant()
         msg = screening.settings_message(network, lender, body.sanctions_screening, body.issued_at)
         with platform.db.transaction(MARKETS_TENANT) as conn:
-            screening.save(conn, MARKETS_TENANT, network, lender, body.sanctions_screening, signer, msg, body.signature)
+            try:
+                screening.save(conn, MARKETS_TENANT, network, lender, body.sanctions_screening, signer, msg, body.signature)
+            except screening.ScreeningError as exc:
+                raise HTTPException(409, str(exc)) from exc
             from app.platform.audit import append_audit
             append_audit("markets_lender_settings_changed", {"network": network, "lender": lender.lower(),
                                                              "sanctions_screening": body.sanctions_screening},
@@ -307,6 +345,7 @@ def build_markets_router(platform: Any) -> APIRouter:
             # the whole transaction, with a fresh blockhash: the wallet only signs and sends it
             from app.onchain import solana as SOL
             d = _chain(network)
+            SOL.only_ours(d, res["instructions"])
             out["transaction"] = _read(SOL.unsigned_transaction, d["rpc"], res["terms"]["borrower"], res["instructions"])
             return out
         if res.get("outcome") == "SIGNED" and int(res.get("version") or 1) >= 2:
@@ -699,6 +738,7 @@ def build_markets_router(platform: Any) -> APIRouter:
         d = _chain(network)
         if res.get("chain") == "solana":
             from app.onchain import solana as SOL
+            SOL.only_ours(d, res["instructions"])
             out["transaction"] = _read(SOL.unsigned_transaction, d["rpc"], res["owner"], res["instructions"])
         elif to:
             if len(to) != 42 or not to.startswith("0x"):
@@ -773,6 +813,11 @@ def build_markets_router(platform: Any) -> APIRouter:
         if body.to_network == network:
             raise HTTPException(422, "the vault is already on this network")
         to = body.recipient or v["vault"]
+        if to.lower() == v["vault"].lower():
+            # the same address there is the same owner's unless they handed that vault over: ask that network
+            there = _read(wallet.vault_owner, dst, v["vault"])
+            if there and there.lower() != owner.lower():
+                raise HTTPException(409, f"the vault at this address on {body.to_network} belongs to someone else now; send to a saved address")
         try:
             data = wallet.bridge_calldata(d["cctp_adapter"], d["cctp_usdc"], int(body.amount_raw), to,
                                           wallet.cctp_route(int(dst["cctp_domain"]), body.fast))

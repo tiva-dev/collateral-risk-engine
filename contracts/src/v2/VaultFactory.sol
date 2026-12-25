@@ -45,6 +45,7 @@ contract VaultFactory {
     /// DeFi protocols vault owners may use with their vault (Morpho Blue, Aave pools on this chain).
     /// Each listed from this time on; zero: not listed.
     mapping(address => uint256) public defiVenueFrom;
+    mapping(address => bool) internal _wasVenue;
     /// Adapters that carry a vault's tokens to another network (CCTP, USDT0, Across), each delivering
     /// only to the recipient the vault names.
     mapping(address => uint256) public bridgeAdapterFrom;
@@ -133,17 +134,25 @@ contract VaultFactory {
     // ------------------------------------------------------------------ lists
 
     function setDefiVenue(address venue, bool allowed) external onlyAdmin {
+        if (allowed && venue.code.length == 0) revert NotReady();
+        if (!allowed && _listed(defiVenueFrom[venue])) _wasVenue[venue] = true;
         defiVenueFrom[venue] = allowed ? _from(defiVenueFrom[venue]) : 0;
         emit DefiVenueSet(venue, allowed, defiVenueFrom[venue]);
     }
 
     function setBridgeAdapter(address adapter, bool allowed) external onlyAdmin {
+        if (allowed && adapter.code.length == 0) revert NotReady();
         bridgeAdapterFrom[adapter] = allowed ? _from(bridgeAdapterFrom[adapter]) : 0;
         emit BridgeAdapterSet(adapter, allowed, bridgeAdapterFrom[adapter]);
     }
 
     function defiVenue(address venue) external view returns (bool) {
         return _listed(defiVenueFrom[venue]);
+    }
+
+    /// Listed now, or once: vaults may still repay and withdraw there after it is taken off.
+    function defiVenueKnown(address venue) external view returns (bool) {
+        return _wasVenue[venue] || _listed(defiVenueFrom[venue]);
     }
 
     function bridgeAdapter(address adapter) external view returns (bool) {
@@ -172,13 +181,11 @@ contract VaultFactory {
         return Create3.addressOf(_salt(owner), address(this));
     }
 
-    /// Anyone may deploy anyone's vault: it can only ever belong to ``owner``.
+    /// Only the owner: a vault's code can't be changed later, so nobody else picks the moment.
     function create(address owner) external returns (address vault) {
         if (paused) revert CreationPaused();
-        if (pendingImplementation != address(0)) {
-            if (block.timestamp >= pendingImplementationFrom) activateImplementation();
-            else if (msg.sender != owner) revert OwnerOnly();
-        }
+        if (msg.sender != owner) revert OwnerOnly();
+        if (pendingImplementation != address(0) && block.timestamp >= pendingImplementationFrom) activateImplementation();
         address impl = implementation;
         if (market == address(0) || impl == address(0)) revert NotReady();
         vault = Create3.deploy(_salt(owner), Create3.cloneCode(impl));

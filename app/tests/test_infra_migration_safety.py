@@ -41,8 +41,8 @@ def test_terraform_apply_refuses_while_frozen() -> None:
     body = (ROOT / ".github/workflows/gcp-terraform.yml").read_text()
     assert 'if [ -f infra/MIGRATION_FREEZE ] && [ "$act" = "apply" ]' in body
     assert "Terraform apply is frozen" in body
-    assert 'env="${{ inputs.environment }}"' in body
-    assert '"$env" = "production" ] && [ "$act" = "apply" ] && [ "${{ github.ref }}" != "refs/heads/main" ]' in body
+    assert "IN_ENVIRONMENT: ${{ inputs.environment }}" in body and 'env="${IN_ENVIRONMENT}"' in body      # a variable, never pasted
+    assert '"$env" = "production" ] && [ "$act" = "apply" ] && [ "${GITHUB_REF}" != "refs/heads/main" ]' in body
 
 
 def test_committed_backends_never_target_the_retired_bucket() -> None:

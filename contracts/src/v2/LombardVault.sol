@@ -23,6 +23,7 @@ interface IMarketCalls {
 /// What the vault reads from the factory that created it.
 interface IVaultFactoryLists {
     function defiVenue(address venue) external view returns (bool);
+    function defiVenueKnown(address venue) external view returns (bool);
     function bridgeAdapter(address adapter) external view returns (bool);
     function wrappedNative() external view returns (address);
 }
@@ -128,7 +129,7 @@ contract LombardVault is Initializable {
     /// The last word on the owner's calls: everything pledged is still here, and nothing was newly pledged
     /// in the middle of the call against tokens that were on their way out.
     modifier keepsPledge() {
-        (address[] memory a, uint256[] memory h) = market.pledge(address(this));
+        (address[] memory a, uint256[] memory h) = _pledgeNow();
         _;
         (address[] memory a2, uint256[] memory h2) = market.pledge(address(this));
         if (a2.length != a.length) revert Pledged();
@@ -178,9 +179,10 @@ contract LombardVault is Initializable {
         emit Withdrawn(address(0), to, amount);
     }
 
-    /// To another network: the vault's own address there (only while the vault is still its first owner's:
-    /// the address there is always theirs), or one of its saved withdrawal addresses, through a bridge adapter on the factory's list. Any fee the
-    /// route charges in the native coin is sent with the call.
+    /// To another network: the vault's own address there (only while the vault is still its first owner's: the
+    /// address there is theirs unless they handed that vault over too, which Lombard's app checks), or one of
+    /// its saved withdrawal addresses, through a bridge adapter on the factory's list. Any fee the route
+    /// charges in the native coin is sent with the call.
     function bridge(address adapter, address token, uint256 amount, address recipient, bytes calldata data)
         external payable onlyOwner keepsPledge
     {
@@ -196,7 +198,11 @@ contract LombardVault is Initializable {
     }
 
     /// Native coin into the wrapped token. Anyone: it changes only the form the vault holds it in.
-    function wrapNative() public returns (uint256 amount) {
+    function wrapNative() external keepsPledge returns (uint256) {
+        return _wrapAll();
+    }
+
+    function _wrapAll() internal returns (uint256 amount) {
         amount = address(this).balance;
         address w = factory.wrappedNative();
         if (w == address(0)) return 0;
@@ -219,13 +225,27 @@ contract LombardVault is Initializable {
         if (!factory.defiVenue(v)) revert NotAVenue();
     }
 
+    /// Repaying and taking back stay open at a venue taken off the list: money in it must be able to leave.
+    function _venueToLeave(address v) internal view {
+        if (!factory.defiVenueKnown(v)) revert NotAVenue();
+    }
+
+    /// What the vault holds for its loan, without the native coin sent with this call (a bridge's fee).
+    function _pledgeNow() internal view returns (address[] memory a, uint256[] memory h) {
+        (a, h) = market.pledge(address(this));
+        uint256 sent = msg.value;
+        if (sent == 0) return (a, h);
+        address w = factory.wrappedNative();
+        for (uint256 i; i < a.length; ++i) if (a[i] == w) h[i] -= sent;      // each asset is there once
+    }
+
     function _free(address token) internal view {
         if (market.pledged(address(this), token)) revert Pledged();
     }
 
     /// Before the wrapped native token leaves, the native coin joins it.
     function _wrapIf(address token) internal {
-        if (address(this).balance > 0 && token == factory.wrappedNative()) wrapNative();
+        if (address(this).balance > 0 && token == factory.wrappedNative()) _wrapAll();
     }
 
     function _wrap(address w, uint256 amount) internal {
@@ -242,6 +262,7 @@ contract LombardVault is Initializable {
 
     uint256 private _flash;          // 1: Morpho to Lombard, 2: Lombard to Morpho (set only during a refinancing)
     address private _flashFrom;      // the Morpho the vault itself called (only it may call back)
+    bytes32 private _flashData;      // what it was given to call back with, once
 
     function morphoSupplyCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner keepsPledge {
         _venue(morpho);
@@ -249,6 +270,7 @@ contract LombardVault is Initializable {
         _free(p.collateralToken);
         IERC20(p.collateralToken).forceApprove(morpho, assets);
         IMorphoBlue(morpho).supplyCollateral(p, assets, address(this), "");
+        IERC20(p.collateralToken).forceApprove(morpho, 0);
     }
 
     function morphoBorrow(address morpho, MarketParams calldata p, uint256 assets, address receiver) external onlyOwner keepsPledge {
@@ -257,18 +279,19 @@ contract LombardVault is Initializable {
         IMorphoBlue(morpho).borrow(p, assets, 0, address(this), receiver);
     }
 
-    /// Repays from what the vault holds (send the loan token to the vault first). ``shares`` 0: by assets.
+    /// Repays from what the vault holds (send the loan token to the vault first): ``assets``, or all of
+    /// ``shares`` for at most ``assets``. The venue is allowed to take no more.
     function morphoRepay(address morpho, MarketParams calldata p, uint256 assets, uint256 shares) external onlyOwner keepsPledge {
-        _venue(morpho);
+        _venueToLeave(morpho);
         _wrapIf(p.loanToken);
         _free(p.loanToken);
-        IERC20(p.loanToken).forceApprove(morpho, type(uint256).max);
-        IMorphoBlue(morpho).repay(p, assets, shares, address(this), "");
+        IERC20(p.loanToken).forceApprove(morpho, assets);
+        IMorphoBlue(morpho).repay(p, shares == 0 ? assets : 0, shares, address(this), "");
         IERC20(p.loanToken).forceApprove(morpho, 0);
     }
 
     function morphoWithdrawCollateral(address morpho, MarketParams calldata p, uint256 assets) external onlyOwner keepsPledge {
-        _venue(morpho);
+        _venueToLeave(morpho);
         IMorphoBlue(morpho).withdrawCollateral(p, assets, address(this), address(this));    // back into the vault
     }
 
@@ -278,6 +301,7 @@ contract LombardVault is Initializable {
         _free(asset);
         IERC20(asset).forceApprove(pool, amount);
         IAavePool(pool).supply(asset, amount, address(this), 0);
+        IERC20(asset).forceApprove(pool, 0);
     }
 
     function aaveBorrow(address pool, address asset, uint256 amount, address receiver) external onlyOwner keepsPledge {
@@ -290,7 +314,7 @@ contract LombardVault is Initializable {
     }
 
     function aaveRepay(address pool, address asset, uint256 amount) external onlyOwner keepsPledge {
-        _venue(pool);
+        _venueToLeave(pool);
         _wrapIf(asset);
         _free(asset);
         IERC20(asset).forceApprove(pool, amount);
@@ -299,7 +323,7 @@ contract LombardVault is Initializable {
     }
 
     function aaveWithdraw(address pool, address asset, uint256 amount) external onlyOwner keepsPledge {
-        _venue(pool);
+        _venueToLeave(pool);
         IAavePool(pool).withdraw(asset, amount, address(this));                              // back into the vault
     }
 
@@ -312,9 +336,18 @@ contract LombardVault is Initializable {
                                       LoanTermsLite calldata t, bytes calldata sig, address[] calldata assets,
                                       uint256[] calldata amounts) external onlyOwner {
         _venue(morpho);
-        (_flash, _flashFrom) = (1, morpho);
-        IMorphoBlue(morpho).flashLoan(p.loanToken, debt, abi.encode(morpho, p, collateral, t, sig, assets, amounts));
+        _flashLoan(1, morpho, p, debt, abi.encode(p, collateral, t, sig, assets, amounts));
+        // with the flash loan returned, the new loan's vault still holds everything Lombard priced
+        (address[] memory a, uint256[] memory h) = market.pledge(address(this));
+        for (uint256 i; i < a.length; ++i) if (a[i] != assets[i] || h[i] < amounts[i]) revert Pledged();
+    }
+
+    function _flashLoan(uint256 kind, address morpho, MarketParams calldata p, uint256 debt, bytes memory data) internal {
+        (_flash, _flashFrom, _flashData) = (kind, morpho, keccak256(data));
+        IMorphoBlue(morpho).flashLoan(p.loanToken, debt, data);
+        if (_flashData != bytes32(0)) revert NotFlashing();                  // it never called back
         IERC20(p.loanToken).forceApprove(morpho, 0);
+        IERC20(p.collateralToken).forceApprove(morpho, 0);
         (_flash, _flashFrom) = (0, address(0));
     }
 
@@ -323,18 +356,17 @@ contract LombardVault is Initializable {
     function refinanceLombardToMorpho(address morpho, MarketParams calldata p, uint256 loanId, uint256 debt,
                                       uint256 collateral, uint256 borrowAssets) external onlyOwner {
         _venue(morpho);
-        (_flash, _flashFrom) = (2, morpho);
-        IMorphoBlue(morpho).flashLoan(p.loanToken, debt, abi.encode(morpho, p, loanId, collateral, borrowAssets));
-        IERC20(p.loanToken).forceApprove(morpho, 0);
-        (_flash, _flashFrom) = (0, address(0));
+        _flashLoan(2, morpho, p, debt, abi.encode(p, loanId, collateral, borrowAssets));
     }
 
     function onMorphoFlashLoan(uint256 assets, bytes calldata data) external {
-        if (msg.sender != _flashFrom || _flashFrom == address(0)) revert NotFlashing();
+        address morpho = msg.sender;                         // the only spender it may name is itself
+        if (morpho != _flashFrom || morpho == address(0) || keccak256(data) != _flashData) revert NotFlashing();
+        _flashData = bytes32(0);
         if (_flash == 1) {
-            (address morpho, MarketParams memory p, uint256 collateral, LoanTermsLite memory t, bytes memory sig,
+            (MarketParams memory p, uint256 collateral, LoanTermsLite memory t, bytes memory sig,
              address[] memory xs, uint256[] memory qs) =
-                abi.decode(data, (address, MarketParams, uint256, LoanTermsLite, bytes, address[], uint256[]));
+                abi.decode(data, (MarketParams, uint256, LoanTermsLite, bytes, address[], uint256[]));
             IERC20(p.loanToken).forceApprove(morpho, type(uint256).max);
             (, uint128 shares,) = IMorphoBlue(morpho).position(_id(p), address(this));
             IMorphoBlue(morpho).repay(p, 0, shares, address(this), "");
@@ -342,9 +374,9 @@ contract LombardVault is Initializable {
             IMarketCalls(address(market)).borrow(t, sig, address(this), xs, qs, address(this));
             // Morpho takes the flash loan back (approved above): never out of the new loan's collateral
             _free(p.loanToken);
-        } else if (_flash == 2) {
-            (address morpho, MarketParams memory p, uint256 loanId, uint256 collateral, uint256 borrowAssets) =
-                abi.decode(data, (address, MarketParams, uint256, uint256, uint256));
+        } else {
+            (MarketParams memory p, uint256 loanId, uint256 collateral, uint256 borrowAssets) =
+                abi.decode(data, (MarketParams, uint256, uint256, uint256));
             IERC20(p.loanToken).forceApprove(address(market), assets);
             IMarketCalls(address(market)).repay(loanId, assets);
             IERC20(p.loanToken).forceApprove(address(market), 0);
@@ -357,8 +389,6 @@ contract LombardVault is Initializable {
             // one against the flash-loaned money in between
             if (market.busy(address(this))) revert Pledged();
             IERC20(p.loanToken).forceApprove(morpho, assets);
-        } else {
-            revert NotFlashing();
         }
     }
 

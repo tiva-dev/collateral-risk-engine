@@ -44,7 +44,7 @@ def test_reloading_the_watchlist_keeps_references_of_unchanged_loans() -> None:
 
 def test_stream_messages() -> None:
     assert W.coinbase_ticker({"type": "ticker", "product_id": "BTC-USD", "price": "94000.5", "best_bid": "94000",
-                              "best_ask": "94001"}) == ("BTC", 94000.5, 94000.0, 94001.0)
+                              "best_ask": "94001"}) == ("BTC", 94000.5, 94000.0, 94001.0, None)
     assert W.coinbase_ticker({"type": "ticker", "product_id": "BTC-EUR", "price": "1"}) is None
     b = W.Book()
     b.apply({"type": "snapshot", "bids": [["100", "2"], ["99", "1"], ["90", "50"]], "asks": [["101", "1"]]})
@@ -52,7 +52,7 @@ def test_stream_messages() -> None:
     b.apply({"type": "l2update", "changes": [["buy", "100", "0"], ["buy", "99.5", "4"]]})
     assert b.bid_depth() == 99.5 * 4 + 99 * 1
     assert W.alpaca_prices([{"T": "t", "S": "AAPL", "p": 230.1}, {"T": "q", "S": "AAPL", "bp": 230.0, "ap": 230.2},
-                            {"T": "success"}]) == [("AAPL", 230.1, None, None), ("AAPL", 230.1, 230.0, 230.2)]
+                            {"T": "success"}]) == [("AAPL", 230.1, None, None, None), ("AAPL", 230.1, 230.0, 230.2, None)]
 
 
 def test_every_price_is_compared_with_the_loans_current_levels() -> None:
@@ -79,7 +79,7 @@ def test_every_price_is_compared_with_the_loans_current_levels() -> None:
 
 def test_kraken_tokenized_ticker() -> None:
     msg = {"channel": "ticker", "type": "update", "data": [{"symbol": "TSLAx/USD", "bid": 354.1, "ask": 354.3, "last": 354.2}]}
-    assert W.kraken_ticker(msg) == [("TSLAX", 354.2, 354.1, 354.3)]
+    assert W.kraken_ticker(msg) == [("TSLAX", 354.2, 354.1, 354.3, None)]
     assert W.kraken_ticker({"channel": "heartbeat"}) == []
 
 
@@ -93,3 +93,21 @@ def test_markets_symbols_only_where_the_keeper_runs(monkeypatch):
     assert w.Watcher._markets_symbols() == set()
     monkeypatch.setattr(keeper, "keeper_key", lambda: 1)
     assert w.Watcher._markets_symbols() == {"AAPL", "TSLA"}
+
+
+def test_a_price_keeps_the_time_it_was_made_and_a_wide_coin_quote_is_not_used() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.onchain.quotes import unix
+    w = W.Watcher(None)
+    old = datetime.now(UTC) - timedelta(hours=3)
+    t = W.coinbase_ticker({"type": "ticker", "product_id": "BTC-USD", "price": "90000", "best_bid": "89990", "best_ask": "90030",
+                           "time": old.isoformat().replace("+00:00", "Z")})        # a stream repeats its last ticker at every connection
+    assert t
+    w.on_price("CRYPTO", *t)
+    got = W.onchain_prices(w.quotes)["CRYPTO:BTC"]
+    assert got.price == 90_010 and abs(got.at - old.timestamp()) < 1
+    w.on_price("CRYPTO", "BTC", 90_000, 50_000, 130_000)
+    w.on_price("US", *W.alpaca_prices([{"T": "t", "S": "AAPL", "p": 230.1, "t": "2099-01-01T00:00:00.123456789Z"}])[0])
+    prices = W.onchain_prices(w.quotes)
+    assert list(prices) == ["AAPL"] and prices["AAPL"].at <= unix(datetime.now(UTC).isoformat())

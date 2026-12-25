@@ -33,7 +33,7 @@ def test_push_triggers_are_branch_only() -> None:
 def test_deploy_and_terraform_refuse_tag_refs() -> None:
     for name in ("gcp-deploy.yml", "gcp-terraform.yml"):
         body = (WORKFLOWS / name).read_text()
-        assert 'case "${{ github.ref }}" in refs/tags/*)' in body, name
+        assert 'case "${GITHUB_REF}" in refs/tags/*)' in body, name
 
 
 def test_cloud_trust_excludes_tags() -> None:

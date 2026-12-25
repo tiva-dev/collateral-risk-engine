@@ -23,21 +23,19 @@ contract RouterAdapter is ISaleAdapter, ReentrancyGuard {
         for (uint256 i; i < routers.length; ++i) router[routers[i]] = true;
     }
 
-    function sell(address token, uint256 amountIn, address usdc, bytes calldata data) external nonReentrant {
+    function sell(address token, uint256 amountIn, address usdc, bytes calldata data) external nonReentrant returns (uint256 out) {
         (address r, bytes memory callData) = abi.decode(data, (address, bytes));
         if (!router[r] || token == usdc) revert NotListed();
         IERC20(token).safeTransferFrom(msg.sender, address(this), amountIn);
         uint256 have = IERC20(token).balanceOf(address(this));                // less, if the token taxes transfers
         IERC20(token).forceApprove(r, have);
-        (bool ok, bytes memory out) = r.call(callData);
-        if (!ok) revert RouteFailed(out);
+        uint256 before = IERC20(usdc).balanceOf(address(this));              // someone's gift is not what the sale brought
+        (bool ok, bytes memory why) = r.call(callData);
+        if (!ok) revert RouteFailed(why);
         IERC20(token).forceApprove(r, 0);
-        _return(IERC20(usdc));
-        _return(IERC20(token));
-    }
-
-    function _return(IERC20 t) internal {
-        uint256 left = t.balanceOf(address(this));
-        if (left != 0) t.safeTransfer(msg.sender, left);
+        out = IERC20(usdc).balanceOf(address(this)) - before;
+        IERC20(usdc).forceApprove(msg.sender, out);                          // the caller takes it
+        uint256 left = IERC20(token).balanceOf(address(this));
+        if (left != 0) IERC20(token).safeTransfer(msg.sender, left);
     }
 }
