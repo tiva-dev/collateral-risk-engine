@@ -1,0 +1,1639 @@
+{
+ "what": "Chainlink's free price feeds on the main networks, from Chainlink's directory and each checked on its network on 26 Dec 2026 (research/markets/chainlink_feeds.py). The standard feed of each pair; variants made for liquidation auctions (SVR) are left out. Where the directory shows several and none is the standard one, they are under to_decide and nobody has chosen.",
+ "networks": {
+  "ethereum": {
+   "chain_id": 1,
+   "sequencer": null,
+   "feeds": {
+    "AVAX": {
+     "address": "0xFF3EEb22B5E3dE6e705b44749C2559d704923FD7",
+     "heartbeat": 86400,
+     "deviation_pct": 2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BTC": {
+     "address": "0xF4030086522a5bEEa4988F8cA5B36dbC97BeE88c",
+     "heartbeat": 3600,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDC": {
+     "address": "0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6",
+     "heartbeat": 82800,
+     "deviation_pct": 0.25,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "CBBTC": {
+     "address": "0x2665701293fCbEB223D11A08D826563EDcCE423A",
+     "heartbeat": 86400,
+     "deviation_pct": 2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "STRC": {
+     "address": "0xf4d2076277fff631EFC4385Ab36b1f7734218d23",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "ETH": {
+     "address": "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419",
+     "heartbeat": 3600,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SHV": {
+     "address": "0xc04611C43842220fd941515F86d1DDdB15F04e46",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "LINK": {
+     "address": "0x2c1d072e956AFFC0D435Cb7AC38EF18d24d9127c",
+     "heartbeat": 3600,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0x3E7d1eAB13ad0104d2750B8863b489D65364e32D",
+     "heartbeat": 86400,
+     "deviation_pct": 0.25,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BNB": {
+     "address": "0x14e613AC84a31f709eadbdF89C6CC390fDc9540A",
+     "heartbeat": 86400,
+     "deviation_pct": 1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDG": {
+     "address": "0x14f0737d6b705259e521EA6E9E3506AC78dBd311",
+     "heartbeat": 86400,
+     "deviation_pct": 0.25,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SOL": {
+     "address": "0x4ffC43a60e009B551865A93d232E33Fce9f01507",
+     "heartbeat": 86400,
+     "deviation_pct": 2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SPCX": {
+     "address": "0x0a585B784513AB053563deE3CF830c633e4ff6c7",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    }
+   }
+  },
+  "arbitrum": {
+   "chain_id": 42161,
+   "sequencer": "0xFdB631F5EE196F0ed6FAa767959853A9F217697D",
+   "feeds": {
+    "SPY": {
+     "address": "0x46306F3795342117721D8DEd50fbcF6DF2b3cc10",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "USDG": {
+     "address": "0xE9Bd4Ca2CDacb56cd06c9C4C5231e69c33340B3c",
+     "heartbeat": 86400,
+     "deviation_pct": 0.25,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SOL": {
+     "address": "0x24ceA4b8ce57cdA5058b924B9B9987992450590c",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "POL": {
+     "address": "0x82BA56a2fADF9C14f17D08bc51bDA0bDB83A8934",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AVAX": {
+     "address": "0x8bf61728eeDCE2F32c456454d87B5d6eD6150208",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0x3f3f5dF88dC9F13eac63DF89EC16ef6e7E25DdE7",
+     "heartbeat": 255,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "MATIC": {
+     "address": "0x52099D4523531f678Dfc568a7B1e5038aadcE1d6",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "META": {
+     "address": "0xcd1bd86fDc33080DCF1b5715B6FCe04eC6F85845",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "COIN": {
+     "address": "0x950DC95D4E537A14283059bADC2734977C454498",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "LINK": {
+     "address": "0x86E53CF1B870786351Da77A57575e79CB55812CB",
+     "heartbeat": 1755,
+     "deviation_pct": 1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "TSLA": {
+     "address": "0x3609baAa0a9b1f0FE4d6CC01884585d0e191C3E3",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "GOOGL": {
+     "address": "0x1D1a83331e9D255EB1Aaf75026B60dFD00A252ba",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "BTC": {
+     "address": "0x6ce185860a4963106506C203335A2910413708e9",
+     "heartbeat": 1755,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "ETH": {
+     "address": "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612",
+     "heartbeat": 1755,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AMZN": {
+     "address": "0xd6a77691f071E98Df7217BED98f38ae6d2313EBA",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "MON": {
+     "address": "0x0225781042C46dB247e009FFEAd5aEf044f3E7BE",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 18,
+     "kind": "coin"
+    },
+    "XPL": {
+     "address": "0x1b47b4124b9A5094C59710E6b9126e5e32a4fb8E",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 18,
+     "kind": "coin"
+    },
+    "USDC": {
+     "address": "0x50834F3163758fcC1Df9973b6e91f0F0F0434aD3",
+     "heartbeat": 255,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WBTC": {
+     "address": "0xd0C7101eACbB49F3deCcCc166d238410D6D46d57",
+     "heartbeat": 86400,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "MSFT": {
+     "address": "0xDde33fb9F21739602806580bdd73BAd831DcA867",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "AAPL": {
+     "address": "0x8d0CC5f38f9E802475f2CFf4F9fc7000C2E1557c",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "BNB": {
+     "address": "0x6970460aabF80C5BE983C6b74e5D06dEDCA95D4A",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "NVDA": {
+     "address": "0x4881A4418b5F2460B21d6F08CD5aA0678a7f262F",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    }
+   }
+  },
+  "base": {
+   "chain_id": 8453,
+   "sequencer": "0xBCF85224fc0756B9Fa45aA7892530B47e10b6433",
+   "feeds": {
+    "Coinbase NFLX": {
+     "address": "0x47B87f45bD4b579c39384BfDEc9B22aF43946E23",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Coinbase ANT": {
+     "address": "0xeEDc7412E991a3F2BD693eb2aC7fB0F27d4660dA",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Coinbase NOW": {
+     "address": "0x5DC18AD2c67B136f56B17352fFEC2B7685691269",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "BNB": {
+     "address": "0x4b7836916781CAAfbb7Bd1E5FDd20ED544B453b1",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "POL": {
+     "address": "0x5E988c11a4f92155C30D9fb69Ed75597f712B113",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "CBBTC": {
+     "address": "0x07DA0E54543a844a80ABE69c8A12F22B3aA59f9D",
+     "heartbeat": 1200,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Coinbase ORCL": {
+     "address": "0xA38eE6B67F266FdAcAcf7555226C792c75104687",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Coinbase PLTR": {
+     "address": "0xe4A7ae370fbaed5B05F9bA1af56D2B5E10c8A0a5",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "USDC": {
+     "address": "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "LINK": {
+     "address": "0x17CAb8FE31E32f08326e5E27412894e49B0f9D65",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "CBETH": {
+     "address": "0xd7818272B9e248357d13057AAb0B417aF31E817d",
+     "heartbeat": 1200,
+     "deviation_pct": 0.15,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Coinbase AMD": {
+     "address": "0xCF5fc199F6Fd382c06268Eb68205C134E533baF1",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "WBTC": {
+     "address": "0xCCADC697c55bbB68dc5bCdf8d3CBe83CdD4E071E",
+     "heartbeat": 1200,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AVAX": {
+     "address": "0xE70f2D34Fd04046aaEC26a198A35dD8F2dF5cd92",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    }
+   },
+   "to_decide": {
+    "ETH": [
+     "0x50015f8b17fb2C290Dde41fDc246ed0dcEE93a8b",
+     "0x5731Ae06077c79A3B292498940211E0aE7130bd3",
+     "0xa4250cE1aA15Ff4cb5E5a8655293b65694e436Ed"
+    ],
+    "BTC": [
+     "0x32F587986D3fb47601157c19615d568BeD0BCabc",
+     "0xC01502b887D09B0f329981764268fC32a94cB453",
+     "0x8D9e0911A532e2a3C005667B475E6F9742355f2b"
+    ],
+    "SOL": [
+     "0xDa5Fd22F9382e57534fEdA4fF544878aa1cf401f",
+     "0x5D424D5a664a9f3c820F422297077d49877F9C93"
+    ]
+   }
+  },
+  "optimism": {
+   "chain_id": 10,
+   "sequencer": null,
+   "feeds": {
+    "POL": {
+     "address": "0x22Ba046769b584c3B05530F7c50d0E8638bd71F1",
+     "heartbeat": 1200,
+     "deviation_pct": 0.2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "ETH": {
+     "address": "0x13e3Ee699D1909E989722E753853AE30b17e08c5",
+     "heartbeat": 1200,
+     "deviation_pct": 0.15,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AVAX": {
+     "address": "0x5087Dc69Fd3907a016BD42B38022F7f024140727",
+     "heartbeat": 1200,
+     "deviation_pct": 0.2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BNB": {
+     "address": "0xD38579f7cBD14c22cF1997575eA8eF7bfe62ca2c",
+     "heartbeat": 1200,
+     "deviation_pct": 0.2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WBTC": {
+     "address": "0x718A5788b89454aAE3A028AE9c111A29Be6c2a6F",
+     "heartbeat": 1200,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "TBLL": {
+     "address": "0x6D94824F8c4F5a168913669B9bD9071fAb39BFD2",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "WSTETH": {
+     "address": "0x698B585CbC4407e2D54aa898B2600B53C68958f7",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BTC": {
+     "address": "0xD702DD976Fb76Fffc2D3963D037dfDae5b04E593",
+     "heartbeat": 1200,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "LINK": {
+     "address": "0xCc232dcFAAE6354cE191Bd574108c1aD03f86450",
+     "heartbeat": 1200,
+     "deviation_pct": 0.2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SOL": {
+     "address": "0xC663315f7aF904fbbB0F785c32046dFA03e85270",
+     "heartbeat": 1200,
+     "deviation_pct": 0.2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDC": {
+     "address": "0x16a9FA2FDa030272Ce99B29CF780dFA30361E0f3",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0xECef79E109e997bCA29c1c0897ec9d7b03647F5E",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    }
+   }
+  },
+  "polygon": {
+   "chain_id": 137,
+   "sequencer": null,
+   "feeds": {
+    "BTC": {
+     "address": "0xc907E116054Ad103354f2D350FD2514433D57F6f",
+     "heartbeat": 27,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WBTC": {
+     "address": "0xDE31F8bFBD8c84b5360CFACCa3539B938dd78ae6",
+     "heartbeat": 300,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "MATIC": {
+     "address": "0xAB594600376Ec9fD91F8e885dADF0CE036862dE0",
+     "heartbeat": 27,
+     "deviation_pct": 0.25,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "MSFT": {
+     "address": "0xC43081d9EA6d1c53f1F0e525504d47Dd60de12da",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "AMZN": {
+     "address": "0xf9184b8E5da48C19fA4E06f83f77742e748cca96",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "BNB": {
+     "address": "0x82a6c4AF830caa6c97bb504425f6A66165C2c26e",
+     "heartbeat": 27,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SOL": {
+     "address": "0x10C8264C0935b3B9870013e057f330Ff3e9C56dC",
+     "heartbeat": 27,
+     "deviation_pct": 0.25,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "LINK": {
+     "address": "0xd9FFdb71EbE7496cC440152d43986Aae0AB76665",
+     "heartbeat": 27,
+     "deviation_pct": 0.25,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "TSLA": {
+     "address": "0x567E67f456c7453c583B6eFA6F18452cDee1F5a8",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "USDC": {
+     "address": "0xfE4A8cc5b5B2366C1B58Bea3858e81843581b2F7",
+     "heartbeat": 27,
+     "deviation_pct": 0.005,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "GOOGL": {
+     "address": "0x1b32682C033b2DD7EFdC615FA82d353e254F39b5",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "ETH": {
+     "address": "0xF9680D99D6C9589e2a93a78A04A279e509205945",
+     "heartbeat": 27,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AVAX": {
+     "address": "0xe01eA2fbd8D76ee323FbEd03eB9a8625EC981A10",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0x0A6513e40db6EB1b165753AD52E80663aeA50545",
+     "heartbeat": 27,
+     "deviation_pct": 0.005,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AAPL": {
+     "address": "0x7E7B45b08F68EC69A99AAb12e42FcCB078e10094",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "stock or fund"
+    }
+   }
+  },
+  "avalanche": {
+   "chain_id": 43114,
+   "sequencer": null,
+   "feeds": {
+    "USDT": {
+     "address": "0xEBE676ee90Fe1112671f19b6B7459bC678B67e8a",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WBTC": {
+     "address": "0x86442E3a98558357d46E6182F4b262f76c4fa26F",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WSTETH": {
+     "address": "0xB5f607A2bb2C950053F4DA1F535180e5902EAD16",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "POL": {
+     "address": "0x7B0e7d292d414788B080EfCa58b04B6372789639",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "LINK": {
+     "address": "0x49ccd9ca821EfEab2b98c60dC60F518E765EDe9a",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "ETH": {
+     "address": "0x976B3D034E162d8bD72D6b9C989d545b839003b0",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDC": {
+     "address": "0xF096872672F44d6EBA71458D74fe67F9a77a23B9",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BNB": {
+     "address": "0xBb92195Ec95DE626346eeC8282D53e261dF95241",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BTC": {
+     "address": "0x2779D32d5166BAaa2B2b658333bA7e6Ec0C65743",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AVAX": {
+     "address": "0x0A77230d17318075983913bC2145DB16C7366156",
+     "heartbeat": 120,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    }
+   }
+  },
+  "bnb": {
+   "chain_id": 56,
+   "sequencer": null,
+   "feeds": {
+    "COIN": {
+     "address": "0x2d1AB79D059e21aE519d88F978cAF39d74E31AEB",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "NVDA": {
+     "address": "0xea5c2Cbb5cD57daC24E26180b19a929F3E9699B8",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "USDC": {
+     "address": "0x51597f405303C4377E36123cBc172b13269EA163",
+     "heartbeat": 900,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "TSLA": {
+     "address": "0xEEA2ae9c074E87596A85ABE698B2Afebc9B57893",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "WSTETH": {
+     "address": "0xd97aB9e5bD461eBcD55009791C410294f7B42Cdb",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "PFE": {
+     "address": "0xe96fFdE2ba50E0e869520475ee1bC73cA2dEE326",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "ETH": {
+     "address": "0x9ef1B8c0E4F7dc8bF5719Ea496883DC6401d5b2e",
+     "heartbeat": 60,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SPY": {
+     "address": "0xb24D1DeE5F9a3f761D286B56d2bC44CE1D02DF7e",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "BTC": {
+     "address": "0x264990fbd0A4796A3E3d8E37C4d5F87a3aCa5Ebf",
+     "heartbeat": 60,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0xB97Ad0E74fa7d920791E90258A6E2085088b4320",
+     "heartbeat": 900,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SOL": {
+     "address": "0x0E8a53DD9c13589df6382F13dA6B3Ec8F919B323",
+     "heartbeat": 600,
+     "deviation_pct": 0.2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "POL": {
+     "address": "0x081195B56674bb87b2B92F6D58F7c5f449aCE19d",
+     "heartbeat": 600,
+     "deviation_pct": 0.2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "MS": {
+     "address": "0x6b25F7f189c3f26d3caC43b754578b67Fc8d952A",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "LINK": {
+     "address": "0xca236E327F629f9Fc2c30A4E95775EbF0B89fac8",
+     "heartbeat": 600,
+     "deviation_pct": 0.2,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "GME": {
+     "address": "0x66cD2975d02f5F5cdEF2E05cBca12549B1a5022D",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "JPM": {
+     "address": "0x8f26ba94180371baA2D2C143f96b6886DCACA250",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "GOOGL": {
+     "address": "0xeDA73F8acb669274B15A977Cb0cdA57a84F18c2a",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "BNB": {
+     "address": "0x0567F2323251f0Aab15c8dFb1967E4e8A7D42aeE",
+     "heartbeat": 27,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AMZN": {
+     "address": "0x51d08ca89d3e8c12535BA8AEd33cDf2557ab5b2a",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "AVAX": {
+     "address": "0x5974855ce31EE8E1fff2e76591CbF83D7110F151",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "AAPL": {
+     "address": "0xb7Ed5bE7977d61E83534230f3256C021e0fae0B6",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "MSFT": {
+     "address": "0x5D209cE1fBABeAA8E6f9De4514A74FFB4b34560F",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "META": {
+     "address": "0xfc76E9445952A3C31369dFd26edfdfb9713DF5Bb",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "NFLX": {
+     "address": "0x1fE6c9Bd9B29e5810c2819f37dDa8559739ebeC9",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "MRNA": {
+     "address": "0x6101F4DFBb24Cac3D64e28A815255B428b93639f",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    },
+    "QQQ": {
+     "address": "0x9A41B56b2c24683E2f23BdE15c14BC7c4a58c3c4",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund"
+    }
+   }
+  },
+  "unichain": {
+   "chain_id": 130,
+   "sequencer": null,
+   "feeds": {
+    "USDC": {
+     "address": "0xbd1cD1518eFB92a92100da62D4C488c810dFd75b",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 18,
+     "kind": "coin"
+    },
+    "LINK": {
+     "address": "0x04343180ABa8543a850A87d594644D84fE38a919",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 18,
+     "kind": "coin"
+    },
+    "ETH": {
+     "address": "0xBcE70e194940a157f3A80566505a7E96f5238CCa",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 18,
+     "kind": "coin"
+    },
+    "BTC": {
+     "address": "0xC13f3E310Dd7436FA24338174acB64254b9A8039",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 18,
+     "kind": "coin"
+    }
+   }
+  },
+  "ink": {
+   "chain_id": 57073,
+   "sequencer": null,
+   "feeds": {
+    "USDC": {
+     "address": "0x89991637dbaCd0999dE1bc8e86330302EAd2CD89",
+     "heartbeat": 43200,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0x5aF168556BaA3Bd5c232261F7D7C662a2Ed0Db85",
+     "heartbeat": 43200,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "LINK": {
+     "address": "0xecaC179d2AD72e7624EF5257f876C612ff216bF2",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BTC": {
+     "address": "0x671A7714C8366F7E8732A230bfEFB69B2ab6f016",
+     "heartbeat": 3600,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDG": {
+     "address": "0xdb3B1fa77CF2c9597f9d4871Bed1Df03D096fdf3",
+     "heartbeat": 43200,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "ETH": {
+     "address": "0x963d5d3aD2Dfd3fe759d376fF62A0963176DBdF5",
+     "heartbeat": 3600,
+     "deviation_pct": 0.1,
+     "decimals": 8,
+     "kind": "coin"
+    }
+   }
+  },
+  "monad": {
+   "chain_id": 143,
+   "sequencer": null,
+   "feeds": {
+    "AVAX": {
+     "address": "0xb0c0202E6d8b978f9b6FE6B5e50ebD6FD7A962a1",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SOL": {
+     "address": "0x16F8008c3e89f62e5e2b909Ce70999370D38F4F2",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "CBBTC": {
+     "address": "0x3dDc1bAE752aaEe31b577bF844c799C349A1d6BD",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WBTC": {
+     "address": "0x2D1Df1bD061AAc38C22407AD69d69bCC3C62edBD",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "POL": {
+     "address": "0x519dC0fBb6f4fa37F59Dc17CC60eF4d95cd8D001",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WEETH": {
+     "address": "0x42dd36b9D6938dccff8Fe4E9770589aBa614FCBB",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "MON": {
+     "address": "0xBcD78f76005B7515837af6b50c7C52BCf73822fb",
+     "heartbeat": 3600,
+     "deviation_pct": 0.02,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "ETH": {
+     "address": "0x1B1414782B859871781bA3E4B0979b9ca57A0A04",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "LINK": {
+     "address": "0x5c266b5c655664d6c99a13fF0d7F1F7eaF4Ac9ba",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WSTETH": {
+     "address": "0xe6cd21b31948503dB54A07875999979722504B9A",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BNB": {
+     "address": "0xEB58Fa36e5715fc1Bdb9959E0Ae01803B7432882",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BTC": {
+     "address": "0xc1d4C3331635184fA4C3c22fb92211B2Ac9E0546",
+     "heartbeat": 3600,
+     "deviation_pct": 0.02,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDC": {
+     "address": "0xf5F15f188AbCB0d165D1Edb7f37F7d6fA2fCebec",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0x1a1Be4c184923a6BFF8c27cfDf6ac8bDE4DE00FC",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT0": {
+     "address": "0x731EFd09D87128787787947cC21BE835620E765e",
+     "heartbeat": 3600,
+     "deviation_pct": 0.05,
+     "decimals": 18,
+     "kind": "coin"
+    }
+   }
+  },
+  "plasma": {
+   "chain_id": 9745,
+   "sequencer": null,
+   "feeds": {
+    "USDC": {
+     "address": "0xe3D6f313aeebC2d4ff780C2850f5cA95c85fAFA4",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "WEETH": {
+     "address": "0xBfEd4ef33B8ec58bC15fcbb4a0f934A812d5D7b5",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BTC": {
+     "address": "0x3Bc5434dd1Fc6a1B68625e0269B9818cDd9E21B5",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0x70b77FcdbE2293423e41AdD2FB599808396807BC",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "XPL": {
+     "address": "0xF932477C37715aE6657Ab884414Bd9876FE3f750",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "ETH": {
+     "address": "0x43A7dd2125266c5c4c26EB86cd61241132426Fe7",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "LINK": {
+     "address": "0xe37F74Cb2237C5274DDbBf841C3284Bd2E23E65B",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT0": {
+     "address": "0x3205B49b3C8c5D593589e1e70567993f72C5F845",
+     "heartbeat": 86400,
+     "deviation_pct": 0.3,
+     "decimals": 8,
+     "kind": "coin"
+    }
+   }
+  },
+  "xlayer": {
+   "chain_id": 196,
+   "sequencer": null,
+   "feeds": {
+    "LINK": {
+     "address": "0x98aD882fCc7981B86F10D7252d334EE25BF1507f",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0xb928a0678352005a2e51F614efD0b54C9830dB80",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT0": {
+     "address": "0x673b428Fd1df93a6F77fA7ea1F8eeD8A4Ff36b9f",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "SOL": {
+     "address": "0xF959E1B5cA535C28aD24F7f672Bf1A93900810cF",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "OKB": {
+     "address": "0x4Ff345b18a2bF894F8627F41501FBf30d5C5e7BE",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDG": {
+     "address": "0x385C6bDDE06b0E438319bF4ddBfFe51C521ABf3D",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "ETH": {
+     "address": "0x8b85b50535551F8E8cDAF78dA235b5Cf1005907b",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDC": {
+     "address": "0xB8a08c178D96C315FbFB5661ABD208477391BC40",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "BTC": {
+     "address": "0x4D6f6488a2B3a5f7b088f276887f608a1e9805c4",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    }
+   }
+  },
+  "robinhood": {
+   "chain_id": 4663,
+   "sequencer": null,
+   "feeds": {
+    "Robinhood EWY": {
+     "address": "0xEFdf54610B62A7753Ec30bDc380847c12D32e1D1",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood GOOGL": {
+     "address": "0xF6f373a037c30F0e5010d854385cA89185AE638b",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "ANT": {
+     "address": "0x2CE18e8D24018b6d25FD8d920FB4A9915f3a233f",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood QQQ": {
+     "address": "0x80901d846d5D7B030F26B480776EE3b29374C2ae",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood TSM": {
+     "address": "0x874cF94aa8eC88Fd9560094dD065f2fB3E41Fc2F",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "WEETH": {
+     "address": "0xf882e1D50352aecB0Ac85378378918BCf40511e7",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood COIN": {
+     "address": "0xA3a468A452940B7D6b69991207B508c609a98Ef2",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood PLTR": {
+     "address": "0x820ABedFF239034956B7A9d2F0a331f9F075eB4c",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "LINK": {
+     "address": "0xe86e3422Aa9B5e8ee9f3E41a63975bC387A8bce9",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood RGTI": {
+     "address": "0x2A045cF1C49c61c166C036d2f06FA2D2d984f765",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood ORCL": {
+     "address": "0x0e6a64a2B58A6693a531E6c555f3A5d042eEA844",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood MSTR": {
+     "address": "0x396118bdFB181e6240E74D243F266B061c0edc3D",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "USDT": {
+     "address": "0xbf3550B6fAe1671da7C238Af12e03Ac586BEf3B1",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood RKLB": {
+     "address": "0x045477BF65Aef6f4F2386ad0164579e48381CC74",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood SPCX": {
+     "address": "0xB265810950ba6c5C0Ff821c9963014a56fD8Bffb",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "ETH": {
+     "address": "0x78F3556b67E17Df817D51Ef5a990cDaF09E8d3A9",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood SPY": {
+     "address": "0x319724394D3A0e3669269846abE664Cd621f9f6A",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood TSLA": {
+     "address": "0x4A1166a659A55625345e9515b32adECea5547C38",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood SNDK": {
+     "address": "0xfb133Fa4B7b385802B693a293606682Df47109A3",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood IONQ": {
+     "address": "0x22EfeC4919baf55F360E0EDee4AbEB26DE4971eb",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "USDG": {
+     "address": "0x61B7e5650328764B076A108EFF5fa7282a1B9aD2",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood CRCL": {
+     "address": "0x6652eDf64bA3731C4F2D3ce821A0Fb1f1f6b482a",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood AMZN": {
+     "address": "0xD5a1508ceD74c084eBf3cBe853e2C968fB2a651C",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "WSTETH": {
+     "address": "0x3F5040B50FB37934573B210fE54B53a6F1A792E8",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood INTC": {
+     "address": "0x3f390C5C24628Ac7C489515402235FeAD71D1913",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "WBTC": {
+     "address": "0x62107b0d3adA75fc1697fD342d99eed947a3aA5E",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood MU": {
+     "address": "0x425EEFdCf05ed6526C3cE61Af99429A228a6d596",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood AAPL": {
+     "address": "0x6B22A786bAa607d76728168703a39Ea9C99f2cD0",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood NVDA": {
+     "address": "0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "USDC": {
+     "address": "0x9e6f4605992a899eE2999999F3Ec80C41F452546",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood NBIS": {
+     "address": "0xE1D87B116Ba0fe898998f1D140339D1fA1E09705",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood CLSK": {
+     "address": "0x810c12D3a554Bc47fd39597Fe3b3AAC4941F50eF",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood ASML": {
+     "address": "0xB4106147E8cce40b7d46124090d373A71b70f87D",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "CBBTC": {
+     "address": "0x0009cD492adf8167f9eEBf1293556A673530a21a",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood BABA": {
+     "address": "0x62Cc8F9b5f56a33c9C8A60c8B92779f523c4E984",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood USO": {
+     "address": "0x75a9c76Ef439e2C7c2E5a34Ab105EcFe3766431c",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood META": {
+     "address": "0x7C38C00C30BEe9378381E7B6135d7283356D71b1",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood MSFT": {
+     "address": "0x45C3C877C15E6BA2EBB19eA114Ea508d14C1Af2E",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "BTC": {
+     "address": "0xa2c5184bF03d373Dc9dE4876eb4Bce595B460251",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "Robinhood SLV": {
+     "address": "0x209b73908e92Ae021826eD79609845451Ecba2ce",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood CRWV": {
+     "address": "0xe1b3aABCAFAd1c94708dc1367dcfF8Aa4407487C",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood AMD": {
+     "address": "0x943A29E7ae51A4798823ca9eEd2ed533B2A22C72",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    },
+    "Robinhood GME": {
+     "address": "0x27C71df6A64fB476468EdF256CF72c038baB5B67",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "stock or fund",
+     "note": "right feed, last answer older than its heartbeat (US markets closed 24 to 28 Dec 2026)"
+    }
+   }
+  },
+  "tempo": {
+   "chain_id": 4217,
+   "sequencer": null,
+   "feeds": {
+    "USDC": {
+     "address": "0xE82719304DE5B0416d97b12303bdaC7593ff601b",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "CBBTC": {
+     "address": "0x09025C12E6aA648a209f68B82839b786fbAea2d1",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    },
+    "USDT": {
+     "address": "0x9b3a984d1abbe03845CBa7A895f1ff7f4209d59c",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": 8,
+     "kind": "coin"
+    }
+   }
+  },
+  "arc": {
+   "chain_id": null,
+   "sequencer": null,
+   "feeds": {
+    "BNB": {
+     "address": "0x00d1516C06e030Ef2142478ce14CEbce2De81771",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    },
+    "USDC": {
+     "address": "0x84EA90AC252Dc437031461836DB5164219147905",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    },
+    "SOL": {
+     "address": "0x2d04D354f5fDaE3De723df475745B0a9B4edf90C",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    },
+    "USDT": {
+     "address": "0x9F95c96324c07166B6C329B317c96DeD1dc14387",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    },
+    "CBBTC": {
+     "address": "0x0baD7926628b6408FeedcABaEc68c1Ea77bd127c",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    },
+    "BTC": {
+     "address": "0xa109B535C70C8Be9995be64Bb6751AcDB27e03De",
+     "heartbeat": 86400,
+     "deviation_pct": 0.1,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    },
+    "AVAX": {
+     "address": "0xf17C0EdcAA28371e9c8012D7699bF40ECF0F58d1",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    },
+    "ETH": {
+     "address": "0x50FCDD99D6762D1C170DC6A9111db944AEE6D364",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    },
+    "LINK": {
+     "address": "0xD37600AB06758356F0f5eE607299204785bF8c3a",
+     "heartbeat": 86400,
+     "deviation_pct": 0.5,
+     "decimals": null,
+     "kind": "coin",
+     "note": "not checked: no public address for this network yet"
+    }
+   }
+  }
+ }
+}
