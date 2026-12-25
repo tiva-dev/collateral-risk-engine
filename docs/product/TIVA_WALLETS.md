@@ -20,9 +20,8 @@ The first four are the same small contract, `TivaWallet`. A wallet has one addre
 
 1. **Tiva's debit.** At any time, for any amount, in USDC, and only to the Master wallet or another wallet Tiva has listed. If USDC is short, other assets are sold for the shortfall in the same transaction, and the change stays with the user as USDC.
 2. **The owner's transfer.** The owner signs and Tiva submits, paying the network fee. Tiva doesn't submit while a payment is completing, and can switch transfers off for a wallet.
-3. **The owner's exit.** The owner can always ask to take money out without Tiva and take it 24 hours later. Any payment already approved lands long before that. The money asked for stops being spendable at once.
 
-The third way is a design choice for the founder to confirm. Without it, Tiva could hold customers' money for good, which would make Tiva a custodian in most countries' eyes. Lawyers should confirm where each market draws that line.
+There is no other way out. The founder decided on 25 December 2026 that owners can't withdraw without Tiva, so customers depend on Tiva to release their money. Lawyers should confirm what that makes Tiva in each market.
 
 ## Spending any asset
 

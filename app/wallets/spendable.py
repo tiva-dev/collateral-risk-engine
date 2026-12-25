@@ -40,7 +40,7 @@ class Asset:
     depth: float = 0.0
     daily_vol: float = 0.0
     fee: float = 0.003
-    reserved: float = 0.0            # tokens already promised: pending debits, transfers and open exit requests
+    reserved: float = 0.0            # tokens already promised: pending debits and transfers
     is_usdc: bool = False
 
 
