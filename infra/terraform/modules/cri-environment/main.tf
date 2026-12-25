@@ -1703,7 +1703,7 @@ resource "google_monitoring_alert_policy" "watcher_silent" {
       aggregations {
         alignment_period     = "300s"
         per_series_aligner   = "ALIGN_SUM"
-        cross_series_reducer = "REDUCE_SUM"      # a new release is a new series; the service goes on
+        cross_series_reducer = "REDUCE_SUM" # a new release is a new series; the service goes on
       }
     }
   }
