@@ -138,7 +138,7 @@ jobs:
             elif [ "$sig" = "receipt" ]; then
               v="$(timeout 20 cast receipt "$to" --json --rpc-url "$rpc" 2>&1 | jq -c '{status,gasUsed,to,contractAddress}' 2>&1 | head -c 250) limit $(timeout 20 cast tx "$to" gas --rpc-url "$rpc" 2>&1 | head -c 40)"
             elif [ "$sig" = "nonce" ]; then v="latest $(timeout 20 cast nonce "$to" --rpc-url "$rpc" 2>&1) pending $(timeout 20 cast nonce "$to" --block pending --rpc-url "$rpc" 2>&1)"
-            else v=$(timeout 20 cast call "$to" "$sig" $args --rpc-url "$rpc" 2>&1 | tr '\n' ' ' | head -c 200); fi
+            else v=$(timeout 20 cast call "$to" "$sig" $args --rpc-url "$rpc" 2>&1 | tr "\n" " " | head -c 200 || true); fi
             echo "MARKETSDEPLOY inspect $n $to $sig $args => $v"
           done
       - name: Dependencies (pinned) and tests
