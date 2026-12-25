@@ -39,7 +39,6 @@ class FakeChain:
     def __init__(self) -> None:
         self.bal: dict[tuple[str, str, str], int] = {}
         self.code: set[tuple[str, str]] = set()
-        self.exits: dict[str, list[tuple[str, int]]] = {}
         self.sent: list[dict[str, Any]] = []
         self.state: dict[str, str] = {}
         self.refuse = self.drop = self.down = False
@@ -66,9 +65,6 @@ class FakeChain:
 
     def decimals(self, n: str, token: str) -> int:
         return 6 if token == USDC else 18
-
-    def open_exits(self, n: str, wallet: str) -> list[tuple[str, int]]:
-        return self.exits.get(wallet.lower(), [])
 
     def market(self, n: str, t: dict[str, Any], amount: float) -> S.Asset:
         return S.Asset(n, t["symbol"], t["token"], amount, 0.002, 1, 40_000, 0.15)
@@ -267,16 +263,6 @@ def test_a_memecoin_pays_and_both_tokens_are_reserved(w: World):
     assert [u["symbol"] for u in t["uses"]] == ["USDC", "WIKICAT"] and 10_000 < t["uses"][1]["sold"] < 10_700
     b = {x["symbol"]: x for x in w.call("a", "GET", f"/wallets/v1/wallets/{a['wallet_id']}")["balances"]}
     assert float(b["USDC"]["available"]) == 0 and float(b["WIKICAT"]["available"]) == pytest.approx(1e6 - t["uses"][1]["sold"])
-
-
-def test_an_exit_request_counts_as_gone(w: World):
-    a = w.wallet()
-    w.fund(a, USDC, 100)
-    w.chain.exits[a["address"].lower()] = [(USDC, 70 * 10**6)]
-    assert w.debit(a, "31", "x")["status"] == "declined"
-    assert w.debit(a, "30", "y")["status"] == "submitted"
-    w.chain.exits[a["address"].lower()] = [(USDC, chain.EVERYTHING)]
-    assert w.debit(a, "1", "z")["status"] == "declined"
 
 
 def test_a_lost_send_is_repaired_and_never_paid_twice(w: World):

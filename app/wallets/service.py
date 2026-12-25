@@ -1,8 +1,8 @@
 """The wallet service: records, debits, transfers out, deposits and sweeps.
 
 Two rules hold everywhere. Money that is promised is never promised twice: every decision about a wallet is
-made under that wallet's lock, against its balance less what pending debits, transfers and the owner's open
-exit requests already claim. And a transaction is recorded before it is sent: a crash in between is repaired
+made under that wallet's lock, against its balance less what pending debits and
+transfers already claim. And a transaction is recorded before it is sent: a crash in between is repaired
 by ``reconcile``, never by paying again, because the contract takes each payment's id once.
 """
 from __future__ import annotations
@@ -146,8 +146,8 @@ class Wallets:
 
     # ------------------------------------------------------------ balances
 
-    def _promised(self, w: dict[str, Any], network: str, deployed: bool) -> dict[str, int]:
-        """Per token: what is claimed already. EVERYTHING when an exit asks for all of it."""
+    def _promised(self, w: dict[str, Any], network: str) -> dict[str, int]:
+        """Per token: what is claimed already."""
         out: dict[str, int] = {}
 
         def claim(token: str, amount: int) -> None:
@@ -158,15 +158,12 @@ class Wallets:
                 "status='submitted' AND type<>'create'", (w["wallet_id"], network)):
             for token, amount in (json.loads(r["details"]).get("claims") or {r["token"]: r["amount"]}).items():
                 claim(token, int(amount))
-        if deployed:
-            for token, amount in self.gw.open_exits(network, w["address"]):
-                claim(token, amount)
         return out
 
     def _assets(self, w: dict[str, Any], network: str) -> list[tuple[dict[str, Any], int, int, spendable.Asset | None]]:
         """(token, balance, free, asset): the asset is None when it can't be spent now."""
         d = self._network(network)
-        promised = self._promised(w, network, self.gw.deployed(network, w["address"]))
+        promised = self._promised(w, network)
         out = []
         for t in d["tokens"]:
             have = self.gw.balance(network, t["token"], w["address"])
@@ -371,7 +368,7 @@ class Wallets:
             raise WalletError(422, "bad_signature", "signature must be 0x-prefixed hex")
         self._ensure_deployed(w, r["network"])
         amount = int(r["amount"])
-        free = self.gw.balance(r["network"], r["token"], w["address"]) - self._promised(w, r["network"], True).get(r["token"].lower(), 0)
+        free = self.gw.balance(r["network"], r["token"], w["address"]) - self._promised(w, r["network"]).get(r["token"].lower(), 0)
         if amount > free:
             raise WalletError(409, "insufficient_funds", "not enough of this token is free")
         data = chain.transfer_calldata(r["token"], amount, r["counterparty"], int(x["nonce"]), int(x["deadline"]),
@@ -387,7 +384,7 @@ class Wallets:
         return self.tx_view(row)
 
     def allow_transfers(self, wallet_id: str, allowed: bool) -> dict[str, Any]:
-        """Tiva's switch for one wallet. The owner's own exit, after a day, can't be switched off."""
+        """Tiva's switch for one wallet."""
         w = self._row(wallet_id, None, lock=True)
         current_connection().execute("UPDATE wallet_accounts SET transfers_allowed=%s WHERE wallet_id=%s", (int(allowed), wallet_id))
         append_audit("wallet_transfers_allowed", {"wallet_id": wallet_id, "allowed": allowed}, tenant_id=w["tenant_id"])
@@ -514,7 +511,7 @@ class Wallets:
             w = self._row(r["wallet_id"], None, lock=True)
             try:
                 self._ensure_deployed(w, r["network"])
-                have = self.gw.balance(r["network"], r["token"], w["address"]) - self._promised(w, r["network"], True).get(r["token"].lower(), 0)
+                have = self.gw.balance(r["network"], r["token"], w["address"]) - self._promised(w, r["network"]).get(r["token"].lower(), 0)
                 if have <= 0:
                     continue
                 parent = self._row(w["parent_id"], w["tenant_id"])

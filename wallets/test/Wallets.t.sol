@@ -323,46 +323,6 @@ contract WalletsTest is Base {
         wallet.transferOut(address(usdc), 30e6, address(0xF), 1, dl, sig);
     }
 
-    function test_the_owner_leaves_without_tiva_after_a_day_and_a_payment_still_lands_first() public {
-        usdc.mint(address(wallet), 100e6);
-        vm.prank(user);
-        uint256 id = wallet.requestExit(address(usdc), type(uint256).max, address(0xF));
-        vm.expectRevert(TivaWallet.NotReady.selector);
-        vm.prank(user);
-        wallet.exit(id);
-        vm.prank(OP);
-        wallet.debit("approved before", master, 40e6, _none());
-        vm.warp(block.timestamp + 24 hours);
-        vm.expectRevert(TivaWallet.NotOwner.selector);
-        vm.prank(OP);
-        wallet.exit(id);
-        vm.prank(user);
-        wallet.exit(id);
-        assertEq(usdc.balanceOf(address(0xF)), 60e6);
-        vm.expectRevert(TivaWallet.NotReady.selector);
-        vm.prank(user);
-        wallet.exit(id);
-    }
-
-    function test_an_exit_can_be_cancelled_and_lapses() public {
-        vm.deal(address(wallet), 2 ether);
-        vm.startPrank(user);
-        uint256 a = wallet.requestExit(address(0), 1 ether, address(0xF));
-        uint256 b = wallet.requestExit(address(0), 1 ether, address(0xF));
-        uint256 c = wallet.requestExit(address(0), 1 ether, address(0xF));
-        wallet.cancelExit(a);
-        vm.warp(block.timestamp + 24 hours);
-        vm.expectRevert(TivaWallet.NotReady.selector);
-        wallet.exit(a);
-        wallet.exit(b);
-        assertEq(address(0xF).balance, 1 ether);
-        vm.warp(block.timestamp + 3 days + 1);
-        vm.expectRevert(TivaWallet.NotReady.selector);
-        wallet.exit(c);
-        vm.stopPrank();
-        assertEq(wallet.exitCount(), 3);
-    }
-
     // ---------------------------------------------------------------- treasuries and children
 
     function test_children_sweep_into_the_treasury_and_only_there() public {
@@ -396,10 +356,11 @@ contract WalletsTest is Base {
         usdc.mint(address(child), 50e6);
         vm.expectRevert(TivaWallet.NotAllowed.selector);
         child.toParent(address(usdc), 1);
-        vm.prank(OP);
-        child.toParent(address(usdc), 20e6);
+        vm.expectRevert(TivaWallet.NotAllowed.selector);   // nor by the partner: a payment may be on its way
         vm.prank(partner);
         child.toParent(address(usdc), 5e6);
+        vm.prank(OP);
+        child.toParent(address(usdc), 25e6);
         vm.prank(OP);
         child.debit("tap", master, 25e6, _none());         // Tiva can debit a child directly too
         assertEq(usdc.balanceOf(address(treasury)), 25e6);

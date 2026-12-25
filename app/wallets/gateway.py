@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import time
 from typing import Any
 
 from app.onchain import evm, rpc
@@ -10,7 +9,6 @@ from app.wallets import chain
 from app.wallets.spendable import Asset
 
 TRANSFER_TOPIC = "0x" + evm.keccak256(b"Transfer(address,address,uint256)").hex()
-MAX_OPEN_EXITS = 50
 
 
 class GatewayError(RuntimeError):
@@ -48,24 +46,6 @@ class Gateway:
         if token == chain.NATIVE:
             return 18
         return int.from_bytes(rpc.call(d["rpc"], token, rpc.selector("decimals()"))[:32], "big")
-
-    def open_exits(self, network: str, wallet: str) -> list[tuple[str, int]]:
-        """What the owner has asked to take out without Tiva and still can: (token, amount). It counts as gone,
-        or a matured request could empty the wallet from under a payment. Requests are in time order."""
-        url = self.networks()[network]["rpc"]
-        n = int.from_bytes(rpc.call(url, wallet, rpc.selector("exitCount()"))[:32], "big")
-        out: list[tuple[str, int]] = []
-        for i in range(n - 1, -1, -1):
-            if n - i > MAX_OPEN_EXITS:
-                raise GatewayError("too many open exit requests")
-            raw = rpc.call(url, wallet, rpc.selector("exits(uint256)") + evm.encode((i, "uint256")))
-            ready = int.from_bytes(raw[96:128], "big")
-            if ready == 0:                                  # done or cancelled
-                continue
-            if ready + 3 * 86_400 < time.time():            # lapsed, and so is every earlier one
-                break
-            out.append((evm.checksum("0x" + raw[12:32].hex()), int.from_bytes(raw[64:96], "big")))
-        return out
 
     def market(self, network: str, token: dict[str, Any], amount: float) -> Asset | None:
         """The live price, depth and volatility of a listed token. None: not known, so not spendable."""
