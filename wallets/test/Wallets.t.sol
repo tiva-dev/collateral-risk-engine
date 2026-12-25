@@ -147,6 +147,10 @@ contract WalletsTest is Base {
         hub.setOperator(address(0xBAD), true);
         vm.stopPrank();
         vm.startPrank(address(0xBAD));
+        vm.expectRevert(TivaWallet.NotOperator.selector);
+        wallet.debit("x", address(0xBAD), 100e6, _none());
+        vm.stopPrank();
+        vm.startPrank(OP);
         vm.expectRevert(TivaWallet.BadDestination.selector);
         wallet.debit("x", address(0xBAD), 100e6, _none());
         vm.stopPrank();
@@ -180,10 +184,10 @@ contract WalletsTest is Base {
         vm.expectRevert(TivaWallet.SoldTooMuch.selector);
         vm.prank(OP);
         wallet.debit("x", master, 10e6, s);
-        usdc.mint(address(wallet), 10e6);
-        vm.expectRevert(TivaWallet.NothingToSell.selector);
+        usdc.mint(address(wallet), 10e6);                  // enough arrived in the meantime: nothing is sold
         vm.prank(OP);
         wallet.debit("x", master, 10e6, s);
+        assertEq(wiki.balanceOf(address(wallet)), 1_000_000e18);
     }
 
     function test_a_signed_price_must_be_fresh_and_from_the_price_key() public {
@@ -263,7 +267,7 @@ contract WalletsTest is Base {
         wiki.mint(address(child), 10_000e18);
         bad.aim(address(child), abi.encodeCall(TivaWallet.toParent, (address(wiki), 1e18)));   // open to anyone
         Sale[] memory s = _sale(wiki, 5_000e18, WIKI, address(bad));
-        vm.mockCall(address(hub), abi.encodeWithSelector(WalletHub.floorFor.selector), abi.encode(uint256(0)));
+        vm.mockCall(address(hub), abi.encodeWithSelector(WalletHub.floorFor.selector), abi.encode(uint256(0), uint256(0)));
         usdc.mint(address(child), 9e6);
         usdc.mint(address(bad), 1e6);                      // it pays, so the debit goes through
         vm.prank(OP);
@@ -453,6 +457,132 @@ contract WalletsTest is Base {
     }
 }
 
+/// A worthless token whose transfer runs something else in the middle of a route.
+contract EvilToken is Token("EVIL", 18) {
+    address target;
+    bytes data;
+    function aim(address t, bytes calldata d) external { (target, data) = (t, d); }
+    function poke() external { (bool ok,) = target.call(data); require(ok); }
+}
+
+/// An honest router whose route the thief chose: the token goes to the thief's pool, and nothing useful comes back.
+contract EvilRoute {
+    function swap(Token token, uint256 amount, address thief, EvilToken evil) external {
+        token.transferFrom(msg.sender, thief, amount);
+        evil.poke();
+    }
+}
+
+/// The agents' audit of 25 December 2026: each finding on these contracts, which must now be refused.
+contract AuditTest is Base {
+    address constant THIEF = address(0xBAD);
+
+    function _route() internal returns (EvilRoute r, RouterAdapter a) {
+        r = new EvilRoute();
+        address[] memory rs = new address[](1);
+        rs[0] = address(r);
+        a = new RouterAdapter(rs);
+        vm.prank(ADMIN);
+        hub.setAdapter(address(a), true);
+        vm.warp(block.timestamp + 2 days);
+        ethFeed.set(ETH, block.timestamp);
+    }
+
+    function test_money_swept_in_during_a_sale_is_not_its_proceeds() public {
+        (EvilRoute r, RouterAdapter a) = _route();
+        vm.startPrank(OP);
+        TivaWallet treasury = TivaWallet(payable(hub.create(partner, "treasury")));
+        TivaWallet child = TivaWallet(payable(hub.createChild(address(treasury), "c", true)));
+        vm.stopPrank();
+        weth.mint(address(treasury), 10e18);
+        usdc.mint(address(child), 39_700e6);
+        EvilToken evil = new EvilToken();
+        evil.aim(address(child), abi.encodeCall(TivaWallet.toParent, (address(usdc), type(uint256).max)));
+        Sale[] memory s = new Sale[](1);
+        s[0] = Sale(address(weth), 10e18, 0, address(a),
+                    abi.encode(address(r), abi.encodeCall(EvilRoute.swap, (weth, 10e18, THIEF, evil))), SignedPrice(0, 0, ""));
+        vm.expectRevert(TivaWallet.SoldTooLittle.selector);
+        vm.prank(OP);
+        treasury.debit("x", master, 39_700e6, s);
+        assertEq(weth.balanceOf(THIEF), 0);
+    }
+
+    function test_a_stolen_owner_key_cannot_sell_assets_cheaply_the_same_day() public {
+        weth.mint(address(wallet), 25e18);
+        Feed bad = new Feed();
+        bad.set(1, block.timestamp);
+        vm.startPrank(ADMIN);
+        hub.setAsset(address(weth), bad, 1 hours, 3000);
+        hub.setPriceSigner(THIEF, true);
+        vm.stopPrank();
+        assertFalse(hub.priceSigner(THIEF));
+        Sale[] memory s = _sale(weth, 0.02e18, 1, address(via));
+        vm.expectRevert(TivaWallet.SoldTooLittle.selector);      // still at the old feed's price
+        vm.prank(OP);
+        wallet.debit("x", master, 1, s);
+        vm.warp(block.timestamp + 2 days);
+        (WalletHub.Asset memory now_,) = hub.asset(address(weth));
+        assertEq(address(now_.oracle), address(bad));
+        assertTrue(hub.priceSigner(THIEF));
+    }
+
+    function test_sales_of_an_asset_stop_at_once_and_start_again_after_the_delay() public {
+        weth.mint(address(wallet), 1e18);
+        Sale[] memory s = _sale(weth, 0.01e18, ETH, address(via));
+        vm.expectRevert();
+        hub.stopAsset(address(weth));
+        vm.prank(ADMIN);
+        hub.stopAsset(address(weth));
+        vm.expectRevert(WalletHub.NotListed.selector);
+        vm.prank(OP);
+        wallet.debit("x", master, 40e6, s);
+        vm.prank(ADMIN);
+        hub.setAsset(address(weth), ethFeed, 1 hours, 100);
+        vm.expectRevert(WalletHub.NotListed.selector);
+        vm.prank(OP);
+        wallet.debit("x", master, 40e6, s);
+        vm.warp(block.timestamp + 2 days);
+        ethFeed.set(ETH, block.timestamp);
+        vm.prank(OP);
+        wallet.debit("x", master, 40e6, s);
+    }
+
+    function test_a_small_gift_does_not_make_a_payment_fail() public {
+        wiki.mint(address(wallet), 1_000_000e18);
+        Sale[] memory s = _sale(wiki, 12_600e18, WIKI, address(via));          // $25.20 for a $25 payment
+        usdc.mint(address(wallet), 24e6);
+        vm.prank(OP);
+        wallet.debit("x", master, 25e6, s);
+        assertEq(usdc.balanceOf(master), 25e6);
+    }
+
+    function test_the_owner_can_void_a_transfer_they_signed() public {
+        usdc.mint(address(wallet), 100e6);
+        bytes memory sig = _transferSig(wallet, USER_KEY, address(usdc), 30e6, address(0xF), 7, block.timestamp + 60);
+        vm.expectRevert(TivaWallet.NotAllowed.selector);
+        wallet.voidTransfer(7);
+        vm.prank(user);
+        wallet.voidTransfer(7);
+        vm.expectRevert(TivaWallet.AlreadyDone.selector);
+        vm.prank(OP);
+        wallet.transferOut(address(usdc), 30e6, address(0xF), 7, block.timestamp + 60, sig);
+        vm.expectRevert(TivaWallet.AlreadyDone.selector);
+        vm.prank(user);
+        wallet.voidTransfer(7);
+    }
+
+    function test_a_sweeping_child_also_pays_debits_and_signed_transfers() public {
+        vm.startPrank(OP);
+        TivaWallet treasury = TivaWallet(payable(hub.create(partner, "treasury")));
+        TivaWallet child = TivaWallet(payable(hub.createChild(address(treasury), "c", true)));
+        usdc.mint(address(child), 10e6);
+        child.debit("x", master, 4e6, _none());
+        bytes memory sig = _transferSig(child, PARTNER_KEY, address(usdc), 6e6, address(0xF), 1, block.timestamp + 60);
+        child.transferOut(address(usdc), 6e6, address(0xF), 1, block.timestamp + 60, sig);
+        vm.stopPrank();
+    }
+}
+
 contract ConnectedWalletsTest is Base {
     ConnectedWallets con;
 
@@ -542,5 +672,31 @@ contract ConnectedWalletsTest is Base {
         vm.expectRevert(ConnectedWallets.SoldTooLittle.selector);
         con.debit("x", user, master, 9e6, 0, s);
         vm.stopPrank();
+    }
+
+    function test_the_daily_limit_bounds_what_is_sold_too() public {
+        _connect(10e6, 1);
+        Sale[] memory s = _sale(wiki, 100_000e18, WIKI, address(via));         // everything, for a millionth of a dollar
+        vm.startPrank(OP);
+        vm.expectRevert(ConnectedWallets.SoldTooMuch.selector);
+        con.debit("x", user, master, 1, 0, s);
+        router.set(500, 10_000);                                               // each small sale loses its 5%
+        uint256 before = wiki.balanceOf(user) * WIKI / 1e36 + usdc.balanceOf(user);
+        s = _sale(wiki, 500e18, WIKI, address(via));                           // $1
+        uint256 n;
+        for (uint256 i = 1; i < 400; ++i) {
+            try con.debit(bytes32(i), user, master, 1, 0, s) { ++n; } catch { break; }
+        }
+        vm.stopPrank();
+        assertGt(n, 100);
+        assertLe(before - wiki.balanceOf(user) * WIKI / 1e36 - usdc.balanceOf(user), 10e6);
+    }
+
+    function test_nothing_is_sold_when_usdc_covers_the_payment() public {
+        _connect(500e6, 1);
+        Sale[] memory s = _sale(wiki, 500e18, WIKI, address(via));
+        vm.prank(OP);
+        con.debit("x", user, master, 30e6, 30e6, s);
+        assertEq(wiki.balanceOf(user), 100_000e18);
     }
 }

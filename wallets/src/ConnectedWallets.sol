@@ -14,7 +14,9 @@ import {IWalletHub, ISaleAdapter, Sale} from "./Interfaces.sol";
 /// moment of the tap. Nobody can lock money in someone's own wallet, so if it isn't there any more the
 /// debit fails and Tiva declines the payment. An approval alone, without the signature, is never enough.
 ///   - money goes only to a destination the hub lists;
-///   - other tokens are sold under the same floor as in a Tiva wallet, and what is over goes back;
+///   - other tokens are sold under the same floor as in a Tiva wallet, never much more than the payment, and
+///     what is over goes back. What a sale loses to its price counts against the daily limit too, so the
+///     limit is the most the user's wealth can fall in a day (by UTC date);
 ///   - ``disconnect``, by the user, works at once. Not audited.
 contract ConnectedWallets is EIP712, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -46,6 +48,7 @@ contract ConnectedWallets is EIP712, ReentrancyGuard {
     error AlreadyDone();
     error OverLimit();
     error SoldTooLittle();
+    error SoldTooMuch();
     error Short();
 
     constructor(IWalletHub hub_) EIP712("Tiva Connected Wallets", "1") {
@@ -79,14 +82,23 @@ contract ConnectedWallets is EIP712, ReentrancyGuard {
         if (amount == 0 || fromUsdc > amount) revert BadValue();
         if (debited[user][id]) revert AlreadyDone();
         debited[user][id] = true;
-        _count(user, amount);
 
         IERC20 usdc = IERC20(hub.usdc());
         uint256 start = usdc.balanceOf(address(this));
         if (fromUsdc != 0) usdc.safeTransferFrom(user, address(this), fromUsdc);
-        for (uint256 i; i < sales.length; ++i) _sell(id, user, sales[i], usdc);
+        uint256 got;
+        uint256 worth;
+        if (fromUsdc < amount) {
+            for (uint256 i; i < sales.length; ++i) {
+                (uint256 g, uint256 w) = _sell(id, user, sales[i], usdc);
+                (got, worth) = (got + g, worth + w);
+            }
+        }
         uint256 have = usdc.balanceOf(address(this)) - start;
         if (have < amount) revert Short();
+        uint256 short = amount - fromUsdc;
+        if (got > short + short / 10 + hub.oneUsdc()) revert SoldTooMuch();
+        _count(user, amount + (worth > got ? worth - got : 0));
         usdc.safeTransfer(to, amount);
         if (have > amount) usdc.safeTransfer(user, have - amount);
         emit Debited(id, user, to, amount);
@@ -100,17 +112,19 @@ contract ConnectedWallets is EIP712, ReentrancyGuard {
         c.spentToday += uint128(amount);
     }
 
-    function _sell(bytes32 id, address user, Sale calldata s, IERC20 usdc) internal {
-        uint256 floor = hub.floorFor(s);
+    function _sell(bytes32 id, address user, Sale calldata s, IERC20 usdc) internal returns (uint256 out, uint256 worth) {
+        uint256 floor;
+        (floor, worth) = hub.floorFor(s);
         IERC20 token = IERC20(s.token);
         uint256 held = token.balanceOf(address(this));
         token.safeTransferFrom(user, address(this), s.amountIn);
         uint256 got = token.balanceOf(address(this)) - held;
-        uint256 before = usdc.balanceOf(address(this));
         token.forceApprove(s.adapter, got);
-        ISaleAdapter(s.adapter).sell(s.token, got, address(usdc), s.data);
+        uint256 paid = ISaleAdapter(s.adapter).sell(s.token, got, address(usdc), s.data);
         token.forceApprove(s.adapter, 0);
-        uint256 out = usdc.balanceOf(address(this)) - before;
+        uint256 before = usdc.balanceOf(address(this));
+        usdc.safeTransferFrom(s.adapter, address(this), paid);
+        out = usdc.balanceOf(address(this)) - before;
         if (out < floor) revert SoldTooLittle();
         uint256 unsold = token.balanceOf(address(this)) - held;
         if (unsold != 0) token.safeTransfer(user, unsold);

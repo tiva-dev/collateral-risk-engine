@@ -85,10 +85,11 @@ contract BadAdapter is ISaleAdapter {
         (target, callback) = (t, c);
     }
 
-    function sell(address token, uint256 amountIn, address usdc, bytes calldata) external {
+    function sell(address token, uint256 amountIn, address usdc, bytes calldata) external returns (uint256 out) {
         ERC20(token).transferFrom(msg.sender, address(this), amountIn);
         if (target != address(0)) (called, callbackWorked) = (true, _call());
-        ERC20(usdc).transfer(msg.sender, ERC20(usdc).balanceOf(address(this)));
+        out = ERC20(usdc).balanceOf(address(this));
+        ERC20(usdc).approve(msg.sender, out);
     }
 
     function _call() internal returns (bool ok) {

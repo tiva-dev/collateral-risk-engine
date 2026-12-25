@@ -6,10 +6,11 @@ interface IPriceOracle {
     function latest() external view returns (uint256 price, uint256 updatedAt);
 }
 
-/// Sells ``amountIn`` of ``token``, taken from the caller, for ``usdc`` sent to the caller, and returns what
-/// it did not sell. The caller checks what it received; the adapter is not trusted to.
+/// Sells ``amountIn`` of ``token``, taken from the caller, and gives back what it did not sell. The proceeds
+/// stay in the adapter, approved to the caller, who takes ``out`` and checks it: only money that came through
+/// the adapter counts, never USDC that reached the caller some other way while the route ran.
 interface ISaleAdapter {
-    function sell(address token, uint256 amountIn, address usdc, bytes calldata data) external;
+    function sell(address token, uint256 amountIn, address usdc, bytes calldata data) external returns (uint256 out);
 }
 
 interface IWrappedCoin {
@@ -39,5 +40,5 @@ interface IWalletHub {
     function wrappedNative() external view returns (address);
     function operator(address) external view returns (bool);
     function destination(address) external view returns (bool);
-    function floorFor(Sale calldata s) external view returns (uint256 usdcFloor);
+    function floorFor(Sale calldata s) external view returns (uint256 usdcFloor, uint256 usdcWorth);
 }

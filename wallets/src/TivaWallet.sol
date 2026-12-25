@@ -14,7 +14,7 @@ import {IWalletHub, ISaleAdapter, IWrappedCoin, Sale} from "./Interfaces.sol";
 ///     hub lists. If the wallet's USDC is short, other assets are sold for the shortfall in the same
 ///     transaction, never under the hub's floor. The change stays here as USDC.
 ///   - ``transferOut``: the owner's signature and Tiva's submission. Tiva submits only when no debit is
-///     pending, so money can't leave from under a payment already approved.
+///     pending, so money can't leave from under a payment already approved. The owner can void a signature.
 /// A child also sends to its parent. The owner of a wallet never changes: a partner uses a multisig, a
 /// user a smart account, and changes keys there. Not a Lombard vault: no loans, no collateral. Not audited.
 contract TivaWallet is ReentrancyGuard, EIP712Clone {
@@ -35,6 +35,7 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
     event Sold(bytes32 indexed id, address indexed token, uint256 amountIn, uint256 usdcOut);
     event SentOut(address indexed token, address indexed to, uint256 amount);
     event SentToParent(address indexed token, uint256 amount);
+    event Voided(uint256 nonce);
 
     error AlreadyInitialized();
     error NotOperator();
@@ -44,7 +45,6 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
     error BadSignature();
     error Expired();
     error AlreadyDone();
-    error NothingToSell();
     error SoldTooLittle();
     error SoldTooMuch();
     error SendFailed();
@@ -75,30 +75,31 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
         if (to == address(this) || !hub.destination(to)) revert BadDestination();
         debited[id] = true;
         IERC20 usdc = IERC20(hub.usdc());
-        if (sales.length != 0) {
-            uint256 had = usdc.balanceOf(address(this));
-            if (had >= amount) revert NothingToSell();                        // USDC first
-            for (uint256 i; i < sales.length; ++i) _sell(id, sales[i], usdc);
-            // no more is sold than the payment needs, give or take a tenth of the shortfall and a dollar
-            uint256 short = amount - had;
-            if (usdc.balanceOf(address(this)) > amount + short / 10 + hub.oneUsdc()) revert SoldTooMuch();
+        // USDC first: if enough arrived since the payment was planned, nothing is sold
+        if (sales.length != 0 && usdc.balanceOf(address(this)) < amount) {
+            uint256 got;
+            for (uint256 i; i < sales.length; ++i) got += _sell(id, sales[i], usdc);
+            // no sale larger than the payment, give or take a tenth and a dollar. (Measured on the sale alone: a
+            // small gift arriving first can't make a payment fail.)
+            if (got > amount + amount / 10 + hub.oneUsdc()) revert SoldTooMuch();
         }
         usdc.safeTransfer(to, amount);
         emit Debited(id, to, amount);
     }
 
-    function _sell(bytes32 id, Sale calldata s, IERC20 usdc) internal {
-        uint256 floor = hub.floorFor(s);
+    function _sell(bytes32 id, Sale calldata s, IERC20 usdc) internal returns (uint256 got) {
+        (uint256 floor,) = hub.floorFor(s);
         IERC20 token = IERC20(s.token);
         uint256 tokens = token.balanceOf(address(this));
         if (tokens < s.amountIn && s.token == hub.wrappedNative()) {
             IWrappedCoin(s.token).deposit{value: s.amountIn - tokens}();
         }
-        uint256 before = usdc.balanceOf(address(this));
         token.forceApprove(s.adapter, s.amountIn);
-        ISaleAdapter(s.adapter).sell(s.token, s.amountIn, address(usdc), s.data);
+        uint256 out = ISaleAdapter(s.adapter).sell(s.token, s.amountIn, address(usdc), s.data);
         token.forceApprove(s.adapter, 0);
-        uint256 got = usdc.balanceOf(address(this)) - before;
+        uint256 before = usdc.balanceOf(address(this));
+        usdc.safeTransferFrom(s.adapter, address(this), out);
+        got = usdc.balanceOf(address(this)) - before;
         if (got < floor) revert SoldTooLittle();
         emit Sold(id, s.token, s.amountIn, got);
     }
@@ -115,6 +116,14 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
         bytes32 h = _hashTypedData(keccak256(abi.encode(TRANSFER_TYPEHASH, token, amount, to, nonce, deadline)));
         if (!SignatureChecker.isValidSignatureNow(owner, h, sig)) revert BadSignature();
         _send(token, amount, to);
+    }
+
+    /// The owner voids a transfer they signed and Tiva has not submitted. Moves nothing, so Tiva isn't needed.
+    function voidTransfer(uint256 nonce) external {
+        if (msg.sender != owner) revert NotAllowed();
+        if (usedNonce[nonce]) revert AlreadyDone();
+        usedNonce[nonce] = true;
+        emit Voided(nonce);
     }
 
     // ------------------------------------------------------------------ a child to its parent
