@@ -30,6 +30,6 @@ Checked on 26 December 2026 with `research/markets/chainlink_feeds.py`. Each fee
 
 1. **Stock feeds stand still while US markets are closed.** On 26 December their last answers were 26 to 42 hours old, and their heartbeat is 24 hours. The oldest age we accept has to cover a long weekend, or loans in those tokens would count as unpriced every weekend. That means lending on Friday's price until Monday, so stocks need a lower limit than coins.
 2. **Slow feeds.** On several networks a coin's feed moves only at 0.5%, or once a day. The age limit is the heartbeat plus a margin, and the lending limit must allow for the 0.5%.
-3. **Several feeds for one pair.** On Base and Unichain the directory shows only auction variants (SVR) for BTC and ETH. The standard one has to be confirmed with Chainlink.
+3. **Several feeds for one pair.** On Base the directory shows only auction variants (SVR) for BTC, ETH and SOL. The standard one has to be confirmed with Chainlink.
 4. **Layer 2 networks.** `ChainlinkOracle` wants the network's uptime feed, or an explicit statement that there is none. Only Arbitrum's and Base's are in the directory data. The others must be looked up one by one.
 5. **Test on a copy of each network:** deploy `ChainlinkOracle` with each chosen feed and compare its price with the live one.
