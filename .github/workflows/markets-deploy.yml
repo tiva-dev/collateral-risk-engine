@@ -380,6 +380,8 @@ jobs:
             gp=$(jq -r --arg n "$n" '.[$n].gas_price_gwei // empty' $T); GPX=""
             [ -n "$gp" ] && GPX="--legacy --with-gas-price ${gp}gwei"
             gm=$(jq -r --arg n "$n" '.[$n].gas_multiplier // empty' $T); [ -n "$gm" ] && GPX="$GPX --gas-estimate-multiplier $gm"
+            # nodes behind one address that lag each other: start a few blocks back, where all of them are
+            lag=$(jq -r --arg n "$n" '.[$n].fork_lag // empty' $T); [ -n "$lag" ] && GPX="$GPX --fork-block-number $(( $(cast block-number --rpc-url "$rpc") - lag ))"
             cap=$(jq -r --arg n "$n" '.[$n].max_gas_gwei // empty' $T)
             if [ -n "$cap" ]; then    # the balance covers the deploy at a normal gas price only: wait for one
               for w in $(seq 1 600); do     # up to five hours

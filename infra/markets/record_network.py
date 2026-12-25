@@ -1,5 +1,5 @@
 """Write app/onchain/networks/<network>.json from a markets-deploy run's log (the MARKETSDEPLOY lines of
-the one-run network deploy). Usage: python3 infra/markets/record_network.py <run id>"""
+the one-run network deploy). Usage: python3 infra/markets/record_network.py <run id> [<run id that finished it>]"""
 from __future__ import annotations
 
 import json
@@ -16,7 +16,12 @@ KEYS_RECORDED = ("tusd", "factory", "market", "vault", "quote_adapter", "liquidi
 
 
 def main() -> None:
-    log = subprocess.run(["gh", "run", "view", sys.argv[1], "--log"], capture_output=True, text=True, check=True).stdout
+    logs = [subprocess.run(["gh", "run", "view", r, "--log"], capture_output=True, text=True, check=True).stdout for r in sys.argv[1:]]
+    if len(logs) > 1:                       # only the networks the last run finished, which it says by naming the vault
+        done = set(re.findall(r"\[([a-z0-9-]+)\]\s+MARKETSDEPLOY vault 0x", logs[-1]))
+        logs = ["\n".join(x for x in part.splitlines() if (i == len(logs) - 1 or "rror" not in x) and any(f"[{n}]" in x for n in done))
+                for i, part in enumerate(logs)]
+    log = "\n".join(logs)
     nets: dict = defaultdict(lambda: {"assets": {}})
     failed = {m.group(1) for line in log.splitlines()
               if (m := re.search(r"\[([a-z0-9-]+)\] (?:Error|error)", line))}

@@ -212,7 +212,8 @@
     ],
     "cctp_usdc": "0xDec90b78111Ba2fc6FC6d84d8B9ec159A2d4b9B3",
     "cctp_domain": 37,
-    "price_gas": "0.02"
+    "price_gas": "0.02",
+    "fork_lag": 40
   },
   "arc-testnet": {
     "label": "Arc testnet",

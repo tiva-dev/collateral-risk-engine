@@ -2,7 +2,6 @@
   "action": "deploy-network",
   "network": "all",
   "networks": [
-    "base-sepolia",
     "xlayer-testnet"
   ],
   "assets": {
@@ -21,8 +20,6 @@
     "PLTR": "2000000000000000000",
     "BTC": "5000000"
   },
-  "note": "25 Dec 2026: Base Sepolia from where it ran out of gas; X Layer through its other address.",
-  "finish": [
-    "base-sepolia"
-  ]
+  "note": "25 Dec 2026: X Layer from a block all its nodes have.",
+  "finish": []
 }
