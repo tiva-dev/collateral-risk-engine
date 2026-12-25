@@ -233,9 +233,10 @@ contract LombardVault is Initializable {
     /// What the vault holds for its loan, without the native coin sent with this call (a bridge's fee).
     function _pledgeNow() internal view returns (address[] memory a, uint256[] memory h) {
         (a, h) = market.pledge(address(this));
-        if (msg.value == 0) return (a, h);
+        uint256 sent = msg.value;
+        if (sent == 0) return (a, h);
         address w = factory.wrappedNative();
-        for (uint256 i; i < a.length; ++i) if (a[i] == w) h[i] -= msg.value;
+        for (uint256 i; i < a.length; ++i) if (a[i] == w) h[i] -= sent;      // each asset is there once
     }
 
     function _free(address token) internal view {

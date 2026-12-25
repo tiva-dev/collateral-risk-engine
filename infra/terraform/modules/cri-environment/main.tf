@@ -173,7 +173,7 @@ resource "google_project_iam_member" "deployer_domain_mapper" {
 
 resource "google_service_account_iam_member" "deployer_acts_as" {
   for_each = merge({ api = google_service_account.api.name, worker = google_service_account.worker.name, jobs = google_service_account.jobs.name, migrator = google_service_account.migrator.name },
-    { for k, sa in google_service_account.markets : "markets-${k}" => sa.name })
+  { for k, sa in google_service_account.markets : "markets-${k}" => sa.name })
   service_account_id = each.value
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.deployer.email}"
@@ -488,18 +488,18 @@ resource "google_secret_manager_secret_version" "provider_placeholder" {
 resource "google_secret_manager_secret_iam_member" "access" {
   for_each = merge({ for k, e in local.markets_own_sas : "markets-${k}-db" => ["cri-database-url-app", e] },
     { for k, e in local.markets_own_sas : "markets-${k}-pepper" => ["cri-api-key-pepper", e] }, {
-    "api-db"         = ["cri-database-url-app", google_service_account.api.email]
-    "api-pepper"     = ["cri-api-key-pepper", google_service_account.api.email]
-    "worker-db"      = ["cri-database-url-app", google_service_account.worker.email]
-    "worker-pepper"  = ["cri-api-key-pepper", google_service_account.worker.email]
-    "jobs-db"        = ["cri-database-url-app", google_service_account.jobs.email]
-    "jobs-pepper"    = ["cri-api-key-pepper", google_service_account.jobs.email]
-    "migr-db-owner"  = ["cri-database-url-owner", google_service_account.migrator.email]
-    "migr-pepper"    = ["cri-api-key-pepper", google_service_account.migrator.email]
-    "migr-admin"     = ["cri-admin-api-key", google_service_account.migrator.email]
-    "migr-sandbox"   = ["cri-sandbox-api-key", google_service_account.migrator.email]
-    "deploy-sandbox" = ["cri-sandbox-api-key", google_service_account.deployer.email]
-    "deploy-admin"   = ["cri-admin-api-key", google_service_account.deployer.email]
+      "api-db"         = ["cri-database-url-app", google_service_account.api.email]
+      "api-pepper"     = ["cri-api-key-pepper", google_service_account.api.email]
+      "worker-db"      = ["cri-database-url-app", google_service_account.worker.email]
+      "worker-pepper"  = ["cri-api-key-pepper", google_service_account.worker.email]
+      "jobs-db"        = ["cri-database-url-app", google_service_account.jobs.email]
+      "jobs-pepper"    = ["cri-api-key-pepper", google_service_account.jobs.email]
+      "migr-db-owner"  = ["cri-database-url-owner", google_service_account.migrator.email]
+      "migr-pepper"    = ["cri-api-key-pepper", google_service_account.migrator.email]
+      "migr-admin"     = ["cri-admin-api-key", google_service_account.migrator.email]
+      "migr-sandbox"   = ["cri-sandbox-api-key", google_service_account.migrator.email]
+      "deploy-sandbox" = ["cri-sandbox-api-key", google_service_account.deployer.email]
+      "deploy-admin"   = ["cri-admin-api-key", google_service_account.deployer.email]
   })
   project   = var.project_id
   secret_id = google_secret_manager_secret.generated[each.value[0]].secret_id
