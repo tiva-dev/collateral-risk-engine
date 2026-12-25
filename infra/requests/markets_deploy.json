@@ -1,13 +1,26 @@
 {
-  "action": "bridge",
+  "action": "deploy-network",
   "network": "all",
-  "assets": {},
-  "amounts": {
-    "arbitrum-sepolia": "0.01",
-    "base-sepolia": "0.004",
-    "optimism-sepolia": "0.004",
-    "unichain-sepolia": "0.004",
-    "ink-sepolia": "0.004"
+  "networks": [
+    "monad-testnet",
+    "arbitrum-sepolia",
+    "ethereum-sepolia"
+  ],
+  "assets": {
+    "TSLA": "",
+    "NVDA": "",
+    "AAPL": "",
+    "AMZN": "",
+    "MSFT": "",
+    "PLTR": "",
+    "NFLX": "",
+    "AMD": ""
   },
-  "note": "25 Dec 2026: test ether for Arbitrum Sepolia, and a little for the four networks that ran low."
+  "demo": {
+    "TSLA": "2000000000000000000",
+    "NVDA": "2000000000000000000",
+    "PLTR": "2000000000000000000",
+    "BTC": "5000000"
+  },
+  "note": "25 Dec 2026: the audited vault and market on the last three test networks."
 }
