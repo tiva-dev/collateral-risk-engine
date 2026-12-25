@@ -640,6 +640,62 @@ resource "google_secret_manager_secret_iam_member" "markets_key_reader" {
   member    = "serviceAccount:${each.value[1]}"
 }
 
+# The same grants under new names (25 Dec 2026: numbered, since an address isn't known before its account exists).
+# Without these Terraform would make each grant again and then delete the old one, which is the same one: the services
+# would lose their keys. Staging only; elsewhere they match nothing.
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-deployer-key|cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-deployer-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-risk-signer-key|cri-jobs@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-risk-signer-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-risk-signer-key|cri-worker@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-risk-signer-key|1"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-keeper-key|cri-jobs@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-keeper-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-price-key|cri-jobs@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-testnet-price-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-deployer-key|cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-deployer-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-vault-program-key|cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-vault-program-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-market-program-key|cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-market-program-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-risk-signer-key|cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-risk-signer-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-risk-signer-key|cri-jobs@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-risk-signer-key|1"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-risk-signer-key|cri-worker@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-risk-signer-key|2"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-keeper-key|cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-keeper-key|0"]
+}
+moved {
+  from = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-keeper-key|cri-jobs@tiva-cri-stg-cda9.iam.gserviceaccount.com"]
+  to   = google_secret_manager_secret_iam_member.markets_key_reader["markets-devnet-solana-keeper-key|1"]
+}
+
 # The workflow adds the first version. The deployer has no read access to the signer and keeper keys of its own, but it
 # deploys the services that do: whoever controls a deploy controls those keys, which is why deploys need a
 # reviewer (docs/governance/MARKETS_KEYS.md).
