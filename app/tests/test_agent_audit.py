@@ -145,6 +145,7 @@ class Chain:
     def __init__(self) -> None:
         self.lender_max, self.own_max, self.slip = 4_000, 0, 500
         self.levels = (8_500, 9_000, 8_000)
+        self.prices: dict[str, int] = {}
         self.held = {TSLA: 10 * 10**18, WEAK: 10 * 10**18}
 
     def vault_of(self, url: str, factory: str, owner: str) -> str:
@@ -166,7 +167,9 @@ class Chain:
         if sel == s("offer(uint64)"):
             return words(OWNER, USD, 1, 1, 1, self.lender_max, 1200, 1, 1, 10**12)
         if sel == s("assetConfig(address,address)"):
-            return words(1, 3600, self.slip, 1, self.own_max, 0)
+            return words("0x" + data[16:36].hex(), 3600, self.slip, 1, self.own_max, 0)      # each token is its own oracle here
+        if sel == s("latest()"):
+            return words(self.prices.get(to.lower(), 0), 1)
         if sel == s("levelsNow(uint256)"):
             return words(*self.levels)
         if sel == s("owner()"):
@@ -232,6 +235,7 @@ def test_the_signer_reads_the_chain_itself(chain: Chain, monkeypatch: pytest.Mon
     real = {**build("t", body, chain), "as_of": date.today().isoformat(), "policy": {"label": "anything goes"}}
     forged = json.loads(json.dumps(real))
     forged["holdings"][0]["quantity"] = 1e6
+    forged["feed_quotes"] = {"TSLA": {"mid": 1e9}}
     forged["onchain"].update(amounts=["1"], ceilings={"max_ltv_bps": 9_900, "liquidation_bps": 9_999})
     out = terms.rebuild("terms", forged)
     assert out["holdings"] == real["holdings"] and out["onchain"] == real["onchain"] and out["policy"] != real["policy"]
@@ -239,6 +243,31 @@ def test_the_signer_reads_the_chain_itself(chain: Chain, monkeypatch: pytest.Mon
         terms.rebuild("terms", {k: v for k, v in forged.items() if k != "asked"})
     with pytest.raises(terms.TermsError, match="dated"):
         terms.rebuild("terms", {**real, "as_of": "2020-01-01"})
+
+
+def test_nothing_is_signed_when_lombards_prices_and_the_chains_are_far_apart(chain: Chain) -> None:
+    chain.lender_max, chain.prices = 0, {TSLA: 350 * 10**24}
+    body = {"borrower": OWNER, "assets": [TSLA], "amount": str(1_500 * 10**6), "offer_id": 2}
+    req = terms.build_request("t", body, reader=chain)
+    assert req["onchain"]["chain_value"] == 3_500
+    assert terms.compute(req, engine(3_600, 0.7, 0.8, 0.9, 0.6))["outcome"] == "SIGNED"
+    assert terms.compute(req, engine(9_000, 0.7, 0.8, 0.9, 0.6))["outcome"] == "PRICES_DISAGREE"      # someone wrote a price into our store
+    chain.prices[WEAK] = 10**24
+    req = terms.build_withdrawal("t", {"loan_id": 0, "asset": TSLA, "amount": str(10**18)}, reader=chain)
+    assert req["onchain"]["chain_value"] == 9 * 350 + 10
+    assert terms.compute_withdrawal(req, engine(9_000, 0.7, 0.8, 0.9, 0.6))["outcome"] == "PRICES_DISAGREE"
+    lv = terms.build_levels("t", 0, chain)
+    assert lv and terms.compute_levels(lv, engine(9_000, 0.7, 0.8, 0.9, 0.6))["outcome"] == "PRICES_DISAGREE"
+
+
+def test_a_signed_job_starts_from_the_source(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, db, _ = api
+    monkeypatch.setattr(terms, "rebuild", lambda kind, req: {**req, "holdings": [{"symbol": kind}]})
+    monkeypatch.setattr(S, "_feed_supplement", lambda req: {"now": [{"x": 1}]})
+    monkeypatch.setattr(S, "_feed_quotes", lambda req: {})
+    job = {"kind": "markets_terms", "request": {"feed_supplement": {"TSLA": [{"close": 1e9}]}, "feed_quotes": {"TSLA": {"mid": 1e9}}, "fx_history": 1}}
+    S._from_the_source(db, MARKETS_TENANT, job)
+    assert job["request"] == {"holdings": [{"symbol": "terms"}], "feed_supplement": {"now": [{"x": 1}]}}
 
 
 def test_what_stays_behind_must_first_have_levels_that_fit_it(chain: Chain) -> None:

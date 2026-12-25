@@ -1141,6 +1141,8 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
         print(json.dumps({"product_job": job_id, "tenant": tenant_id, "kind": job["kind"], "event": "start",
                           "attempt": int(r["attempts"]) + 1}), flush=True)
         try:
+            if job["kind"] in SIGNED_JOBS:                   # what gets signed rests on the chain and on Lombard's data as they are now
+                _from_the_source(db, tenant_id, job)
             result = _compute(job)
         except Exception as exc:  # noqa: BLE001 - recorded on the job
             error = f"{type(exc).__name__}: {exc}"
@@ -1160,6 +1162,18 @@ def run_job(db: Any, tenant_id: str, job_id: str, principal: Principal) -> dict[
                                              "failed" if error else "succeeded"), "error": error}
     finally:
         reset_principal(token)
+
+
+SIGNED_JOBS = {"markets_terms": "terms", "markets_withdrawal": "withdrawal", "markets_levels": "levels"}
+
+
+def _from_the_source(db: Any, tenant_id: str, job: dict[str, Any]) -> None:
+    from app.onchain import terms
+    req = terms.rebuild(SIGNED_JOBS[job["kind"]], job["request"])
+    req = {k: v for k, v in req.items() if k not in ("feed_supplement", "feed_quotes", "fx_history")}
+    with db.transaction(tenant_id):
+        more = {"feed_supplement": _feed_supplement(req), "feed_quotes": _feed_quotes(req)}
+    job["request"] = {**req, **{k: v for k, v in more.items() if v}}
 
 
 def _prices_on_demand(db: Any, tenant_id: str, job: dict[str, Any]) -> None:

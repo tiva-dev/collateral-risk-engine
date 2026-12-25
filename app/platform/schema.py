@@ -481,13 +481,40 @@ WATCH_READS = {"tenants": "", "product_key_roles": "", "platform_controls": "",
                "webhook_endpoints": " (endpoint_id, tenant_id, event_types, active)"}
 
 
+def plain_logins(conn: Any) -> list[str]:
+    """Cloud SQL makes every login it creates a member of cloudsqlsuperuser, able to create roles and so to become the
+    tables' owner, whom row-level security doesn't bind. Takes that away from the services' logins. Returns what is still
+    wrong: a deploy prints it."""
+    if conn.dialect != "postgres":
+        return []
+    left = []
+    for role in (*APP_ROLES, WATCH_ROLE):
+        if not conn.fetchone("SELECT 1 AS x FROM pg_roles WHERE rolname=%s", (role,)):
+            continue
+        for sql in (f"REVOKE cloudsqlsuperuser FROM {role}", f"ALTER ROLE {role} NOCREATEROLE NOCREATEDB"):
+            conn.execute("SAVEPOINT plain_login")
+            try:
+                conn.execute(sql)
+                conn.execute("RELEASE SAVEPOINT plain_login")
+            except Exception:  # noqa: BLE001 - not Cloud SQL, or not ours to change: what counts is how it is afterwards
+                conn.execute("ROLLBACK TO SAVEPOINT plain_login")
+        r = conn.fetchone("SELECT rolcreaterole OR rolcreatedb OR rolsuper OR rolbypassrls AS more, ARRAY(SELECT g.rolname::text FROM pg_auth_members m "
+                          "JOIN pg_roles g ON g.oid=m.roleid WHERE m.member=r.oid) AS groups FROM pg_roles r WHERE rolname=%s", (role,))
+        if r["more"] or r["groups"]:
+            left.append(f"{role} still has rights beyond its tables (groups: {', '.join(r['groups']) or 'none'})")
+    return left
+
+
 def grant_watch(conn: Any) -> None:
     """Runs with every migration, so a login made after the tables, or a table made after the login, is covered."""
     if conn.dialect != "postgres" or not conn.fetchone("SELECT 1 AS x FROM pg_roles WHERE rolname=%s", (WATCH_ROLE,)):
         return
     conn.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {WATCH_ROLE}")
     conn.execute(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {WATCH_ROLE}")
-    conn.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON audit_log, market_quote_history FROM {WATCH_ROLE}")
+    for t in ("audit_log", "market_quote_history", "product_credits", "product_subscriptions", "product_data_sources", "product_fx_rates",
+              "intel_events", "schema_migrations"):          # as the application's own logins: added to, never changed
+        if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
+            conn.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON {t} FROM {WATCH_ROLE}")
     for t in NOT_FOR_WATCH:
         if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
             conn.execute(f"REVOKE ALL ON {t} FROM {WATCH_ROLE}")
@@ -518,4 +545,6 @@ def migrate(db: Database) -> list[int]:
             )
             applied.append(version)
         grant_watch(conn)
+        for trouble in plain_logins(conn):
+            print(f"DATABASE LOGIN: {trouble}", flush=True)
     return applied

@@ -26,7 +26,7 @@ def watch() -> Iterator[object]:
     "SELECT * FROM api_keys", "INSERT INTO api_keys (key_id) VALUES ('x')", "UPDATE tenants SET kind='internal'",
     "INSERT INTO product_key_roles (tenant_id) VALUES ('x')", "SELECT signing_secret FROM webhook_endpoints",
     "UPDATE webhook_endpoints SET url='https://x'", "SELECT * FROM wallet_transactions", "INSERT INTO wallet_accounts (tenant_id) VALUES ('x')",
-    "UPDATE platform_controls SET value='1'", "SELECT * FROM console_sessions", "DELETE FROM audit_log", "UPDATE markets_lender_settings SET lender='x'"])
+    "UPDATE platform_controls SET value='1'", "SELECT * FROM console_sessions", "DELETE FROM audit_log", "UPDATE product_credits SET reason='x'", "DELETE FROM product_fx_rates", "UPDATE markets_lender_settings SET lender='x'"])
 def test_the_watch_login_is_refused(watch: object, sql: str) -> None:
     import psycopg
     with pytest.raises(psycopg.errors.InsufficientPrivilege), watch.transaction("*") as conn:  # type: ignore[attr-defined]
@@ -39,3 +39,29 @@ def test_the_watch_login_is_refused(watch: object, sql: str) -> None:
 def test_the_watch_login_does_its_own_work(watch: object, sql: str) -> None:
     with watch.transaction("*") as conn:  # type: ignore[attr-defined]
         conn.execute(sql)
+
+
+def test_logins_lose_what_cloud_sql_gives_them(watch: object) -> None:
+    """Cloud SQL puts every login in cloudsqlsuperuser. The migration takes it out again, or says that it couldn't."""
+    import psycopg
+
+    from app.platform.db import Database
+    from app.platform.schema import plain_logins
+    admin = os.environ.get("CRI_TEST_ADMIN_DATABASE_URL")
+    if not admin:
+        pytest.skip("needs a superuser")
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute("DROP ROLE IF EXISTS cloudsqlsuperuser")
+        c.execute("CREATE ROLE cloudsqlsuperuser CREATEROLE")
+        c.execute("GRANT cloudsqlsuperuser TO cri_watch")
+        c.execute("ALTER ROLE cri_watch CREATEROLE")
+    db = Database(str(OWNER))
+    with db.transaction("*") as conn:
+        left = plain_logins(conn)
+        may = conn.fetchone("SELECT rolsuper AS s FROM pg_roles WHERE rolname=current_user")
+        assert (left == []) if may and may["s"] else any("cri_watch" in x and "cloudsqlsuperuser" in x for x in left)      # or it is said
+    db.close()
+    db = Database(admin)
+    with db.transaction("*") as conn:
+        assert plain_logins(conn) == []
+    db.close()

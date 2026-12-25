@@ -20,6 +20,7 @@ BPS = 10_000
 TERMS_TTL = 900                  # seconds a signed offer of terms stays valid
 DEFAULT_MAX_LTV_BPS = 7_500      # LombardMarketV2: an asset's ceiling unless the owner set another
 LEVEL_RANGE = 2_000              # and how far levels may move from those a loan opened with
+MAX_APART = 0.10                 # between Lombard's value of the collateral and the chain's
 TIGHTER = 100                    # basis points: levels this much lower than the loan's own matter
 
 
@@ -82,6 +83,27 @@ def rebuild(kind: str, req: dict[str, Any]) -> dict[str, Any]:
     if fresh["market"] != req.get("market"):
         raise TermsError("the collateral changed since; ask again")
     return {**req, **fresh, "policy": MARKETS_POLICY}
+
+
+def _chain_value(d: dict[str, Any], held: list[tuple[str, int]], loan_token: str, decimals: int, reader: Any) -> float | None:
+    """What the market's own oracles say it is worth. None if one gives no price (the contract then opens nothing)."""
+    total = 0
+    for a, q in held:
+        raw = reader.call(d["rpc"], d["market"], reader.selector("assetConfig(address,address)")
+                          + evm.encode((a, "address"), (loan_token, "address")))
+        price = int.from_bytes(reader.call(d["rpc"], "0x" + raw[12:32].hex(), reader.selector("latest()"))[:32], "big")
+        if price == 0:
+            return None
+        total += q * price // 10**36
+    return total / 10**decimals
+
+
+def _disagree(value: float, oc: dict[str, Any]) -> str | None:
+    """Lombard's own prices and the chain's come from different places: far apart, one of them is wrong, and nothing is signed."""
+    on_chain = oc.get("chain_value")
+    if not on_chain or abs(value / on_chain - 1) <= MAX_APART:
+        return None
+    return f"Lombard's prices value the collateral at {value:,.2f} and the chain's at {on_chain:,.2f}; try again when they agree"
 
 
 def build_request(network: str, body: dict[str, Any], reader: Any = None, queued: bool = False) -> dict[str, Any]:
@@ -149,13 +171,15 @@ def build_request(network: str, body: dict[str, Any], reader: Any = None, queued
     if amount <= 0:
         raise TermsError("amount (in the loan token's smallest units) must be positive")
     ceilings = {"max_ltv_bps": BPS, "liquidation_bps": BPS - 1}
+    more: dict[str, Any] = {}
     if vault and d.get("price_times"):                   # the offer's own currency and ceiling, not what the request says
         o = _offer(d, int(body.get("offer_id", 0)), reader)
         loan_token = _loan_token(d, o["loan_token"])
         ceilings = _ceilings(d, addrs, loan_token["address"], o["max_ltv_bps"], reader)
+        more["chain_value"] = _chain_value(d, list(zip(addrs, amounts, strict=True)), loan_token["address"], int(loan_token["decimals"]), reader)
     markets = {h["market"] for h in holdings}
     return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings, "asked": _asked(body),
-            "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "borrower": borrower, "ceilings": ceilings,
+            "onchain": {**more, "network": network, "chain_id": d["chain_id"], "market": d["market"], "borrower": borrower, "ceilings": ceilings,
                         "by_owner": by_owner(d, network, "terms", body, borrower, reader, queued),
                         "offer_id": int(body.get("offer_id", 0)), "assets": addrs,
                         "amounts": [str(q) for q in amounts], "amount": str(amount),
@@ -294,6 +318,8 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     oc = req["onchain"]
     L = levels_from(lv, oc.get("ceilings"))
     value = float(lv["collateral_value"])
+    if apart := _disagree(value, oc):
+        return {"outcome": "PRICES_DISAGREE", "reason": apart}
     asked = int(oc["amount"]) / 10 ** int(oc["loan_decimals"])
     most = value * L["max_ltv_bps"] / BPS
     out: dict[str, Any] = {
@@ -369,7 +395,10 @@ def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None, que
         lt = _loan_token(d, o["loan_token"])
         left_in = [a for a in assets if lookup(d["assets"], a) is not None]
         more = {"ceilings": _ceilings(d, left_in, lt["address"], o["max_ltv_bps"], reader), "opened": list(st["opened"]),
-                "levels": _levels_now(d, loan_id, reader)}
+                "levels": _levels_now(d, loan_id, reader),
+                "chain_value": _chain_value(d, [(a, q - (amount if a.lower() == asset["address"].lower() else 0)) for a, q in
+                                                zip(assets, amounts, strict=True) if lookup(d["assets"], a) is not None],
+                                            lt["address"], int(lt["decimals"]), reader)}
     if int(d.get("version", 1)) >= 2 and body.get("signature"):
         owner = "0x" + reader.call(d["rpc"], st["owner_or_vault"], reader.selector("owner()"))[12:32].hex()
         more["by_owner"] = by_owner(d, network, "withdrawal", body, owner, reader, queued)
@@ -449,6 +478,8 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     oc = req["onchain"]
     L = levels_from(lv, oc.get("ceilings"))
     value_after = float(lv["collateral_value"])
+    if apart := _disagree(value_after, oc):
+        return {"outcome": "PRICES_DISAGREE", "reason": apart}
     debt = int(oc["debt"]) / 10 ** int(oc["loan_decimals"])
     limit = value_after * L["max_ltv_bps"] / BPS
     out: dict[str, Any] = {"value_after": value_after, "debt": debt, "limit_after": limit,
@@ -525,10 +556,13 @@ def build_levels(network: str, loan_id: int, reader: Any = None) -> dict[str, An
     if not holdings:
         return None
     o = _offer(d, st["offer_id"], reader)
+    lt = _loan_token(d, o["loan_token"])
     markets = {h["market"] for h in holdings}
     return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings, "asked": {"loan_id": loan_id},
             "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
                         "version": int(d.get("version", 1)), "opened": list(st["opened"]), "levels": _levels_now(d, loan_id, reader),
+                        "chain_value": _chain_value(d, [(a, q) for a, q in zip(assets, amounts, strict=True) if a in known],
+                                                    lt["address"], int(lt["decimals"]), reader),
                         "ceilings": _ceilings(d, known, o["loan_token"], 0, reader)}}
 
 
@@ -538,6 +572,8 @@ def compute_levels(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     if lv.get("status") != "LEVELS":
         return {"outcome": "UNSUPPORTED_DATA", "reason": lv.get("message") or lv.get("status")}
     oc = req["onchain"]
+    if lv.get("collateral_value") and (apart := _disagree(float(lv["collateral_value"]), oc)):
+        return {"outcome": "PRICES_DISAGREE", "reason": apart}
     L = levels_from(lv, oc["ceilings"])
     want = [L["call_bps"], L["liquidation_bps"], L["target_bps"]]
     out = {"network": oc["network"], "loan_id": oc["loan_id"], "levels_now": oc["levels"], "levels_wanted": want, "as_of": req.get("as_of")}
