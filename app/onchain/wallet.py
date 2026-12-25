@@ -258,7 +258,9 @@ def vault_defi_tx(vault: str, action: str, p: dict[str, Any]) -> dict[str, Any]:
             data = rpc.selector(f"morphoBorrow(address,{MP},uint256,address)") + head + evm.encode((int(p["assets"]), "uint256"),
                                                                                                     (str(p["receiver"]), "address"))
             return _tx(vault, data, "Borrow on Morpho")
-        if action == "morpho_repay":
+        if action == "morpho_repay":                     # with ``shares`` (all of the debt), ``assets`` is the most to take
+            if int(p.get("shares") or 0) and not int(p.get("assets") or 0):
+                raise ValueError("say the most the repayment may take (assets)")
             data = rpc.selector(f"morphoRepay(address,{MP},uint256,uint256)") + head + evm.encode((int(p.get("assets") or 0), "uint256"),
                                                                                                    (int(p.get("shares") or 0), "uint256"))
             return _tx(vault, data, "Repay on Morpho")

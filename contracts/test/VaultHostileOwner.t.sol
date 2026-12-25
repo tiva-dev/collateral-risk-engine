@@ -187,7 +187,7 @@ contract HostileOwner is Test {
         uint256 worth = s.dollars ? q * 900 : a == address(usdc) ? q * 1500 : q * 4_500_000e6 / 1e18;
         LevelsLite memory lv = LevelsLite(7000, 8000, 6000);
         s.t = LoanTermsLite(address(this), s.dollars ? usdOffer : ngnOffer, keccak256(abi.encode(address(v), s.xs, s.qs)),
-                            worth * 64 / 100, 6500, lv, nonce++, uint64(block.timestamp + 1 days));
+                            worth * 64 / 100, 6500, lv, nonce++, uint64(block.timestamp + 1 hours));
         bytes32 lh = keccak256(abi.encode(mkt.LEVELS_TYPEHASH(), lv.callBps, lv.liquidationBps, lv.targetBps));
         bytes32 d = keccak256(abi.encodePacked("\x19\x01", mkt.domainSeparator(), keccak256(abi.encode(
             mkt.LOAN_TERMS_TYPEHASH(), s.t.borrower, s.t.offerId, s.t.portfolio, s.t.amount, s.t.maxLtvBps, lh, s.t.nonce, s.t.deadline))));

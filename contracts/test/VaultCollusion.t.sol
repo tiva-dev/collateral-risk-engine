@@ -188,7 +188,7 @@ contract Colluder is Test {
         }
     }
 
-    function _until() internal view returns (uint64) { return uint64(block.timestamp + 1 days); }
+    function _until() internal view returns (uint64) { return uint64(block.timestamp + 1 hours); }
 
     function _sig(bytes32 h) internal view returns (bytes memory) {
         (uint8 vv, bytes32 r, bytes32 s) = vm.sign(0xA11CE, keccak256(abi.encodePacked("\x19\x01", mkt.domainSeparator(), h)));

@@ -23,6 +23,15 @@ import {MockOft, MockSpoke} from "./BridgeAdapters.t.sol";
 import {MockMorpho} from "./VaultDefi.t.sol";
 
 /// A listed venue that turned hostile: it takes nothing, keeps whatever allowance it can, and calls back with its own data.
+/// Takes whatever it was allowed to.
+contract GreedyVenue {
+    function repay(MarketParams memory p, uint256, uint256, address, bytes memory) external returns (uint256, uint256) {
+        IERC20 t = IERC20(p.loanToken);
+        t.transferFrom(msg.sender, address(this), t.allowance(msg.sender, address(this)));
+        return (0, 0);
+    }
+}
+
 contract HostileVenue {
     bytes data;
     uint256 calls;
@@ -192,7 +201,7 @@ contract AgentAuditTest is ReviewBase {
     function test_a_delisted_asset_with_a_dead_feed_does_not_keep_a_call_open() public {
         (MockToken stock, MockOracle os) = _stock(18, 1e24);
         (LombardVault v, uint256 id) = _called();
-        stock.mint(address(v), 1);
+        stock.mint(address(v), 1e18);
         vm.prank(bob);
         mkt.includeAsset(id, address(stock));
         os.setAt(0, 0);
@@ -214,7 +223,7 @@ contract AgentAuditTest is ReviewBase {
     }
 
     function test_the_seller_may_set_none_of_the_loans_prices() public {
-        PushOracle o = new PushOracle(admin, keeper, "GOLD");
+        PushOracle o = new PushOracle(admin, address(0xFEED), "GOLD");
         MockToken gold = new MockToken("GOLD", 18);
         vm.startPrank(admin);
         o.set(1e24);
@@ -226,6 +235,8 @@ contract AgentAuditTest is ReviewBase {
         gold.mint(address(v), 1e18);
         vm.prank(bob);
         mkt.includeAsset(id, address(gold));
+        vm.prank(admin);
+        o.setUpdater(keeper);                                                                  // a mistake made later
         oUsdc.set(700e36);
         vm.startPrank(keeper);
         vm.expectRevert(LombardMarketV2.SameKey.selector);
@@ -287,13 +298,14 @@ contract AgentAuditTest is ReviewBase {
         LombardVault v = _vault(bob);
         usdc.mint(address(v), 10_000e6);
         uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_000_000e6);
-        uint64 dl = uint64(vm.getBlockTimestamp() + 12 hours);
+        uint64 dl = uint64(vm.getBlockTimestamp() + 1 hours);
         bytes memory old = _sigLevels(id, [uint16(7000), 8000, 6000], 500, dl - 1);
         bytes memory s = _sigLevels(id, [uint16(6500), 7500, 5500], 501, dl);
         mkt.updateLevels(id, LombardMarketV2.Levels(6500, 7500, 5500), 501, dl, s);
         vm.expectRevert(LombardMarketV2.Expired.selector);                                    // signed before it
         mkt.updateLevels(id, LombardMarketV2.Levels(7000, 8000, 6000), 500, dl - 1, old);
         vm.warp(vm.getBlockTimestamp() + 11 hours);
+        dl = uint64(vm.getBlockTimestamp() + 10 minutes);
         s = _sigLevels(id, [uint16(6600), 7600, 5600], 502, dl + 1);                           // between the two: no new wait
         mkt.updateLevels(id, LombardMarketV2.Levels(6600, 7600, 5600), 502, dl + 1, s);
         s = _sigLevels(id, [uint16(6400), 7400, 5400], 503, dl + 2);                           // tighter still: after this one
@@ -304,11 +316,11 @@ contract AgentAuditTest is ReviewBase {
         assertEq(mkt.levelsNow(id).liquidationBps, 7600);
     }
 
-    function test_a_signature_lasts_a_day_at_most() public {
+    function test_a_signature_lasts_an_hour_at_most() public {
         LombardVault v = _vault(bob);
         usdc.mint(address(v), 10_000e6);
         uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_000_000e6);
-        uint64 dl = uint64(vm.getBlockTimestamp() + 1 days + 1);
+        uint64 dl = uint64(vm.getBlockTimestamp() + 1 hours + 1);
         bytes memory s = _sigLevels(id, [uint16(7100), 8100, 6100], 501, dl);
         vm.expectRevert(LombardMarketV2.Expired.selector);
         mkt.updateLevels(id, LombardMarketV2.Levels(7100, 8100, 6100), 501, dl, s);
@@ -501,6 +513,24 @@ contract AgentAuditTest is ReviewBase {
         vm.stopPrank();
     }
 
+    /// Taken off the list because it turned hostile: a repayment gives it that much and no more.
+    function test_a_repayment_lets_the_venue_take_only_that() public {
+        GreedyVenue g = new GreedyVenue();
+        vm.startPrank(admin);
+        factory.setDefiVenue(address(g), true);
+        factory.setDefiVenue(address(g), false);
+        vm.stopPrank();
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 50_000e6);
+        MarketParams memory p = MarketParams(address(usdc), address(btc), address(1), address(1), 1);
+        vm.startPrank(bob);
+        v.morphoRepay(address(g), p, 1e6, 0);
+        assertEq(usdc.balanceOf(address(g)), 1e6);
+        v.morphoRepay(address(g), p, 2e6, 777);                                                // all the shares, for at most 2
+        assertEq(usdc.balanceOf(address(g)), 3e6);
+        vm.stopPrank();
+    }
+
     function test_a_venue_off_the_list_still_gives_back_what_it_holds() public {
         MockMorpho mo = new MockMorpho();
         vm.prank(admin);
@@ -556,6 +586,115 @@ contract AgentAuditTest is ReviewBase {
         (uint8 vv, bytes32 a, bytes32 b) = vm.sign(77, qa.quoteDigest(q));
         assertEq(qa.sell(address(r), address(usdc), 10e18, 100e6, bob, abi.encode(q, abi.encodePacked(a, b, vv))), 100e6);
         assertEq(usdc.balanceOf(bob), 100e6);
+    }
+
+    // ---------------------------------------------------------------- the second round (25 Dec 2026)
+
+    /// Nothing joins a loan that would weaken it, or stop its calls and sales.
+    function test_an_added_asset_must_be_there_and_as_good_as_the_rest() public {
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 10_000e6);
+        uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_000_000e6);
+        (MockToken x, MockOracle ox) = _stock(18, 1e30);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(LombardMarketV2.NotAccepted.selector, address(x)));          // holds none of it
+        mkt.includeAsset(id, address(x));
+        x.mint(address(v), 10e18);
+        vm.prank(admin);
+        mkt.setMaxLtv(address(x), address(ngn), 2000);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(LombardMarketV2.NotAccepted.selector, address(x)));          // a lower ceiling
+        mkt.includeAsset(id, address(x));
+        vm.startPrank(admin);
+        mkt.setMaxLtv(address(x), address(ngn), 0);
+        mkt.listAsset(address(x), address(ngn), IPriceOracle(address(ox)), 3600, 3000, true);
+        vm.stopPrank();
+        vm.prank(bob);
+        vm.expectRevert(LombardMarketV2.BadLevels.selector);                                                // 80% + 30% to sell it
+        mkt.includeAsset(id, address(x));
+        PushOracle o = new PushOracle(admin, keeper, "X");
+        vm.startPrank(admin);
+        o.set(1e30);
+        mkt.listAsset(address(x), address(ngn), IPriceOracle(address(o)), 3600, 300, true);
+        vm.stopPrank();
+        vm.prank(bob);
+        vm.expectRevert(LombardMarketV2.SameKey.selector);                                                  // the keeper sets its price
+        mkt.includeAsset(id, address(x));
+        vm.prank(admin);
+        o.setUpdater(address(0xFEED));
+        vm.prank(bob);
+        mkt.includeAsset(id, address(x));
+        assertEq(mkt.loan(id).assets.length, 2);
+    }
+
+    /// Anyone can be a lender, so whoever holds the price key could be one.
+    function test_a_lender_never_sells_at_a_pushed_price() public {
+        PushOracle o = new PushOracle(admin, address(0xFEED), "GOLD");
+        MockToken gold = new MockToken("GOLD", 18);
+        vm.startPrank(admin);
+        o.set(1e30);
+        mkt.listAsset(address(gold), address(ngn), IPriceOracle(address(o)), 30 days, 300, true);
+        vm.stopPrank();
+        LombardVault v = _vault(bob);
+        gold.mint(address(v), 10e18);
+        uint256 id = _borrow(bob, ngnOffer, v, address(gold), 10e18, 6_000_000e6);
+        vm.warp(vm.getBlockTimestamp() + 97 days + 1);
+        vm.prank(admin);
+        o.set(1e30);
+        vm.prank(lender);
+        vm.expectRevert(LombardMarketV2.SameKey.selector);
+        mkt.liquidate(id, address(gold), 1e18, sale, "");
+    }
+
+    /// Lombard signed 65%: an approval a day later keeps to it.
+    function test_an_approval_keeps_to_the_ltv_lombard_signed() public {
+        vm.prank(lender);
+        uint64 slow = mkt.postOffer(IERC20(address(ngn)), true, new address[](0), 0, 0, 90 days, 1 days, false, 1e13);
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 10_000e6);
+        _borrow(bob, slow, v, address(usdc), 10_000e6, 9_700_000e6);
+        oUsdc.set(uint256(1500e36) * 9241 / 10_000);
+        vm.prank(lender);
+        vm.expectRevert(LombardMarketV2.OverLtv.selector);
+        mkt.approveRequest(0);
+        oUsdc.set(1500e36);
+        vm.prank(lender);
+        mkt.approveRequest(0);
+    }
+
+    function test_no_asset_joins_with_an_amount_of_zero() public {
+        LombardVault v = _vault(bob);
+        vm.expectRevert(abi.encodeWithSelector(LombardMarketV2.Short.selector, address(usdc)));
+        this.borrowNothing(v);
+    }
+    function borrowNothing(LombardVault v) external { _borrow(bob, ngnOffer, v, address(usdc), 0, 1); }
+
+    /// What an asset last cost is what it cost at the last look, not months ago when it joined.
+    function test_the_last_price_is_kept_up_by_anyone_who_looks() public {
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 10_000e6);
+        uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_000_000e6);
+        oUsdc.set(1000e36);
+        mkt.refresh(id);
+        assertEq(mkt.assetConfig(address(usdc), address(ngn)).lastPrice, 1000e36);
+        oUsdc.set(900e36);
+        vm.prank(keeper);
+        mkt.marginCall(id);
+        assertEq(mkt.assetConfig(address(usdc), address(ngn)).lastPrice, 900e36);
+        oUsdc.setAt(0, 0);
+        assertEq(mkt.callLtvBps(id), uint256(9_000_000) * 10_000 / 13_500_000);
+    }
+
+    /// Friday's call, a holiday on Monday, prices again on Tuesday: the keeper can still sell.
+    function test_a_call_outlives_a_long_weekend() public {
+        (, uint256 id) = _called();
+        vm.warp(vm.getBlockTimestamp() + 1 days + 90 hours);
+        oUsdc.set(900e36);
+        uint256 callable = mkt.callLtvBps(id);
+        assertGt(callable, 7000);
+        vm.prank(keeper);
+        vm.expectRevert(LombardMarketV2.NotAllowed.selector);                    // the first call still stands
+        mkt.marginCall(id);
     }
 }
 

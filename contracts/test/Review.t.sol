@@ -241,7 +241,7 @@ contract ReviewTest is ReviewBase {
     // ---------------------------------------------------------------- H-2: one key, two powers
 
     function test_H2_the_key_that_sets_a_price_cannot_sell_at_it() public {
-        PushOracle o = new PushOracle(admin, keeper, "BTC");
+        PushOracle o = new PushOracle(admin, address(0x1234), "BTC");
         uint256 fair = oBtc.price();
         vm.prank(admin);
         o.set(fair);
@@ -254,6 +254,8 @@ contract ReviewTest is ReviewBase {
         LombardVault v = _vault(bob);
         btc.mint(address(v), 5e8);
         uint256 id = _borrow(bob, ngnOffer, v, address(btc), 5e8, 425_000_000e6);
+        vm.prank(admin);
+        o.setUpdater(keeper);                                                   // the roles mixed up later
         vm.startPrank(keeper);
         vm.expectRevert(PushOracle.BadPrice.selector);
         o.set(1);                                                               // at most 15% in ten minutes
@@ -281,7 +283,7 @@ contract ReviewTest is ReviewBase {
         LombardVault v = _vault(bob);
         usdc.mint(address(v), 10_000e6);
         uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_000_000e6);
-        stock.mint(address(v), 1);
+        stock.mint(address(v), 1e18);
         vm.prank(bob);
         mkt.includeAsset(id, address(stock));
         MockAdapter sale = new MockAdapter(oUsdc);

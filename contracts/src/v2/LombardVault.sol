@@ -279,13 +279,14 @@ contract LombardVault is Initializable {
         IMorphoBlue(morpho).borrow(p, assets, 0, address(this), receiver);
     }
 
-    /// Repays from what the vault holds (send the loan token to the vault first). ``shares`` 0: by assets.
+    /// Repays from what the vault holds (send the loan token to the vault first): ``assets``, or all of
+    /// ``shares`` for at most ``assets``. The venue is allowed to take no more.
     function morphoRepay(address morpho, MarketParams calldata p, uint256 assets, uint256 shares) external onlyOwner keepsPledge {
         _venueToLeave(morpho);
         _wrapIf(p.loanToken);
         _free(p.loanToken);
-        IERC20(p.loanToken).forceApprove(morpho, type(uint256).max);
-        IMorphoBlue(morpho).repay(p, assets, shares, address(this), "");
+        IERC20(p.loanToken).forceApprove(morpho, assets);
+        IMorphoBlue(morpho).repay(p, shares == 0 ? assets : 0, shares, address(this), "");
         IERC20(p.loanToken).forceApprove(morpho, 0);
     }
 

@@ -40,7 +40,7 @@ TEST_MAKER_DISCOUNT_BPS = 50   # the test market maker buys 0.5% under Lombard's
 QUOTE_TTL = 120                # seconds
 STALE_FOR = 5 * 86400          # a long weekend
 STALE_GAIN, OLD_GAIN, UNKNOWN = 110, 150, 10       # percent, percent, times: the benefit of the doubt (judge)
-CALL_LIFE = 3 * 86400          # LombardMarketV2.CALL_LIFE
+CALL_LIFE = 5 * 86400          # LombardMarketV2.CALL_LIFE
 QUOTE_TYPE = (b"Quote(address maker,address collateralToken,address loanToken,uint256 amountIn,uint256 amountOut,"
               b"uint256 expiry,uint256 nonce)")
 
@@ -590,7 +590,7 @@ def _check_loan(d: dict[str, Any], network: str, key: int, loan_id: int, st: dic
     call_bps, liq_bps = int.from_bytes(lv[:32], "big"), int.from_bytes(lv[32:64], "big")
     target_bps = int.from_bytes(lv[64:96], "big")
     deadline = st.get("call_deadline") or 0
-    # an unanswered call allows a sale for three days after its deadline; then the borrower is called again
+    # an unanswered call allows a sale for five days after its deadline; then the borrower is called again
     lapsed = bool(d.get("price_times")) and bool(deadline) and now > deadline + CALL_LIFE
     row: dict[str, Any] = {"network": network, "loan_id": loan_id, "ltv_bps": ltv, "call_bps": call_bps,
                            "liquidation_bps": liq_bps, "call_open": bool(deadline)}
