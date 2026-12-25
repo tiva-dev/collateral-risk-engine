@@ -30,6 +30,7 @@ contract ForkUsdt0Test is Test {
         Usdt0Adapter adapter = new Usdt0Adapter(address(this), IOFT(oft), address(token));
         adapter.setDestination(dst, true);
         factory.setBridgeAdapter(address(adapter), true);
+        vm.prank(borrower);
         address vault = factory.create(borrower);
 
         deal(address(token), vault, 1_000e6);

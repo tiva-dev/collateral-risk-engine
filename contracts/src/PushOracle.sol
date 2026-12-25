@@ -11,7 +11,11 @@ import {RollingLimit} from "./RollingLimit.sol";
 /// most ``maxStepBps`` within any ten minutes; the owner is not limited (a split) and can replace the
 /// updater. LombardMarketV2 refuses a sale whose keeper is also this oracle's updater, so one stolen
 /// key can't both set a price and sell at it. The market refuses a price older than the asset's
-/// maxOracleAge. Use ChainlinkOracle wherever Chainlink has a feed.
+/// maxOracleAge, counted from the time of the quote the updater read, not from the push. The updater or the
+/// owner can pause it at once (a split, a halt, a stolen key): the price then counts as old until the
+/// owner sets one. Use ChainlinkOracle wherever Chainlink has a feed. A stolen updater key can still
+/// walk the price, a step every twenty minutes: Lombard's keeper doesn't call or sell on a price
+/// that is far from the live one it reads itself.
 contract PushOracle is IPriceOracle, Ownable2Step {
     using RollingLimit for RollingLimit.Range;
 
@@ -20,11 +24,13 @@ contract PushOracle is IPriceOracle, Ownable2Step {
     uint16 public maxStepBps = 1500;
     uint256 internal _price;
     uint256 internal _updatedAt;
+    bool public paused;
     RollingLimit.Range internal _range;
 
     event PriceSet(uint256 price, uint256 updatedAt);
     event UpdaterSet(address updater);
     event MaxStepSet(uint16 bps);
+    event Paused();
 
     error NotUpdater();
     error BadPrice();
@@ -51,21 +57,32 @@ contract PushOracle is IPriceOracle, Ownable2Step {
         return _range.bounds(_price, maxStepBps);
     }
 
-    function set(uint256 price) external {
+    /// Until the owner sets a price.
+    function pause() external {
+        if (msg.sender != updater && msg.sender != owner()) revert NotUpdater();
+        paused = true;
+        emit Paused();
+    }
+
+    function set(uint256 price) external { setAt(price, block.timestamp); }
+
+    /// ``at``: when the quote was made. It can't be in the future, nor before the last one (but for the owner).
+    function setAt(uint256 price, uint256 at) public {
         bool isOwner = msg.sender == owner();
         if (msg.sender != updater && !isOwner) revert NotUpdater();
-        if (price == 0) revert BadPrice();
+        if (price == 0 || at > block.timestamp) revert BadPrice();
         if (isOwner) {
             _range.reset(price);
+            paused = false;
         } else {
             (uint256 low, uint256 high) = bounds();
-            if (_price == 0 || price < low || price > high) revert BadPrice();
+            if (_price == 0 || paused || at < _updatedAt || price < low || price > high) revert BadPrice();
             _range.record(_price, price);
         }
         _price = price;
-        _updatedAt = block.timestamp;
-        emit PriceSet(price, block.timestamp);
+        _updatedAt = at;
+        emit PriceSet(price, at);
     }
 
-    function latest() external view returns (uint256, uint256) { return (_price, _updatedAt); }
+    function latest() external view returns (uint256, uint256) { return (_price, paused ? 0 : _updatedAt); }
 }

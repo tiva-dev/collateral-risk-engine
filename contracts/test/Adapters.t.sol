@@ -111,6 +111,7 @@ contract AdaptersTest is Test {
     function _open() internal returns (uint256 id) {
         vm.prank(exchange);
         tsla.transfer(vault, 10e18);
+        vm.prank(borrower);
         factory.create(borrower);
         vm.prank(lender);
         uint64 offerId = mkt.postOffer(IERC20(address(usdc)), true, new address[](0), 0, 1200, 90 days, 1 days, true,
@@ -131,7 +132,7 @@ contract AdaptersTest is Test {
     }
 
     function _path() internal view returns (bytes memory) {
-        return abi.encodePacked(address(tsla), uint24(3000), address(usdc));
+        return abi.encodePacked(uint256(0), address(tsla), uint24(3000), address(usdc));
     }
 
     function _quote(uint256 amountIn, uint256 amountOut, uint256 n) internal view returns (bytes memory) {
@@ -154,7 +155,7 @@ contract AdaptersTest is Test {
         assertLt(mkt.ltvBps(id), 7500);
         assertEq(tsla.balanceOf(address(pools)), 0);
         assertEq(tsla.allowance(address(pools), address(router)), 0);
-        assertEq(router.lastPath(), _path());
+        assertEq(router.lastPath(), abi.encodePacked(address(tsla), uint24(3000), address(usdc)));
     }
 
     function test_a_pool_paying_below_the_markets_floor_is_refused() public {
@@ -171,8 +172,8 @@ contract AdaptersTest is Test {
         MockToken other = new MockToken("OTHER", 6);
         vm.prank(keeper);
         vm.expectRevert(PoolAdapter.BadPath.selector);
-        mkt.liquidate(id, address(tsla), 3e18, pools, abi.encodePacked(address(tsla), uint24(3000), address(other)));
-        bytes memory twoHops = abi.encodePacked(address(tsla), uint24(3000), address(other), uint24(500), address(usdc));
+        mkt.liquidate(id, address(tsla), 3e18, pools, abi.encodePacked(uint256(0), address(tsla), uint24(3000), address(other)));
+        bytes memory twoHops = abi.encodePacked(uint256(0), address(tsla), uint24(3000), address(other), uint24(500), address(usdc));
         vm.prank(keeper);
         mkt.liquidate(id, address(tsla), 3e18, pools, twoHops);  // via another token, ending in the loan token: fine
     }
@@ -193,7 +194,7 @@ contract AdaptersTest is Test {
         vm.stopPrank();
         uint256 id = _open();
         vm.prank(keeper);
-        mkt.liquidate(id, address(tsla), 3e18, slip, abi.encodePacked(address(tsla), uint24(100), address(usdc)));
+        mkt.liquidate(id, address(tsla), 3e18, slip, abi.encodePacked(uint256(0), address(tsla), uint24(100), address(usdc)));
         assertEq(tsla.balanceOf(vault), 7e18);
     }
 

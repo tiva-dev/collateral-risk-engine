@@ -56,6 +56,7 @@ contract ForkVaultBridgesTest is Test {
         factory.setBridgeAdapter(address(usdt0), true);
         factory.setBridgeAdapter(address(across), true);
         vm.stopPrank();
+        vm.prank(borrower);
         vault = factory.create(borrower);
     }
 

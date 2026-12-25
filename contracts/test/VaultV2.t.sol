@@ -99,6 +99,7 @@ contract VaultV2Test is Test {
     /// 1 ETH sent as ETH (not WETH) from an exchange; a $1,200 loan against it.
     function _borrowOnNativeEth() internal returns (uint256 id) {
         _sendEth(1 ether);
+        vm.prank(borrower);
         factory.create(borrower);
         vm.prank(lender);
         uint64 offerId = mkt.postOffer(IERC20(address(usdc)), true, new address[](0), 0, 1200, 90 days, 1 days, true,
@@ -125,6 +126,7 @@ contract VaultV2Test is Test {
         factory.activateImplementation();
         assertTrue(factory.implementation() != first);
         assertEq(factory.vaultOf(borrower), vault);        // a new implementation changes no address
+        vm.prank(borrower);
         assertEq(factory.create(borrower), vault);
         assertEq(LombardVault(payable(vault)).owner(), borrower);
         assertEq(address(LombardVault(payable(vault)).factory()), address(factory));
@@ -167,6 +169,7 @@ contract VaultV2Test is Test {
 
     function test_native_withdraws_unwrap_when_needed() public {
         _sendEth(1 ether);
+        vm.prank(borrower);
         factory.create(borrower);
         LombardVault(payable(vault)).wrapNative();
         _sendEth(0.2 ether);
@@ -189,6 +192,7 @@ contract VaultV2Test is Test {
     // ---------------------------------------------------------------- cross-network
 
     function test_the_vault_sends_usdc_to_its_own_address_on_another_network() public {
+        vm.prank(borrower);
         factory.create(borrower);
         usdc.mint(vault, 500e6);
         vm.prank(borrower);
@@ -201,6 +205,7 @@ contract VaultV2Test is Test {
     }
 
     function test_cross_network_sends_go_only_to_listed_bridges_and_own_addresses() public {
+        vm.prank(borrower);
         factory.create(borrower);
         usdc.mint(vault, 500e6);
         bytes memory route = abi.encode(uint32(6), uint256(0), uint32(2000));

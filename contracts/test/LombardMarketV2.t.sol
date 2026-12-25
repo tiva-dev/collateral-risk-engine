@@ -95,6 +95,7 @@ contract LombardMarketV2Test is Test {
     function _open() internal returns (uint256 id) {
         vm.prank(exchange);
         tsla.transfer(vault, 10e18);                       // before the vault even exists
+        vm.prank(borrower);
         factory.create(borrower);
         uint64 offerId = _offer(true);
         address[] memory a = new address[](1);
@@ -111,11 +112,13 @@ contract LombardMarketV2Test is Test {
         assertEq(vault.code.length, 0);
         vm.prank(exchange);
         tsla.transfer(vault, 5e18);
+        vm.prank(borrower);
         address created = factory.create(borrower);
         assertEq(created, vault);
         assertEq(tsla.balanceOf(vault), 5e18);
         assertEq(LombardVault(payable(vault)).owner(), borrower);
         assertTrue(factory.isVault(vault));
+        vm.prank(borrower);
         vm.expectRevert();
         factory.create(borrower);                         // one vault per owner
     }
@@ -206,6 +209,7 @@ contract LombardMarketV2Test is Test {
     function test_only_the_vault_owner_can_borrow_against_it() public {
         vm.prank(exchange);
         tsla.transfer(vault, 10e18);
+        vm.prank(borrower);
         factory.create(borrower);
         uint64 offerId = _offer(true);
         address[] memory a = new address[](1);
@@ -220,6 +224,7 @@ contract LombardMarketV2Test is Test {
     function test_an_approval_request_holds_the_tokens_in_place_and_cancelling_frees_them() public {
         vm.prank(exchange);
         tsla.transfer(vault, 10e18);
+        vm.prank(borrower);
         factory.create(borrower);
         uint64 offerId = _offer(false);
         address[] memory a = new address[](1);
@@ -240,6 +245,7 @@ contract LombardMarketV2Test is Test {
     function test_approval_pays_from_the_lender_and_the_tokens_never_move() public {
         vm.prank(exchange);
         tsla.transfer(vault, 10e18);
+        vm.prank(borrower);
         factory.create(borrower);
         uint64 offerId = _offer(false);
         address[] memory a = new address[](1);
@@ -258,6 +264,7 @@ contract LombardMarketV2Test is Test {
     function test_terms_need_the_vault_to_hold_what_lombard_priced() public {
         vm.prank(exchange);
         tsla.transfer(vault, 5e18);
+        vm.prank(borrower);
         factory.create(borrower);
         uint64 offerId = _offer(true);
         address[] memory a = new address[](1);
@@ -282,6 +289,7 @@ contract LombardMarketV2Test is Test {
         b.mint(vault, 100e18);
         vm.prank(exchange);
         r.transfer(vault, 100e18);                           // arrives as 100e18 - 1
+        vm.prank(borrower);
         factory.create(borrower);
         uint64 offerId = _offer(true);
         address[] memory a = new address[](2);

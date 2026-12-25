@@ -50,6 +50,7 @@ contract ForkVaultDefiTest is Test {
         offerId = mkt.postOffer(IERC20(p.loanToken), true, new address[](0), 0, 1000, 90 days, 1 days, true, 500_000e6);
         vm.stopPrank();
         deal(p.collateralToken, factory.vaultOf(borrower), 10 ** dec);   // one coin in the vault
+        vm.prank(borrower);
         v = LombardVault(payable(factory.create(borrower)));
     }
 

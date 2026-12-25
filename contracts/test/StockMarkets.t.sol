@@ -89,7 +89,9 @@ contract StockMarketsTest is Test {
 
     function setUp() public {
         morpho = new MiniMorpho(irm);
-        sm = new StockMarkets(owner, morpho, keeper);
+        sm = new StockMarkets(owner, morpho, keeper, true);
+        vm.prank(owner);
+        sm.setMaxStep(2500);
         usdc = new MockToken("USDC", 6);
         metax = new MockToken("METAx", 18);
         factory = new VaultFactory(owner);
@@ -100,7 +102,13 @@ contract StockMarketsTest is Test {
         factory.setMarket(address(mkt));
         factory.setDefiVenue(address(morpho), true);
         vm.stopPrank();
+        vm.prank(borrower);
         vault = factory.create(borrower);
+    }
+
+    function _now() internal view returns (uint256[] memory ats) {
+        ats = new uint256[](1);
+        ats[0] = vm.getBlockTimestamp();
     }
 
     function _open() internal returns (bytes32 id, address feed) {
@@ -156,33 +164,33 @@ contract StockMarketsTest is Test {
         uint256[] memory p = new uint256[](1);
         (f[0], p[0]) = (feed, META_700 * 110 / 100);
         vm.prank(keeper);
-        sm.push(f, p);
+        sm.push(f, p, _now());
         assertEq(StockPriceFeed(feed).price(), META_700 * 110 / 100);
         p[0] = META_700 * 85 / 100;                              // within 25% of where the window began
         vm.prank(keeper);
-        sm.push(f, p);
+        sm.push(f, p, _now());
         p[0] = META_700 * 70 / 100;                              // small from the last push, 36% from the highest
         vm.prank(keeper);
-        sm.push(f, p);
+        sm.push(f, p, _now());
         assertEq(StockPriceFeed(feed).price(), META_700 * 85 / 100);                // left out
         vm.warp(block.timestamp + 20 minutes);                   // the high has aged out
         vm.prank(keeper);
-        sm.push(f, p);
+        sm.push(f, p, _now());
         p[0] = META_700 / 10;                                    // a 90% drop in one push: left out
         vm.prank(keeper);
-        sm.push(f, p);
+        sm.push(f, p, _now());
         assertEq(StockPriceFeed(feed).price(), META_700 * 70 / 100);
         vm.prank(owner);                                         // a 10-for-1 split: the owner resets it
-        sm.push(f, p);
+        sm.push(f, p, _now());
         assertEq(StockPriceFeed(feed).price(), META_700 / 10);
         vm.prank(owner);
         vm.expectRevert(StockMarkets.BadStep.selector);
         sm.setMaxStep(10_000);
         vm.expectRevert(StockPriceFeed.NotMarkets.selector);
-        StockPriceFeed(feed).set(1);
+        StockPriceFeed(feed).set(1, 1);
         vm.prank(borrower);
         vm.expectRevert(StockMarkets.NotKeeper.selector);
-        sm.push(f, p);
+        sm.push(f, p, _now());
     }
 
     function test_a_market_on_an_independent_feed_lombard_never_prices() public {
@@ -199,7 +207,7 @@ contract StockMarketsTest is Test {
         (f[0], p[0]) = (feed, META_700);
         vm.prank(keeper);
         vm.expectRevert(abi.encodeWithSelector(StockMarkets.BadPrice.selector, feed));
-        sm.push(f, p);                                           // not Lombard's to set
+        sm.push(f, p, _now());                                           // not Lombard's to set
     }
 
     /// app/onchain/keeper.py push_stock_feeds, byte for byte.
@@ -207,7 +215,7 @@ contract StockMarketsTest is Test {
         address[] memory f = new address[](1);
         uint256[] memory p = new uint256[](1);
         (f[0], p[0]) = (0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa, 5);
-        assertEq(abi.encodeCall(StockMarkets.push, (f, p)),
-                 hex"e984a7c5000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000001000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000005");
+        assertEq(abi.encodeCall(StockMarkets.push, (f, p, p)),
+                 hex"ac3ea33c000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000e00000000000000000000000000000000000000000000000000000000000000001000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000005");
     }
 }

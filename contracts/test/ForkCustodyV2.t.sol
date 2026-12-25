@@ -70,6 +70,7 @@ contract ForkCustodyV2Test is Test {
         vault = factory.vaultOf(holder);
         vm.prank(holder);
         token.transfer(vault, amount);                   // before the vault exists, as from an exchange
+        vm.prank(holder);
         factory.create(holder);
     }
 

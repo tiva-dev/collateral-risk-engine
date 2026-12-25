@@ -2,6 +2,7 @@
 pragma solidity 0.8.24;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPriceOracle} from "./Interfaces.sol";
 
 interface IAggregatorV3 {
@@ -17,9 +18,15 @@ interface IAggregatorV3 {
 ///     limit, or a wrong feed, falls outside it).
 ///   - On a layer 2, ``sequencer`` is Chainlink's uptime feed: while the network was down, and for
 ///     GRACE after, the price counts as old, so nobody is sold before they could react.
-/// A refused answer comes back with a time of zero, which the market treats as an old price.
+///     Some networks have no uptime feed. That has to be said (NO_SEQUENCER_FEED), not left out.
+/// The oracle judges age itself: a price it accepts comes back with the time now, an old one with a time
+/// of zero, which the market treats as an old price, and a refused one as no price at all.
+/// The asset's feed must be the token's own, not the share's behind it: a tokenized stock's multiplier
+/// changes with splits and dividends.
 contract ChainlinkOracle is IPriceOracle {
     uint256 public constant GRACE = 1 hours;
+    /// For ``sequencer``: a layer 1, or a network Chainlink has no uptime feed for.
+    address public constant NO_SEQUENCER_FEED = address(1);
 
     struct Feed {
         IAggregatorV3 aggregator;
@@ -43,6 +50,7 @@ contract ChainlinkOracle is IPriceOracle {
         if (address(asset_.aggregator) == address(0) || asset_.maxAge == 0 || asset_.min == 0 || asset_.max <= asset_.min) {
             revert BadFeed();
         }
+        if (address(sequencer_) == address(0)) revert BadFeed();
         bool priced = address(loan_.aggregator) != address(0);
         if (priced && (loan_.maxAge == 0 || loan_.min == 0 || loan_.max <= loan_.min)) revert BadFeed();
         (token, loanToken, sequencer, _asset, _loan) = (token_, loanToken_, sequencer_, asset_, loan_);
@@ -57,16 +65,11 @@ contract ChainlinkOracle is IPriceOracle {
     }
 
     function latest() public view returns (uint256 price, uint256 updatedAt) {
-        (uint256 a, uint256 at) = _read(_asset);
-        uint256 l = 1;
-        if (address(_loan.aggregator) != address(0)) {
-            uint256 lt;
-            (l, lt) = _read(_loan);
-            if (lt < at) at = lt;
-        }
+        (uint256 a, bool good) = _read(_asset);
+        (uint256 l, bool loanGood) = address(_loan.aggregator) == address(0) ? (1, true) : _read(_loan);
         if (a == 0 || l == 0) return (0, 0);
-        price = a * _numerator / (_denominator * l);
-        updatedAt = _sequencerUp() ? at : 0;
+        price = Math.mulDiv(a, _numerator, _denominator * l);
+        updatedAt = good && loanGood && _sequencerUp() ? block.timestamp : 0;
     }
 
     /// Morpho Blue's oracle. No price stops new loans and liquidations there; repaying never needs one.
@@ -76,21 +79,19 @@ contract ChainlinkOracle is IPriceOracle {
         if (p == 0 || at == 0) revert NoPrice();
     }
 
-    /// The answer, and its time or zero if it is refused.
-    function _read(Feed storage f) internal view returns (uint256 answer, uint256 at) {
+    /// The answer (zero if it is refused), and whether it is recent.
+    function _read(Feed storage f) internal view returns (uint256 answer, bool good) {
         try f.aggregator.latestRoundData() returns (uint80, int256 a, uint256, uint256 updated, uint80) {
-            if (a <= 0) return (0, 0);
-            answer = uint256(a);
-            bool good = answer >= f.min && answer <= f.max && updated <= block.timestamp && block.timestamp - updated <= f.maxAge;
-            return (answer, good ? updated : 0);
+            if (a <= 0 || uint256(a) < f.min || uint256(a) > f.max) return (0, false);
+            return (uint256(a), updated <= block.timestamp && block.timestamp - updated <= f.maxAge);
         } catch {
-            return (0, 0);
+            return (0, false);
         }
     }
 
     /// Chainlink's uptime feed answers 0 while the sequencer is up, and says since when.
     function _sequencerUp() internal view returns (bool) {
-        if (address(sequencer) == address(0)) return true;
+        if (address(sequencer) == NO_SEQUENCER_FEED) return true;
         try sequencer.latestRoundData() returns (uint80, int256 a, uint256 since, uint256, uint80) {
             return a == 0 && since != 0 && block.timestamp >= since + GRACE;
         } catch {

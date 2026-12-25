@@ -22,10 +22,11 @@ interface ISpokePool {
 /// on arrival. Holds nothing between calls. Only on the routes its owner lists: for each token and
 /// network, the one token that may arrive there and the least of it per unit sent.
 contract AcrossAdapter is IBridgeAdapter, Ownable2Step {
-    /// ``minRate``: units that must arrive for each unit sent, times 1e18 (0.99e18 is 1% at equal decimals).
+    /// ``minRate``: units that must arrive for each unit sent, times 1e18 (0.99e18 is 1% at equal decimals,
+    /// 0.99e30 from a token with 6 decimals to one with 18).
     struct Route {
         address outputToken;
-        uint96 minRate;
+        uint256 minRate;
     }
 
     using SafeERC20 for IERC20;
@@ -34,7 +35,7 @@ contract AcrossAdapter is IBridgeAdapter, Ownable2Step {
     uint256 public constant MAX_WAIT = 1 days;           // then Across refunds the vault
     mapping(address => mapping(uint256 => Route)) public route;
 
-    event RouteSet(address token, uint256 chainId, address outputToken, uint96 minRate);
+    event RouteSet(address token, uint256 chainId, address outputToken, uint256 minRate);
 
     event Sent(address indexed from, address token, uint256 amount, uint256 destinationChainId, address recipient);
 
@@ -48,7 +49,7 @@ contract AcrossAdapter is IBridgeAdapter, Ownable2Step {
     }
 
     /// ``outputToken`` zero closes the route.
-    function setRoute(address token, uint256 chainId, address outputToken, uint96 minRate) external onlyOwner {
+    function setRoute(address token, uint256 chainId, address outputToken, uint256 minRate) external onlyOwner {
         if (outputToken != address(0) && minRate == 0) revert TooCostly();
         route[token][chainId] = Route(outputToken, minRate);
         emit RouteSet(token, chainId, outputToken, minRate);

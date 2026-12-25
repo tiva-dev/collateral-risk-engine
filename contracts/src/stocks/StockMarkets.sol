@@ -27,17 +27,23 @@ interface IMorphoOracle {
 /// Chainlink feed for the token or the stock where one exists (``openWithOracle``), otherwise a
 /// StockPriceFeed Lombard's keeper sets (``open``; the address comes from the stock, the loan token and
 /// how many times the pair was opened, CREATE2). Only the owner opens and retires markets: the first
-/// price and an outside oracle decide what lenders' money rests on. The keeper pushes prices, in batches,
-/// and within any ten minutes can move one at most by the feed's step: 25%, or half of what the
-/// market's liquidation LTV leaves if that is less, so in that time a stolen key can't make a loan worth more than
-/// its collateral. The owner is not limited (a split). Opening a market lends nothing: lenders' money
+/// price and an outside oracle decide what lenders' money rests on.
+/// Pushed prices are for test networks: anyone may liquidate on Morpho, so whoever holds the one key that
+/// sets the price could profit from it. Where real money is, this contract is deployed with ``pushed``
+/// false and opens markets only on outside oracles. An outside oracle must price the token itself, not the
+/// share (a token's multiplier changes with splits and dividends), and a token whose balances change by
+/// themselves must be wrapped first: Morpho would keep what a rebase adds.
+/// Where allowed, the keeper pushes prices, in batches, and within any ten minutes can move one at most by the
+/// feed's step: 10%, or half of what the market's liquidation LTV leaves if that is less. The keeper or
+/// the owner can pause a feed at once; the owner's next price ends it. The owner is not limited (a split). Opening a market lends nothing: lenders' money
 /// reaches it through lender vaults (LiquidityVault.supplyMorpho) or Morpho vaults. Not audited.
 contract StockMarkets is Ownable2Step {
     using RollingLimit for RollingLimit.Range;
 
     IMorphoCreate public immutable morpho;
     address public keeper;
-    uint16 public maxStepBps = 2500;
+    bool public immutable pushed;                               // false: outside oracles only
+    uint16 public maxStepBps = 1000;
     struct Market {
         address feed;
         bytes32 id;
@@ -65,9 +71,11 @@ contract StockMarkets is Ownable2Step {
     error Exists();
     error BadPrice(address feed);
     error BadStep();
+    error OutsideOraclesOnly();
 
-    constructor(address owner_, IMorphoCreate morpho_, address keeper_) Ownable(owner_) {
+    constructor(address owner_, IMorphoCreate morpho_, address keeper_, bool pushed_) Ownable(owner_) {
         morpho = morpho_;
+        pushed = pushed_;
         keeper = keeper_;
         emit KeeperSet(keeper_);
     }
@@ -103,12 +111,13 @@ contract StockMarkets is Ownable2Step {
     function open(address collateral, address loanToken, string calldata symbol, uint256 price, address irm, uint256 lltv)
         external onlyOwner returns (bytes32 id, address feed)
     {
+        if (!pushed) revert OutsideOraclesOnly();
         if (!morpho.isIrmEnabled(irm) || !morpho.isLltvEnabled(lltv)) revert NotEnabled();
         if (opened[collateral][loanToken].feed != address(0)) revert Exists();
         if (price == 0) revert BadPrice(address(0));
         feed = address(new StockPriceFeed{salt: _salt(collateral, loanToken)}(collateral, loanToken));
         uint256 half = lltv == 0 ? 0 : (1e22 / lltv - 10_000) / 2;       // half of what is left above the LLTV, in bps
-        stepOf[feed] = uint16(half > 2500 ? 2500 : half);
+        stepOf[feed] = uint16(half > 9999 ? 9999 : half);
         _range[feed].reset(price);
         StockPriceFeed(feed).init(symbol, price);
         MarketParams memory p = MarketParams(loanToken, collateral, feed, irm, lltv);
@@ -150,29 +159,39 @@ contract StockMarkets is Ownable2Step {
     /// The least and most the keeper may set this feed to now.
     function bounds(address feed) public view returns (uint256 low, uint256 high) {
         uint256 step = stepOf[feed] < maxStepBps ? stepOf[feed] : maxStepBps;
-        return _range[feed].bounds(StockPriceFeed(feed).price(), step);
+        (uint256 now_,) = StockPriceFeed(feed).latest();
+        return _range[feed].bounds(now_, step);
+    }
+
+    /// At once, until the owner sets a price: before a split, in a halt, or if the keeper's key is in doubt.
+    function pause(address feed) external {
+        if (msg.sender != keeper && msg.sender != owner()) revert NotKeeper();
+        if (stepOf[feed] == 0) revert BadPrice(feed);
+        StockPriceFeed(feed).setPaused(true);
     }
 
     /// The keeper's price updates, many feeds per transaction. One price out of bounds is left out
     /// (``Skipped``) and the others go through. The owner's price is taken as it is, and the keeper's
-    /// limits start again from it.
-    function push(address[] calldata feeds, uint256[] calldata prices) external {
+    /// limits start again from it. ``ats``: when each quote was made; an older one than the feed has is left out.
+    function push(address[] calldata feeds, uint256[] calldata prices, uint256[] calldata ats) external {
         bool isOwner = msg.sender == owner();
         if (msg.sender != keeper && !isOwner) revert NotKeeper();
         for (uint256 i; i < feeds.length; ++i) {
             StockPriceFeed f = StockPriceFeed(feeds[i]);
-            if (stepOf[feeds[i]] == 0 || prices[i] == 0) revert BadPrice(feeds[i]);          // not a feed of ours
+            if (stepOf[feeds[i]] == 0 || prices[i] == 0 || ats[i] > block.timestamp) revert BadPrice(feeds[i]);     // or not ours
             if (isOwner) {
                 _range[feeds[i]].reset(prices[i]);
+                if (f.paused()) f.setPaused(false);
             } else {
                 (uint256 low, uint256 high) = bounds(feeds[i]);
-                if (prices[i] < low || prices[i] > high) {
+                (uint256 now_, uint256 last) = f.latest();
+                if (prices[i] < low || prices[i] > high || ats[i] < last || f.paused()) {
                     emit Skipped(feeds[i], prices[i]);
                     continue;
                 }
-                _range[feeds[i]].record(f.price(), prices[i]);
+                _range[feeds[i]].record(now_, prices[i]);
             }
-            f.set(prices[i]);
+            f.set(prices[i], ats[i]);
             emit Pushed(feeds[i], prices[i]);
         }
     }

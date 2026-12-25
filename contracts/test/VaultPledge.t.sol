@@ -113,6 +113,7 @@ contract VaultPledgeTest is Test {
         mkt.listAsset(address(weth), address(ngn), IPriceOracle(address(oEth)), 3600, 300, true);
         vm.stopPrank();
         offerId = _offer(ngn);
+        vm.prank(borrower);
         v = LombardVault(payable(factory.create(borrower)));
         p = MarketParams(address(usdc), address(btc), address(0x0AC1E), address(0x1A3), 0.86e18);
     }
@@ -204,6 +205,7 @@ contract VaultPledgeTest is Test {
         address me = borrower;
         LombardVault mine = v;
         borrower = other;
+        vm.prank(other);
         v = LombardVault(payable(factory.create(other)));
         btc.mint(address(v), 1e8);
         uint256 friend = _borrow(usdOffer, address(btc), 1e8, 10_000e6);

@@ -60,6 +60,7 @@ contract ForkPasskeyTest is Test {
 
         address vault = factory.vaultOf(address(w));
         stock.mint(vault, 10e18);                                     // 10 shares, $1,800, sent from an exchange
+        vm.prank(address(w));
         factory.create(address(w));
         assertEq(LombardVault(payable(vault)).owner(), address(w));
 

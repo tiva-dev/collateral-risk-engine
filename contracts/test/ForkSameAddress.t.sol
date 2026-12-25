@@ -41,6 +41,7 @@ contract ForkSameAddressTest is Test {
         f.proposeImplementation(code);
         f.setMarket(address(0xBEEF));                          // each chain's own market; not part of the address
         vm.stopPrank();
+        vm.prank(OWNER);
         vault = f.create(OWNER);
         assertEq(vault, f.vaultOf(OWNER));
         impl = f.implementation();
