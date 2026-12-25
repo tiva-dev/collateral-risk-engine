@@ -4,7 +4,7 @@ Four keys act on chain. Each limits the others, but only if one break-in can't r
 
 | Key | What it can do | What it can't |
 |---|---|---|
-| Price key | Move a pushed price, one step at a time; pause a feed | Call or sell. The keeper acts only if the loan is also past its level by prices it reads itself, whether the one on chain is fresh, moved or paused, and never sells an asset whose price on chain is more than 2.5% from the live one. An asset no source quotes counts at ten times its price on chain, so nothing is sold on a price nobody can check. It can stop calls and sales, by pausing a feed or keeping a price too high: the keeper then reports the loan, because it compares every loan with live prices every ten minutes |
+| Price key | Move a pushed price, one step at a time; pause a feed | Call or sell. The keeper acts only if the loan is also past its level by prices it reads itself, whether the one on chain is fresh, moved or paused, and never sells an asset whose price on chain is more than 2.5% from the live one. An asset without a live quote counts at the last one the keeper saw, or Lombard's last stored close, and half as much again. Only one with none of these counts by its price on chain, ten times over. It can stop calls and sales, by pausing a feed or keeping a price too high: the keeper then reports the loan, because it compares every loan with live prices every ten minutes |
 | Keeper key | Call margins; sell collateral of loans past their level, at no less than the asset's floor | Set a price of any asset in the loan |
 | Risk signer | Sign loan terms, withdrawals and levels | Pass an asset's ceiling (75% unless the owner set another, never over 90%) or the lender's own; sign for longer than an hour |
 | Owner (a multisig) | Lists, oracles, ceilings, keys | Move a vault's tokens. It is trusted for what it lists |
@@ -26,8 +26,8 @@ With `markets_split_keys = true` (Terraform, `infra/terraform/envs/<environment>
   runner is busy, and the research jobs that run as `cri-jobs`.
 
 Before it signs, the job runner reads the vault, the loan, the offer and the ceilings from the chain again, and uses Lombard's own policy
-and today's date. It takes closing prices from tables that only the application itself writes, uses a stored live quote only if it reads
-the same price itself, and signs nothing if its value and the chain's are more than 10% apart.
+and today's date. It takes closing prices from tables that only the application itself writes, uses a stored live quote only if it is narrow and
+it reads the same price itself, and signs nothing if its value and the chain's are more than 10% apart.
 A job written into the queue by someone else gets nothing signed that the chain doesn't support.
 
 **Not built yet:** nothing in `infra/` creates the main network's Cloud KMS key or grants it. It is a step of the main-network plan.
@@ -48,6 +48,6 @@ These are repository settings, not files. The agents' audit of 25 December 2026 
 ## If a key may be out
 
 1. Price key: pause every feed with it or the owner (`PushOracle.pause`, `StockMarkets.pause`), then `setUpdater` / `setKeeper`. The keeper judges a paused price by the live one, so pausing after the price was moved does not start a sale.
-2. Keeper key or risk signer: `LombardMarketV2.setKeys` from the owner. Signatures already made last an hour at most. Tighter levels that were still waiting then never take effect; any that already had, the
+2. Keeper key or risk signer: `LombardMarketV2.setKeys` from the owner. Signatures already made last an hour at most. Tighter levels that were still waiting then never take effect, honest ones included: the next day's check signs those again; any that already had, the
    next day's check loosens.
 3. Rotate with the `markets-keys` workflow and deploy.

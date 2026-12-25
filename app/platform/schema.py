@@ -479,7 +479,7 @@ NOT_FOR_WATCH = ("api_keys", "tenants", "product_key_roles", "platform_controls"
                  "wallet_transactions", "wallet_numbers", "idempotency_keys", "schema_migrations")
 # What the risk signer goes by, and its answers: the services that hold the price and keeper keys add jobs, and change
 # none; they write live quotes, which the signer checks against its own, and nothing else it takes prices from.
-WATCH_ADDS = ("product_jobs",)
+WATCH_ADDS = {"product_jobs": "tenant_id, job_id, kind, loan_id, status, request, request_sha256, engine, created_by, created_at"}
 WATCH_ONLY_READS = ("market_bars", "product_market_bars", "product_client_bars", "product_client_quotes", "product_data_sources", "fx_rates",
                     "product_fx_rates", "product_clock")
 WATCH_READS = {"tenants": "", "product_key_roles": "", "platform_controls": "",
@@ -520,10 +520,11 @@ def grant_watch(conn: Any) -> None:
               "intel_events", "schema_migrations"):          # as the application's own logins: added to, never changed
         if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
             conn.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON {t} FROM {WATCH_ROLE}")
-    for tables, taken in ((WATCH_ADDS, "UPDATE, DELETE, TRUNCATE"), (WATCH_ONLY_READS, "INSERT, UPDATE, DELETE, TRUNCATE")):
-        for t in tables:
-            if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
-                conn.execute(f"REVOKE {taken} ON {t} FROM {WATCH_ROLE}")
+    for t in (*WATCH_ADDS, *WATCH_ONLY_READS):
+        if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
+            conn.execute(f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON {t} FROM {WATCH_ROLE}")
+            if t in WATCH_ADDS:                          # not the result
+                conn.execute(f"GRANT INSERT ({WATCH_ADDS[t]}) ON {t} TO {WATCH_ROLE}")
     for t in NOT_FOR_WATCH:
         if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
             conn.execute(f"REVOKE ALL ON {t} FROM {WATCH_ROLE}")

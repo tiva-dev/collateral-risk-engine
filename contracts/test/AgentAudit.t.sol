@@ -806,6 +806,12 @@ contract AgentAuditTest is ReviewBase {
         vm.startPrank(lender);
         vm.expectRevert(LombardMarketV2.SameKey.selector);
         mkt.liquidate(id, address(gold), 1e6, sale, "");                                        // the crumb itself: no
+        vm.stopPrank();
+        vm.prank(admin);
+        o.setUpdater(address(0));                                                               // nor while only the owner sets it
+        vm.startPrank(lender);
+        vm.expectRevert(LombardMarketV2.SameKey.selector);
+        mkt.liquidate(id, address(gold), 1e6, sale, "");
         mkt.liquidate(id, address(usdc), 100e6, sale, "");
         vm.stopPrank();
     }

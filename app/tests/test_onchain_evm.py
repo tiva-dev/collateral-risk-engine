@@ -578,6 +578,8 @@ def test_keeper_prices_crypto_collateral_from_live_quotes_or_coinbase() -> None:
     assert keeper.price_of(btc, {"CRYPTO:BTC": q}, fetch=lambda s, now: 1 / 0, now=1_100.0) == q
     assert keeper.price_of(btc, {"CRYPTO:BTC": q}, fetch=lambda s, now: Quote(91_000.0, now), now=9_000.0) == (91_000.0, 9_000.0)
     assert keeper.price_of(btc, {"BTC": Quote(50.0, 1_000.0)}, fetch=lambda s, now: q, now=1_100.0) == q        # not the US trust
+    assert keeper.price_of(btc, {}, fetch=lambda s, now: 1 / 0) is not None        # what was seen before, with its own time
+    keeper.Q._known.clear()
     assert keeper.price_of(btc, {}, fetch=lambda s, now: 1 / 0) is None
     # 1 BTC (8 decimals) at $90,000 in tUSD (6 decimals), scaled 1e36 per base unit
     assert keeper.wanted_price(90_000.0, 8) == 90_000 * 10**6 * 10**36 // 10**8

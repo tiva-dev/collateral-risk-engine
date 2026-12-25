@@ -533,7 +533,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         AssetConfig storage c = _asset[asset][address(o.loanToken)];
         if (msg.sender == keeper) _notPricedBy(l, msg.sender);
         // a lender may be anyone: it never sells at a price someone pushes (after maturity no other price matters)
-        else if (_updater(c) != address(0)) revert SameKey();
+        else if (_pushed(c)) revert SameKey();
         uint256 worth = _valueOf(c, amount);                      // a fresh price: this asset is being sold
         uint256 floor = worth * (BPS - c.maxSlippageBps) / BPS;
         // no more than the target needs, at the oracle's price; after maturity, enough to clear the debt
@@ -806,13 +806,20 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
     /// ``who`` may not set any of the loan's prices.
     function _notPricedBy(Loan storage l, address who) internal view {
         address lt = address(_offers[l.offerId].loanToken);
-        for (uint256 i; i < l.assets.length; ++i) if (_updater(_asset[l.assets[i]][lt]) == who) revert SameKey();
+        for (uint256 i; i < l.assets.length; ++i) {
+            (bool pushed, address by) = _updater(_asset[l.assets[i]][lt]);
+            if (pushed && by == who) revert SameKey();
+        }
     }
 
-    /// The key that pushes this asset's price (PushOracle, StockPriceFeed). Zero: an outside feed.
-    function _updater(AssetConfig storage c) internal view returns (address u) {
+    /// Someone sets this asset's price (PushOracle, StockPriceFeed), if only its owner for now. An outside feed names nobody.
+    function _pushed(AssetConfig storage c) internal view returns (bool pushed) {
+        (pushed,) = _updater(c);
+    }
+
+    function _updater(AssetConfig storage c) internal view returns (bool pushed, address who) {
         (bool ok, bytes memory out) = address(c.oracle).staticcall(abi.encodeWithSignature("updater()"));
-        if (ok && out.length == 32) u = abi.decode(out, (address));
+        if (ok && out.length == 32) (pushed, who) = (true, abi.decode(out, (address)));
     }
 
     /// Every fresh price is kept for the day its feed stops.

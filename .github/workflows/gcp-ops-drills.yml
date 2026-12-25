@@ -185,7 +185,7 @@ jobs:
           rc=$?
           EXEC=$(gcloud run jobs executions list --job cri-migrate --project $P --region $REGION --limit 1 --format='value(metadata.name)')
           joblog | tee job.log | python3 infra/scripts/redact.py | tail -60
-          grep '"tables"' job.log | head -1 | sed 's/^/DR_RESULT /' || true
+          grep '"tables"' job.log | head -1 | python3 infra/scripts/redact.py | sed 's/^/DR_RESULT /' || true
           [ "$rc" = 0 ] || gcloud run jobs executions describe "$EXEC" --project $P --region $REGION --format='yaml(status.conditions,status.failedCount)' || true
           exit $rc
       - name: Delete drill clone

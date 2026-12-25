@@ -73,7 +73,7 @@ Production runs with lending and automatic collateral sales off. They are in sco
 - Opens Morpho Blue markets for any tokenized stock. Only the owner opens or retires one. Morpho's governance must have enabled the IRM and LLTV.
 - Prices come from a Chainlink feed of the token itself (`openWithOracle`). On test networks only, they can come from a `StockPriceFeed` that the updater pushes, under the same rolling limit: 10%, or half of what the market's LLTV leaves if that is less. A contract deployed for a main network has that option switched off for good, because anyone may liquidate on Morpho, so whoever stole the price key could profit from it.
 
-**The keeper** (`app/onchain/keeper.py`, off chain) calls and sells only if the loan is also past its level by prices it reads itself. A price moved on chain, or moved and then paused, makes it do nothing. It never sells an asset whose price on chain is more than 2.5% from the live one. An asset that no source quotes counts at ten times its price on chain, so nothing is sold on a price nobody can check. List only assets with a live quote.
+**The keeper** (`app/onchain/keeper.py`, off chain) calls and sells only if the loan is also past its level by prices it reads itself. A price moved on chain, or moved and then paused, makes it do nothing. It never sells an asset whose price on chain is more than 2.5% from the live one. An asset without a live quote counts at the last quote the keeper saw, or the last stored close, and half as much again. Only an asset with none of these counts by its price on chain, ten times over, and it can then hold up a sale: list only assets with a live quote.
 
 ## 3. Roles and what each can do
 

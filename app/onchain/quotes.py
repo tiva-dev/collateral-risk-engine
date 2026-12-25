@@ -97,11 +97,13 @@ def newest(market: str, symbol: str, now: float, *quotes: Quote | None) -> Quote
 
 def last_close(market: str, symbol: str, now: float) -> Quote | None:
     """For an asset not seen since this service started. Kept an hour."""
+    if closes is None:
+        return None
     k = (market, symbol)
     hit = _closes.get(k)
     if hit is None or now - hit[0] > 3_600:
         try:
-            _closes[k] = hit = (now, closes(market, symbol) if closes else None)
+            _closes[k] = hit = (now, closes(market, symbol))
         except Exception:  # noqa: BLE001 - no database: then there is none
             return hit[1] if hit else None
     return hit[1]

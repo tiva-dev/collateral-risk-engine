@@ -355,13 +355,31 @@ def markets_withdrawal(req: dict[str, Any]) -> dict[str, Any]:
     return {**out, "seconds": time.perf_counter() - t0}
 
 
+MOST_OF_IT = 0.8                 # of a loan's collateral has to be something the engine can judge
+
+
 def markets_levels(req: dict[str, Any]) -> dict[str, Any]:
     """Lombard Markets: an open loan's margin-call and sale levels for the collateral it has today."""
     from app.onchain import terms
-    pol = req["policy"]
-    lr = _lab_request(pol, req["market"], req["holdings"], 0.0, date.fromisoformat(req["as_of"]), "admissible")
-    lr["time_to_cash"] = pol.get("time_to_cash") or {}
-    return terms.compute_levels(req, lambda _r: lab.onchain_levels(lr))
+    pol, dropped = req["policy"], []
+
+    def levels(held: list[dict[str, Any]]) -> dict[str, Any]:
+        lr = _lab_request(pol, req["market"], held, 0.0, date.fromisoformat(req["as_of"]), "admissible")
+        lr["time_to_cash"] = pol.get("time_to_cash") or {}
+        try:
+            return dict(lab.onchain_levels(lr))
+        except labdata.LabDataError as exc:
+            return {"status": "UNSUPPORTED", "message": str(exc)}
+    worths = req["onchain"].get("worths") or [1.0] * len(req["holdings"])
+    held = sorted(zip(worths, req["holdings"], strict=True), key=lambda x: -x[0])
+    total, lv = sum(worths), levels(req["holdings"])
+    # a small part that the engine can't lend against, which any borrower can add, doesn't stop the check of the rest
+    while lv.get("status") != "LEVELS" and len(held) > 1 and sum(w for w, _ in held[:-1]) >= MOST_OF_IT * total:
+        dropped.append(held.pop()[1]["symbol"])
+        lv = levels([h for _, h in held])
+    if dropped and lv.get("status") == "LEVELS":
+        req = {**req, "onchain": {**req["onchain"], "chain_value": sum(w for w, _ in held) if req["onchain"].get("chain_value") else None}}
+    return {**terms.compute_levels(req, lambda _r: lv), **({"left_out": dropped} if dropped else {})}
 
 
 def markets_view(req: dict[str, Any]) -> dict[str, Any]:

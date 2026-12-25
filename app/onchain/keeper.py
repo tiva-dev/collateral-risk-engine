@@ -625,9 +625,9 @@ def _check_loan(d: dict[str, Any], network: str, key: int, loan_id: int, st: dic
             row["margin_call_held_back"] = _held_back(st["debt"], worth, call_bps, doubt)
         else:
             send("margin_call", "marginCall(uint256)")
-    elif ltv <= call_bps and now - _compared.get((d["market"], loan_id), float("-inf")) >= LOOK_WHILE_FINE:
+    if ltv <= call_bps and now - _compared.get((network, loan_id), float("-inf")) >= LOOK_WHILE_FINE:
         # a price kept too high hides a bad loan: nothing can be called on it, but it is said
-        _compared[(d["market"], loan_id)] = now
+        _compared[(network, loan_id)] = now
         loan_token = next(iter(d["loan_tokens"]))
         worth, _ = judge(d, holdings(d, loan_id, loan_token, now)[1], prices, now, loan_token)
         if worth and st["debt"] * 10_000 > worth * call_bps:

@@ -291,6 +291,27 @@ def test_a_crumb_does_not_stop_the_check_of_a_loans_levels(chain: Chain, monkeyp
     assert lv and len(lv["holdings"]) == 2 and terms.compute_levels(lv, engine(3_600, 0.7, 0.8, 0.9, 0.6))["outcome"] == "PRICES_DISAGREE"
 
 
+def test_a_small_ineligible_part_does_not_stop_the_level_check(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.product import compute
+    chain.lender_max, chain.prices = 0, {TSLA: 350 * 10**24, WEAK: 5 * 10**25}
+    req = {**(terms.build_levels("t", 0, chain) or {}), "policy": {}, "as_of": "2026-12-24"}
+    assert req["onchain"]["worths"] == [3_500, 500]
+    seen: list[list[str]] = []
+
+    def engine_(lr: dict[str, Any]) -> dict[str, Any]:
+        seen.append([p["symbol"] for p in lr["positions"]])
+        if "WEAK" in seen[-1]:
+            raise compute.labdata.LabDataError("not in the dataset") if len(seen) == 1 else AssertionError
+        return dict(engine(3_500, 0.6, 0.65, 0.7, 0.6)(lr))
+    monkeypatch.setattr(compute.lab, "onchain_levels", engine_)
+    out = compute.markets_levels(req)
+    assert out["outcome"] == "SIGNED" and out["left_out"] == ["WEAK"] and seen == [["TSLA", "WEAK"], ["TSLA"]]
+    chain.prices[WEAK] = 10**26                                                  # a fifth and more: it matters
+    seen.clear()
+    out = compute.markets_levels({**(terms.build_levels("t", 0, chain) or {}), "policy": {}, "as_of": "2026-12-24"})
+    assert out["outcome"] == "UNSUPPORTED_DATA" and len(seen) == 1
+
+
 def test_a_changed_result_moves_nothing_else_of_the_borrowers() -> None:
     from app.onchain import solana as SOL
     d = {"loan_program": "Lomb"}
