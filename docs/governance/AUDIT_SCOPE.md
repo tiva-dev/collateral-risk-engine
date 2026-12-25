@@ -15,7 +15,7 @@ Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `c
 | VaultFactory | `src/v2/VaultFactory.sol` | 130 |
 | Create3 | `src/v2/Create3.sol` | 25 |
 | LombardVault | `src/v2/LombardVault.sol` | 294 |
-| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 681 |
+| LombardMarketV2 | `src/v2/LombardMarketV2.sol` | 692 |
 | Usdt0Adapter | `src/bridges/Usdt0Adapter.sol` | 64 |
 | AcrossAdapter | `src/bridges/AcrossAdapter.sol` | 50 |
 | CctpAdapter | `src/bridges/CctpAdapter.sol` | 41 |
@@ -30,7 +30,7 @@ Repository: `tiva-dev/collateral-risk-engine` (public). The contracts live in `c
 | DeFi (interfaces only) | `src/liquidity/DeFi.sol` | 74 |
 | Interfaces (interfaces only) | `src/Interfaces.sol` | 8 |
 
-In total 1,895 lines of code, not counting comments.
+In total 1,906 lines of code, not counting comments.
 
 **Out of scope:**
 - `src/LombardMarket.sol` (v1, superseded).
@@ -45,7 +45,7 @@ Production runs with lending and automatic collateral sales off. They are in sco
 
 **Vault.**
 - **Addresses.** Each owner gets one vault, at the same address on every EVM network with standard contract addresses (not ZK Stack chains such as ZKsync Era). The address is CREATE3 from the factory and the owner only. The factory has one address on every network, through CREATE2 salt `lombard-vault-factory-v2`, its first admin and its code. The code carries no metadata hash.
-- **Stored bytecode.** The compiled code of VaultFactory, LombardVault and LombardMarketV2 is stored in `contracts/deployments/*.hex`, and only that code is deployed. It matters: solc's output for the same LombardMarketV2 source changes with the other files compiled beside it (it is 23,667 bytes of a 24,576 limit as stored). CI rebuilds with `forge build --force --skip test script`, compares, and checks the size.
+- **Stored bytecode.** The compiled code of VaultFactory, LombardVault and LombardMarketV2 is stored in `contracts/deployments/*.hex`, and only that code is deployed. It matters: solc's output for the same LombardMarketV2 source changes with the other files compiled beside it (it is 24,110 bytes of a 24,576 limit as stored). CI rebuilds with `forge build --force --skip test script`, compares, and checks the size.
 - **Implementations.** A vault is an EIP-1167 clone of the factory's implementation at the moment it is created. Later implementations don't change existing vaults. Only the owner can create their own vault, because its code can't change later. The admin can pause new vaults at once.
 - **Deposits.** Anyone can send tokens or the native coin to the vault address, even before the vault is deployed. The native coin counts as the wrapped native token and is wrapped when it is pledged or moved.
 - **Owner's withdrawals.** The owner moves tokens out only to saved withdrawal addresses, or to the vault's own address (or a saved address) on another network through a listed bridge adapter. After an ownership transfer, the vault no longer sends to its own address elsewhere, because that address belongs to the first owner, and the new owner starts with none of the old owner's saved addresses.
@@ -61,9 +61,9 @@ Production runs with lending and automatic collateral sales off. They are in sco
 - **Old prices.** A margin call or a sale goes ahead when one asset's price is old. That asset then counts at 150% of its price, or of the last one used if the feed gives none, in the borrower's favour. A sale still needs a fresh price for the asset being sold. Taking the asset off the list ends the benefit.
 - **Margin calls.** An unanswered call allows sales for five days after its deadline. After that the borrower is called again.
 - **Added collateral.** The owner can add a listed asset to an open loan only if the vault holds some, its price is fresh, the keeper doesn't set that price, and it is as good as the loan's other assets (sellable, and with a ceiling no lower).
-- **Signatures** last at most an hour. Level updates apply in the order they were signed, stay within 20 percentage points of the levels the loan opened with, and wait for the loan's notice period if they are tighter.
+- **Signatures** last at most an hour. Level updates apply in the order they were signed, stay within 20 percentage points of the levels the loan opened with, and wait for the loan's notice period if they are tighter. Tighter ones that still wait when the signer is replaced never take effect. An approval of a withdrawal names how many the loan has had, so two can't both be used on the same collateral.
 - **Seller and prices.** The key that sets any price in the loan can't call or sell it.
-- **The lender** can sell a loan's collateral itself seven days after maturity, under the same rules as the keeper, but only if every price in the loan comes from an outside feed. It can write off what is left, which closes the loan and frees the vault.
+- **The lender** can sell a loan's collateral itself seven days after maturity, under the same rules as the keeper, but only an asset whose own price comes from an outside feed. It can write off what is left, which closes the loan and frees the vault.
 
 **Prices.**
 - `ChainlinkOracle` reads Chainlink's free price feeds for the market and for Morpho: a maximum age and a sane range per feed, and on layer-2 networks the sequencer feed with a one-hour grace period after an outage.
@@ -73,7 +73,7 @@ Production runs with lending and automatic collateral sales off. They are in sco
 - Opens Morpho Blue markets for any tokenized stock. Only the owner opens or retires one. Morpho's governance must have enabled the IRM and LLTV.
 - Prices come from a Chainlink feed of the token itself (`openWithOracle`). On test networks only, they can come from a `StockPriceFeed` that the updater pushes, under the same rolling limit: 10%, or half of what the market's LLTV leaves if that is less. A contract deployed for a main network has that option switched off for good, because anyone may liquidate on Morpho, so whoever stole the price key could profit from it.
 
-**The keeper** (`app/onchain/keeper.py`, off chain) calls and sells only if the loan is also past its level by prices it reads itself. A price moved on chain, or moved and then paused, makes it do nothing. It never sells an asset whose price on chain is more than 2.5% from the live one.
+**The keeper** (`app/onchain/keeper.py`, off chain) calls and sells only if the loan is also past its level by prices it reads itself. A price moved on chain, or moved and then paused, makes it do nothing. It never sells an asset whose price on chain is more than 2.5% from the live one. An asset that no source quotes counts at ten times its price on chain, so nothing is sold on a price nobody can check. List only assets with a live quote.
 
 ## 3. Roles and what each can do
 
@@ -84,7 +84,7 @@ Production runs with lending and automatic collateral sales off. They are in sco
 | Market owner | deployer | List assets with their oracle, staleness, slippage and ceiling. Allow sale adapters. Set the risk signer and keeper. | Move vault tokens directly. |
 | Risk signer | `0x99cf…8e4F` (job runner) | Sign loan terms and collateral withdrawals, which need the owner's transaction. Sign level updates, which don't, within 20 points of the opening levels. | Pass an asset's or a lender's ceiling. Sign for longer than an hour. |
 | Keeper | `0x7b86…323a` | Call margins; sell collateral of loans past their thresholds, through allowed adapters above the floor. | Act on a loan it sets any price in. Sell more than the target needs, valued at the oracle's price. |
-| Lender | anyone | After maturity and seven more days, sell under the keeper's rules. Write the loan off. | Sell where any price in the loan is pushed. |
+| Lender | anyone | After maturity and seven more days, sell under the keeper's rules. Write the loan off. | Sell an asset whose price is pushed. |
 | Price key | PRICE_KEY | Push prices to PushOracle and StockPriceFeed within the rolling limit; pause them. | Call or sell. Set a first price, or end a pause. |
 | Bridge adapter owner | deployer | List destinations and routes, with Across's minimum rate. | Touch money in transit, or lift the 0.5% cost ceiling on CCTP and USDT0. |
 
@@ -94,9 +94,9 @@ Production runs with lending and automatic collateral sales off. They are in sco
 
 1. **The market owner's oracle and adapter lists.** A malicious or compromised market owner could list a bad oracle or adapter and then have collateral sold at bad prices. Before main networks, the owner and the factory admin must be a multisig behind a timelock.
 2. **The first factory admin.** It is part of every address and controls every network not set up yet, for good. On main networks it must be the multisig from the start. `DeployMain.s.sol` refuses an admin with no code. The admin should set up every planned network before any address is published there.
-3. **The risk signer.** It approves loans and collateral withdrawals. The contract holds both to the ceilings. Before it signs, the job runner reads the vault, the loan and the offer from the chain again.
+3. **The risk signer.** It approves loans and collateral withdrawals. The contract holds both to the ceilings. Before it signs, the job runner reads the vault, the loan and the offer from the chain again, checks stored live quotes against its own, and signs nothing if its value of the collateral and the chain's are more than 10% apart.
 4. **The factory's lists.** A listed bridge adapter receives approval only for the amount the owner sends, inside the owner's own transaction.
-5. **The price key.** Only where Chainlink has no feed. The limit slows a stolen key but doesn't stop it. Alone it can't make money from Lombard's market: the keeper holds back, and a lender can't sell on a pushed price. It can stop calls and sales until someone replaces it, and the keeper reports that.
+5. **The price key.** Only where Chainlink has no feed. The limit slows a stolen key but doesn't stop it. Alone it can't make money from Lombard's market: the keeper holds back, and a lender can't sell on a pushed price. It can stop calls and sales until someone replaces it, and the keeper reports that, also when a price kept too high hides a bad loan.
 6. **External protocols.** Circle CCTP V2, USDT0 (LayerZero OFT), Across V3, Morpho Blue, Aave V3, Uniswap and Chainlink.
 
 ## 5. The reviews and what changed
@@ -140,7 +140,22 @@ Every finding below that is marked fixed has a test that fails if the problem co
 | A venue taken off the list could take the vault's whole balance of a token on a small repayment. | Low | It is allowed only the repayment. |
 | A signature from a stolen risk key blocked honest level updates for a day. | Low | Signatures last an hour. |
 
-THIRDROUND
+**Agents' audit, third round, 25 December 2026** (three new agents, told to break the second round's fixes). None of the attacks works without a stolen key or login:
+
+| Finding | Severity | Change |
+|---|---|---|
+| The price service's database login could put its own prices in a queued job, and the risk signer signed against them. | High | The signer builds the job again from the chain and its own prices. That login can't change jobs, closing prices or price sources. |
+| The same login could rewrite a finished job, and so the transaction a Solana borrower is asked to sign. | High | It can't change jobs. Only Lombard's own instructions are handed to a wallet. |
+| With a stolen price key and one missing quote, the keeper sold a healthy loan. | High | It asks for the last trade itself, keeps old quotes with their time, and never lets a pushed price alone make a loan look bad. |
+| An oracle that fails stopped the keeper on the whole loan. | Medium | It counts as no price, as in the contract. |
+| After a restart at a weekend, a bad loan with stock in it waited until Monday. | Medium | Same change as for the missing quote. |
+| Tighter levels signed with a stolen key took effect after the key was replaced. | Medium | They end with the key, if they still waited. |
+| A crumb of an asset with a pushed price ended the lender's right to sell. | Medium | Only the price of the asset being sold matters. |
+| Two withdrawal approvals, each judged alone, could both be used. | Medium | An approval is for the next withdrawal only. |
+| A price kept too high hid a bad loan; dust stopped a loan's daily level check; a very long pass held back the last loans. | Low | Reported; left out; quotes are renewed. |
+| Any wallet can sign for itself, so fresh wallets could fill the queue kept for signed requests. | Low | Open. It needs a vault with collateral each, and today only invited wallets can ask. |
+
+FOURTHROUND
 
 ## 6. Main networks: what must be true first
 
@@ -152,23 +167,22 @@ THIRDROUND
 
 ## 7. Static analysis (Slither 0.11.3, in CI)
 
-Slither runs on every contracts change and fails the build on a High finding not listed here. It reports 142 findings: 1 High, 35 Medium and 106 Low.
+Slither runs on every contracts change and fails the build on a High finding not listed here. It reports 156 findings: 1 High, 39 Medium and 116 Low.
 
 - **High, arbitrary-send-erc20 in `QuoteAdapter.sell`: false positive.** The `from` is a maker on the owner's list, the maker signed the quote (EIP-712, any EIP-1271 wallet), and each nonce is used once.
-- **Medium, reentrancy-no-eth (7).**
+- **Medium, reentrancy-no-eth (5).**
   - `LombardMarketV2.liquidate` and `repay` are `nonReentrant`, as is every other function that changes a loan.
-  - The two refinancing functions set the vault's refinancing flag before the flash loan. That flag is what refuses other calls in the middle.
   - `StockMarkets.open` and `openWithOracle` are owner-only and call only Morpho Blue and a feed they just deployed.
 - **Medium, locked-ether (CctpAdapter, AcrossAdapter): false positive.** Both revert on any value (`NoValue`, tested).
 - **Medium, unused-return (16).** Return values of Morpho, Aave, OFT and Chainlink calls. The effects are checked separately, or the ignored part isn't needed.
-- **Medium, incorrect-equality (7).** Deliberate zero checks and bucket comparisons.
-- **Medium, divide-before-multiply (2).** `_value` divides by the oracle scale before applying the 150% factor. The loss is under two of the loan token's smallest units per asset.
-- **Medium, uninitialized-local (1).** `value` in `borrow` is an accumulator that starts at zero.
-- **Low.** Calls in loops (bounded by the loan's asset list), events after calls, timestamps used for deadlines, zero-address checks and one shadowed name.
+- **Medium, incorrect-equality (13).** Deliberate zero checks and bucket comparisons.
+- **Medium, divide-before-multiply (1).** `_values` divides by the oracle scale before applying the 150% factor. The loss is under two of the loan token's smallest units per asset.
+- **Medium, uninitialized-local (2).** `value` and `room` in `_within` are accumulators that start at zero.
+- **Low.** Calls in loops (bounded by the loan's asset list), events after calls, timestamps used for deadlines, zero-address checks, one shadowed name, and an answer of any size taken from an oracle the owner listed.
 
 ## 8. Tests
 
-- **Unit and fuzz tests.** 169 pass and none fail. The 10 skipped tests are the fork tests, which run in their own workflow.
+- **Unit and fuzz tests.** TESTN pass and none fail. The 10 skipped tests are the fork tests, which run in their own workflow.
 - **Hostile owner.** `test/VaultHostileOwner.t.sol` runs random sequences of owner actions with a loan open, a token that calls back into the vault in the middle of a transfer, and refinancings that succeed in both directions. A separate test requires every action to have succeeded at least once, so a test in which everything reverts can't pass.
 - **Would the tests catch the old bugs?** We put them back one at a time:
   - without the C-1 checks, the unit test and the random test both fail;
