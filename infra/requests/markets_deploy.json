@@ -1,41 +1,9 @@
 {
-  "action": "stocks-testnet",
-  "network": "arc-testnet",
-  "assets": {
-    "TSLA": "",
-    "NVDA": "",
-    "AAPL": "",
-    "AMZN": "",
-    "MSFT": "",
-    "PLTR": "",
-    "NFLX": "",
-    "AMD": "",
-    "META": "",
-    "SPY": ""
-  },
-  "demo": {
-    "TSLA": "2000000000000000000",
-    "NVDA": "2000000000000000000",
-    "PLTR": "2000000000000000000",
-    "BTC": "5000000"
-  },
-  "xstocks": [
-    {
-      "token": "NVDAx",
-      "stock": "NVDA"
-    },
-    {
-      "token": "METAon",
-      "stock": "META"
-    },
-    {
-      "token": "SPYx",
-      "stock": "SPY"
-    }
-  ],
-  "liquidity": "20000000000",
-  "collateral": "1000000000000000000",
-  "borrow": "50000000",
-  "note": "25 Dec 2026: the stock markets on Arc testnet with the audited vault and StockMarkets, on the same Morpho Blue instance.",
-  "morpho": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7"
+  "action": "vault-send",
+  "network": "all",
+  "from": "arc-testnet",
+  "to": "avalanche-fuji",
+  "amount_raw": "1000000",
+  "assets": {},
+  "note": "25 Dec 2026: 1 test USDC from the audited vault on Arc to the same vault address on Avalanche Fuji."
 }

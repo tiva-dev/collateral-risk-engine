@@ -276,7 +276,7 @@ This version runs on 13 test networks, all from the stored bytecode. On all of t
 
 Ethereum Sepolia, Arbitrum Sepolia and Monad testnet still run the version of 24 December, because the test deployer has too little of their test coins. Their vault addresses are therefore different from the others'.
 
-ARCSTOCKS
+On Arc testnet, StockMarkets is `0xb1A7fcD6F8A10D913e628966fB6C78e48519b2d8` with 11 markets, priced by the separate price key, and the test vault borrowed 50 test dollars against 1 TSLA there.
 
 An end-to-end CCTP send with the version of 24 December moved 1 USDC from the vault on Arc to the same vault address on Avalanche Fuji (sent in `0x499d8d8fdd111932267f1705e2e319bc210efa8d15272d9c7895d50664ccf0a7`, received in `0x83c77fd3db4b177c79f39c3690f9779949527e3d6df1626ec617ac9fb047c7ca`).
 
