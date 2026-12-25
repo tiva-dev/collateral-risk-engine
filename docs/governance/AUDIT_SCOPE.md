@@ -171,7 +171,7 @@ After these changes the same agent found nothing High or Medium left in the lend
 
 - An outside firm's audit of this code, or the owner's written decision to go without one.
 - The factory admin, the market owner and the bridge owner are a Safe multisig, deployed on that network first. `DeployMain.s.sol` checks its owners, threshold, modules and guard, and prints its code's address for a person to check.
-- `markets_split_keys` is on, so the price key, the keeper key and the risk signer live in separate services, and the risk signer is a Cloud KMS key. The KMS key isn't built in `infra/` yet.
+- `markets_split_keys` is on, so the price key, the keeper key and the risk signer live in separate services, and the risk signer is a Cloud KMS key. The KMS key is written in `infra/` and switched off (`markets_kms_signer`, then `markets_kms_signer_in_use` together with `setKeys` on each market).
 - Every asset has a Chainlink feed of its own. Its age limit, slippage and ceiling are set for it, and never both a coin's own ERC-20 and its wrapped form are listed.
 - The rehearsal passes: margin call, sale, outages and each stolen key (`docs/operations/MARKETS_REHEARSAL.md`). It passes on a private chain, with this version's stored contracts, the deploy script and the keeper's own loop, and CI repeats it. Still to do: one margin call and sale on a public test network, and a key rotation in the cloud.
 
