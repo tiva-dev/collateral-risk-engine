@@ -278,7 +278,7 @@ Ethereum Sepolia, Arbitrum Sepolia and Monad testnet still run the version of 24
 
 On Arc testnet, StockMarkets is `0xb1A7fcD6F8A10D913e628966fB6C78e48519b2d8` with 11 markets, priced by the separate price key, and the test vault borrowed 50 test dollars against 1 TSLA there.
 
-An end-to-end CCTP send with the version of 24 December moved 1 USDC from the vault on Arc to the same vault address on Avalanche Fuji (sent in `0x499d8d8fdd111932267f1705e2e319bc210efa8d15272d9c7895d50664ccf0a7`, received in `0x83c77fd3db4b177c79f39c3690f9779949527e3d6df1626ec617ac9fb047c7ca`).
+An end-to-end CCTP send moved 1 USDC from the vault on Arc to the same vault address on Avalanche Fuji (sent in `0x5742af4f381d1ce3660e756b6b0e11821a0b37e5db3a7ecb47a0cd77dddeecc3`, received in `0x171fe33baccd3ed9eb8f2e64c5de1bdb3edb7bbc888fad4a74d214aaa79effa5`).
 
 The factory's address comes from its first admin and its code. Main networks will therefore have a different address from these, again the same on every network.
 
