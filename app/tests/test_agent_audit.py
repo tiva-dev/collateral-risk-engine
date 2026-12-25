@@ -220,3 +220,25 @@ def test_the_level_update_calldata_is_the_contracts() -> None:
     u = {"loanId": 7, "levels": {"callBps": 6500, "liquidationBps": 7000, "targetBps": 6000}, "nonce": "5", "deadline": 9, "signature": "0x" + "ab" * 65}
     data = levels.calldata(u).hex()
     assert data in (Path(__file__).parents[2] / "contracts/test/PythonSigner.t.sol").read_text()
+
+
+def test_a_vault_that_changed_hands_over_there_is_not_sent_to(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.onchain import routes
+    c, _, _ = api
+    src = next(n for n, d in DEPLOYMENTS.items() if d.get("cctp_adapter") and n.startswith("base"))
+    dst = next(n for n, d in DEPLOYMENTS.items() if d.get("cctp_adapter") and n != src)
+    monkeypatch.setattr(routes.wallet, "vault", lambda d, o: {"vault": VAULT})
+    far = DEPLOYMENTS[dst]["rpc"]
+    code = {"there": "0x6000"}
+    monkeypatch.setattr(routes.wallet.rpc, "request", lambda url, m, p: code["there"] if url == far else "0x6000")
+    owner = {"a": "0x" + "ee" * 20}
+    monkeypatch.setattr(routes.wallet.rpc, "call", lambda url, to, data: evm.encode((owner["a"] if url == far else OWNER, "address")))
+
+    def send(**k: Any) -> Any:
+        return c.post(f"/markets/v1/vaults/{src}/{OWNER}/send", json={"to_network": dst, "amount_raw": "1000000", **k})
+    assert send().status_code == 409 and "someone else" in send().json()["detail"]
+    assert send(recipient="0x" + "aa" * 20).status_code == 200
+    owner["a"] = OWNER
+    assert send().status_code == 200
+    code["there"], owner["a"] = "0x", "0x" + "ee" * 20                       # not deployed yet: only the owner can
+    assert send().status_code == 200

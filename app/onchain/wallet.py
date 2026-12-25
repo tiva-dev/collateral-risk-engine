@@ -318,6 +318,13 @@ def cctp_route(domain: int, fast: bool = False, max_fee: int = 0) -> bytes:
     return evm.encode((int(domain), "uint32"), (int(max_fee) if fast else 0, "uint256"), (1000 if fast else 2000, "uint32"))
 
 
+def vault_owner(d: dict[str, Any], vault: str) -> str | None:
+    """Who owns the vault at this address on this network. None: nothing is deployed there yet."""
+    if str(rpc.request(d["rpc"], "eth_getCode", [vault, "latest"])) in ("0x", ""):
+        return None
+    return _addr(rpc.call(d["rpc"], vault, rpc.selector("owner()")), 0)
+
+
 def bridge_calldata(adapter: str, token: str, amount: int, recipient: str, route: bytes) -> bytes:
     return (rpc.selector("bridge(address,address,uint256,address,bytes)")
             + evm.encode((adapter, "address"), (token, "address"), (int(amount), "uint256"), (recipient, "address"),

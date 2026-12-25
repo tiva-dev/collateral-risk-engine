@@ -2,7 +2,7 @@
 
 Approved by the founder on 16 December 2026. This covers native coins as collateral, one vault address for good, sending from the vault to other networks, and deposits from Bitcoin, Solana and Tron.
 
-It runs on test networks only. The contracts are not audited, and all of this joins the audit's scope.
+It runs on test networks only. AI agents reviewed the contracts on 25 December 2026; no outside firm has audited them.
 
 ## One address, for good
 
@@ -20,7 +20,7 @@ Each vault is an immutable clone of the implementation that was active when it w
 
 - The first implementation on a network is active at once, to bootstrap it.
 - Every later one becomes active only 7 days after it is proposed, so owners see what new vaults will run before they run it.
-- While one waits, only the owner can create their own vault. The admin can pause new vaults at once.
+- Only the owner can create their own vault, because its code can't be changed later. The admin can pause new vaults at once.
 - A newer implementation never changes an existing vault.
 
 The factory's compiled code is stored in `contracts/deployments/VaultFactory.hex`, because every address depends on it. On main networks the first admin must be a multisig already deployed on that network.
@@ -33,6 +33,7 @@ Coins such as ETH, AVAX, BNB and POL count as the network's wrapped native token
 
 - The market values the unwrapped coin together with the wrapped token.
 - The coin is wrapped when it moves: a withdrawal, a release, a liquidation sale, or a DeFi supply. Anyone can call `wrapNative()`, because it only changes the form the vault holds the coin in.
+- Once the vault exists, receiving the coin costs a little more than a plain transfer. A sender that allows exactly 21,000 gas, or a contract that pays with Solidity's `transfer`, is refused and keeps its coins. Test each exchange before naming it as supported.
 - `withdrawNative` refuses while the wrapped token is pledged to a loan or a pending request. It unwraps when the vault doesn't hold enough of the bare coin.
 
 On Arc and Stable the gas token is already a dollar token, so this doesn't apply there.

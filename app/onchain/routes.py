@@ -794,6 +794,11 @@ def build_markets_router(platform: Any) -> APIRouter:
         if body.to_network == network:
             raise HTTPException(422, "the vault is already on this network")
         to = body.recipient or v["vault"]
+        if to.lower() == v["vault"].lower():
+            # the same address there is the same owner's unless they handed that vault over: ask that network
+            there = _read(wallet.vault_owner, dst, v["vault"])
+            if there and there.lower() != owner.lower():
+                raise HTTPException(409, f"the vault at this address on {body.to_network} belongs to someone else now; send to a saved address")
         try:
             data = wallet.bridge_calldata(d["cctp_adapter"], d["cctp_usdc"], int(body.amount_raw), to,
                                           wallet.cctp_route(int(dst["cctp_domain"]), body.fast))

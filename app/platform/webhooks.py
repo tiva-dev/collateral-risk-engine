@@ -298,7 +298,13 @@ def due_deliveries(db: Database, limit: int = 100) -> list[str]:
 
 
 def dispatch_due(db: Database, settings: PlatformSettings, client: httpx.Client | None = None) -> dict[str, Any]:
-    results = [deliver_one(db, d, settings, client) for d in due_deliveries(db)]
+    due = due_deliveries(db)
+    if db.dialect == "postgres" and len(due) > 1:        # side by side: one slow endpoint delays only its own events
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda d: deliver_one(db, d, settings, client), due))
+    else:
+        results = [deliver_one(db, d, settings, client) for d in due]
     summary: dict[str, int] = {}
     for r in results:
         key = str(r.get("status", "skipped"))

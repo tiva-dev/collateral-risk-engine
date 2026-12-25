@@ -2,7 +2,7 @@
 
 Founder decision, 23 December 2026: Lombard lends against any tokenized stock, from any issuer, on any network. The loans come from Aave and Morpho.
 
-Test networks only so far, and not audited.
+Test networks only so far. Reviewed by AI agents on 25 December 2026, not audited by an outside firm.
 
 ## Which tokens count
 
@@ -37,8 +37,14 @@ Morpho Blue lets anyone open a market for any token with any price feed. The int
 
 `StockMarkets` opens one market per tokenized stock and loan token on each network. It uses the most independent price available, in this order:
 
-1. **A Chainlink price feed for the token or the stock** (`openWithOracle`), wrapped by Morpho's Chainlink oracle.
-2. **Lombard's own feed** (`StockPriceFeed` through `open`), only where no Chainlink feed exists. Lombard's price key sets it from Alpaca, and that key can't sell collateral. It can move a price at most 25% from any price of the last ten minutes, or less on markets with a high LTV, so big moves go in steps. The owner can make larger changes, for example after a split.
+1. **A Chainlink price feed for the token itself** (`openWithOracle`), wrapped by Morpho's Chainlink oracle. A feed for the share behind the token is not enough: a token is worth its share times a multiplier that changes with splits and dividends.
+2. **Lombard's own feed** (`StockPriceFeed` through `open`), on test networks only. Anyone may liquidate on Morpho, so whoever stole the one key that sets this price could profit from it. On a main network `StockMarkets` is deployed without this option.
+
+A stock token with no Chainlink feed of its own can still back a loan from Lombard's own market, where only Lombard's keeper calls and sells, and only when the price on chain agrees with the live one it reads itself.
+
+**Tokens whose balances change by themselves** (xStocks, for a split or a dividend) must be wrapped before they go into Morpho. Morpho records the amount supplied, so whatever a rebase adds would belong to nobody. Lombard's price updater refuses a token that is marked as rebasing, and on a main network one where nobody has said how it follows its share.
+
+**Before a split**, pause the feed (`pause`, by the price key or the owner). The owner's next price ends the pause. If nobody does, the updater refuses to push a price more than half away from the last one and reports it.
 
 Chainlink Data Streams (`StreamsStockFeed`) is built but not used, because it needs a paid subscription.
 
