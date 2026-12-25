@@ -697,8 +697,10 @@ class Wallets:
         out = {"confirmed": 0, "failed": 0, "open": 0, "unread": 0}
         with db.transaction("*") as c:
             rows = c.fetchall("SELECT t.*, w.address FROM wallet_transactions t JOIN wallet_accounts w ON w.wallet_id=t.wallet_id "
-                              "WHERE t.status='submitted' OR (t.status='failed' AND t.raw_tx<>'' AND t.updated_at>%s) "
-                              "ORDER BY t.network, t.status DESC, t.nonce", ((datetime.now(UTC) - timedelta(days=1)).isoformat(),))
+                              "WHERE t.status='submitted' OR (t.status='failed' AND t.raw_tx<>'' AND (t.updated_at>%s OR "
+                              "(t.reason='key_replaced' AND t.updated_at>%s))) "
+                              "ORDER BY t.network, t.status DESC, t.nonce", ((datetime.now(UTC) - timedelta(days=1)).isoformat(),
+                                                                          (datetime.now(UTC) - timedelta(days=30)).isoformat()))
         groups: dict[str, list[dict[str, Any]]] = {}
         for r in rows:
             groups.setdefault(r["network"], []).append(r)
@@ -729,14 +731,14 @@ class Wallets:
         return out
 
     def _settle(self, db: Any, r: dict[str, Any], upto: tuple[int, int], in_line: set[str]) -> str | None:
-        state = self.gw.outcome(r["network"], _hashes(r), int(r["nonce"]), upto, self._done_view(r))
+        state, reason = self.gw.outcome(r["network"], _hashes(r), int(r["nonce"]), upto, self._done_view(r)), ""
         if r["status"] == "failed":
             if state != "confirmed":
                 return None
         elif state == "gone":                                # a node may still be behind: not said until it surely isn't
             state = "failed" if _age(r["updated_at"]) > GONE_AFTER else "open"
         elif state == "open" and r["sender"] != self.gw.operator() and self.gw.never(r["network"], r["sender"], upto[0], self._done_view(r)):
-            state = "failed"                                 # its key was replaced and taken off the hub's list
+            state, reason = "failed", "key_replaced"         # and taken off the hub's list; its number is filled if it is ever used again
         elif state == "open":
             first = r["sender"] not in in_line
             in_line.add(r["sender"])
@@ -746,10 +748,10 @@ class Wallets:
         with db.transaction("*") as c:
             now = _now()
             details = json.dumps({**json.loads(r["details"]), "block": upto[0]}, sort_keys=True)       # ``_floor``
-            n = c.execute("UPDATE wallet_transactions SET status=%s, updated_at=%s, details=%s WHERE tx_id=%s AND status=%s",
-                          (state, now, details, r["tx_id"], r["status"])).rowcount
+            n = c.execute("UPDATE wallet_transactions SET status=%s, reason=%s, updated_at=%s, details=%s WHERE tx_id=%s AND status=%s",
+                          (state, reason, now, details, r["tx_id"], r["status"])).rowcount
             if n and r["type"] != "create":
-                self._event({**r, "status": state, "updated_at": now}, f"wallet.{r['type']}.{state}")
+                self._event({**r, "status": state, "reason": reason, "updated_at": now}, f"wallet.{r['type']}.{state}")
         return state
 
     def _holes(self, db: Any, network: str, sender: str, first: int, end: int) -> list[int]:
@@ -758,7 +760,8 @@ class Wallets:
             return []
         with db.transaction("*") as c:
             c.advisory_lock(f"wallet-operator:{network}")
-            used = {int(r["nonce"]) for r in c.fetchall("SELECT nonce FROM wallet_transactions WHERE network=%s AND sender=%s AND nonce>=%s AND nonce<%s",
+            used = {int(r["nonce"]) for r in c.fetchall("SELECT nonce FROM wallet_transactions WHERE network=%s AND sender=%s AND nonce>=%s AND nonce<%s "
+                                                              "AND reason<>'key_replaced'",
                                                         (network, sender, first, end))}
         return [n for n in range(first, end) if n not in used][:5]
 

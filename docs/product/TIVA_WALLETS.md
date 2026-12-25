@@ -103,5 +103,6 @@ Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.d
 4. Balances kept in memory. Today a debit reads each network first, which is too slow for a card's one-second limit.
 5. Deposits of a network's own coin show in the balance but aren't recorded as transactions, and aren't swept automatically. The same goes for money sent to an address before its wallet was created with us.
 6. Known limits: an NFT sent to a wallet can't be taken out. Deposits under a dollar, and of tokens without a minimum (`least`) in the network's record, are recorded, but don't set up a contract or get swept. A network added later starts with the hub's first owner, so that key must stay safe even after it is replaced.
-7. Alerts for the hub's events, `GuardianProposed` above all.
-8. Card payments on top, an outside firm's audit, and legal review.
+7. A signature of more than a few hundred bytes (large multisigs) can make a transfer fail for want of gas; it is then `failed` and nothing leaves.
+8. Alerts for the hub's events, `GuardianProposed` above all.
+9. Card payments on top, an outside firm's audit, and legal review.

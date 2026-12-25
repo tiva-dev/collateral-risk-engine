@@ -1068,6 +1068,10 @@ def test_an_old_operators_transactions_are_only_sent_again(w: World, monkeypatch
     assert w.debit(a, "95", "t2")["status"] == "declined"                    # its money is still promised
     w.chain.listed = False                                                   # off the hub's list: it can't happen any more
     assert w.tick()[0]["failed"] == 1
+    with w.db.transaction("*") as c:
+        c.execute("UPDATE wallet_transactions SET nonce=1 WHERE reason='key_replaced'")
+    assert routes.service()._holes(w.db, "base", FakeChain().operator(), 0, 3) == [0, 1, 2]      # if the key is ever used again, its number is filled
+    _old(w, reason="key_replaced")
     assert w.debit(a, "95", "t3")["status"] == "submitted"
 
 
