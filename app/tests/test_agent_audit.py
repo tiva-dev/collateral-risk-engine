@@ -242,3 +242,23 @@ def test_a_vault_that_changed_hands_over_there_is_not_sent_to(api: Any, monkeypa
     assert send().status_code == 200
     code["there"], owner["a"] = "0x", "0x" + "ee" * 20                       # not deployed yet: only the owner can
     assert send().status_code == 200
+
+
+def test_offers_beyond_the_first_two_hundred_are_listed_and_an_outage_is_not_an_empty_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.onchain import rpc, wallet
+    d = {"rpc": "https://x", "market": VAULT, "loan_tokens": {}, "assets": {}}
+    down: list[int] = []
+
+    def call(url: str, to: str, data: bytes) -> bytes:
+        if data[:4] == rpc.selector("offerCount()"):
+            return (205).to_bytes(32, "big")
+        i = int.from_bytes(data[4:36], "big")
+        if i in down:
+            raise OSError("timed out")
+        return b"".join(x.to_bytes(32, "big") for x in (1, 2, 1, 1, 1, 7000, 900, 86_400, 3600, i))
+    monkeypatch.setattr(rpc, "call", call)
+    got = [o["offer_id"] for o in wallet.offers(d)]
+    assert got == list(range(5, 205))
+    down.append(100)
+    with pytest.raises(OSError):
+        wallet.offers(d)

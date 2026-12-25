@@ -3,6 +3,7 @@ holds them (never what a caller says they are)."""
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -25,6 +26,10 @@ class Reverted(RuntimeError):
     """The contract itself refused. Any other error says nothing about the contract."""
 
 
+# How networks' nodes word a contract's refusal without code 3. A node's own failure ("handler panicked") is not one.
+REFUSED = re.compile(r"execution revert|vm execution error|vm exception|reverted 0x|transaction revert", re.IGNORECASE)
+
+
 def _post(rpc: str, method: str, params: list[Any], timeout: float) -> Any:
     if not rpc.startswith("https://"):
         raise ValueError("RPC endpoints must be https")
@@ -42,7 +47,7 @@ def _post(rpc: str, method: str, params: list[Any], timeout: float) -> Any:
             if not err:
                 return out["result"]
             text = str(err)
-            if (isinstance(err, dict) and err.get("code") == 3) or "revert" in text.lower() or "panic" in text.lower():
+            if (isinstance(err, dict) and err.get("code") == 3) or REFUSED.search(text):
                 raise Reverted(f"{method} failed: {text[:300]}")
             if attempt == 2 or not any(w in text.lower() for w in ("rate", "limit", "too many", "timeout", "temporar")):
                 raise RuntimeError(f"{method} failed: {text[:300]}")
@@ -66,9 +71,12 @@ def loan_state(rpc: str, market: str, loan_id: int) -> dict[str, Any]:
     """loan(id): v1 and v2 share the head layout (offerId, borrower|vault, ..., open at 7, debt at 14)."""
     raw = call(rpc, market, selector("loan(uint256)") + evm.encode((loan_id, "uint256")))
     t = raw[_word(raw, 0):]
+    if len(raw) < 32 or len(t) < 15 * 32:                # an empty answer is a node that isn't ready, never a closed loan
+        raise RuntimeError(f"loan {loan_id}: the network answered {len(raw)} bytes")
     return {"offer_id": _word(t, 0), "owner_or_vault": evm.checksum("0x" + t[32 + 12:64].hex()), "open": bool(_word(t, 7)),
             "call_deadline": _word(t, 4), "maturity": _word(t, 2),
             "debt": _word(t, 14), "levels": (_word(t, 8), _word(t, 9), _word(t, 10)),
+            "pending_call": _word(t, 11) if _word(t, 5) else 0,
             "opened": (_word(t, 17), _word(t, 18), _word(t, 19)) if len(t) >= 20 * 32 else None}
 
 
@@ -110,10 +118,14 @@ def request(rpc: str, method: str, params: list[Any], timeout: float = 20.0) -> 
     return _post(rpc, method, params, timeout)
 
 
+def gas_ceiling(chain_id: int) -> int:
+    return GAS_CEILING_GWEI.get(chain_id, DEFAULT_CEILING_GWEI) * 10**9
+
+
 def gas_price(rpc: str, chain_id: int) -> int:
     """A fifth over the network's price. An absurd one is refused: the RPC doesn't decide what we spend."""
     price = int(request(rpc, "eth_gasPrice", []), 16) * 12 // 10 + 1
-    if price > GAS_CEILING_GWEI.get(chain_id, DEFAULT_CEILING_GWEI) * 10**9:
+    if price > gas_ceiling(chain_id):
         raise RuntimeError(f"gas price {price / 1e9:.0f} gwei is over the ceiling for network {chain_id}")
     return price
 
@@ -140,6 +152,7 @@ def send(rpc: str, chain_id: int, key: int, to: str, data: bytes, value: int = 0
     elif seen is None or seen[0] != mined:
         _waiting[(chain_id, sender)] = (mined, time.time())
     elif time.time() - seen[1] > STUCK_AFTER:           # sent at a price nobody takes any more: this one goes instead
-        nonce, price = mined, price * 3 // 2
+        nonce, price = mined, min(price * 3 // 2, gas_ceiling(chain_id))
+        _waiting[(chain_id, sender)] = (mined, time.time())       # the next one waits behind this, and doesn't replace it
     raw = evm.sign_legacy_tx(key, nonce=nonce, gas_price=price, gas=gas, to=to, value=value, data=data, chain_id=chain_id)
     return str(request(rpc, "eth_sendRawTransaction", ["0x" + raw.hex()]))

@@ -573,6 +573,8 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
     function assetConfig(address a, address loanToken) external view returns (AssetConfig memory) { return _asset[a][loanToken]; }
 
     function loanCount() external view returns (uint256) { return _loans.length; }
+    function offerCount() external view returns (uint256) { return _offers.length; }
+    function requestCount() external view returns (uint256) { return _requests.length; }
 
     function loan(uint256 id) external view returns (Loan memory l) {
         l = _loans[id];

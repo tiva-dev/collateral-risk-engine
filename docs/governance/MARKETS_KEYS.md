@@ -4,7 +4,7 @@ Four keys act on chain. Each limits the others, but only if one break-in can't r
 
 | Key | What it can do | What it can't |
 |---|---|---|
-| Price key | Move a pushed price, one step at a time; pause a feed | Call or sell. The keeper also holds back when the price on chain is more than 2% (plus the network's push threshold) from the live one it reads itself |
+| Price key | Move a pushed price, one step at a time; pause a feed | Call or sell. The keeper acts only if the loan is also past its level by prices it reads itself, whether the one on chain is fresh, moved or paused, and never sells an asset whose price on chain is more than 2.5% from the live one |
 | Keeper key | Call margins; sell collateral of loans past their level, at no less than the asset's floor | Set a price of any asset in the loan |
 | Risk signer | Sign loan terms, withdrawals and levels | Pass an asset's ceiling (75% unless the owner set another, never over 90%) or the lender's own; sign for longer than a day |
 | Owner (a multisig) | Lists, oracles, ceilings, keys | Move a vault's tokens. It is trusted for what it lists |
@@ -36,6 +36,6 @@ These are repository settings, not files. The agents' audit of 25 December 2026 
 
 ## If a key may be out
 
-1. Price key: pause every feed with it or the owner (`PushOracle.pause`, `StockMarkets.pause`), then `setUpdater` / `setKeeper`.
+1. Price key: pause every feed with it or the owner (`PushOracle.pause`, `StockMarkets.pause`), then `setUpdater` / `setKeeper`. The keeper judges a paused price by the live one, so pausing after the price was moved does not start a sale.
 2. Keeper key or risk signer: `LombardMarketV2.setKeys` from the owner. Signatures already made last a day at most.
 3. Rotate with the `markets-keys` workflow and deploy.

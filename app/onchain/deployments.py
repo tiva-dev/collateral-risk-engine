@@ -102,7 +102,7 @@ def _load_network_records() -> None:
         key = rec["key"]
         gas = rec.get("gas", "ETH")
         wn = (rec.get("wrapped_native") or "").lower()
-        tokens = {}
+        tokens: dict[str, dict[str, Any]] = {}
         for a in rec["assets"]:
             if a["token"].lower() == wn:
                 # the chain's native coin, held as itself or wrapped (vault v2): priced as the coin
@@ -111,6 +111,9 @@ def _load_network_records() -> None:
             else:
                 tokens[a["token"]] = {"symbol": a["symbol"], "market": "CRYPTO" if a["symbol"] in ("BTC", "ETH") else "US",
                                       "decimals": int(a["decimals"])}
+            for k in ("independent", "multiplier"):       # a Chainlink feed; how the token follows its share
+                if a.get(k) is not None:
+                    tokens[a["token"]][k] = a[k]
         DEPLOYMENTS[key] = {
             "chain_id": int(rec["chain_id"]), "test_network": True, "rpc": rec["rpc"], "version": 2,
             "market": rec["market"], "factory": rec["factory"],

@@ -33,12 +33,25 @@ def _tx(to: str, data: bytes, label: str) -> dict[str, Any]:
 
 # ---------------------------------------------------------------------------- reads
 
+def newest(d: dict[str, Any], count: str, most: int) -> range:
+    """The newest `most` ids of what the market counts (loanCount(), offerCount(), requestCount()). A market
+    that can't say (before 25 Dec 2026) is read from 0 until it refuses."""
+    try:
+        raw = rpc.call(d["rpc"], d["market"], rpc.selector(count))
+    except rpc.Reverted:
+        return range(most)
+    if len(raw) < 32:
+        return range(most)
+    n = _w(raw, 0)
+    return range(max(0, n - most), n)
+
+
 def offers(d: dict[str, Any], max_offers: int = 200) -> list[dict[str, Any]]:
     out = []
-    for i in range(max_offers):
+    for i in newest(d, "offerCount()", max_offers):
         try:
             o = rpc.call(d["rpc"], d["market"], rpc.selector("offer(uint64)") + evm.encode((i, "uint64")))
-        except (RuntimeError, OSError):
+        except rpc.Reverted:          # past the last one; a network that didn't answer is an error, not a short list
             break
         if len(o) < 320:
             break

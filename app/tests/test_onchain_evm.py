@@ -182,9 +182,11 @@ def test_keeper_pushes_moved_or_stale_prices_and_calls_margins(monkeypatch):
             return evm.encode((6500, "uint256"), (7500, "uint256"), (5500, "uint256"))
         if data[:4] in (rpc.selector("loanCount()"), rpc.selector("assetConfig(address,address)")):
             raise rpc.Reverted("execution reverted")       # the first market can't say
+        if data[:4] in (rpc.selector("offerCount()"), rpc.selector("requestCount()"), rpc.selector("loanCount()")):
+            raise rpc.Reverted("a market from before the counts")
         raise AssertionError(data[:4].hex())
 
-    loans = {0: {"open": True, "debt": 1, "owner_or_vault": "0x" + "0" * 40, "levels": (0, 0, 0), "call_deadline": 0}}
+    loans = {0: {"open": True, "debt": 245 * 10**6, "owner_or_vault": "0x" + "0" * 40, "levels": (0, 0, 0), "call_deadline": 0}}
 
     def fake_loan_state(url, market, loan_id):
         if loan_id not in loans:
@@ -251,7 +253,7 @@ def test_wallet_reads_offers_and_the_vault_from_the_chain(monkeypatch):
         sel = data[:4]
         if sel == rpc.selector("offer(uint64)"):
             if int.from_bytes(data[4:36], "big") > 0:
-                raise RuntimeError("execution reverted")
+                raise rpc.Reverted("execution reverted")
             return evm.encode((owner, "address"), (tusd, "address"), (1, "uint256"), (1, "uint256"), (1, "uint256"),
                               (0, "uint256"), (1200, "uint256"), (90 * 86400, "uint256"), (86400, "uint256"),
                               (499_900 * 10**6, "uint256"))
@@ -263,6 +265,8 @@ def test_wallet_reads_offers_and_the_vault_from_the_chain(monkeypatch):
             return evm.encode((0, "uint256"))
         if sel == rpc.selector("owner()"):
             return evm.encode((holder[0], "address"))
+        if sel in (rpc.selector("offerCount()"), rpc.selector("requestCount()"), rpc.selector("loanCount()")):
+            raise rpc.Reverted("a market from before the counts")
         raise AssertionError(sel.hex())
 
     monkeypatch.setattr(rpc, "call", fake_call)
@@ -403,11 +407,13 @@ def test_lender_reads_requests_and_builds_transactions(monkeypatch):
     def fake_call(url, to, data):
         if data[:4] == rpc.selector("request(uint256)"):
             if int.from_bytes(data[4:36], "big") > 0:
-                raise RuntimeError("execution reverted")
+                raise rpc.Reverted("execution reverted")
             tup = evm.encode((2, "uint64"), (vault, "address"), (vault, "address"), (1_800_000_000, "uint64"), (1, "uint256"),
                              (6500, "uint16"), (7500, "uint16"), (5500, "uint16"), (250_000_000, "uint256"), (10 * 32, "uint256"),
                              (1, "uint256"), (pltr, "address"))
             return evm.encode((32, "uint256")) + tup
+        if data[:4] in (rpc.selector("offerCount()"), rpc.selector("requestCount()"), rpc.selector("loanCount()")):
+            raise rpc.Reverted("a market from before the counts")
         raise AssertionError(data[:4].hex())
 
     monkeypatch.setattr(rpc, "call", fake_call)
@@ -733,11 +739,13 @@ def test_offers_list_accepted_assets_and_moves_into_the_vault(monkeypatch) -> No
         if data[:4] == sel_offer:
             i = int.from_bytes(data[4:36], "big")
             if i > 1:
-                raise RuntimeError("no offer")
+                raise rpc.Reverted("no offer")
             w = [int("55" * 20, 16), int("44" * 20, 16), int(i == 0), 1, 1, 0, 900, 30 * 86_400, 24 * 3600, 1000 * 10**6]
             return b"".join(x.to_bytes(32, "big") for x in w)
         if data[:4] == sel_acc:
             return (1 if data[-20:].hex() == "22" * 20 else 0).to_bytes(32, "big")
+        if data[:4] in (rpc.selector("offerCount()"), rpc.selector("requestCount()"), rpc.selector("loanCount()")):
+            raise rpc.Reverted("a market from before the counts")
         raise AssertionError(data[:4])
     monkeypatch.setattr(rpc, "call", fake_call)
     offs = wallet.offers(d)

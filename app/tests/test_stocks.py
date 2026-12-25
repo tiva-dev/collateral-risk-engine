@@ -90,11 +90,12 @@ def test_keeper_push_stays_inside_the_contracts_window(monkeypatch):
     monkeypatch.setitem(K.DEPLOYMENTS, "t", {"rpc": "https://x", "chain_id": 1, "stock_markets": "0x" + "11" * 20, "price_times": True})
     monkeypatch.setattr(K, "stock_feed_pushes", lambda d, prices, now: ([("0x" + "22" * 20, 700, "META", 5), ("0x" + "22" * 20, 80, "NVDA", 6)], []))
     monkeypatch.setattr(K.rpc, "call", lambda rpc, to, data: (75).to_bytes(32, "big") + (125).to_bytes(32, "big"))
+    monkeypatch.setattr(K, "block_time", lambda d: 5)
     sent = {}
     monkeypatch.setattr(K.rpc, "send", lambda rpc, cid, key, to, data: sent.setdefault("data", data) and "0xabc")
     assert [r["symbol"] for r in K.push_stock_feeds("t", {}, 1)] == ["META", "NVDA"]
     words = [int.from_bytes(sent["data"][i:i + 32], "big") for i in range(4, len(sent["data"]), 32)]
-    assert words[-6:] == [2, 125, 80, 2, 5, 6]            # prices inside the window, then each quote's time
+    assert words[-6:] == [2, 125, 80, 2, 5, 5]            # prices inside the window, then each quote's time, none past the chain's own clock
 
 
 def test_the_push_calldata_is_the_contracts():
@@ -151,6 +152,7 @@ def test_a_big_move_is_pushed_only_as_far_as_the_oracle_allows(monkeypatch):
     monkeypatch.setattr(K.Q, "second_source", lambda m, s, now=None: None)
     monkeypatch.setattr(K, "oracle_price", lambda url, o: (K.wanted_price(100.0), 0))
     monkeypatch.setattr(K.rpc, "call", lambda url, to, data: K.wanted_price(85.0).to_bytes(32, "big") + K.wanted_price(115.0).to_bytes(32, "big"))
+    monkeypatch.setattr(K, "block_time", lambda d: 9)
     sent = []
     monkeypatch.setattr(K.rpc, "send", lambda url, cid, key, to, data: sent.append(data) or "0xabc")
     K.push_prices("t", {"TSLA": Quote(60.0, 7)}, 1, now=8.0)
