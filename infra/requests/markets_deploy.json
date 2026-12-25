@@ -2,7 +2,7 @@
   "action": "deploy-network",
   "network": "all",
   "networks": [
-    "arbitrum-sepolia"
+    "ethereum-sepolia"
   ],
   "assets": {
     "TSLA": "",
@@ -20,5 +20,8 @@
     "PLTR": "2000000000000000000",
     "BTC": "5000000"
   },
-  "note": "25 Dec 2026: the audited vault and market on Arbitrum Sepolia, once its test ether arrived."
+  "note": "25 Dec 2026: Ethereum Sepolia from its market on; a node that lagged stopped the first run.",
+  "resume_tusd": {
+    "ethereum-sepolia": "0xB7E7A4C1B1EC3084EAcd91577F8A2F5Cc25ba1fF"
+  }
 }
