@@ -1,6 +1,13 @@
 {
-  "action": "balances",
+  "action": "bridge",
   "network": "all",
   "assets": {},
-  "note": "25 Dec 2026: what the faucets sent."
+  "amounts": {
+    "arbitrum-sepolia": "0.01",
+    "base-sepolia": "0.004",
+    "optimism-sepolia": "0.004",
+    "unichain-sepolia": "0.004",
+    "ink-sepolia": "0.004"
+  },
+  "note": "25 Dec 2026: test ether for Arbitrum Sepolia, and a little for the four networks that ran low."
 }
