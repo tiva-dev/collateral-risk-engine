@@ -23,7 +23,7 @@ from app.platform.settings import PlatformSettings
 from app.tests.test_product_api import create_app_for
 from app.wallets import chain, routes
 from app.wallets import spendable as S
-from app.wallets.gateway import Gateway, GatewayError, Signed
+from app.wallets.gateway import Gateway, GatewayError, NotSetUp, Signed
 from app.wallets.service import Wallets
 
 PEPPER = "test-pepper-0123456789"
@@ -31,7 +31,7 @@ HUB = "0x000000000000000000000000000000000000cafE"
 USDC, WIKI = "0x" + "11" * 20, "0x" + "22" * 20
 USER, MASTER, SHOP = "0x" + "b0" * 20, "0x" + "ee" * 20, "0x" + "55" * 20
 NETS = {n: {"rpc": "https://x", "chain_id": i, "hub": HUB, "usdc": USDC, "usdc_decimals": 6, "wrapped_native": "0x" + "33" * 20,
-            "master": MASTER, "tokens": [{"symbol": "USDC", "token": USDC, "decimals": 6}, {"symbol": "WIKICAT", "token": WIKI, "decimals": 18}]}
+            "master": MASTER, "start_block": 0, "tokens": [{"symbol": "USDC", "token": USDC, "decimals": 6}, {"symbol": "WIKICAT", "token": WIKI, "decimals": 18}]}
         for i, n in ((8453, "base"), (42161, "arbitrum"))}
 
 
@@ -45,9 +45,11 @@ class FakeChain:
         self.logs: list[dict[str, Any]] = []
         self.block = 100
         self.paid: set[tuple[str, str, bytes]] = set()
-        self.mined_: set[str] = set()
-        self.floors: list[int] = []
-        self.busy = False
+        self.mined_: dict[str, int] = {}
+        self.read_at: list[int] = []
+        self.filled: list[int] = []
+        self.pending, self.latest = 0, 0                    # the network's counts of the operator's transactions
+        self.busy = self.unset = False
 
     def networks(self) -> dict[str, dict[str, Any]]:
         return NETS
@@ -63,8 +65,13 @@ class FakeChain:
         self._up()
         return (n, a.lower()) in self.code
 
-    def balance(self, n: str, token: str, holder: str) -> int:
+    def at(self, n: str, floor: int) -> int:
         self._up()
+        return max(floor, self.head(n) - 1)
+
+    def balance(self, n: str, token: str, holder: str, block: int) -> int:
+        self._up()
+        self.read_at.append(block)
         return self.bal.get((n, token.lower(), holder.lower()), 0)
 
     def decimals(self, n: str, token: str) -> int:
@@ -76,30 +83,42 @@ class FakeChain:
     def route(self, n: str, token: str, amount_in: int) -> dict[str, Any]:
         return {"adapter": "0x" + "77" * 20, "data": b"route", "price": 2, "at": 3, "sig": b"\1" * 65}
 
-    def prepare(self, n: str, to: str, data: bytes, floor: int) -> Signed:
-        self.floors.append(floor)
+    def estimate(self, n: str, to: str, data: bytes) -> tuple[int, int]:
+        if self.unset:
+            raise NotSetUp("no key")
         if self.busy:
             raise RuntimeError("429 too many requests")
         if self.refuse:
             raise GatewayError("execution reverted")
-        return self._signed(n, max(floor, sum(1 for x in self.sent if x["n"] == n)), to, data, 10)
+        return 21_000, 10
 
-    def _signed(self, n: str, nonce: int, to: str, data: bytes, price: int) -> Signed:
+    def count(self, n: str, block: str = "pending") -> int:
+        self._up()
+        return self.pending if block == "pending" else self.latest
+
+    def sign(self, n: str, to: str, data: bytes, nonce: int, gas: int, price: int) -> Signed:
         raw = json.dumps([n, nonce, to, data.hex(), price])
         return Signed(nonce, raw, "0x" + evm.keccak256(raw.encode()).hex(), 21_000, price)
 
     def dearer(self, n: str, to: str, data: bytes, nonce: int, gas: int, price: int) -> Signed:
-        return self._signed(n, nonce, to, data, price * 2)
+        return self.sign(n, to, data, nonce, gas, price * 2)
 
-    def mined(self, n: str, h: str) -> bool:
-        return h in self.mined_
+    def fill(self, n: str, nonce: int) -> None:
+        self.filled.append(nonce)
+
+    def mined(self, n: str, h: str) -> int:
+        return self.mined_.get(h, 0)
+
+    def settled(self, n: str, sender: str) -> tuple[int, int]:
+        self._up()
+        return self.head(n) - 3, self.latest
 
     def depth(self, n: str) -> int:
         return 3
 
     def says(self, n: str, to: str, data: bytes, block: str = "latest") -> bool:
         self._up()
-        return (n, to.lower(), data) in self.paid
+        return (n, to.lower(), data) in self.paid or (block == "pending" and (n, "pending", data) in self.paid)
 
     def broadcast(self, n: str, raw: str) -> None:
         if has_transaction():
@@ -110,14 +129,14 @@ class FakeChain:
             _, nonce, to, data, _price = json.loads(raw)
             self.sent.append({"n": n, "raw": raw, "nonce": nonce, "to": to, "data": bytes.fromhex(data)})
 
-    def outcome(self, n: str, hashes: list[str], sender: str, nonce: int, done: Any = None) -> str:
+    def outcome(self, n: str, hashes: list[str], nonce: int, upto: tuple[int, int], done: Any = None) -> str:
         self._up()
         return next((self.state[h] for h in hashes if h in self.state), "open")
 
     def head(self, n: str) -> int:
         return self.block
 
-    def deposits(self, n: str, wallets: list[str], first: int, last: int) -> list[dict[str, Any]]:
+    def deposits(self, n: str, wallets: list[str], first: int, last: int, small: bool = False) -> list[dict[str, Any]]:
         mine = {w.lower() for w in wallets}
         return [x for x in self.logs if x["n"] == n and first <= x["block"] <= last and x["to"].lower() in mine]
 
@@ -492,10 +511,12 @@ def _gateway(monkeypatch: pytest.MonkeyPatch, answer: Any) -> Gateway:
 
 
 def test_nothing_is_settled_before_it_is_deep_enough_or_against_the_contracts_word(monkeypatch: pytest.MonkeyPatch):
-    said: dict[str, Any] = {"receipt": {"blockNumber": hex(99), "status": "0x1"}, "count": 9, "paid": 0, "behind": False}
+    said: dict[str, Any] = {"receipt": {"blockNumber": hex(99), "status": "0x1"}, "count": 9, "paid": 0, "voided": 0, "behind": False}
 
     def answer(m: str, p: list[Any]) -> Any:
         if m in ("eth_getTransactionCount", "eth_call"):
+            if m == "eth_call" and p[0]["data"] == "0xaa":
+                return "0x" + f"{said['voided']:064x}"
             assert p[1] == hex(90)                                           # as it stood ten blocks ago, at one named block
             if said["behind"]:
                 raise RuntimeError("header not found")
@@ -504,16 +525,24 @@ def test_nothing_is_settled_before_it_is_deep_enough_or_against_the_contracts_wo
     g = _gateway(monkeypatch, answer)
 
     def look(nonce: int = 5) -> str:
-        return g.outcome("base", ["0xh"], USER, nonce, (USER, b"x"))
+        return g.outcome("base", ["0xh"], nonce, g.settled("base", USER), (USER, b"x", b"\xaa"))
     assert look() == "open"
     said["receipt"] = {"blockNumber": hex(90), "status": "0x1"}
+    assert look() == "failed"                                                # it went to an address with no wallet: nothing was paid
+    said["paid"] = 1
     assert look() == "confirmed"
     said["receipt"] = {"blockNumber": hex(90), "status": "0x0"}
+    assert look() == "confirmed"                                             # refused, because an earlier one had paid
+    said["voided"] = 1
+    assert look() == "failed"                                                # the owner took the transfer back
+    said.update(paid=0, voided=0)
     assert look() == "failed"
     said["receipt"] = None
     assert look(9) == "open" and look() == "gone"                            # its number went to another one
     said["paid"] = 1
     assert look() == "confirmed"                                             # the wallet says it paid
+    said["voided"] = 1
+    assert look() == "failed"
     said["behind"] = True
     with pytest.raises(RuntimeError):                                        # a node that is behind doesn't answer: nothing is settled
         look()
@@ -575,8 +604,15 @@ def test_money_that_already_left_is_not_also_counted_as_promised(w: World):
     w.fund(a, USDC, 100)
     t = w.debit(a, "60", "tap")
     w.fund(a, USDC, 40)                                                      # mined, but not settled here yet
-    w.chain.mined_.add(t["tx_hash"])
+    w.chain.mined_[t["tx_hash"]] = 140                                       # newer than what this node calls the head
     assert w.debit(a, "40", "tap2")["status"] == "submitted"
+    assert 140 in w.chain.read_at[-4:]                                       # and the balance is from that block, or there is no answer
+    w.chain.state[t["tx_hash"]] = "confirmed"
+    w.chain.block = 150
+    w.tick()
+    w.chain.block = 120                                                      # now a node that is far behind answers
+    assert w.debit(a, "40", "tap3")["status"] == "declined"
+    assert sorted(w.chain.read_at[-4:]) == [119, 119, 147, 147]              # (the other network has no such payment)
 
 
 def test_the_same_reference_to_another_place_is_said_not_ignored(w: World):
@@ -640,7 +676,7 @@ def test_a_range_the_provider_refuses_gets_smaller_and_grows_again(w: World, mon
         if n == "base":
             asked.append(last - first + 1)
             if last - first >= limit[0]:
-                raise OSError("HTTP Error 413: Payload Too Large")
+                raise RuntimeError("eth_getLogs failed: query returned more than 10000 results")
         return real(n, wallets, first, last)
     monkeypatch.setattr(w.chain, "deposits", deposits)
     for _ in range(6):
@@ -680,7 +716,7 @@ def test_dust_deploys_and_sweeps_nothing_and_an_empty_child_is_left_alone(w: Wor
     w.tick()
     with w.db.transaction("*") as c:
         assert c.fetchone("SELECT reason FROM wallet_transactions WHERE type='sweep'") == {"reason": "nothing_left"}
-        assert c.fetchall(Wallets._DUE) == []
+        assert c.fetchall(Wallets._DUE.format("")) == []
 
 
 def test_large_18_decimal_amounts_are_exact():
@@ -721,16 +757,18 @@ def test_two_partners_never_get_the_same_number():
     db, fake = Database(app), FakeChain()
     fake.operator = lambda: "0x" + tag                                       # type: ignore[method-assign]
     s = Wallets(fake)                                                        # type: ignore[arg-type]
+    got: list[int] = []
     try:
         for t in ("a", "b", "a"):
             token = set_principal(Principal(tenant_id=f"{tag}{t}", role="client", key_id="k", tenant_kind="client"))
             try:
                 with db.transaction(f"{tag}{t}") as c:
-                    s._record({"tenant_id": f"{tag}{t}", "wallet_id": f"wal_{tag}{t}"}, "transfer", "submitted", f"r{len(fake.floors)}", "base",
-                              sent=s._sign("base", SHOP, b""))
+                    s._record({"tenant_id": f"{tag}{t}", "wallet_id": f"wal_{tag}{t}"}, "transfer", "submitted", f"r{len(got)}", "base",
+                              sent=(x := s._sign("base", SHOP, b"")))
+                    got.append(x[1].nonce)
             finally:
                 reset_principal(token)
-        assert fake.floors == [0, 1, 2]
+        assert got == [0, 1, 2]
         import psycopg
         with pytest.raises(psycopg.errors.CheckViolation), db.transaction("*") as c:
             c.execute("UPDATE wallet_transactions SET nonce=NULL WHERE tenant_id=%s", (f"{tag}a",))
@@ -742,3 +780,199 @@ def test_a_hash_the_network_does_not_share_is_an_error(monkeypatch: pytest.Monke
     g = _gateway(monkeypatch, lambda m, p: "0x" + "00" * 32)
     with pytest.raises(RuntimeError, match="not by our hash"):
         g.broadcast("base", "0x01")
+
+
+# ---------------------------------------------------------------------------- the third review, 25 December 2026
+
+def test_no_answer_is_not_a_refusal(w: World):
+    a = w.wallet()
+    w.fund(a, USDC, 100, "arbitrum")
+    real = w.chain.at
+
+    def at(n: str, floor: int) -> int:
+        if n == "arbitrum":
+            raise OSError("no answer")
+        return real(n, floor)
+    w.chain.at = at                                                          # type: ignore[method-assign]
+    assert w.debit(a, "10", "tap", 503)["detail"]["code"] == "networks_unavailable"      # the money may be there
+    w.chain.at = real                                                        # type: ignore[method-assign]
+    w.chain.unset = True                                                     # our own mistake isn't the payer's either
+    assert w.debit(a, "10", "tap", 503)["detail"]["code"] == "network_unavailable"
+    w.chain.unset = False
+    assert w.debit(a, "10", "tap")["status"] == "submitted"
+
+
+def test_a_network_that_hangs_costs_a_few_seconds_at_most(w: World, monkeypatch: pytest.MonkeyPatch):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    monkeypatch.setattr("app.wallets.service.READ_WAIT", 0.3)
+    real = w.chain.at
+    w.chain.at = lambda n, floor: time.sleep(2) or real(n, floor) if n == "arbitrum" else real(n, floor)     # type: ignore[method-assign]
+    t0 = time.monotonic()
+    b = w.call("a", "GET", f"/wallets/v1/wallets/{a['wallet_id']}")
+    assert b["networks_not_read"] == ["arbitrum"] and b["spendable_usd"] == 100 and time.monotonic() - t0 < 1.5
+    assert w.debit(a, "10", "tap")["status"] == "submitted"
+
+
+def test_one_wrong_count_leaves_no_gap_and_a_gap_is_filled(w: World):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    said = iter([9, 0, 0])
+    real = w.chain.count
+    w.chain.count = lambda n, block="pending": next(said, 0)                 # type: ignore[method-assign]
+    w.debit(a, "10", "t1")
+    assert w.chain.sent[0]["nonce"] == 0
+    w.chain.count = real                                                     # type: ignore[method-assign]
+    routes.service()._counted.clear()
+    w.chain.pending = 5                                                      # said every time: our database is the one that is behind
+    t = w.debit(a, "10", "t2")
+    assert w.chain.sent[1]["nonce"] == 5
+    w.chain.state[w.debit(a, "10", "t3")["tx_hash"]] = w.chain.state["0x"] = "open"
+    with w.db.transaction("*") as c:
+        c.execute("UPDATE wallet_transactions SET updated_at='2026-01-01T00:00:00+00:00'")
+        c.execute("UPDATE wallet_transactions SET status='confirmed' WHERE reference='t1'")
+    w.chain.latest = 3                                                       # and 3 and 4 will never come
+    w.tick()
+    assert w.chain.filled == [3, 4] and t["status"] == "submitted"
+
+
+def test_after_a_restore_payments_still_on_their_way_are_waited_for(w: World, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CRI_WALLETS_AFTER_RESTORE", "true")
+    a = w.wallet()
+    w.fund(a, USDC, 100, "arbitrum")
+    w.chain.pending, w.chain.latest = 2, 1                                   # one we have no record of
+    assert w.debit(a, "10", "tap", 503)["detail"]["code"] == "networks_unavailable"
+    w.chain.latest = 2
+    assert w.debit(a, "10", "tap")["status"] == "submitted"
+    assert w.debit(a, "10", "tap2")["status"] == "submitted"                 # our own don't hold up the next
+    did = chain.debited_calldata(chain.debit_id(a["wallet_id"], "tap3"))
+    w.chain.paid.add(("arbitrum", "pending", did))
+    w.chain.refuse = True                                                    # refused, since the same payment waits already
+    assert w.debit(a, "10", "tap3", 503)["detail"]["code"] == "networks_unavailable"
+
+
+def test_a_deposit_missed_the_first_time_is_found_the_second(w: World):
+    a = w.wallet()
+    w.tick()
+    w.chain.block += 10
+    _log(w, a, 7, "0xe")
+    logs, w.chain.logs = w.chain.logs, []                                    # a node that is behind: no error, and no logs
+    assert w.tick()[1]["deposits"] == 0
+    w.chain.logs = logs
+    w.chain.block += 100
+    assert w.tick()[1]["deposits"] == 1
+    w.chain.block += 100
+    assert w.tick()[1]["deposits"] == 0
+
+
+def test_a_block_taken_back(w: World):
+    a = w.wallet()
+    w.tick()
+    w.chain.block += 10
+    _log(w, a, 7, "0xe")
+    _log(w, a, 8, "0xf")
+    w.chain.logs[1]["log"] = 4
+    assert w.tick()[1]["deposits"] == 2
+    w.chain.logs = [{**w.chain.logs[0], "log": 9}]                           # one in another place of another block, the other gone
+    w.chain.block += 100
+    assert w.tick()[1]["deposits"] == 0
+    got = {t["amount"]: t["status"] for t in w.call("a", "GET", f"/wallets/v1/transactions?wallet_id={a['wallet_id']}")["transactions"]}
+    assert got == {"7.000000": "confirmed", "8.000000": "failed"}
+
+
+def test_an_outage_does_not_shrink_the_scan_and_one_refused_block_does_not_end_it(w: World, monkeypatch: pytest.MonkeyPatch):
+    a = w.wallet()
+    w.tick()
+    s, real = routes.service(), w.chain.deposits
+    monkeypatch.setattr(w.chain, "deposits", lambda *a, **k: (_ for _ in ()).throw(OSError("timed out")))
+    w.chain.block += 300
+    _log(w, a, 7, "0xe")
+    for _ in range(5):
+        assert w.tick()[1]["unread"] == 2
+    assert s._range.get("base", 500) == 500
+    bad = w.chain.block - 10
+
+    def deposits(n: str, wallets: list[str], first: int, last: int, small: bool = False) -> Any:
+        if n == "base" and first <= bad <= last:
+            raise RuntimeError("eth_getLogs failed: response too large")
+        return real(n, wallets, first, last)
+    monkeypatch.setattr(w.chain, "deposits", deposits)
+    for _ in range(60):
+        w.tick()
+    assert s._stuck["base"][0] == bad
+    monkeypatch.setattr("app.wallets.service.GIVE_UP", -1)
+    w.tick()
+    w.tick()
+    kinds = [t["type"] for t in w.call("a", "GET", f"/wallets/v1/transactions?wallet_id={a['wallet_id']}")["transactions"]]
+    assert kinds == ["deposit"]
+
+
+def test_money_swept_up_is_announced_once(w: World):
+    with w.db.transaction("*") as c:
+        c.execute("INSERT INTO webhook_endpoints (endpoint_id, tenant_id, url, signing_secret, event_types, active, created_at) "
+                  "VALUES ('e','a','https://x.test','s','[]',1,'2026-12-24')")
+    tr = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "treasury", "ref": "t", "owner": USER}, 201)
+    ch = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "child", "ref": "c", "parent_id": tr["wallet_id"]}, 201)
+    w.tick()
+    w.chain.block += 10
+    _log(w, ch, 50, "0xd1")
+    w.chain.logs.append({**w.chain.logs[0], "from": ch["address"], "to": tr["address"], "tx_hash": "0xd2"})
+    assert w.tick()[1]["deposits"] == 2
+    with w.db.transaction("*") as c:
+        got = [json.loads(r["payload"])["data"]["tx_hash"] for r in c.fetchall("SELECT payload FROM webhook_deliveries")]
+    assert got == ["0xd1"]
+    last = w.call("a", "GET", f"/wallets/v1/transactions?wallet_id={tr['wallet_id']}&type=deposit")["transactions"][0]
+    assert last["reason"] == "from_child"
+
+
+def test_gas_is_not_spent_on_what_nobody_has_priced_nor_every_minute_on_dust(w: World):
+    tr = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "treasury", "ref": "t", "owner": USER}, 201)
+    ch = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "child", "ref": "c", "parent_id": tr["wallet_id"]}, 201)
+    w.tick()
+    w.chain.block += 5
+    _log(w, ch, 1e-6, "0xd", WIKI)
+    w.fund(ch, WIKI, 5)
+    w.fund(ch, USDC, 0.5)
+    _log(w, ch, 0.5, "0xe")
+    w.tick()
+    n = len(w.chain.read_at)
+    for _ in range(5):
+        w.tick()
+    assert w.chain.sent == [] and len(w.chain.read_at) == n
+    w.fund(ch, USDC, 5.5)
+    w.chain.block += 5
+    _log(w, ch, 5, "0xf")                                                    # a new deposit, and it is worth it
+    w.chain.code |= {("base", x["address"].lower()) for x in (tr, ch)}
+    assert w.tick()[1]["sweeps"] == 1
+
+
+def test_a_record_without_its_first_block_is_said(w: World, monkeypatch: pytest.MonkeyPatch):
+    w.wallet()
+    monkeypatch.setattr(w.chain, "networks", lambda: {n: {k: v for k, v in d.items() if k != "start_block"} for n, d in NETS.items()})
+    assert w.tick()[1]["unread"] == 2
+
+
+def test_a_network_that_stands_still_does_not_drive_the_price_up(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CRI_WALLETS_OPERATOR_KEY", hex(0xA11CE))
+    g = _gateway(monkeypatch, lambda m, p: hex(10**9))
+    price, n = 12 * 10**8, 0
+    while s := g.dearer("base", SHOP, b"", 0, 21_000, price):
+        price, n = s.price, n + 1
+    assert price <= 3 * (12 * 10**8 + 1) and n == 9
+
+
+def test_a_node_without_the_block_is_asked_again_and_never_gives_an_older_balance(monkeypatch: pytest.MonkeyPatch):
+    said: list[Any] = [RuntimeError("header not found"), hex(7)]
+    seen: list[Any] = []
+
+    def answer(m: str, p: list[Any]) -> Any:
+        if m == "eth_blockNumber":
+            return hex(50)
+        seen.append(p[1])
+        x = said.pop(0)
+        if isinstance(x, Exception):
+            raise x
+        return x
+    g = _gateway(monkeypatch, answer)
+    assert g.at("base", 0) == 50 and g.at("base", 60) == 60
+    assert g.balance("base", chain.NATIVE, SHOP, 60) == 7 and seen == [hex(60)] * 2

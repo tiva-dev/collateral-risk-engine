@@ -29,7 +29,8 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
     address public owner;
 
     mapping(bytes32 => bool) public debited;           // Tiva's debit id => done
-    mapping(uint256 => bool) public usedNonce;
+    mapping(uint256 => bool) public usedNonce;         // sent, or voided
+    mapping(uint256 => bool) public voided;
 
     event Debited(bytes32 indexed id, address indexed to, uint256 usdc);
     event Sold(bytes32 indexed id, address indexed token, uint256 amountIn, uint256 usdcOut);
@@ -128,7 +129,7 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
     function voidTransfer(uint256 nonce) external {
         if (msg.sender != owner) revert NotAllowed();
         if (usedNonce[nonce]) revert AlreadyDone();
-        usedNonce[nonce] = true;
+        (usedNonce[nonce], voided[nonce]) = (true, true);
         emit Voided(nonce);
     }
 

@@ -94,6 +94,7 @@ contract ConnectedWallets is EIP712, ReentrancyGuard {
                 (got, worth) = (got + g, worth + w);
             }
         }
+        if (worth != 0) hub.countLoss(worth, got);           // the hub must list this contract as a seller
         uint256 have = usdc.balanceOf(address(this)) - start;
         if (have < amount) revert Short();
         uint256 short = amount - fromUsdc;

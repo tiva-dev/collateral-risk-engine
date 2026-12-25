@@ -130,5 +130,9 @@ def used_nonce_calldata(nonce: int) -> bytes:
     return rpc.selector("usedNonce(uint256)") + evm.encode((nonce, "uint256"))
 
 
+def voided_calldata(nonce: int) -> bytes:
+    return rpc.selector("voided(uint256)") + evm.encode((nonce, "uint256"))
+
+
 def to_parent_calldata(token: str, amount: int) -> bytes:
     return rpc.selector("toParent(address,uint256)") + evm.encode((token, "address"), (amount, "uint256"))

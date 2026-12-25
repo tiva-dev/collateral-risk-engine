@@ -359,6 +359,12 @@ def test_open_loans_get_new_levels_once_a_day(chain: Chain, api: Any, monkeypatc
     assert terms.compute_levels(waits, engine(3_400, 0.6, 0.65, 0.7, 0.6))["outcome"] == "UNCHANGED"        # tighter still: after them
 
 
+def test_the_withdrawal_digest_is_the_contracts() -> None:
+    d = evm.withdrawal_digest(31337, "0x" + "0" * 35 + "beef2", loan_id=7, asset="0x" + "0" * 38 + "a1", amount=5 * 10**18, max_ltv_bps=6_500,
+                              nonce=44, deadline=1_800_000_600, version=2, count=3)
+    assert d.hex() in (Path(__file__).parents[2] / "contracts/test/PythonSigner.t.sol").read_text()
+
+
 def test_the_level_update_calldata_is_the_contracts() -> None:
     u = {"loanId": 7, "levels": {"callBps": 6500, "liquidationBps": 7000, "targetBps": 6000}, "nonce": "5", "deadline": 9, "signature": "0x" + "ab" * 65}
     data = levels.calldata(u).hex()

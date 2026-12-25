@@ -28,6 +28,7 @@ contract Base is Test {
     RouterAdapter via;
     address master;
     TivaWallet wallet;
+    ConnectedWallets con;
     uint256 constant WIKI = 0.002e6 * 1e36 / 1e18;
     uint256 constant ETH = 4_000e6 * 1e36 / 1e18;
 
@@ -51,6 +52,8 @@ contract Base is Test {
         hub.setAsset(address(weth), ethFeed, 1 hours, 100);
         master = hub.walletOf(ADMIN, "master");
         hub.setDestination(master, true);                  // before it opens, so at once
+        con = new ConnectedWallets(IWalletHub(address(hub)));
+        hub.setSeller(address(con), true);
         hub.open(GUARD, OP, master);
         hub.create(ADMIN, "master");
         vm.stopPrank();
@@ -171,7 +174,7 @@ contract WalletsTest is Base {
         hub.setOperator(bad, true);
         hub.setDestination(bad, true);
         hub.transferOwnership(bad);
-        hub.proposeGuardian(bad);
+        hub.proposeGuardian(address(0xBAD2));              // another of the thief's: no key has two roles
         hub.proposeImplementation(address(usdc));
         hub.setDailyLossLimit(1e30);
         vm.stopPrank();
@@ -210,7 +213,7 @@ contract WalletsTest is Base {
         wallet.debit("safe2", master, 40e6, _none());
         vm.warp(block.timestamp + 1 days);
         hub.activateGuardian();                            // the one thing the guardian can't stop, or a stolen guardian key would rule
-        assertEq(hub.guardian(), bad);
+        assertEq(hub.guardian(), address(0xBAD2));
     }
 
     function test_the_guardian_only_takes_away() public {
@@ -225,8 +228,155 @@ contract WalletsTest is Base {
         vm.stopPrank();
         assertFalse(hub.priceSigner(vm.addr(PRICE_KEY)) || hub.adapter(address(via)));
         vm.prank(ADMIN);
-        vm.expectRevert(WalletHub.BadValue.selector);
+        vm.expectRevert(WalletHub.SameKey.selector);
         hub.proposeGuardian(ADMIN);
+    }
+
+    /// A stolen guardian key takes everything off. The owner puts it back, and it stays.
+    function test_a_stolen_guardian_key_locks_nobody_out() public {
+        address p = vm.addr(PRICE_KEY);
+        wiki.mint(address(wallet), 1_000_000e18);
+        usdc.mint(address(wallet), 100e6);
+        vm.startPrank(GUARD);
+        for (uint256 i; i < 2; ++i) {                      // twice, to wipe the trace
+            hub.removeOperator(OP);
+            hub.removeDestination(master);
+            hub.removePriceSigner(p);
+            hub.removeAdapter(address(via));
+            hub.removeSeller(address(con));
+        }
+        hub.stopAsset(address(wiki));
+        vm.stopPrank();
+        vm.expectRevert(TivaWallet.NotOperator.selector);
+        vm.prank(OP);
+        wallet.debit("x", master, 1e6, _none());
+        vm.startPrank(ADMIN);
+        hub.setOperator(OP, true);
+        hub.setDestination(master, true);
+        hub.setPriceSigner(p, true);
+        hub.setAdapter(address(via), true);
+        hub.setSeller(address(con), true);
+        hub.resumeAsset(address(wiki));
+        hub.proposeGuardian(address(0xBEEF));
+        vm.stopPrank();
+        vm.startPrank(GUARD);
+        vm.expectRevert(WalletHub.NotAllowed.selector);
+        hub.removeOperator(OP);
+        vm.expectRevert(WalletHub.NotAllowed.selector);
+        hub.removeDestination(master);
+        vm.stopPrank();
+        Sale[] memory s = _sale(wiki, 5_100e18, WIKI, address(via));
+        vm.prank(OP);
+        wallet.debit("x", master, 110e6, s);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
+        hub.activateGuardian();
+        vm.prank(GUARD);
+        vm.expectRevert(WalletHub.NotGuardian.selector);
+        hub.removeOperator(OP);
+    }
+
+    /// Only what had proved itself comes back at once: not what a thief with the owner's key added.
+    function test_what_the_guardian_took_off_early_waits_again() public {
+        address bad = address(0xBAD);
+        vm.prank(ADMIN);
+        hub.setOperator(bad, true);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        assertTrue(hub.operator(bad));
+        vm.prank(GUARD);
+        hub.removeOperator(bad);
+        vm.prank(ADMIN);
+        hub.setOperator(bad, true);
+        assertFalse(hub.operator(bad));
+        vm.warp(vm.getBlockTimestamp() + 33 days);
+        vm.prank(GUARD);
+        hub.removeOperator(bad);
+        vm.prank(ADMIN);
+        hub.setOperator(bad, true);
+        assertTrue(hub.operator(bad));
+    }
+
+    /// The owner's key alone stops no sales: every way to do that waits, and the guardian can end the wait.
+    function test_a_stolen_owner_key_cannot_stop_sales() public {
+        address p = vm.addr(PRICE_KEY);
+        wiki.mint(address(wallet), 1_000_000e18);
+        router.set(1, 10_000);                             // an honest route, a hundredth of a percent under the price
+        vm.startPrank(ADMIN);
+        hub.setDailyLossLimit(0);
+        hub.setAdapter(address(via), false);
+        hub.setPriceSigner(p, false);
+        vm.expectRevert(WalletHub.NotGuardian.selector);
+        hub.stopAsset(address(wiki));
+        vm.stopPrank();
+        Sale[] memory s = _sale(wiki, 10_100e18, WIKI, address(via));
+        vm.prank(OP);
+        wallet.debit("a", master, 20e6, s);
+        vm.startPrank(GUARD);
+        hub.dropDailyLossLimit();
+        hub.keepAdapter(address(via));
+        hub.keepPriceSigner(p);
+        hub.keepSeller(address(con));
+        vm.stopPrank();
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        s = _sale(wiki, 10_100e18, WIKI, address(via));
+        vm.prank(OP);
+        wallet.debit("b", master, 20e6, s);
+    }
+
+    /// Owner, guardian, operator and price signer are four keys, whatever the order in which they are set.
+    function test_no_key_has_two_roles() public {
+        address p = vm.addr(PRICE_KEY);
+        vm.startPrank(ADMIN);
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.setOperator(GUARD, true);
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.setPriceSigner(GUARD, true);
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.proposeGuardian(OP);
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.proposeGuardian(p);
+        hub.transferOwnership(partner);
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.proposeGuardian(partner);
+        hub.proposeGuardian(address(0xBEEF));
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.transferOwnership(address(0xBEEF));
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.setOperator(address(0xBEEF), true);
+        vm.stopPrank();
+    }
+
+    /// What a guardian must look at in a day is bounded.
+    function test_only_so_many_additions_in_a_day() public {
+        vm.startPrank(ADMIN);
+        for (uint160 i = 1; i <= 10; ++i) {
+            if (i % 2 == 0) hub.setOperator(address(0x1000 + i), true);
+            else hub.setDestination(address(0x1000 + i), true);
+        }
+        vm.expectRevert(WalletHub.TooMany.selector);
+        hub.setDestination(address(0x2000), true);
+        hub.setOperator(OP, true);                         // on the list already
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        hub.setDestination(address(0x2000), true);
+        vm.stopPrank();
+    }
+
+    function test_ownership_is_handed_over_before_opening_or_waits() public {
+        WalletHub h = new WalletHub(ADMIN);
+        address impl = address(new TivaWallet());
+        vm.startPrank(ADMIN);
+        h.setUp(address(usdc), address(weth), impl);
+        h.setOperator(OP, true);
+        h.setDestination(master, true);
+        h.transferOwnership(partner);
+        vm.expectRevert(WalletHub.NotReady.selector);
+        h.open(GUARD, OP, master);
+        vm.stopPrank();
+        vm.startPrank(partner);
+        h.acceptOwnership();
+        vm.expectRevert(WalletHub.SameKey.selector);
+        h.open(OP, OP, master);
+        h.open(GUARD, OP, master);
+        vm.stopPrank();
     }
 
     function test_a_removal_by_the_owner_waits_and_a_new_owner_waits_longer() public {
@@ -276,7 +426,8 @@ contract WalletsTest is Base {
     /// A stolen operator key sells customers' assets at the floor, again and again, through its own pool.
     function test_what_sales_may_lose_in_a_day_is_limited() public {
         vm.prank(ADMIN);
-        hub.setDailyLossLimit(1e6);                        // lower: at once
+        hub.setDailyLossLimit(1e6);
+        vm.warp(block.timestamp + 2 days);
         wiki.mint(address(wallet), 1_000_000e18);
         router.set(0, 9_600);
         uint256 n;
@@ -298,7 +449,7 @@ contract WalletsTest is Base {
         vm.prank(OP);
         wallet.debit("tomorrow", master, have + 9e6, s2);
         vm.prank(ADMIN);
-        hub.setDailyLossLimit(5e6);                        // higher: after the delay
+        hub.setDailyLossLimit(5e6);                        // also after the delay
         assertEq(hub.dailyLossLimit(), 1e6);
         vm.expectRevert(WalletHub.NotAllowed.selector);
         hub.countLoss(1, 0);
@@ -683,9 +834,9 @@ contract AuditTest is Base {
     function test_sales_of_an_asset_stop_at_once_and_start_again_after_the_delay() public {
         weth.mint(address(wallet), 1e18);
         Sale[] memory s = _sale(weth, 0.01e18, ETH, address(via));
-        vm.expectRevert();
+        vm.expectRevert(WalletHub.NotGuardian.selector);
         hub.stopAsset(address(weth));
-        vm.prank(ADMIN);
+        vm.prank(GUARD);
         hub.stopAsset(address(weth));
         vm.expectRevert(WalletHub.NotListed.selector);
         vm.prank(OP);
@@ -723,6 +874,11 @@ contract AuditTest is Base {
         vm.expectRevert(TivaWallet.AlreadyDone.selector);
         vm.prank(user);
         wallet.voidTransfer(7);
+        assertTrue(wallet.voided(7));                      // told apart from one that was sent
+        sig = _transferSig(wallet, USER_KEY, address(usdc), 30e6, address(0xF), 8, block.timestamp + 60);
+        vm.prank(OP);
+        wallet.transferOut(address(usdc), 30e6, address(0xF), 8, block.timestamp + 60, sig);
+        assertTrue(wallet.usedNonce(8) && !wallet.voided(8));
     }
 
     function test_a_sweeping_child_also_pays_debits_and_signed_transfers() public {
@@ -738,11 +894,8 @@ contract AuditTest is Base {
 }
 
 contract ConnectedWalletsTest is Base {
-    ConnectedWallets con;
-
     function setUp() public override {
         super.setUp();
-        con = new ConnectedWallets(IWalletHub(address(hub)));
         usdc.mint(user, 100e6);
         wiki.mint(user, 100_000e18);
         vm.startPrank(user);
@@ -844,6 +997,30 @@ contract ConnectedWalletsTest is Base {
         vm.stopPrank();
         assertGt(n, 100);
         assertLe(before - wiki.balanceOf(user) * WIKI / 1e36 - usdc.balanceOf(user), 10e6);
+    }
+
+    /// Sales for connected users count against the same day's limit as those of the wallets.
+    function test_the_hubs_loss_limit_covers_connected_wallets() public {
+        vm.prank(ADMIN);
+        hub.setDailyLossLimit(1e6);
+        vm.warp(block.timestamp + 2 days);
+        _connect(500e6, 1);
+        router.set(400, 10_000);
+        Sale[] memory s = _sale(wiki, 5_000e18, WIKI, address(via));           // $10, for $9.60
+        vm.startPrank(OP);
+        con.debit("a", user, master, 9e6, 0, s);
+        con.debit("b", user, master, 9e6, 0, s);
+        assertEq(hub.lostToday(), 0.8e6);
+        vm.expectRevert(WalletHub.LossLimit.selector);
+        con.debit("c", user, master, 9e6, 0, s);
+        vm.stopPrank();
+        vm.prank(GUARD);
+        hub.removeSeller(address(con));
+        vm.warp(block.timestamp + 1 days);
+        s = _sale(wiki, 5_000e18, WIKI, address(via));
+        vm.expectRevert(WalletHub.NotAllowed.selector);
+        vm.prank(OP);
+        con.debit("d", user, master, 9e6, 0, s);
     }
 
     function test_nothing_is_sold_when_usdc_covers_the_payment() public {

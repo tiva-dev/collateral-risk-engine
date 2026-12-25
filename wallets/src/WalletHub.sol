@@ -18,17 +18,21 @@ import {TivaWallet} from "./TivaWallet.sol";
 ///     its parent; without, it holds its balance. Tiva's debits and the owner's signed transfers work on both;
 ///   - Tiva's Master wallet: a wallet Tiva owns, listed as a destination.
 /// Roles:
-///   - ``owner`` (a multisig): the lists. Once the hub is open, a new destination, adapter, operator or price
-///     signer, any change to how an asset is priced, and the removal of an operator or a destination work only
-///     after LIST_DELAY, and a new owner only after OWNER_DELAY. So a stolen owner key can't redirect customers'
-///     money, sell it cheaply or lock Tiva out before someone has had time to act.
+///   - ``owner`` (a multisig): the lists. Once the hub is open, everything added to a list or taken off it, every
+///     change to how an asset is priced and to the loss limit works only after LIST_DELAY, and a new owner only after
+///     OWNER_DELAY. So a stolen owner key can't redirect customers' money, sell it cheaply, stop payments or lock Tiva
+///     out before someone has had time to act. Only after GUARDIAN_DELAY, with a guardian of its own, can it do as it
+///     likes, and whoever still holds the same key can start that wait again: hence a multisig.
 ///   - ``guardian`` (other people, another key): can only take things back, at once: a waiting change, a new owner
-///     not in place yet, an operator, destination, price signer or adapter, the sales of an asset. It can't add
-///     anything or move money. The owner replaces it after GUARDIAN_DELAY, which it can't stop.
+///     not in place yet, an operator, destination, price signer, seller or adapter, the sales of an asset. It can't add
+///     anything or move money, and it can't lock Tiva out either: what was there when the hub opened, or has worked for
+///     ESTABLISHED, the owner puts back at once, and for GUARDIAN_DELAY the guardian can't take it off again. The owner
+///     replaces the guardian after GUARDIAN_DELAY, which it can't stop.
 ///     Keep a second operator and price signer listed: a new one can't be added in an emergency.
 ///   - ``operator``: Tiva's service. Debits wallets, only to a listed destination.
 ///   - ``priceSigner``: signs prices of assets with no feed. Never also an operator, so neither key alone
-///     can sell a customer's asset cheaply.
+///     can sell a customer's asset cheaply. Both together can, for assets without a feed: they belong in two services.
+/// No two of the four may be the same key.
 /// Not audited.
 contract WalletHub is Ownable2Step, EIP712 {
     struct Asset {
@@ -41,6 +45,8 @@ contract WalletHub is Ownable2Step, EIP712 {
     uint256 public constant IMPLEMENTATION_DELAY = 7 days;
     uint256 public constant OWNER_DELAY = 4 days;
     uint256 public constant GUARDIAN_DELAY = 7 days;
+    uint256 public constant ESTABLISHED = 30 days;
+    uint256 public constant MOST_ADDED = 10;                // to the lists in a day: a guardian has to be able to look at each
     uint256 public constant FIRST_LOSS_LIMIT = 10_000;      // USDC
     uint256 public constant QUOTE_AGE = 2 minutes;
     uint256 public constant CLOCK_SKEW = 15 seconds;
@@ -56,13 +62,17 @@ contract WalletHub is Ownable2Step, EIP712 {
     uint64 public pendingFrom;
     uint256 public wallets;
     bool public opened;            // wallets can be created, and every change to the lists waits
+    uint64 public openedAt;
+    uint64 public addedDay;
+    uint64 public addedToday;
     address public guardian;
     address public nextGuardian;
     uint256 public nextGuardianFrom;
     uint256 public newOwnerFrom;   // zero: no change of owner is waiting
 
     /// The most all sales may lose to their assets' prices in a day (by UTC date), in USDC units: what a stolen
-    /// operator key could burn. At the limit sales stop until the next day; payments from USDC go on.
+    /// operator key could burn (around midnight, twice). At the limit sales stop until the next day; payments from
+    /// USDC go on.
     uint256 public dailyLossLimit;
     uint256 public nextDailyLossLimit;
     uint256 public nextDailyLossLimitFrom;
@@ -72,7 +82,11 @@ contract WalletHub is Ownable2Step, EIP712 {
     struct Entry {
         uint64 from;               // zero: not listed
         uint64 until;              // zero: no removal is waiting
+        uint64 shield;             // BACK: taken off by the guardian, the owner may put it back. Later: until when
+                                   // the guardian can't take it off
     }
+
+    uint64 internal constant BACK = 1;
 
     mapping(address => bool) public isWallet;
     mapping(address => Entry) public operators;
@@ -83,6 +97,7 @@ contract WalletHub is Ownable2Step, EIP712 {
     mapping(address => bool) internal _stopped;
     mapping(address => Entry) public destinations;
     mapping(address => Entry) public adapters;
+    mapping(address => Entry) public sellers;               // contracts besides the wallets that sell (ConnectedWallets)
 
     event SetUp(address usdc, address wrappedNative, address implementation);
     event ImplementationProposed(address implementation, uint64 from);
@@ -93,12 +108,14 @@ contract WalletHub is Ownable2Step, EIP712 {
     event PriceSignerSet(address indexed who, uint256 from, uint256 until);
     event DestinationSet(address indexed who, uint256 from, uint256 until);
     event AdapterSet(address indexed adapter, uint256 from, uint256 until);
+    event SellerSet(address indexed who, uint256 from, uint256 until);
     event GuardianProposed(address guardian, uint256 from);
     event GuardianSet(address guardian);
     event NewOwnerDropped();
     event DailyLossLimitSet(uint256 limit, uint256 from);
     event AssetSet(address token, address oracle, uint32 maxAge, uint16 maxLossBps, uint256 from);
     event AssetStopped(address token);
+    event AssetResumed(address token);
     event WalletCreated(address indexed wallet, address indexed owner, address indexed parent, bytes32 ref, bool autoSweep);
 
     error AlreadySet();
@@ -110,6 +127,7 @@ contract WalletHub is Ownable2Step, EIP712 {
     error BadPrice();
     error NotGuardian();
     error LossLimit();
+    error TooMany();
 
     modifier onlyGuardian() {
         if (msg.sender != guardian) revert NotGuardian();
@@ -130,9 +148,10 @@ contract WalletHub is Ownable2Step, EIP712 {
 
     /// Once the first lists are in. Before this no wallet can be made, by anyone; after it every change waits.
     function open(address guardian_, address operator_, address destination_) external onlyOwner {
-        if (opened || implementation == address(0)) revert NotReady();
+        if (opened || implementation == address(0) || newOwnerFrom != 0) revert NotReady();      // hand over first, or after
         if (guardian_ == address(0) || guardian_ == owner() || !operator(operator_) || !destination(destination_)) revert BadValue();
-        (opened, guardian) = (true, guardian_);
+        if (_onList(operators[guardian_]) || _onList(priceSigners[guardian_])) revert SameKey();
+        (opened, openedAt, guardian) = (true, uint64(block.timestamp), guardian_);
         emit Opened(guardian_);
     }
 
@@ -152,13 +171,14 @@ contract WalletHub is Ownable2Step, EIP712 {
 
     /// The new owner accepts after OWNER_DELAY, unless the guardian took it back.
     function transferOwnership(address newOwner) public override onlyOwner {
-        if (newOwner == guardian && newOwner != address(0)) revert SameKey();
+        if (newOwner != address(0) && _isGuardian(newOwner)) revert SameKey();
         super.transferOwnership(newOwner);
         newOwnerFrom = opened ? block.timestamp + OWNER_DELAY : block.timestamp;
     }
 
     function acceptOwnership() public override {
         if (newOwnerFrom == 0 || block.timestamp < newOwnerFrom) revert NotReady();
+        if (_isGuardian(msg.sender)) revert SameKey();
         newOwnerFrom = 0;
         super.acceptOwnership();
     }
@@ -168,17 +188,22 @@ contract WalletHub is Ownable2Step, EIP712 {
         revert NotAllowed();
     }
 
+    /// It is, or is about to be.
+    function _isGuardian(address who) internal view returns (bool) {
+        return who == guardian || who == nextGuardian;
+    }
+
     // ------------------------------------------------------------------ roles and lists
 
     function setOperator(address who, bool allowed) external onlyOwner {
-        if (allowed && _onList(priceSigners[who])) revert SameKey();
-        Entry memory e = _set(operators, who, allowed, true);
+        if (allowed && (_onList(priceSigners[who]) || _isGuardian(who))) revert SameKey();
+        Entry memory e = _set(operators[who], allowed);
         emit OperatorSet(who, e.from, e.until);
     }
 
     function setPriceSigner(address who, bool allowed) external onlyOwner {
-        if (allowed && _onList(operators[who])) revert SameKey();
-        Entry memory e = _set(priceSigners, who, allowed, false);
+        if (allowed && (_onList(operators[who]) || _isGuardian(who))) revert SameKey();
+        Entry memory e = _set(priceSigners[who], allowed);
         emit PriceSignerSet(who, e.from, e.until);
     }
 
@@ -186,42 +211,60 @@ contract WalletHub is Ownable2Step, EIP712 {
     /// settlement wallet).
     function setDestination(address who, bool allowed) external onlyOwner {
         if (who == address(0)) revert BadValue();
-        Entry memory e = _set(destinations, who, allowed, true);
+        Entry memory e = _set(destinations[who], allowed);
         emit DestinationSet(who, e.from, e.until);
     }
 
     function setAdapter(address a, bool allowed) external onlyOwner {
         if (allowed && a.code.length == 0) revert BadValue();
-        Entry memory e = _set(adapters, a, allowed, false);
+        Entry memory e = _set(adapters[a], allowed);
         emit AdapterSet(a, e.from, e.until);
     }
 
-    /// ``slow``: once the hub is open, taking it off the list waits too.
-    function _set(mapping(address => Entry) storage list, address who, bool allowed, bool slow) internal returns (Entry memory e) {
-        e = list[who];
-        bool on = _onList(e);
-        if (allowed) e = Entry(on ? e.from : uint64(_from()), 0);
-        else if (on && slow && opened && _listed(e)) e.until = e.until == 0 ? uint64(block.timestamp + LIST_DELAY) : e.until;
-        else e = Entry(0, 0);
-        list[who] = e;
+    /// Another contract whose sales count against the day's loss limit, and which needs it to sell.
+    function setSeller(address who, bool allowed) external onlyOwner {
+        if (allowed && who.code.length == 0) revert BadValue();
+        Entry memory e = _set(sellers[who], allowed);
+        emit SellerSet(who, e.from, e.until);
     }
 
-    /// The most that sales may lose in a day, in USDC units. A lower limit works at once.
+    /// Once the hub is open, being added waits, and so does being taken off what works.
+    function _set(Entry storage s, bool allowed) internal returns (Entry memory e) {
+        e = s;
+        bool on = _onList(e);
+        if (allowed && on) {
+            e.until = 0;
+        } else if (allowed && e.shield == BACK) {
+            e = Entry(e.from, 0, uint64(block.timestamp + GUARDIAN_DELAY));
+        } else if (allowed) {
+            e = Entry(uint64(_from()), 0, 0);
+            if (opened) {
+                uint64 today = uint64(block.timestamp / 1 days);
+                if (addedDay != today) (addedDay, addedToday) = (today, 0);
+                if (++addedToday > MOST_ADDED) revert TooMany();
+            }
+        } else if (opened && _listed(e)) {
+            if (e.until == 0) e.until = uint64(block.timestamp + LIST_DELAY);
+        } else {
+            e = Entry(0, 0, 0);
+        }
+        (s.from, s.until, s.shield) = (e.from, e.until, e.shield);
+    }
+
+    /// The most that sales may lose in a day, in USDC units.
     function setDailyLossLimit(uint256 limit) external onlyOwner {
         dailyLossLimit = _lossLimit();
-        nextDailyLossLimitFrom = 0;
-        if (limit <= dailyLossLimit) dailyLossLimit = limit;
-        else (nextDailyLossLimit, nextDailyLossLimitFrom) = (limit, _from());
-        emit DailyLossLimitSet(limit, limit <= dailyLossLimit ? block.timestamp : nextDailyLossLimitFrom);
+        (nextDailyLossLimit, nextDailyLossLimitFrom) = (limit, _from());
+        emit DailyLossLimitSet(limit, nextDailyLossLimitFrom);
     }
 
     function _lossLimit() internal view returns (uint256) {
         return nextDailyLossLimitFrom != 0 && block.timestamp >= nextDailyLossLimitFrom ? nextDailyLossLimit : dailyLossLimit;
     }
 
-    /// By a wallet, after its sales: what they were worth and what they brought.
+    /// By a wallet or a listed seller, after its sales: what they were worth and what they brought.
     function countLoss(uint256 worth, uint256 got) external {
-        if (!isWallet[msg.sender]) revert NotAllowed();
+        if (!isWallet[msg.sender] && !_listed(sellers[msg.sender])) revert NotAllowed();
         if (lossDay != block.timestamp / 1 days) (lossDay, lostToday) = (block.timestamp / 1 days, 0);
         if (worth > got) lostToday += worth - got;
         if (lostToday > _lossLimit()) revert LossLimit();
@@ -231,36 +274,63 @@ contract WalletHub is Ownable2Step, EIP712 {
 
     /// Off the list at once: a stolen operator key, a destination someone else added...
     function removeOperator(address who) external onlyGuardian {
-        delete operators[who];
+        _remove(operators[who]);
         emit OperatorSet(who, 0, 0);
     }
 
     function removeDestination(address who) external onlyGuardian {
-        delete destinations[who];
+        _remove(destinations[who]);
         emit DestinationSet(who, 0, 0);
     }
 
     function removePriceSigner(address who) external onlyGuardian {
-        delete priceSigners[who];
+        _remove(priceSigners[who]);
         emit PriceSignerSet(who, 0, 0);
     }
 
     function removeAdapter(address a) external onlyGuardian {
-        delete adapters[a];
+        _remove(adapters[a]);
         emit AdapterSet(a, 0, 0);
+    }
+
+    function removeSeller(address who) external onlyGuardian {
+        _remove(sellers[who]);
+        emit SellerSet(who, 0, 0);
+    }
+
+    function _remove(Entry storage e) internal {
+        if (e.shield == BACK) return;                      // off already
+        if (e.shield > block.timestamp) revert NotAllowed();
+        bool back = _listed(e) && (e.from <= openedAt || block.timestamp >= e.from + ESTABLISHED);
+        if (back) (e.until, e.shield) = (uint64(block.timestamp), BACK);
+        else (e.from, e.until, e.shield) = (0, 0, 0);
     }
 
     /// A removal that waits doesn't happen.
     function keepOperator(address who) external onlyGuardian {
-        if (!_onList(operators[who])) revert NotListed();
-        operators[who].until = 0;
-        emit OperatorSet(who, operators[who].from, 0);
+        emit OperatorSet(who, _keep(operators[who]), 0);
     }
 
     function keepDestination(address who) external onlyGuardian {
-        if (!_onList(destinations[who])) revert NotListed();
-        destinations[who].until = 0;
-        emit DestinationSet(who, destinations[who].from, 0);
+        emit DestinationSet(who, _keep(destinations[who]), 0);
+    }
+
+    function keepPriceSigner(address who) external onlyGuardian {
+        emit PriceSignerSet(who, _keep(priceSigners[who]), 0);
+    }
+
+    function keepAdapter(address a) external onlyGuardian {
+        emit AdapterSet(a, _keep(adapters[a]), 0);
+    }
+
+    function keepSeller(address who) external onlyGuardian {
+        emit SellerSet(who, _keep(sellers[who]), 0);
+    }
+
+    function _keep(Entry storage e) internal returns (uint256) {
+        if (!_onList(e)) revert NotListed();
+        e.until = 0;
+        return e.from;
     }
 
     function dropNewOwner() external onlyGuardian {
@@ -275,20 +345,30 @@ contract WalletHub is Ownable2Step, EIP712 {
     }
 
     function dropDailyLossLimit() external onlyGuardian {
+        dailyLossLimit = _lossLimit();
         nextDailyLossLimitFrom = 0;
         emit DailyLossLimitSet(dailyLossLimit, block.timestamp);
     }
 
     function proposeGuardian(address who) external onlyOwner {
-        if (!opened || who == address(0) || who == owner()) revert BadValue();
+        if (!opened || who == address(0)) revert BadValue();
+        _apart(who);
         (nextGuardian, nextGuardianFrom) = (who, block.timestamp + GUARDIAN_DELAY);
         emit GuardianProposed(who, nextGuardianFrom);
     }
 
     function activateGuardian() external {
         if (nextGuardian == address(0) || block.timestamp < nextGuardianFrom) revert NotReady();
+        _apart(nextGuardian);
         (guardian, nextGuardian) = (nextGuardian, address(0));
         emit GuardianSet(guardian);
+    }
+
+    /// A guardian has no other role.
+    function _apart(address who) internal view {
+        if (who == owner() || (newOwnerFrom != 0 && who == pendingOwner()) || _onList(operators[who]) || _onList(priceSigners[who])) {
+            revert SameKey();
+        }
     }
 
     // ------------------------------------------------------------------ assets
@@ -304,11 +384,17 @@ contract WalletHub is Ownable2Step, EIP712 {
     }
 
     /// No sale of this asset, at once: its feed is wrong, or the token is. Also ends a change that waits.
-    function stopAsset(address token) external {
-        if (msg.sender != owner() && msg.sender != guardian) revert NotAllowed();
+    function stopAsset(address token) external onlyGuardian {
         (_asset[token],) = asset(token);
         (nextAssetFrom[token], _stopped[token]) = (0, true);
         emit AssetStopped(token);
+    }
+
+    /// Sold again as it was before the guardian stopped it.
+    function resumeAsset(address token) external onlyOwner {
+        (_asset[token],) = asset(token);
+        _stopped[token] = false;
+        emit AssetResumed(token);
     }
 
     /// How the asset is priced now, and whether its sales are stopped.

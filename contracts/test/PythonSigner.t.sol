@@ -130,6 +130,17 @@ contract PythonSignerTest is Test {
         assertEq(hex"699e0ca4000000000000000000000000000000000000000000000000000000000000beef00000000000000000000000000000000000000000000000000000000000000a900000000000000000000000000000000000000000000000000000000000000b100000000000000000000000000000000000000000000000000000000000000c100000000000000000000000000000000000000000000000000000000000000d10000000000000000000000000000000000000000000000000bef55718ad600000000000000000000000000000000000000000000000000000000000000000007", abi.encodeCall(LiquidityVault.supplyMorpho, (address(0xbEEF), p, 7)));
     }
 
+    /// A withdrawal's approval, with the number of withdrawals before it (app/onchain/evm.py: withdrawal_digest).
+    function test_python_withdrawal_digest() public {
+        address v2 = address(0xbEEF2);
+        deployCodeTo("LombardMarketV2.sol:LombardMarketV2",
+                     abi.encode(address(0x0B), vm.addr(0xA11CE), address(0x4EE9), address(0xFAC)), v2);
+        LombardMarketV2 mkt = LombardMarketV2(v2);
+        bytes32 sh = keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), uint256(7), address(0xA1), uint256(5e18), uint16(6500), uint64(3),
+                                          uint64(44), uint64(1_800_000_600)));
+        assertEq(keccak256(abi.encodePacked("\x19\x01", mkt.domainSeparator(), sh)), hex"36fd3ffafb983394f9f42f0c622aaa12c07d7d5f3ea1cb5707a0b20351fd94d9");
+    }
+
     /// app/onchain/levels.py calldata, byte for byte.
     function test_python_level_update_calldata() public pure {
         bytes memory sig = new bytes(65);

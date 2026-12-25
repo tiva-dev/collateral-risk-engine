@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, NamedTuple
 
 from app.onchain import evm, rpc
@@ -10,13 +11,18 @@ from app.wallets.spendable import Asset
 
 # Blocks on top of one before what it says counts: some seconds' worth, because the nodes behind one address
 # don't all have the last few. A network's record can say its own (``depth``).
-DEPTHS = {1: 3, 11155111: 3, 42161: 40, 421614: 40}
+DEPTHS = {1: 6, 11155111: 6, 42161: 40, 421614: 40}
 DEPTH = 10
+DEAREST = 3                          # times the network's price of the moment: past that, the price isn't what holds it up
 TRANSFER_TOPIC = "0x" + evm.keccak256(b"Transfer(address,address,uint256)").hex()
 
 
 class GatewayError(RuntimeError):
     """The contract refused the call before anything was sent, or something here isn't set up."""
+
+
+class NotSetUp(RuntimeError):
+    """Something here isn't configured: nobody's payment is declined for it."""
 
 
 class Signed(NamedTuple):
@@ -30,7 +36,7 @@ class Signed(NamedTuple):
 def _key(name: str) -> int:
     raw = os.environ.get(name)
     if not raw or raw == "UNSET":
-        raise GatewayError(f"{name} is not configured")
+        raise NotSetUp(f"{name} is not configured")
     return evm.parse_private_key(raw)
 
 
@@ -46,9 +52,26 @@ class Gateway:
     def deployed(self, network: str, address: str) -> bool:
         return str(rpc.request(self.networks()[network]["rpc"], "eth_getCode", [address, "latest"])) not in ("0x", "")
 
-    def balance(self, network: str, token: str, holder: str) -> int:
+    def at(self, network: str, floor: int) -> int:
+        """The block to read balances at: one that surely has everything up to block ``floor``."""
+        return max(floor, self.head(network))
+
+    def balance(self, network: str, token: str, holder: str, block: int) -> int:
+        """At one named block: a node that doesn't have it yet says so, instead of giving an older balance. Asked again
+        then, since the next answer may come from another node."""
         url = self.networks()[network]["rpc"]
-        return rpc.native_balance(url, holder) if token == chain.NATIVE else rpc.balance_of(url, token, holder)
+        q = ("eth_getBalance", [holder, hex(block)]) if token == chain.NATIVE else (
+            "eth_call", [{"to": token, "data": "0x" + (rpc.selector("balanceOf(address)") + evm.encode((holder, "address"))).hex()}, hex(block)])
+        for attempt in range(3):
+            try:
+                return int(str(rpc.request(url, *q))[:66], 16)
+            except rpc.Reverted:
+                raise
+            except (RuntimeError, ValueError):
+                if attempt == 2:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+        raise AssertionError("unreachable")
 
     def decimals(self, network: str, token: str) -> int:
         d = self.networks()[network]
@@ -65,36 +88,45 @@ class Gateway:
 
     def route(self, network: str, token: str, amount_in: int) -> dict[str, Any]:
         """How to sell it: {adapter, data, price (contract units), at, sig}."""
-        raise GatewayError("no sale route on this network yet")
+        raise NotSetUp("no sale route on this network yet")
 
     # ------------------------------------------------------------ writes
 
-    def prepare(self, network: str, to: str, data: bytes, min_nonce: int) -> Signed:
-        """Sign a transaction from the operator. A call the contract would refuse raises GatewayError here, before
-        anything is sent; a network that doesn't answer, or not well, raises something else. The caller records it,
-        then ``broadcast``."""
-        d, key = self.networks()[network], _key("CRI_WALLETS_OPERATOR_KEY")
-        sender = evm.address_of(key)
+    def estimate(self, network: str, to: str, data: bytes) -> tuple[int, int]:
+        """(gas, price) of a transaction from the operator. A call the contract would refuse raises GatewayError here,
+        before anything is signed; a network that doesn't answer, or not well, raises something else."""
+        d, sender = self.networks()[network], self.operator()
         try:
             gas = rpc.gas_limit(int(rpc.request(d["rpc"], "eth_estimateGas", [{"from": sender, "to": to, "data": "0x" + data.hex()}]), 16))
         except rpc.Reverted as exc:
             raise GatewayError(str(exc)[:300]) from exc
-        price = rpc.gas_price(d["rpc"], int(d["chain_id"]))
-        nonce = max(min_nonce, int(rpc.request(d["rpc"], "eth_getTransactionCount", [sender, "pending"]), 16))
-        return self._sign(network, to, data, nonce, gas, price)
+        return gas, rpc.gas_price(d["rpc"], int(d["chain_id"]))
 
-    def _sign(self, network: str, to: str, data: bytes, nonce: int, gas: int, price: int) -> Signed:
+    def count(self, network: str, block: str = "pending") -> int:
+        """The operator's transactions so far: in blocks (``latest``), or with those that wait (``pending``)."""
+        return int(rpc.request(self.networks()[network]["rpc"], "eth_getTransactionCount", [self.operator(), block]), 16)
+
+    def sign(self, network: str, to: str, data: bytes, nonce: int, gas: int, price: int) -> Signed:
+        """The caller records it, then ``broadcast``."""
         raw = evm.sign_legacy_tx(_key("CRI_WALLETS_OPERATOR_KEY"), nonce=nonce, gas_price=price, gas=gas, to=to,
                                  value=0, data=data, chain_id=int(self.networks()[network]["chain_id"]))
         return Signed(nonce, "0x" + raw.hex(), "0x" + evm.keccak256(raw).hex(), gas, price)
 
     def dearer(self, network: str, to: str, data: bytes, nonce: int, gas: int, price: int) -> Signed | None:
-        """The same transaction, number and all, at a price that gets it mined now. None if the price isn't the trouble."""
+        """The same transaction, number and all, at a price that gets it mined now. None if the price isn't the trouble:
+        a network that stands still would otherwise drive it up, step by step, to hundreds of times what it costs."""
         d = self.networks()[network]
-        want = max(rpc.gas_price(d["rpc"], int(d["chain_id"])), price * 9 // 8 + 1)
-        if want > rpc.gas_ceiling(int(d["chain_id"])):
+        now = rpc.gas_price(d["rpc"], int(d["chain_id"]))
+        want = max(now, price * 9 // 8 + 1)
+        if want > min(now * DEAREST, rpc.gas_ceiling(int(d["chain_id"]))):
             return None
-        return self._sign(network, to, data, nonce, gas, want)
+        return self.sign(network, to, data, nonce, gas, want)
+
+    def fill(self, network: str, nonce: int) -> None:
+        """A transaction to ourselves that uses up a number no payment has, so that those after it can go on."""
+        me = self.operator()
+        gas, price = self.estimate(network, me, b"")
+        self.broadcast(network, self.sign(network, me, b"", nonce, gas, price).raw)
 
     def broadcast(self, network: str, raw: str) -> None:
         h = str(rpc.request(self.networks()[network]["rpc"], "eth_sendRawTransaction", [raw]))
@@ -106,53 +138,62 @@ class Gateway:
         out = str(rpc.request(self.networks()[network]["rpc"], "eth_call", [{"to": to, "data": "0x" + data.hex()}, block]))
         return int(out[2:66] or "0", 16) == 1
 
-    def mined(self, network: str, tx_hash: str) -> bool:
-        """In a block, however new: its money has left the balance."""
+    def mined(self, network: str, tx_hash: str) -> int:
+        """Its block, however new: from that block on, its money has left the balance. Zero: in none."""
         r = rpc.request(self.networks()[network]["rpc"], "eth_getTransactionReceipt", [tx_hash])
-        return bool(r and r.get("blockNumber"))
+        return int(r["blockNumber"], 16) if r and r.get("blockNumber") else 0
 
     def depth(self, network: str) -> int:
         d = self.networks()[network]
         return int(d.get("depth") or DEPTHS.get(int(d["chain_id"]), DEPTH))
 
-    def outcome(self, network: str, hashes: list[str], sender: str, nonce: int, done: tuple[str, bytes] | None = None) -> str:
+    def settled(self, network: str, sender: str) -> tuple[int, int]:
+        """The last block that counts, and how many transactions the operator had made by then."""
+        b = self.head(network) - self.depth(network)
+        return b, int(rpc.request(self.networks()[network]["rpc"], "eth_getTransactionCount", [sender, hex(b)]), 16) if b >= 0 else 0
+
+    def outcome(self, network: str, hashes: list[str], nonce: int, upto: tuple[int, int], done: tuple[str, bytes, bytes | None] | None = None) -> str:
         """confirmed, failed, open, or gone: its number was used and nothing says it was by this transaction.
-        Everything but the receipts is read at one block, ``depth`` under the head: a node that doesn't have that block
-        yet gives an error, never a no. ``done``: what the wallet itself says about the payment, which settles it."""
-        url = self.networks()[network]["rpc"]
-        settled = self.head(network) - self.depth(network)
+        ``upto``: from ``settled``. ``done``: how the wallet itself says that the payment was made, which settles it, and
+        that its owner voided it. Asked at that one block: a node that doesn't have it yet gives an error, never a no."""
+        url, (settled, used) = self.networks()[network]["rpc"], upto
         for h in hashes:
             receipt = rpc.request(url, "eth_getTransactionReceipt", [h])
             if receipt:
                 if int(receipt["blockNumber"], 16) > settled:
                     return "open"
-                return "confirmed" if int(receipt["status"], 16) == 1 else "failed"
-        if settled < 0:
+                # the wallet's word counts for more than the receipt: a refusal may mean that a transaction whose record
+                # was lost had paid already, and a success at an address with no contract that nothing was
+                ok = int(receipt["status"], 16) == 1 if done is None else self._made(network, done, settled)
+                return "confirmed" if ok else "failed"
+        if used <= nonce:
             return "open"
-        if done and self.says(network, *done, hex(settled)):
-            return "confirmed"
-        used = int(rpc.request(url, "eth_getTransactionCount", [sender, hex(settled)]), 16)
-        return "gone" if used > nonce else "open"
+        if done and self.says(network, done[0], done[1], hex(settled)):
+            return "confirmed" if self._made(network, done, settled) else "failed"
+        return "gone"
+
+    def _made(self, network: str, done: tuple[str, bytes, bytes | None] | None, block: int) -> bool:
+        if done is None or not self.says(network, done[0], done[1], hex(block)):
+            return False
+        return done[2] is None or not self.says(network, done[0], done[2], hex(block))
 
     # ------------------------------------------------------------ deposits
 
     def head(self, network: str) -> int:
         return int(rpc.request(self.networks()[network]["rpc"], "eth_blockNumber", []), 16)
 
-    def deposits(self, network: str, wallets: list[str], first: int, last: int) -> list[dict[str, Any]]:
-        """Transfers of the listed tokens to these wallets in these blocks. Raises if the provider won't answer for that many."""
-        return self._transfers(network, wallets, first, last)
-
-    def _transfers(self, network: str, wallets: list[str], first: int, last: int) -> list[dict[str, Any]]:
+    def deposits(self, network: str, wallets: list[str], first: int, last: int, small: bool = False) -> list[dict[str, Any]]:
+        """Transfers of the listed tokens to these wallets in these blocks. Raises if the provider won't answer for that
+        many. ``small``: in as many small questions as it takes."""
         d, out = self.networks()[network], []
-        tokens = [t["token"] for t in d["tokens"] if t["token"] != chain.NATIVE]
-        for i in range(0, len(wallets), 200):
-            topics = [TRANSFER_TOPIC, None, ["0x" + "0" * 24 + w[2:].lower() for w in wallets[i:i + 200]]]
+        tokens, step = [t["token"] for t in d["tokens"] if t["token"] != chain.NATIVE], 20 if small else 200
+        for i, asked in ((i, a) for i in range(0, len(wallets), step) for a in ([[t] for t in tokens] if small else [tokens])):
+            topics = [TRANSFER_TOPIC, None, ["0x" + "0" * 24 + w[2:].lower() for w in wallets[i:i + step]]]
             for x in rpc.request(d["rpc"], "eth_getLogs",
-                                 [{"address": tokens, "fromBlock": hex(first), "toBlock": hex(last), "topics": topics}]):
+                                 [{"address": asked, "fromBlock": hex(first), "toBlock": hex(last), "topics": topics}]):
                 if len(x["topics"]) != 3 or len(x["data"]) < 66 or x.get("removed"):
                     continue                                # an NFT's Transfer has a fourth topic
                 out.append({"token": evm.checksum(x["address"]), "from": evm.checksum("0x" + x["topics"][1][-40:]),
                             "to": evm.checksum("0x" + x["topics"][2][-40:]), "amount": int(x["data"][:66], 16),
-                            "tx_hash": x["transactionHash"], "log": int(x["logIndex"], 16)})
+                            "tx_hash": x["transactionHash"], "log": int(x["logIndex"], 16), "block": int(x["blockNumber"], 16)})
         return out
