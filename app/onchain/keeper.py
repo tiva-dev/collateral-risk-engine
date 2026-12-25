@@ -752,6 +752,14 @@ def _network_pass(items: list[tuple[str, dict[str, Any]]], prices: dict[str, Quo
                 why = r.get("margin_call_held_back") or ((r.get("sale") or {}).get("why") if isinstance(r.get("sale"), dict) else None)
                 if why:
                     out["errors"].append(f"{network}: loan {r['loan_id']} held back: {'; '.join(why)}")
+                for f, what in (("margin_call_refused", "margin call"), ("call_cleared_refused", "clearing its margin call")):
+                    if r.get(f):
+                        out["errors"].append(f"{network}: loan {r['loan_id']} {what} refused: {r[f]}")
+                sale = r.get("sale")
+                if isinstance(sale, dict) and not sale.get("why") and not sale.get("liquidate_tx"):
+                    tried = [x for t in sale.get("tried") or [] for x in t.get("refused") or []]
+                    out["errors"].append(f"{network}: loan {r['loan_id']} should be sold and wasn't: {sale.get('sale')}"
+                                         + (f" ({'; '.join(tried)[:300]})" if tried else ""))
                 if r.get("not_compared"):
                     out["errors"].append(f"{network}: loan {r['loan_id']} not compared with live prices: {r['not_compared']}")
                 if r.get("looks_better_on_chain"):
@@ -806,7 +814,25 @@ def tick(prices: dict[str, Quote]) -> dict[str, Any]:
                 total[k] += v
         except Exception as exc:  # noqa: BLE001 - the other networks' results still count
             total["errors"].append(f"network {cid}: {type(exc).__name__}: {str(exc)[:200]}")
+    total["errors"] += stopped_prices(time.time())
     return total
+
+
+def stopped_prices(now: float) -> list[str]:
+    """Assets without a new price. Coins trade all the time; a stock market can be closed for a long weekend. Nothing is
+    sold or lent on an old price, so without this a feed that stopped would only look calm."""
+    seen: dict[tuple[str, str], None] = {}
+    for d in DEPLOYMENTS.values():
+        if d.get("test_network") and d.get("chain") != "solana" and not d.get("superseded"):
+            seen.update({(a.get("market", "US"), a["symbol"]): None for a in d["assets"].values() if a.get("symbol") and not a.get("independent")})
+    out = []
+    for market, sym in seen:
+        q = Q.newest(market, sym, now)
+        if q is None:
+            out.append(f"prices: {sym} has had none since this service started")
+        elif now - q.at > (Q.MAX_ACT_AGE if market == "CRYPTO" else STALE_FOR):
+            out.append(f"prices: {sym} has had no new one for {(now - q.at) / 3600:.1f} hours")
+    return out
 
 
 def symbols() -> set[str]:

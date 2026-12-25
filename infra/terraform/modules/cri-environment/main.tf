@@ -1603,6 +1603,76 @@ resource "google_monitoring_alert_policy" "log_metrics" {
   notification_channels = local.channels
 }
 
+# The on-chain keeper (rehearsal, 26 Dec 2026): a trouble that lasts 15 minutes is one line, "markets_alarm"
+# (app/onchain/alarms.py), and the watcher says "status" every minute, so its silence is an alarm too.
+resource "google_logging_metric" "markets_alarm" {
+  project = var.project_id
+  name    = "cri_markets_alarm"
+  filter  = "resource.type=\"cloud_run_revision\" AND jsonPayload.watcher=\"markets_alarm\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+  }
+}
+
+resource "google_logging_metric" "watcher_status" {
+  project = var.project_id
+  name    = "cri_watcher_status"
+  filter  = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"cri-watcher\" AND jsonPayload.watcher=\"status\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+  }
+}
+
+resource "google_monitoring_alert_policy" "markets_alarm" {
+  project      = var.project_id
+  display_name = "CRI ${local.env}: markets alarm (prices, margin calls or sales)"
+  combiner     = "OR"
+  conditions {
+    display_name = "a trouble that lasts"
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.markets_alarm.name}\" AND resource.type=\"cloud_run_revision\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_SUM"
+      }
+    }
+  }
+  documentation {
+    mime_type = "text/markdown"
+    content   = "The keeper's words are in the watcher's log: jsonPayload.watcher=\"markets_alarm\", field say. What to do for each: docs/operations/MARKETS_REHEARSAL.md."
+  }
+  notification_channels = local.channels
+}
+
+resource "google_monitoring_alert_policy" "watcher_silent" {
+  count        = var.live_watcher_enabled ? 1 : 0
+  project      = var.project_id
+  display_name = "CRI ${local.env}: the live watcher is silent"
+  combiner     = "OR"
+  conditions {
+    display_name = "no status line for 15 minutes"
+    condition_absent {
+      filter   = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.watcher_status.name}\" AND resource.type=\"cloud_run_revision\""
+      duration = "900s"
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"      # a new release is a new series; the service goes on
+      }
+    }
+  }
+  documentation {
+    mime_type = "text/markdown"
+    content   = "No prices, margin calls or sales are running. Look at the cri-watcher service: docs/operations/MARKETS_REHEARSAL.md."
+  }
+  notification_channels = local.channels
+}
+
 resource "google_monitoring_alert_policy" "sql" {
   for_each = {
     cpu  = ["cloudsql.googleapis.com/database/cpu/utilization", 0.8]

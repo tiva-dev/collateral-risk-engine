@@ -1,0 +1,37 @@
+name: Lombard Markets rehearsal
+
+# Margin call, sale, outages and stolen keys on a private chain (anvil), with the stored contracts, the real deploy
+# script and the keeper's own loop. No network, key or secret of ours is used. docs/operations/MARKETS_REHEARSAL.md
+on:
+  push:
+    branches: ["**"]
+    paths: ["contracts/**", "app/onchain/**", "app/tests/rehearsal.py", "app/tests/test_rehearsal.py", ".github/workflows/markets-rehearsal.yml"]
+  pull_request:
+    paths: ["contracts/**", "app/onchain/**", "app/tests/rehearsal.py", "app/tests/test_rehearsal.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
+        with:
+          version: v1.5.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - name: Dependencies (pinned)
+        run: |
+          (cd contracts && forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git && forge install foundry-rs/forge-std@v1.9.4 --no-git)
+          python -m pip install --require-hashes -r requirements.lock && python -m pip install -r requirements-dev.txt
+      - name: Rehearse
+        run: |
+          set -o pipefail
+          python -m pytest -s -rs app/tests/test_rehearsal.py | tee rehearsal.log
+          if grep -q "skipped" rehearsal.log; then echo "::error::the rehearsal did not run"; exit 1; fi
+          { echo "### Rehearsal"; grep -o "REHEARSAL .*" rehearsal.log | sed 's/REHEARSAL /- /'; } >> "$GITHUB_STEP_SUMMARY"

@@ -455,29 +455,33 @@ class Watcher:
     async def _markets(self) -> None:
         """Lombard Markets (11 Dec 2026): every minute, push live prices to the on-chain oracles and
         check every loan held in the market contracts (app.onchain.keeper)."""
-        from app.onchain import keeper, quotes
+        from app.onchain import alarms, keeper, quotes
         if not keeper.enabled():
             return
         quotes.closes = self._last_close
         while True:
             await asyncio.sleep(60)
-            prices = onchain_prices(self.quotes)
+            prices, troubles = onchain_prices(self.quotes), []  # type: dict[str, Quote], list[str]
             if keeper.role() == "sales":
                 try:
                     prices = await asyncio.to_thread(quotes.own, keeper.symbols())
                 except Exception as exc:  # noqa: BLE001 - with nothing to compare with, the keeper holds back and says so
                     prices = {}
+                    troubles.append(f"prices: own quotes failed: {str(exc)[:200]}")
                     print(json.dumps({"watcher": "own_quotes_failed", "error": str(exc)[:300]}), flush=True)
             try:
                 from app.onchain import solana_keeper
                 sol = await asyncio.to_thread(solana_keeper.tick, prices)
+                troubles += [f"solana: {e}" for e in sol.get("errors") or []]
                 if sol.get("pushed") or sol.get("errors") or any(r.get("margin_call_tx") or r.get("cured_tx") or r.get("sale")
                                                                   or r.get("refused") for r in sol.get("loans") or []):
                     print(json.dumps({"watcher": "markets_solana", **sol}, default=str)[:4000], flush=True)
             except Exception as exc:  # noqa: BLE001
+                troubles.append(f"solana: pass failed: {str(exc)[:200]}")
                 print(json.dumps({"watcher": "markets_solana_failed", "error": str(exc)[:300]}), flush=True)
             try:
                 out = await asyncio.to_thread(keeper.tick, prices)
+                troubles += out.get("errors") or []
                 acted = out.get("pushed") or out.get("errors") or out.get("allocated") or [r for r in out.get("loans") or []
                                                                    if r.get("margin_call_tx") or r.get("past_liquidation_level")]
                 if acted:
@@ -491,7 +495,10 @@ class Watcher:
                 self.stats["markets_ticks"] = self.stats.get("markets_ticks", 0) + 1
             except Exception as exc:  # noqa: BLE001
                 self.stats["errors"] += 1
+                troubles.append(f"markets: pass failed: {str(exc)[:200]}")
                 print(json.dumps({"watcher": "markets_failed", "error": str(exc)[:300]}), flush=True)
+            if tell := alarms.due(troubles, time.time()):                 # a line of its own: the alert policy emails it
+                print(json.dumps({"watcher": "markets_alarm", "say": tell})[:8000], flush=True)
 
     async def _ngx(self) -> None:
         from app.historical_data.ngnmarket import NGNMarketHistoricalProvider
