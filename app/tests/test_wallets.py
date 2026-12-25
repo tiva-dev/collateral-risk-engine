@@ -699,7 +699,7 @@ def test_a_wallet_made_during_a_pass_misses_nothing(w: World, monkeypatch: pytes
     real = w.chain.head
 
     def head(n: str) -> int:                                                 # made while the pass is asking for the head
-        if not late:
+        if n == "base" and not late:
             late.append(w.wallet(ref="late"))
             _log(w, late[0], 7, "0xe")
         return real(n)
