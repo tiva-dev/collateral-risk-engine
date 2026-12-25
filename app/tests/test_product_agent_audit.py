@@ -268,9 +268,10 @@ def test_the_signer_uses_no_stored_quote_it_does_not_see_itself(monkeypatch: pyt
     monkeypatch.setattr(Q, "last_trade", lambda s, now: seen.get(s))
     monkeypatch.setattr(Q, "live_coin", lambda s, now: seen.get(s))
     held = [{"symbol": "TSLA", "market": "US"}, {"symbol": "BTC", "market": "CRYPTO"}, {"symbol": "NVDA", "market": "US"}]
-    good = {"TSLA": {"bid": 399, "ask": 402}, "BTC": {"last": 91_000}}
+    good = {"TSLA": {"bid": 399, "ask": 402}, "BTC": {"bid": 90_900, "ask": 91_100}}
     assert terms.own_check({**good, "NVDA": {"bid": 1, "ask": 1}}, held, "US+CRYPTO", 1.0) == good      # nobody confirms the third
     assert terms.own_check({"TSLA": {"bid": 440, "ask": 441}, "BTC": {"last": 0}}, held, "US+CRYPTO", 1.0) == {}
+    assert terms.own_check({"TSLA": {"bid": 200, "ask": 600}}, held, "US+CRYPTO", 1.0) == {}           # the right middle, and a made-up spread
 
 
 def test_a_crumb_does_not_stop_the_check_of_a_loans_levels(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:

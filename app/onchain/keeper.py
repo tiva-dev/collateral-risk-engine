@@ -93,14 +93,14 @@ def price_of(info: dict[str, Any], prices: dict[str, Quote], fetch: Any = None, 
     now = now or time.time()
     q = prices.get(sym if market == "US" else f"{market}:{sym}")
     if q is not None and now - q.at <= Q.MAX_ACT_AGE:
-        return q
+        return Q.newest(market, sym, now, q)
     if market != "CRYPTO":
-        last = Q.last_trade(sym, now)
-        return last if last is not None and (q is None or last.at > q.at) else q
+        return Q.newest(market, sym, now, q, Q.last_trade(sym, now))
     try:
-        return (fetch or Q.live_coin)(sym, now) or q
+        seen = (fetch or Q.live_coin)(sym, now)
     except Exception:  # noqa: BLE001 - the last one known, with its own time
-        return q
+        seen = None
+    return Q.newest(market, sym, now, q, seen)
 
 
 def token_dollars(d: dict[str, Any], token: str, info: dict[str, Any], px: float) -> float:
@@ -426,9 +426,9 @@ def judge(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote
       - an independent feed's price (Chainlink) counts as the contract counts it;
       - a live quote counts as it is;
       - a last trade from before (a closed stock market) at STALE_GAIN over it, or OLD_GAIN after a long weekend;
-      - an asset no source quotes at all at UNKNOWN times what the chain says. The chain's price may be the thief's, so it
-        can't make a loan look bad; dust stays dust. A US stock always has a last trade, so this means that the
-        provider is down, or that something was listed which nobody quotes. It is reported every pass."""
+      - one this service has not seen quoted since it started at Lombard's last stored close, and OLD_GAIN over it;
+      - an asset with none of these at UNKNOWN times what the chain says, whose price may be the thief's. Dust stays dust.
+        Something was then listed which nobody quotes and Lombard has no history of. It is reported every pass."""
     worth, doubt = 0, {}
     for h in held:
         info: dict[str, Any] = next((i for t, i in d["assets"].items() if t.lower() == h["asset"].lower()), {})
@@ -437,7 +437,7 @@ def judge(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote
             continue
         sym = info.get("symbol") or f"{h['asset']} (not in Lombard's records)"
         try:
-            q = price_of(info, prices, fetch, now)
+            q = price_of(info, prices, fetch, now) or Q.last_close(info.get("market", "US"), info.get("symbol", ""), now)
             live = 0 if q is None else wanted_price(token_dollars(d, h["asset"], info, q.price),
                                                     decimals(d, h["asset"]), decimals(d, loan_token))
         except Exception as exc:  # noqa: BLE001 - can't compare

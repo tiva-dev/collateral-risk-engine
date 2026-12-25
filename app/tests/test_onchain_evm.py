@@ -1,7 +1,15 @@
 """app.onchain.evm against published vectors: Keccak-256, Ethereum addresses and the EIP-712
 specification's own example (Mail from Cow to Bob, signed with keccak256("cow"))."""
+import pytest
+
 from app.onchain import evm, rpc
 from app.onchain.quotes import Quote
+
+
+@pytest.fixture(autouse=True)
+def no_quotes_from_before(monkeypatch):
+    from app.onchain import quotes
+    monkeypatch.setattr(quotes, "_known", {})
 
 
 def test_keccak256_vectors():

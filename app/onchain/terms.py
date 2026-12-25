@@ -76,7 +76,8 @@ def own_check(quotes: dict[str, Any], holdings: list[dict[str, Any]], market: st
     for sym, q in quotes.items():
         try:
             seen = Q.live_coin(sym, now) if of.get(sym) == "CRYPTO" else Q.last_trade(sym, now)
-            mid = (float(q["bid"]) + float(q["ask"])) / 2 if q.get("bid") and q.get("ask") else float(q["last"])
+            bid, ask = float(q["bid"]), float(q["ask"])
+            mid = (bid + ask) / 2 if Q.tight(bid, ask) else 0.0                # a wide one has a true middle and a made-up cost of selling
         except Exception:  # noqa: BLE001 - no answer, or not a quote
             seen, mid = None, 0.0
         if seen is not None and seen.price > 0 and abs(mid / seen.price - 1) <= OWN_APART:

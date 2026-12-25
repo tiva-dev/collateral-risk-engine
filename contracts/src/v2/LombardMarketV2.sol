@@ -103,6 +103,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         Levels opened;
         uint64 levelsSignedTo;      // the last level update's deadline: an older one can't follow it
         uint64 withdrawals;         // each approval of a withdrawal is for the next one: it was judged on what the last left
+        uint64 pendingSigner;       // which of the signers, by number, signed ``pending``
     }
 
     struct Request {
@@ -143,7 +144,8 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
 
     VaultFactory public immutable factory;
     address public riskSigner;
-    uint64 public signerSince;      // tighter levels that waited when the signer changed never take effect
+    uint64 public signerNumber;     // tighter levels that still waited when their signer was replaced never take effect
+    mapping(uint64 => uint64) public replacedAt;
     address public keeper;
     mapping(address => bool) public adapterAllowed;
     mapping(uint64 => bool) public usedNonce;
@@ -214,7 +216,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
 
     function _setKeys(address riskSigner_, address keeper_) internal {
         if (riskSigner_ == address(0) || keeper_ == address(0) || riskSigner_ == keeper_) revert NotAllowed();
-        if (riskSigner != address(0) && riskSigner_ != riskSigner) signerSince = uint64(block.timestamp);
+        if (riskSigner != address(0) && riskSigner_ != riskSigner) replacedAt[signerNumber++] = uint64(block.timestamp);
         riskSigner = riskSigner_;
         keeper = keeper_;
         emit KeysSet(riskSigner_, keeper_);
@@ -487,7 +489,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         Levels memory now_ = _effective(l);
         l.levels = now_;
         if (lv.liquidationBps < now_.liquidationBps || lv.callBps < now_.callBps || lv.targetBps < now_.targetBps) {
-            l.pending = lv;
+            (l.pending, l.pendingSigner) = (lv, signerNumber);
             if (block.timestamp >= l.pendingFrom) l.pendingFrom = uint64(block.timestamp) + _offers[l.offerId].cureWindow;
             emit LevelsUpdated(loanId, lv, l.pendingFrom);
         } else {
@@ -719,11 +721,10 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         return l.levels;
     }
 
-    /// There are tighter levels, waiting or in effect. Not ones that a key replaced since had signed and that still
-    /// waited then.
+    /// There are tighter levels, waiting or in effect. Not ones that still waited when the key that signed them was
+    /// replaced, however often it has been since.
     function _pendingCounts(Loan storage l) internal view returns (bool) {
-        uint256 from = l.pendingFrom;
-        return from != 0 && (from <= signerSince || from - _offers[l.offerId].cureWindow > signerSince);
+        return l.pendingFrom != 0 && (l.pendingSigner == signerNumber || l.pendingFrom <= replacedAt[l.pendingSigner]);
     }
 
     function _slot(Loan storage l, address a) internal view returns (uint256 i) {

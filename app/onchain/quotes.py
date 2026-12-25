@@ -74,10 +74,37 @@ def last_trade(symbol: str, now: float) -> Quote | None:
         return hit[1]
     try:
         q = own({symbol}).get(symbol) if os.environ.get("ALPACA_API_KEY") else None
-    except Exception:  # noqa: BLE001 - the provider is down: no quote, and the caller holds back
+    except Exception:  # noqa: BLE001 - the provider is down: what is known already, with its own time
         q = None
     _last[symbol] = (now, q)
     return q
+
+
+_known: dict[tuple[str, str], Quote] = {}
+_closes: dict[tuple[str, str], tuple[float, Quote | None]] = {}
+closes: Any = None                   # (market, symbol) -> the last close Lombard has stored; set by the service that has a database
+
+
+def newest(market: str, symbol: str, now: float, *quotes: Quote | None) -> Quote | None:
+    """The latest of these and of all that were seen here before. One request that fails must not leave the keeper with
+    nothing but the price on chain, which may be a thief's."""
+    k = (market, symbol)
+    best = max((q for q in (*quotes, _known.get(k)) if q is not None and q.at <= now + 60), key=lambda q: q.at, default=None)
+    if best is not None:
+        _known[k] = best
+    return best
+
+
+def last_close(market: str, symbol: str, now: float) -> Quote | None:
+    """For an asset not seen since this service started. Kept an hour."""
+    k = (market, symbol)
+    hit = _closes.get(k)
+    if hit is None or now - hit[0] > 3_600:
+        try:
+            _closes[k] = hit = (now, closes(market, symbol) if closes else None)
+        except Exception:  # noqa: BLE001 - no database: then there is none
+            return hit[1] if hit else None
+    return hit[1]
 
 
 def agree(a: float, b: float | None) -> bool:

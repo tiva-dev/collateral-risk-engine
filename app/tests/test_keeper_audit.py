@@ -85,6 +85,9 @@ def chain(monkeypatch: pytest.MonkeyPatch) -> Chain:
     monkeypatch.setattr(K.time, "sleep", lambda s: None)
     monkeypatch.setattr(K.Q, "second_source", lambda m, s, now=None: None)
     monkeypatch.setattr(K.Q, "last_trade", lambda s, now: None)
+    monkeypatch.setattr(K.Q, "_known", {})
+    monkeypatch.setattr(K.Q, "_closes", {})
+    monkeypatch.setattr(K.Q, "closes", None)
     monkeypatch.setattr(K, "_done", {})
     monkeypatch.setattr(K, "_compared", {})
     monkeypatch.setattr(K, "_wanted_now", set())
@@ -146,6 +149,7 @@ def test_the_keeper_does_not_act_on_a_price_far_from_the_live_one(chain: Chain) 
     row = K.check_loans("t", 1, live(), NOW)[0]
     assert "24.0% from the live one" in row["margin_call_held_back"][0] and row["sale"]["sale"] == "held back"
     assert not chain.sent
+    K.Q._known.clear()
     row = K.check_loans("t", 1, live(at=NOW - 3600), NOW)[0]                    # nothing live to compare with
     assert "no live price" in row["margin_call_held_back"][0] and not chain.sent
     row = K.check_loans("t", 1, live(76.0), NOW)[0]                             # the price is right after all
@@ -456,6 +460,22 @@ def test_nothing_is_sold_on_a_pushed_price_that_nobody_can_check(chain: Chain, m
     friday, chain.ltv = Quote(300.0, NOW - 2 * 86_400), 9_600
     row = K.check_loans("t", 1, {"CRYPTO:BTC": Quote(45_000.0, NOW)}, NOW)[0]
     assert row["margin_call_tx"] and row["sale"]["asset"] == COIN and row["sale"]["liquidate_tx"]
+
+
+def test_one_failed_request_after_hours_of_walking_the_price_sells_nothing(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    chain.held = {0: {STOCK: 225 * 10**18, COIN: 10**8}}
+    chain.debt, chain.ltv = 108_000 * 10**6, 11_800                                             # really 60%
+    chain.price[STOCK] = (K.wanted_price(8.0), NOW - 60)                                        # 400 before: ten times this is nothing
+    K.check_loans("t", 1, live(400.0), NOW - 600)
+    assert not chain.sent
+    row = K.check_loans("t", 1, {}, NOW + 86_400 * 3)[0]                                        # no source answers any more
+    assert row["margin_call_held_back"] and not chain.sent
+    monkeypatch.setattr(K.Q, "_known", {})                                                      # and the service has just started again
+    monkeypatch.setattr(K.Q, "closes", lambda market, symbol: Quote({"ACME": 395.0, "BTC": 89_000.0}[symbol], NOW - 90_000))
+    row = K.check_loans("t", 1, {}, NOW)[0]
+    assert row["margin_call_held_back"] and not chain.sent
+    chain.debt = 280_000 * 10**6                                                                # bad even at half as much again
+    assert K.check_loans("t", 1, {}, NOW)[0]["margin_call_tx"]
 
 
 def test_the_last_trade_is_asked_for_once_a_minute(monkeypatch: pytest.MonkeyPatch) -> None:

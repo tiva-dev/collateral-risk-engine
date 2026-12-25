@@ -446,12 +446,19 @@ class Watcher:
         except Exception:  # noqa: BLE001
             return set()
 
+    def _last_close(self, market: str, symbol: str) -> Quote | None:
+        with self.platform.db.transaction("*") as c:
+            r = c.fetchone("SELECT bar_date, close FROM product_market_bars WHERE market=%s AND symbol=%s "
+                           "ORDER BY bar_date DESC, revision DESC LIMIT 1", (market, symbol))
+        return Quote(float(r["close"]), unix(f"{r['bar_date']}T00:00:00+00:00")) if r else None
+
     async def _markets(self) -> None:
         """Lombard Markets (11 Dec 2026): every minute, push live prices to the on-chain oracles and
         check every loan held in the market contracts (app.onchain.keeper)."""
         from app.onchain import keeper, quotes
         if not keeper.enabled():
             return
+        quotes.closes = self._last_close
         while True:
             await asyncio.sleep(60)
             prices = onchain_prices(self.quotes)

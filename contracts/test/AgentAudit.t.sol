@@ -748,6 +748,21 @@ contract AgentAuditTest is ReviewBase {
         assertEq(mkt.levelsNow(id).liquidationBps, 7500);
     }
 
+    /// Nor do they come back when the key is replaced once more, after their date.
+    function test_a_second_replacement_brings_no_dead_levels_back() public {
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 10_000e6);
+        uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_300_000e6);
+        _levels(id, 5100, 6100, 4100);
+        vm.startPrank(admin);
+        mkt.setKeys(address(0x9999), keeper);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
+        mkt.setKeys(address(0x9998), keeper);
+        vm.stopPrank();
+        assertEq(mkt.loan(id).pendingFrom, 0);
+        assertEq(mkt.levelsNow(id).liquidationBps, 8000);
+    }
+
     /// Two approvals, each for what is left if the other isn't used.
     function test_a_withdrawal_is_approved_for_what_the_last_one_left() public {
         LombardVault v = _vault(bob);
