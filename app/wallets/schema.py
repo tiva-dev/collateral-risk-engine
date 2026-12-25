@@ -47,6 +47,24 @@ CREATE TABLE IF NOT EXISTS wallet_scan (
 );
 """
 
+# The operator's next transaction number on each network. No partner's row and no partner's to see: not under row-level
+# security, which would hide other partners' numbers from the one asking (agents' audit, 25 Dec 2026).
+M28 = """
+CREATE TABLE IF NOT EXISTS wallet_numbers (
+  network TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  next INTEGER NOT NULL,
+  PRIMARY KEY (network, sender)
+);
+INSERT INTO wallet_numbers (network, sender, next)
+  SELECT network, sender, MAX(nonce) + 1 FROM wallet_transactions WHERE nonce IS NOT NULL GROUP BY network, sender
+  ON CONFLICT (network, sender) DO NOTHING;
+"""
+M28_PG = """
+ALTER TABLE wallet_transactions DROP CONSTRAINT IF EXISTS wallet_transactions_sent;
+ALTER TABLE wallet_transactions ADD CONSTRAINT wallet_transactions_sent CHECK (status<>'submitted' OR (nonce IS NOT NULL AND raw_tx<>'')) NOT VALID;
+"""
+
 
 def rls() -> str:
     return "".join(f"""

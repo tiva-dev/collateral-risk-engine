@@ -447,6 +447,9 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
       + _billing.revoke() + _sources.revoke(), "sqlite": _wallets.M26}),
     (27, "levels of open on-chain loans (product jobs); no stored answer keeps a key or signing secret",
      {"postgres": _product.M27_POSTGRES + M27, "sqlite": M27}),
+    (28, "the wallet operator's transaction numbers; a sent transaction always has its number",
+     {"postgres": _wallets.M28 + _wallets.M28_PG + _grants() + _intel.revoke() + _credits.revoke() + _billing.revoke() + _sources.revoke(),
+      "sqlite": _wallets.M28}),
 ]
 
 

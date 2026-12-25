@@ -505,18 +505,18 @@ resource "google_secret_manager_secret_version" "provider_placeholder" {
 resource "google_secret_manager_secret_iam_member" "access" {
   # the price and keeper services get their own login, and nothing that makes or checks API keys
   for_each = merge({ for k, e in local.markets_own_sas : "markets-${k}-db" => ["cri-database-url-watch", e] }, {
-      "api-db"         = ["cri-database-url-app", google_service_account.api.email]
-      "api-pepper"     = ["cri-api-key-pepper", google_service_account.api.email]
-      "worker-db"      = ["cri-database-url-app", google_service_account.worker.email]
-      "worker-pepper"  = ["cri-api-key-pepper", google_service_account.worker.email]
-      "jobs-db"        = ["cri-database-url-app", google_service_account.jobs.email]
-      "jobs-pepper"    = ["cri-api-key-pepper", google_service_account.jobs.email]
-      "migr-db-owner"  = ["cri-database-url-owner", google_service_account.migrator.email]
-      "migr-pepper"    = ["cri-api-key-pepper", google_service_account.migrator.email]
-      "migr-admin"     = ["cri-admin-api-key", google_service_account.migrator.email]
-      "migr-sandbox"   = ["cri-sandbox-api-key", google_service_account.migrator.email]
-      "deploy-sandbox" = ["cri-sandbox-api-key", google_service_account.deployer.email]
-      "deploy-admin"   = ["cri-admin-api-key", google_service_account.deployer.email]
+    "api-db"         = ["cri-database-url-app", google_service_account.api.email]
+    "api-pepper"     = ["cri-api-key-pepper", google_service_account.api.email]
+    "worker-db"      = ["cri-database-url-app", google_service_account.worker.email]
+    "worker-pepper"  = ["cri-api-key-pepper", google_service_account.worker.email]
+    "jobs-db"        = ["cri-database-url-app", google_service_account.jobs.email]
+    "jobs-pepper"    = ["cri-api-key-pepper", google_service_account.jobs.email]
+    "migr-db-owner"  = ["cri-database-url-owner", google_service_account.migrator.email]
+    "migr-pepper"    = ["cri-api-key-pepper", google_service_account.migrator.email]
+    "migr-admin"     = ["cri-admin-api-key", google_service_account.migrator.email]
+    "migr-sandbox"   = ["cri-sandbox-api-key", google_service_account.migrator.email]
+    "deploy-sandbox" = ["cri-sandbox-api-key", google_service_account.deployer.email]
+    "deploy-admin"   = ["cri-admin-api-key", google_service_account.deployer.email]
   })
   project   = var.project_id
   secret_id = google_secret_manager_secret.generated[each.value[0]].secret_id
@@ -1228,7 +1228,7 @@ resource "google_cloud_run_v2_service" "watcher" {
   }
   # first-time creation: the runtime identity must already read its secrets (production, 15 Dec 2026)
   depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access,
-    google_secret_manager_secret_iam_member.provider_access_markets, google_secret_manager_secret_iam_member.markets_key_reader]
+  google_secret_manager_secret_iam_member.provider_access_markets, google_secret_manager_secret_iam_member.markets_key_reader]
 }
 
 # Margin calls and sales on their own identity, with quotes it reads itself (not the watcher's): a price key in the wrong
@@ -1311,7 +1311,7 @@ resource "google_cloud_run_v2_service" "keeper" {
   }
   # first-time creation: the runtime identity must already read its secrets (production, 15 Dec 2026)
   depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access,
-    google_secret_manager_secret_iam_member.provider_access_markets, google_secret_manager_secret_iam_member.markets_key_reader]
+  google_secret_manager_secret_iam_member.provider_access_markets, google_secret_manager_secret_iam_member.markets_key_reader]
 }
 
 resource "google_cloud_run_v2_job" "jobs" {
