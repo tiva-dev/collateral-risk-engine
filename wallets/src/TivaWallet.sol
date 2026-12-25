@@ -78,7 +78,12 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
         // USDC first: if enough arrived since the payment was planned, nothing is sold
         if (sales.length != 0 && usdc.balanceOf(address(this)) < amount) {
             uint256 got;
-            for (uint256 i; i < sales.length; ++i) got += _sell(id, sales[i], usdc);
+            uint256 worth;
+            for (uint256 i; i < sales.length; ++i) {
+                (uint256 g, uint256 v) = _sell(id, sales[i], usdc);
+                (got, worth) = (got + g, worth + v);
+            }
+            hub.countLoss(worth, got);
             // no sale larger than the payment, give or take a tenth and a dollar. (Measured on the sale alone: a
             // small gift arriving first can't make a payment fail.)
             if (got > amount + amount / 10 + hub.oneUsdc()) revert SoldTooMuch();
@@ -87,8 +92,9 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
         emit Debited(id, to, amount);
     }
 
-    function _sell(bytes32 id, Sale calldata s, IERC20 usdc) internal returns (uint256 got) {
-        (uint256 floor,) = hub.floorFor(s);
+    function _sell(bytes32 id, Sale calldata s, IERC20 usdc) internal returns (uint256 got, uint256 worth) {
+        uint256 floor;
+        (floor, worth) = hub.floorFor(s);
         IERC20 token = IERC20(s.token);
         uint256 tokens = token.balanceOf(address(this));
         if (tokens < s.amountIn && s.token == hub.wrappedNative()) {
@@ -128,11 +134,10 @@ contract TivaWallet is ReentrancyGuard, EIP712Clone {
 
     // ------------------------------------------------------------------ a child to its parent
 
-    /// Everything (the largest number) or part of a balance to the parent: anyone for a child that sweeps,
-    /// only the operator for one that holds its balance.
-    function toParent(address token, uint256 amount) external nonReentrant {
+    /// Everything (the largest number) or part of a balance to the parent. Only the operator, also for a child that
+    /// sweeps: anyone else could move the money from under a payment already approved.
+    function toParent(address token, uint256 amount) external onlyOperator nonReentrant {
         if (parent == address(0)) revert NotAllowed();
-        if (!autoSweep && !hub.operator(msg.sender)) revert NotAllowed();
         emit SentToParent(token, _move(token, amount, parent));
     }
 

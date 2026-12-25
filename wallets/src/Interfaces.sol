@@ -40,5 +40,6 @@ interface IWalletHub {
     function wrappedNative() external view returns (address);
     function operator(address) external view returns (bool);
     function destination(address) external view returns (bool);
+    function countLoss(uint256 worth, uint256 got) external;
     function floorFor(Sale calldata s) external view returns (uint256 usdcFloor, uint256 usdcWorth);
 }
