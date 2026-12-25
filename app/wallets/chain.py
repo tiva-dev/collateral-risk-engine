@@ -126,6 +126,10 @@ def debited_calldata(did: bytes) -> bytes:
     return rpc.selector("debited(bytes32)") + did
 
 
+def operator_calldata(who: str) -> bytes:
+    return rpc.selector("operator(address)") + evm.encode((who, "address"))
+
+
 def used_nonce_calldata(nonce: int) -> bytes:
     return rpc.selector("usedNonce(uint256)") + evm.encode((nonce, "uint256"))
 

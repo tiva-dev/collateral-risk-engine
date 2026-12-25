@@ -306,6 +306,9 @@ contract WalletsTest is Base {
         vm.stopPrank();
         vm.prank(GUARD);
         hub.dropAsset(address(weth));
+        vm.prank(ADMIN);
+        vm.expectRevert(WalletHub.BadValue.selector);      // nothing to resume, and no shield to be had from it
+        hub.resumeAsset(address(weth));
         vm.warp(vm.getBlockTimestamp() + 3 days);
         ethFeed.set(ETH, block.timestamp);
         Sale[] memory s = _sale(weth, 0.01e18, ETH, address(via));
@@ -470,11 +473,14 @@ contract WalletsTest is Base {
     /// A stolen operator key sells customers' assets at the floor, again and again, through its own pool.
     function test_what_sales_may_lose_in_a_day_is_limited() public {
         vm.prank(ADMIN);
-        hub.setDailyLossLimit(2_000e6);                    // lower: at once, but not so low that sales stop
-        assertEq(hub.dailyLossLimit(), 2_000e6);
+        hub.setDailyLossLimit(5_000e6);                    // half: at once
+        assertEq(hub.dailyLossLimit(), 5_000e6);
+        vm.prank(ADMIN);
+        hub.setDailyLossLimit(2_500e6);                    // half of that: not
+        assertEq(hub.dailyLossLimit(), 5_000e6);
         vm.prank(ADMIN);
         hub.setDailyLossLimit(1e6);
-        assertEq(hub.dailyLossLimit(), 2_000e6);
+        assertEq(hub.dailyLossLimit(), 5_000e6);
         vm.warp(block.timestamp + 2 days);
         wiki.mint(address(wallet), 1_000_000e18);
         router.set(0, 9_600);

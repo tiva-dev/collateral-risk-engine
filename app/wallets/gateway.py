@@ -14,7 +14,7 @@ from app.wallets.spendable import Asset
 # don't all have the last few. A network's record can say its own (``depth``).
 DEPTHS = {1: 6, 11155111: 6, 42161: 40, 421614: 40}
 DEPTH = 10
-LEAST_GAS = 120_000                  # no call to a wallet costs less: an estimate below it was made where the wallet isn't yet
+LEAST_GAS = 45_000                   # no call to a wallet costs less: an estimate below it was made where the wallet isn't yet
 DEBITED_TOPIC = "0x" + evm.keccak256(b"Debited(bytes32,address,uint256)").hex()
 DEAREST = 3                          # times the network's price of the moment: past that, the price isn't what holds it up
 TRANSFER_TOPIC = "0x" + evm.keccak256(b"Transfer(address,address,uint256)").hex()
@@ -110,7 +110,9 @@ class Gateway:
                 if not block or not re.search(r"param|argument|unsupported", str(exc), re.IGNORECASE):
                     raise
                 got = rpc.request(d["rpc"], "eth_estimateGas", ask)              # a node that takes no block here
-            gas = max(LEAST_GAS, rpc.gas_limit(int(got, 16)))
+            if data and int(got, 16) < LEAST_GAS:
+                raise RuntimeError(f"{int(got, 16)} gas: this node doesn't have the wallet yet")
+            gas = rpc.gas_limit(int(got, 16))
         except rpc.Reverted as exc:
             raise GatewayError(str(exc)[:300]) from exc
         return gas, rpc.gas_price(d["rpc"], int(d["chain_id"]))
@@ -190,15 +192,18 @@ class Gateway:
             return False
         return done[2] is None or not self.says(network, done[0], done[2], hex(block))
 
-    def paid(self, network: str, wallet: str, did: bytes) -> int | None:
-        """What the wallet paid under this id, from its own log. None: the provider doesn't say."""
+    def paid(self, network: str, wallet: str, did: bytes) -> int:
+        """What the wallet paid under this id, from its own log. Raises if the provider doesn't say."""
         d = self.networks()[network]
-        try:
-            logs = rpc.request(d["rpc"], "eth_getLogs", [{"address": wallet, "fromBlock": hex(int(d["start_block"])), "toBlock": "latest",
-                                                          "topics": [DEBITED_TOPIC, "0x" + did.hex()]}])
-            return int(logs[0]["data"][:66], 16) if logs else None
-        except (RuntimeError, OSError, KeyError, ValueError):
-            return None
+        logs = rpc.request(d["rpc"], "eth_getLogs", [{"address": wallet, "fromBlock": hex(int(d["start_block"])), "toBlock": "latest",
+                                                      "topics": [DEBITED_TOPIC, "0x" + did.hex()]}])
+        if not logs:
+            raise RuntimeError("the payment is made, and this node has no log of it")
+        return int(logs[0]["data"][:66], 16)
+
+    def never(self, network: str, sender: str, block: int, done: tuple[str, bytes, bytes | None] | None) -> bool:
+        """A transaction from this sender can't happen any more: the hub doesn't list it, and it hasn't happened."""
+        return not self.says(network, self.networks()[network]["hub"], chain.operator_calldata(sender), hex(block)) and not self._made(network, done, block)
 
     # ------------------------------------------------------------ deposits
 
