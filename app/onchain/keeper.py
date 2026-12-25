@@ -636,10 +636,13 @@ def _check_loan(d: dict[str, Any], network: str, key: int, loan_id: int, st: dic
     if ltv <= seen_as and now - _compared.get((network, loan_id), float("-inf")) >= LOOK_WHILE_FINE:
         # a price kept too high hides a bad loan: nothing can be called on it, but it is said
         _compared[(network, loan_id)] = now
-        loan_token = next(iter(d["loan_tokens"]))
-        worth, _ = judge(d, holdings(d, loan_id, loan_token, now)[1], prices, now, loan_token)
-        if worth and st["debt"] * 10_000 > worth * seen_as:
-            row["looks_better_on_chain"] = f"{st['debt'] / worth:.1%} by the live prices, {ltv / 100:.1f}% on chain"
+        try:                                             # what was done above is reported whatever happens here
+            loan_token = next(iter(d["loan_tokens"]))
+            worth, _ = judge(d, holdings(d, loan_id, loan_token, now)[1], prices, now, loan_token)
+            if worth and st["debt"] * 10_000 > worth * seen_as:
+                row["looks_better_on_chain"] = f"{st['debt'] / worth:.1%} by the live prices, {ltv / 100:.1f}% on chain"
+        except Exception as exc:  # noqa: BLE001
+            row["not_compared"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     called_out = bool(deadline) and not lapsed and now >= deadline and ltv > call_bps
     if ltv > liq_bps or called_out or matured:
         row["past_liquidation_level"] = ltv > liq_bps
@@ -749,6 +752,8 @@ def _network_pass(items: list[tuple[str, dict[str, Any]]], prices: dict[str, Quo
                 why = r.get("margin_call_held_back") or ((r.get("sale") or {}).get("why") if isinstance(r.get("sale"), dict) else None)
                 if why:
                     out["errors"].append(f"{network}: loan {r['loan_id']} held back: {'; '.join(why)}")
+                if r.get("not_compared"):
+                    out["errors"].append(f"{network}: loan {r['loan_id']} not compared with live prices: {r['not_compared']}")
                 if r.get("looks_better_on_chain"):
                     out["errors"].append(f"{network}: loan {r['loan_id']} is past its call level: {r['looks_better_on_chain']}")
         except Exception as exc:  # noqa: BLE001
