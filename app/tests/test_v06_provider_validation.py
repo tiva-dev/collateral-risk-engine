@@ -51,7 +51,7 @@ class V06ProviderValidationTests(unittest.TestCase):
         self.assertIn('--stress "$STRESS"', text)
         self.assertIn("data/simulation_results/**/checkpoints/*.json", text)
         self.assertIn("data/historical_cache/normalized/**", text)
-        self.assertIn("uses: actions/cache@v4", text)
+        self.assertIn("uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4", text)
         self.assertIn("path: data/historical_cache", text)
 
     def test_fx_plan_requests_only_independent_currency_curves(self):
