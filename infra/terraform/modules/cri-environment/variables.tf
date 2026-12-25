@@ -174,3 +174,15 @@ variable "markets_split_keys" {
   type        = bool
   default     = false
 }
+
+variable "markets_kms_signer" {
+  description = "Lombard Markets' EVM risk signer as a Cloud KMS hardware key (about USD 2.50 a month, plus a few cents of signatures). Required before any main network."
+  type        = bool
+  default     = false
+}
+
+variable "markets_kms_signer_in_use" {
+  description = "Sign with the KMS key. Turn on together with setKeys(new signer, same keeper) on every market."
+  type        = bool
+  default     = false
+}

@@ -98,39 +98,44 @@ def _load_network_records() -> None:
     import json
     from pathlib import Path
     for f in sorted((Path(__file__).parent / "networks").glob("*.json")):
-        rec = json.loads(f.read_text())
-        key = rec["key"]
-        gas = rec.get("gas", "ETH")
-        wn = (rec.get("wrapped_native") or "").lower()
-        tokens: dict[str, dict[str, Any]] = {}
-        for a in rec["assets"]:
-            if a["token"].lower() == wn:
-                # the chain's native coin, held as itself or wrapped (vault v2): priced as the coin
-                tokens[a["token"]] = {"symbol": gas, "market": "CRYPTO", "decimals": int(a["decimals"]),
-                                      "name": a["symbol"], "native": True}
-            else:
-                tokens[a["token"]] = {"symbol": a["symbol"], "market": "CRYPTO" if a["symbol"] in ("BTC", "ETH") else "US",
-                                      "decimals": int(a["decimals"])}
-            for k in ("independent", "multiplier"):       # a Chainlink feed; how the token follows its share
-                if a.get(k) is not None:
-                    tokens[a["token"]][k] = a[k]
-        DEPLOYMENTS[key] = {
-            "chain_id": int(rec["chain_id"]), "test_network": True, "rpc": rec["rpc"], "version": 2,
-            "market": rec["market"], "factory": rec["factory"],
-            "loan_tokens": {rec["tusd"]: {"symbol": "tUSD", "decimals": 6, "currency": "USD"}},
-            "assets": tokens, "oracles": {a["token"]: a["oracle"] for a in rec["assets"]},
-            "max_slippage_bps": 500,
-            "sale": {"quote": {"adapter": rec["quote_adapter"], "test_maker": True}},
-            "borrowers": list(DEPLOYMENTS["robinhood-testnet"]["borrowers"]),
-            "liquidity_factory": rec.get("liquidity_factory"), "liquidity_vaults": [],
-        }
-        # vault v2 (16 Dec 2026): native coin, cross-network sends (CCTP)
-        for k in ("wrapped_native", "vault_impl", "cctp_adapter", "cctp_usdc", "cctp_domain", "price_updater",
-                  "morpho", "morpho_irm", "stock_markets", "stock_markets_opened", "push_move", "push_age", "price_times"):
-            if rec.get(k) is not None:
-                DEPLOYMENTS[key][k] = rec[k]
-        NETWORK_LABELS[key] = {"label": rec["label"], "mark": rec.get("mark", key.split("-")[0]), "gas": rec.get("gas", "ETH"),
-                               "explorer": rec.get("explorer"), "order": int(rec.get("order", 50))}
+        add_network(json.loads(f.read_text()))
+
+
+def add_network(rec: dict[str, Any]) -> str:
+    """One recorded test-network deployment (networks/*.json, or the rehearsal's own chain). Returns its key."""
+    key = rec["key"]
+    gas = rec.get("gas", "ETH")
+    wn = (rec.get("wrapped_native") or "").lower()
+    tokens: dict[str, dict[str, Any]] = {}
+    for a in rec["assets"]:
+        if a["token"].lower() == wn:
+            # the chain's native coin, held as itself or wrapped (vault v2): priced as the coin
+            tokens[a["token"]] = {"symbol": gas, "market": "CRYPTO", "decimals": int(a["decimals"]),
+                                  "name": a["symbol"], "native": True}
+        else:
+            tokens[a["token"]] = {"symbol": a["symbol"], "market": "CRYPTO" if a["symbol"] in ("BTC", "ETH") else "US",
+                                  "decimals": int(a["decimals"])}
+        for k in ("independent", "multiplier"):       # a Chainlink feed; how the token follows its share
+            if a.get(k) is not None:
+                tokens[a["token"]][k] = a[k]
+    DEPLOYMENTS[key] = {
+        "chain_id": int(rec["chain_id"]), "test_network": True, "rpc": rec["rpc"], "version": 2,
+        "market": rec["market"], "factory": rec["factory"],
+        "loan_tokens": {rec["tusd"]: {"symbol": "tUSD", "decimals": 6, "currency": "USD"}},
+        "assets": tokens, "oracles": {a["token"]: a["oracle"] for a in rec["assets"]},
+        "max_slippage_bps": 500,
+        "sale": {"quote": {"adapter": rec["quote_adapter"], "test_maker": True}},
+        "borrowers": list(DEPLOYMENTS["robinhood-testnet"]["borrowers"]),
+        "liquidity_factory": rec.get("liquidity_factory"), "liquidity_vaults": [],
+    }
+    # vault v2 (16 Dec 2026): native coin, cross-network sends (CCTP)
+    for k in ("wrapped_native", "vault_impl", "cctp_adapter", "cctp_usdc", "cctp_domain", "price_updater",
+              "morpho", "morpho_irm", "stock_markets", "stock_markets_opened", "push_move", "push_age", "price_times"):
+        if rec.get(k) is not None:
+            DEPLOYMENTS[key][k] = rec[k]
+    NETWORK_LABELS[key] = {"label": rec["label"], "mark": rec.get("mark", key.split("-")[0]), "gas": rec.get("gas", "ETH"),
+                           "explorer": rec.get("explorer"), "order": int(rec.get("order", 50))}
+    return key
 
 
 _load_network_records()

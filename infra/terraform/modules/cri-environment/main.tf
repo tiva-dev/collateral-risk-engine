@@ -27,7 +27,7 @@ locals {
     environment = var.environment
     managed_by  = "terraform"
   }
-  services = [
+  services = concat(var.markets_kms_signer ? ["cloudkms.googleapis.com"] : [], [
     "artifactregistry.googleapis.com",
     "cloudscheduler.googleapis.com",
     "cloudtasks.googleapis.com",
@@ -46,7 +46,7 @@ locals {
     "cloudresourcemanager.googleapis.com",
     # Verifying the public domain (uselombard.io) for Cloud Run domain mappings (11 Dec 2026).
     "siteverification.googleapis.com",
-  ]
+  ])
 }
 
 data "google_project" "this" {
@@ -580,6 +580,47 @@ locals {
   } : {}
 }
 
+# Lombard's EVM risk signer in Cloud KMS (var.markets_kms_signer): made inside Google's hardware, and never leaves it, so
+# it can be used by a thief only while the thief has the service. The services that sign get the right to sign, and no more
+# (app/onchain/kms_signer.py). Each market's owner must then name the new signer (setKeys); until all have, the services
+# must not be given its name, so it is wired in a second step (var.markets_kms_signer_in_use).
+resource "google_kms_key_ring" "markets" {
+  count      = var.markets_kms_signer ? 1 : 0
+  project    = var.project_id
+  name       = "cri-markets"
+  location   = var.region
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_kms_crypto_key" "risk_signer" {
+  count    = var.markets_kms_signer ? 1 : 0
+  name     = "markets-risk-signer"
+  key_ring = google_kms_key_ring.markets[0].id
+  purpose  = "ASYMMETRIC_SIGN"
+  version_template {
+    algorithm        = "EC_SIGN_SECP256K1_SHA256"
+    protection_level = "HSM" # Google offers this curve in hardware only
+  }
+  destroy_scheduled_duration = "2592000s" # thirty days to take a deletion back
+  labels                     = local.labels
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "google_kms_crypto_key_iam_member" "risk_signer" {
+  for_each      = var.markets_kms_signer ? { jobs = google_service_account.jobs.email, worker = google_service_account.worker.email } : {}
+  crypto_key_id = google_kms_crypto_key.risk_signer[0].id
+  role          = "roles/cloudkms.signerVerifier"
+  member        = "serviceAccount:${each.value}"
+}
+
+locals {
+  markets_kms_env = var.markets_kms_signer && var.markets_kms_signer_in_use ? {
+    CRI_MARKETS_RISK_SIGNER_KMS = "${google_kms_crypto_key.risk_signer[0].id}/cryptoKeyVersions/1"
+  } : {}
+}
+
 resource "google_secret_manager_secret" "markets_key" {
   for_each  = local.markets_keys
   project   = var.project_id
@@ -873,7 +914,7 @@ resource "google_cloud_run_v2_service" "worker" {
         cpu_idle = true
       }
       dynamic "env" {
-        for_each = merge(local.common_env, { CRI_SERVICE_ROLE = "worker" })
+        for_each = merge(local.common_env, local.markets_kms_env, { CRI_SERVICE_ROLE = "worker" })
         content {
           name  = env.key
           value = env.value
@@ -1347,7 +1388,7 @@ resource "google_cloud_run_v2_job" "jobs" {
           }
         }
         dynamic "env" {
-          for_each = merge(local.common_env, {
+          for_each = merge(local.common_env, each.key == "cri-product" ? local.markets_kms_env : {}, {
             CRI_SERVICE_ROLE          = "job"
             CRI_RESEARCH_BUCKET       = google_storage_bucket.research.name
             CRI_RESEARCH_DATA_BUCKET  = google_storage_bucket.research_data.name
@@ -1599,6 +1640,76 @@ resource "google_monitoring_alert_policy" "log_metrics" {
         per_series_aligner = "ALIGN_SUM"
       }
     }
+  }
+  notification_channels = local.channels
+}
+
+# The on-chain keeper (rehearsal, 26 Dec 2026): a trouble that lasts 15 minutes is one line, "markets_alarm"
+# (app/onchain/alarms.py), and the watcher says "status" every minute, so its silence is an alarm too.
+resource "google_logging_metric" "markets_alarm" {
+  project = var.project_id
+  name    = "cri_markets_alarm"
+  filter  = "resource.type=\"cloud_run_revision\" AND jsonPayload.watcher=\"markets_alarm\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+  }
+}
+
+resource "google_logging_metric" "watcher_status" {
+  project = var.project_id
+  name    = "cri_watcher_status"
+  filter  = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"cri-watcher\" AND jsonPayload.watcher=\"status\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+  }
+}
+
+resource "google_monitoring_alert_policy" "markets_alarm" {
+  project      = var.project_id
+  display_name = "CRI ${local.env}: markets alarm (prices, margin calls or sales)"
+  combiner     = "OR"
+  conditions {
+    display_name = "a trouble that lasts"
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.markets_alarm.name}\" AND resource.type=\"cloud_run_revision\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_SUM"
+      }
+    }
+  }
+  documentation {
+    mime_type = "text/markdown"
+    content   = "The keeper's words are in the watcher's log: jsonPayload.watcher=\"markets_alarm\", field say. What to do for each: docs/operations/MARKETS_REHEARSAL.md."
+  }
+  notification_channels = local.channels
+}
+
+resource "google_monitoring_alert_policy" "watcher_silent" {
+  count        = var.live_watcher_enabled ? 1 : 0
+  project      = var.project_id
+  display_name = "CRI ${local.env}: the live watcher is silent"
+  combiner     = "OR"
+  conditions {
+    display_name = "no status line for 15 minutes"
+    condition_absent {
+      filter   = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.watcher_status.name}\" AND resource.type=\"cloud_run_revision\""
+      duration = "900s"
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM" # a new release is a new series; the service goes on
+      }
+    }
+  }
+  documentation {
+    mime_type = "text/markdown"
+    content   = "No prices, margin calls or sales are running. Look at the cri-watcher service: docs/operations/MARKETS_REHEARSAL.md."
   }
   notification_channels = local.channels
 }
