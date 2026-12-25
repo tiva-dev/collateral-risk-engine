@@ -34,7 +34,7 @@ Four-eyes rules:
 `GET /product/whoami` returns your tenant, its kind and your product roles.
 
 Every `POST`, `PUT` and `DELETE` accepts an `Idempotency-Key` header:
-- a retried request with the same key and body returns the original response, with `Idempotent-Replayed: true`;
+- a retried request with the same key and body returns the original response, with `Idempotent-Replayed: true`, for 30 days (after that the key is forgotten; a wallet payment's `reference` is remembered for good);
 - the same key with a different body is rejected with `422`.
 
 ## 2. Lending policy (`/product/policies`)

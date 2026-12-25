@@ -6,6 +6,9 @@ on:
     branches: ['**']
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   quality-gates:
     runs-on: ubuntu-latest
@@ -32,7 +35,7 @@ jobs:
       - name: Bandit (fail on medium or high severity)
         run: python -m bandit -q -r app -x app/tests --severity-level medium
       - name: Dependency vulnerability audit
-        run: python -m pip_audit -r requirements.txt
+        run: python -m pip_audit -r requirements.txt && python -m pip_audit --require-hashes -r requirements.lock
       - name: Byte-compile
         run: python -m compileall -q app research
       - name: Build package

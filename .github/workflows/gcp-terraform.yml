@@ -97,6 +97,7 @@ jobs:
         run: |
           url=$(jq -r '.probe_url // ""' infra/requests/terraform.json)
           if [ -n "$url" ]; then
+            [[ "$url" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "::error::probe_url must be a plain https address"; exit 1; }
             nohup bash -c "while true; do c=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' $url/ready); echo \"\$(date -u +%s) \$c\" >> /tmp/probe.log; sleep 2; done" >/dev/null 2>&1 &
             echo $! > /tmp/probe.pid
           fi

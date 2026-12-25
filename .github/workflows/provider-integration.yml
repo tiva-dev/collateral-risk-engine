@@ -3,6 +3,9 @@ name: Provider Integration
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   provider-integration:
     runs-on: ubuntu-latest

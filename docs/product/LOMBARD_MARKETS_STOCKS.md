@@ -46,7 +46,7 @@ A stock token with no Chainlink feed of its own can still back a loan from Lomba
 
 **Before a split**, pause the feed (`pause`, by the price key or the owner). The owner's next price ends the pause. If nobody does, the updater refuses to push a price more than half away from the last one and reports it.
 
-Chainlink Data Streams (`StreamsStockFeed`) is built but not used, because it needs a paid subscription.
+Chainlink Data Streams is not used: it needs a paid subscription. The contract written for it was removed on 25 December 2026, because it took a closed market's price for a fresh one.
 
 Only the owner opens or retires a market.
 

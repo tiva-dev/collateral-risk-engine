@@ -76,8 +76,18 @@ export async function api(method, path, body) {
       body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
   } catch { throw new Error("Can't reach Lombard. Check your connection and try again."); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Request failed (${r.status})`);
+  if (!r.ok) throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : `Request failed (${r.status})`), { status: r.status });
   return data;
+}
+
+/** The request with the owner's signature on it (app/onchain/asked.py has the same words). */
+export async function signedByOwner(kind, network, body) {
+  const t = Math.floor(Date.now() / 1000);
+  const what = kind === "withdrawal" ? `Withdraw: ${body.amount} of ${body.asset.toLowerCase()} from loan ${body.loan_id}`
+    : `Borrow: ${body.amount} from offer ${body.offer_id} against ${body.assets.map((a) => a.toLowerCase()).join(", ")}`;
+  const msg = `Lombard Markets request\nNetwork: ${network}\n${what}\nIssued at: ${t}`;
+  const hex = "0x" + Array.from(new TextEncoder().encode(msg), (b) => b.toString(16).padStart(2, "0")).join("");
+  return { ...body, issued_at: t, signature: await eth().request({ method: "personal_sign", params: [hex, W.evm] }) };
 }
 
 export async function poll(path, done = (r) => r.status === "succeeded" || r.status === "failed") {

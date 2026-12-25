@@ -333,7 +333,7 @@ def test_the_market_says_which_oracle_it_uses(chain: Chain) -> None:
     value, held = K.holdings(d, 0, USD, NOW)
     assert value == 67_000 * 10**6 and len(held) == 2
     worth, doubt = K.judge({**d, "assets": {}}, held, live(), NOW, USD)
-    assert worth >= 10 * value and "not in Lombard's records" in doubt[STOCK]
+    assert worth == value * 3 // 2 and "not in Lombard's records" in doubt[STOCK]
 
 
 def test_a_replacement_is_not_itself_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -400,3 +400,49 @@ def test_a_slow_network_delays_only_itself(monkeypatch: pytest.MonkeyPatch) -> N
     assert K.tick({})["pushed"] == ["fast"] and passes.count("slow") == 1       # never two passes at once on one network
     go.set()
     assert sorted(K.tick({})["pushed"]) == ["fast", "slow"]
+
+
+def test_every_sale_of_a_pass_has_its_own_quote_and_its_own_clock(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    chain.held = {i: {STOCK: 1000 * 10**18} for i in range(3)}
+    chain.debt = 80_000 * 10**6
+    clock = [NOW]
+    monkeypatch.setattr(K.time, "time", lambda: clock[0])
+    good = chain.loan
+
+    def slow(url: str, market: str, i: int) -> dict[str, Any]:
+        clock[0] = NOW + 400 * i
+        return good(url, market, i)
+    monkeypatch.setattr(K.rpc, "loan_state", slow)
+    rows = K.check_loans("t", 1, live())
+    sales = [d for _, d in chain.sent if d[:4] == K.rpc.selector("liquidate(uint256,address,uint256,address,bytes)")]
+    assert len(sales) == 3 and len({d[4 + 32 * 12:4 + 32 * 13] for d in sales}) == 3          # each quote's own number
+    clock[0] = NOW
+    chain.held = {i: {STOCK: 1000 * 10**18} for i in range(4)}
+    rows = K.check_loans("t", 1, live())
+    assert "liquidate_tx" in rows[2]["sale"] and "no live price" in rows[3]["sale"]["why"][0]  # 1,200 seconds on, the quote is old
+
+
+def test_a_sale_nobody_answered_for_is_not_made_twice(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    chain.held = {0: {STOCK: 400 * 10**18, COIN: 3 * 10**7}}
+
+    def lost(*a: Any) -> str:
+        chain.sent.append((a[3], a[4]))
+        raise TimeoutError("read timed out")
+    monkeypatch.setattr(K.rpc, "send", lost)
+    row = K.check_loans("t", 1, live(), NOW)[0]
+    assert "no answer" in row["sale"]["sale"] and len(chain.sent) == 2                          # the call, and one sale
+
+
+def test_a_listed_token_nobody_quotes_does_not_carry_a_loan(chain: Chain) -> None:
+    chain.held = {0: {STOCK: 80 * 10**18, COIN: 6 * 10**7}}                                     # 8,000 and 54,000
+    chain.debt = 60_000 * 10**6
+    row = K.check_loans("t", 1, {"CRYPTO:BTC": Quote(90_000.0, NOW)}, NOW)[0]
+    assert row.get("margin_call_tx"), row
+    assert row["sale"]["asset"] == COIN
+
+
+def test_the_price_service_alone_never_waits_for_a_large_move(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    K.DEPLOYMENTS["t"]["push_move"] = 0.1
+    assert K.push_prices("t", live(104.0), 1, NOW) == []
+    monkeypatch.setenv("CRI_MARKETS_ROLE", "prices")                                            # it can't see that a loan is waiting
+    assert [r["symbol"] for r in K.push_prices("t", live(104.0), 1, NOW)] == ["ACME"]

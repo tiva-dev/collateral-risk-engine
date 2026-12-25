@@ -28,7 +28,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: cfg
         run: |
-          R=infra/requests/${IN_REQUEST}
+          [[ "$IN_REQUEST" =~ ^[a-z0-9_]+\.json$ ]] || { echo "::error::a file name under infra/requests"; exit 1; }
+          R=infra/requests/$IN_REQUEST
           echo "request=$R" >> "$GITHUB_OUTPUT"
           echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
           echo "network=$(jq -r .network $R)" >> "$GITHUB_OUTPUT"
@@ -61,9 +62,11 @@ jobs:
           PY
       - name: Ask Lombard for signed terms
         id: terms
+        env:
+          REQUEST: ${{ steps.cfg.outputs.request }}
         run: |
           set -euo pipefail
-          R=${{ steps.cfg.outputs.request }}
+          R=$REQUEST
           API=https://uselombard.io/markets/v1
           body=$(jq -c '{borrower, offer_id, assets: [.collateral[].token], amounts: [.collateral[] | select(.amount) | .amount], amount}' $R)
           echo "request $body"
@@ -114,10 +117,10 @@ jobs:
         if: failure()
         run: |
           gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-api" AND severity>=ERROR' \
-            --project tiva-cri-stg-cda9 --freshness=30m --limit=6 --format='value(timestamp, textPayload, jsonPayload.message)' || true
+            --project tiva-cri-stg-cda9 --freshness=30m --limit=6 --format='value(timestamp, textPayload, jsonPayload.message)' | python3 infra/scripts/redact.py || true
       - name: Keeper activity in the live watcher (last 2 hours)
         if: always()
         run: |
           gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-watcher" AND (textPayload:"markets" OR jsonPayload.watcher:"markets")' \
             --project tiva-cri-stg-cda9 --freshness=2h --limit=6 --format=json \
-            | jq -c '.[] | {t: .timestamp, rev: .resource.labels.revision_name, p: (.jsonPayload // .textPayload)}' | cut -c1-1500 || true
+            | jq -c '.[] | {t: .timestamp, rev: .resource.labels.revision_name, p: (.jsonPayload // .textPayload)}' | python3 infra/scripts/redact.py | cut -c1-1500 || true

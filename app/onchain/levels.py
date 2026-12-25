@@ -15,6 +15,7 @@ from app.onchain.deployments import DEPLOYMENTS, MARKETS_POLICY, MARKETS_TENANT
 from app.platform.context import Principal, reset_principal, set_principal
 
 EVERY = 86_400                   # seconds between looks at one loan
+RETRY = 3_600                    # after a look that failed
 PATIENCE = 3_600                 # for a job's answer
 PRINCIPAL = Principal(tenant_id=MARKETS_TENANT, role="system", key_id="markets-levels", tenant_kind="internal")
 _looked: dict[tuple[str, int], float] = {}
@@ -37,8 +38,12 @@ def step(db: Any, open_loans: dict[str, list[int]], key: int, now: float | None 
     token = set_principal(PRINCIPAL)
     try:
         for (network, loan_id), (job_id, asked) in list(_jobs.items()):
-            with db.transaction(MARKETS_TENANT):
-                j = S.get_job(job_id)
+            try:
+                with db.transaction(MARKETS_TENANT):
+                    j = S.get_job(job_id)
+            except S.NotFound:                             # lost: asked again tomorrow, and the others go on
+                del _jobs[(network, loan_id)]
+                continue
             if j["status"] in ("queued", "running") and now - asked < PATIENCE:
                 continue
             del _jobs[(network, loan_id)]
@@ -58,17 +63,17 @@ def step(db: Any, open_loans: dict[str, list[int]], key: int, now: float | None 
                 k = (network, loan_id)
                 if k in _jobs or now - _looked.get(k, float("-inf")) < EVERY:
                     continue
-                _looked[k] = now
+                _looked[k] = now - EVERY + RETRY           # it counts as looked at only once its job is there
                 try:
                     req = terms.build_levels(network, loan_id)
-                except (RuntimeError, OSError, ValueError, KeyError) as exc:
-                    out.append({"network": network, "loan_id": loan_id, "levels": f"not read: {type(exc).__name__}: {str(exc)[:160]}"})
-                    continue
-                if req is None:
-                    continue
-                with db.transaction(MARKETS_TENANT):
-                    job = S.create_job("markets_levels", None, {**req, "policy": MARKETS_POLICY, "as_of": S.clock(req["market"]).isoformat()})
-                _jobs[k] = (job["job_id"], now)
+                    if req is not None:
+                        with db.transaction(MARKETS_TENANT):
+                            job = S.create_job("markets_levels", None, {**req, "policy": MARKETS_POLICY,
+                                                                         "as_of": S.clock(req["market"]).isoformat()})
+                        _jobs[k] = (job["job_id"], now)
+                    _looked[k] = now
+                except Exception as exc:  # noqa: BLE001 - reported, tried again in an hour, and the other loans go on
+                    out.append({"network": network, "loan_id": loan_id, "levels": f"not asked: {type(exc).__name__}: {str(exc)[:160]}"})
     finally:
         reset_principal(token)
     return out

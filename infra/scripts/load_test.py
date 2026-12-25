@@ -30,12 +30,13 @@ def pctl(xs: list[float], p: float) -> float:
 async def drive(client: httpx.AsyncClient, reqs, concurrency: int, seconds: float) -> dict:
     lat: list[float] = []
     errors = 0
+    unexpected = 0                                # anything but a 200: a run in which every call was refused must not pass
     status: dict[int, int] = {}
     stop = time.monotonic() + seconds
     i = 0
 
     async def worker() -> None:
-        nonlocal errors, i
+        nonlocal errors, unexpected, i
         while time.monotonic() < stop:
             method, path, kw = reqs[i % len(reqs)]
             i += 1
@@ -45,6 +46,8 @@ async def drive(client: httpx.AsyncClient, reqs, concurrency: int, seconds: floa
                 status[r.status_code] = status.get(r.status_code, 0) + 1
                 if r.status_code >= 500:
                     errors += 1
+                elif r.status_code != 200:
+                    unexpected += 1
             except httpx.HTTPError:
                 errors += 1
             lat.append((time.perf_counter() - t) * 1000)
@@ -53,14 +56,14 @@ async def drive(client: httpx.AsyncClient, reqs, concurrency: int, seconds: floa
     return {"concurrency": concurrency, "requests": len(lat), "rps": round(len(lat) / seconds, 1),
             "p50_ms": round(pctl(lat, 0.5), 1), "p95_ms": round(pctl(lat, 0.95), 1),
             "p99_ms": round(pctl(lat, 0.99), 1), "mean_ms": round(statistics.fmean(lat), 1) if lat else None,
-            "errors_5xx_or_network": errors, "status": status}
+            "errors_5xx_or_network": errors, "unexpected": unexpected, "status": status}
 
 
 async def main_async(a: argparse.Namespace) -> dict:
     out: dict = {}
     admin = {"Authorization": f"Bearer {a.admin_key}"}
     async with httpx.AsyncClient(base_url=a.url, timeout=60.0) as c:
-        r = await c.post("/admin/tenants", headers={**admin, "Idempotency-Key": "loadtest-tenant-v1"},
+        r = await c.post("/admin/tenants", headers={**admin, "Idempotency-Key": f"lt-tenant-{time.time()}"},
                          json={"tenant_id": "loadtest", "name": "Load test", "kind": "sandbox"})
         if r.status_code == 201:
             key = r.json()["api_key"]

@@ -31,6 +31,7 @@ from app.platform.db import current_connection
 PRINCIPAL = Principal(tenant_id=MARKETS_TENANT, role="system", key_id="markets-api", tenant_kind="internal")
 
 
+MAX_FOR_ONE = 3                  # and how many of them about one borrower or loan
 MAX_WAITING = 40                 # jobs Lombard Markets may have waiting at once
 _asked: dict[str, tuple[str, float]] = {}
 
@@ -45,6 +46,8 @@ class TermsIn(BaseModel):
     amounts: list[str] = Field(default_factory=list, max_length=16)   # vault markets read the vault instead
     amount: str = Field(..., min_length=1, max_length=40)
     loan_token: str | None = None
+    signature: str | None = Field(None, max_length=2_000)        # the borrower's, over app.onchain.asked.message
+    issued_at: int | None = None
 
 
 class RepayIn(BaseModel):
@@ -123,6 +126,8 @@ class WithdrawalIn(BaseModel):
     owner: str | None = Field(None, max_length=44)              # Solana: the vault's owner
     asset: str = Field(..., min_length=32, max_length=44)
     amount: str = Field(..., min_length=1, max_length=40)
+    signature: str | None = Field(None, max_length=2_000)        # the owner's, over app.onchain.asked.message
+    issued_at: int | None = None
 
 
 def _epoch(t: Any) -> float:
@@ -171,6 +176,20 @@ def build_markets_router(platform: Any) -> APIRouter:
         out.sort(key=lambda x: (x["family"] == "solana", x["order"], x["label"]))
         return {"networks": out, "test_networks_only": True}
 
+    def _room(kind: str, network: str, req: dict[str, Any]) -> None:
+        """Anyone may ask, without a key. A few questions about one borrower or loan wait at once, and so many in all;
+        those the owner signed are counted apart, so that strangers' can't keep an owner out."""
+        def who(r: dict[str, Any]) -> tuple[Any, ...]:
+            oc = r.get("onchain") or {}
+            return oc.get("network"), str(oc.get("borrower") or oc.get("owner") or oc.get("loan_id")).lower()
+        rows = current_connection().fetchall("SELECT kind, request FROM product_jobs WHERE tenant_id=%s AND status='queued'", (MARKETS_TENANT,))
+        waiting = [(r["kind"], json.loads(r["request"]) if isinstance(r["request"], str) else r["request"]) for r in rows]
+        signed = bool((req.get("onchain") or {}).get("by_owner"))
+        alike = [(k, r) for k, r in waiting if k != "markets_levels" and bool((r.get("onchain") or {}).get("by_owner")) == signed]
+        if len(alike) >= MAX_WAITING or sum(k == kind and who(r) == who(req) for k, r in alike) >= MAX_FOR_ONE:
+            raise HTTPException(429, "many requests are being worked on; try again in a minute"
+                                + ("" if signed else ", or sign this one with the owner's wallet"), headers={"Retry-After": "60"})
+
     def _queue(kind: str, network: str, req: dict[str, Any], poll: str) -> dict[str, Any]:
         from app.product import service as S
         _tenant()
@@ -179,13 +198,11 @@ def build_markets_router(platform: Any) -> APIRouter:
             with platform.db.transaction(MARKETS_TENANT):
                 req = {**req, "policy": MARKETS_POLICY, "as_of": S.clock(req["market"]).isoformat()}
                 # anyone may ask, without a key: the same question gets the same job, and only so many wait
-                fp = hashlib.sha256(json.dumps([kind, req], sort_keys=True, default=str).encode()).hexdigest()
+                same = {k: v for k, v in req.items() if k != "asked"}
+                fp = hashlib.sha256(json.dumps([kind, same], sort_keys=True, default=str).encode()).hexdigest()
                 if (known := _asked.get(fp)) and time.time() - known[1] < 60:
                     return {"job_id": known[0], "status": "queued", "poll": f"/markets/v1/{poll}/{network}/{known[0]}"}
-                waiting = current_connection().fetchone("SELECT COUNT(*) AS n FROM product_jobs WHERE tenant_id=%s AND status='queued'",
-                                                        (MARKETS_TENANT,))
-                if waiting and int(waiting["n"]) >= MAX_WAITING:
-                    raise HTTPException(429, "many requests are being worked on; try again in a minute", headers={"Retry-After": "60"})
+                _room(kind, network, req)
                 job = S.create_job(kind, None, req)
                 _asked[fp] = (job["job_id"], time.time())
                 for k in [k for k, (_, at) in _asked.items() if time.time() - at > 60]:

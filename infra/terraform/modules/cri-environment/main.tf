@@ -393,6 +393,21 @@ resource "google_sql_user" "app_b" {
   password = random_password.db_app_b.result
 }
 
+# The price and keeper services' own login (app/platform/schema.py grant_watch says what it may touch).
+resource "random_password" "db_watch" {
+  count   = var.markets_split_keys ? 1 : 0
+  length  = 40
+  special = false
+}
+
+resource "google_sql_user" "watch" {
+  count    = var.markets_split_keys ? 1 : 0
+  project  = var.project_id
+  instance = google_sql_database_instance.main.name
+  name     = "cri_watch"
+  password = random_password.db_watch[0].result
+}
+
 locals {
   db_host      = google_sql_database_instance.main.private_ip_address
   db_url_owner = "postgresql://cri_owner:${random_password.db_owner.result}@${local.db_host}:5432/cri?sslmode=require"
@@ -434,13 +449,15 @@ resource "random_password" "bootstrap_sandbox" {
 }
 
 locals {
-  generated_secrets = {
+  generated_secrets = merge(var.markets_split_keys ? {
+    "cri-database-url-watch" = "postgresql://cri_watch:${random_password.db_watch[0].result}@${local.db_host}:5432/cri?sslmode=require"
+    } : {}, {
     "cri-database-url-app"   = local.db_url_app
     "cri-database-url-owner" = local.db_url_owner
     "cri-api-key-pepper"     = random_password.pepper.result
     "cri-admin-api-key"      = "cri_${substr(local.env, 0, 4)}_${random_password.bootstrap_admin.result}"
     "cri-sandbox-api-key"    = "cri_${substr(local.env, 0, 4)}_${random_password.bootstrap_sandbox.result}"
-  }
+  })
   # Provider credentials: containers only; versions are added from GitHub
   # secrets by the "Sync provider secrets" workflow, never committed.
   provider_secrets = ["alpaca-api-key", "alpaca-secret-key", "ngnmarket-api-key", "alpha-vantage-api-key"]
@@ -486,8 +503,8 @@ resource "google_secret_manager_secret_version" "provider_placeholder" {
 }
 
 resource "google_secret_manager_secret_iam_member" "access" {
-  for_each = merge({ for k, e in local.markets_own_sas : "markets-${k}-db" => ["cri-database-url-app", e] },
-    { for k, e in local.markets_own_sas : "markets-${k}-pepper" => ["cri-api-key-pepper", e] }, {
+  # the price and keeper services get their own login, and nothing that makes or checks API keys
+  for_each = merge({ for k, e in local.markets_own_sas : "markets-${k}-db" => ["cri-database-url-watch", e] }, {
       "api-db"         = ["cri-database-url-app", google_service_account.api.email]
       "api-pepper"     = ["cri-api-key-pepper", google_service_account.api.email]
       "worker-db"      = ["cri-database-url-app", google_service_account.worker.email]
@@ -548,7 +565,7 @@ locals {
     "markets-devnet-solana-risk-signer-key"    = [google_service_account.deployer.email, google_service_account.jobs.email, google_service_account.worker.email]
     "markets-devnet-solana-keeper-key"         = [google_service_account.deployer.email, local.markets_keeper_sa]
   } : {}
-  markets_key_readers = merge([for k, v in local.markets_keys : { for e in v : "${k}|${e}" => [k, e] }]...)
+  markets_key_readers = merge([for k, v in local.markets_keys : { for i, e in v : "${k}|${i}" => [k, e] }]...)
 
   # Lombard Markets (11 Dec 2026): the risk signer signs on-chain loan terms (test networks).
   markets_signer_env = var.markets_testnet_keys_enabled ? {
@@ -658,6 +675,19 @@ resource "google_storage_bucket_iam_member" "research_data_examined_reader_api" 
   condition {
     title       = "examined-tier-only-lab"
     description = "Lending Lab reads only the examined tier; the RC1 locked period is never exposed."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${var.project_id}-research-data/objects/examined/\")"
+  }
+}
+
+# The price service re-checks institutions' loans and the keeper asks for level updates: both read the same data.
+resource "google_storage_bucket_iam_member" "research_data_examined_reader_markets" {
+  for_each = local.markets_own_sas
+  bucket   = google_storage_bucket.research_data.name
+  role     = "roles/storage.objectViewer"
+  member   = "serviceAccount:${each.value}"
+  condition {
+    title       = "examined-tier-only-markets"
+    description = "The Markets services read only the examined tier; the RC1 locked period is never exposed."
     expression  = "resource.name.startsWith(\"projects/_/buckets/${var.project_id}-research-data/objects/examined/\")"
   }
 }
@@ -1162,12 +1192,15 @@ resource "google_cloud_run_v2_service" "watcher" {
         }
       }
       dynamic "env" {
-        for_each = merge({
+        for_each = merge(var.markets_split_keys ? {
+          CRI_DATABASE_URL = ["generated", "cri-database-url-watch"]
+          } : {
           CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
           CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
-          ALPACA_API_KEY     = ["provider", "alpaca-api-key"]
-          ALPACA_SECRET_KEY  = ["provider", "alpaca-secret-key"]
-          NGNMARKET_API_KEY  = ["provider", "ngnmarket-api-key"]
+          }, {
+          ALPACA_API_KEY    = ["provider", "alpaca-api-key"]
+          ALPACA_SECRET_KEY = ["provider", "alpaca-secret-key"]
+          NGNMARKET_API_KEY = ["provider", "ngnmarket-api-key"]
         }, local.markets_price_env, var.markets_split_keys ? {} : local.markets_keeper_env)
         content {
           name = env.key
@@ -1194,7 +1227,8 @@ resource "google_cloud_run_v2_service" "watcher" {
     ]
   }
   # first-time creation: the runtime identity must already read its secrets (production, 15 Dec 2026)
-  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access]
+  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access,
+    google_secret_manager_secret_iam_member.provider_access_markets, google_secret_manager_secret_iam_member.markets_key_reader]
 }
 
 # Margin calls and sales on their own identity, with quotes it reads itself (not the watcher's): a price key in the wrong
@@ -1246,11 +1280,10 @@ resource "google_cloud_run_v2_service" "keeper" {
       }
       dynamic "env" {
         for_each = merge({
-          CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
-          CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
-          ALPACA_API_KEY     = ["provider", "alpaca-api-key"]
-          ALPACA_SECRET_KEY  = ["provider", "alpaca-secret-key"]
-          NGNMARKET_API_KEY  = ["provider", "ngnmarket-api-key"]
+          CRI_DATABASE_URL  = ["generated", "cri-database-url-watch"]
+          ALPACA_API_KEY    = ["provider", "alpaca-api-key"]
+          ALPACA_SECRET_KEY = ["provider", "alpaca-secret-key"]
+          NGNMARKET_API_KEY = ["provider", "ngnmarket-api-key"]
         }, local.markets_keeper_env)
         content {
           name = env.key
@@ -1277,7 +1310,8 @@ resource "google_cloud_run_v2_service" "keeper" {
     ]
   }
   # first-time creation: the runtime identity must already read its secrets (production, 15 Dec 2026)
-  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access]
+  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access,
+    google_secret_manager_secret_iam_member.provider_access_markets, google_secret_manager_secret_iam_member.markets_key_reader]
 }
 
 resource "google_cloud_run_v2_job" "jobs" {
@@ -1367,6 +1401,7 @@ locals {
     "cri-ingest-market-data" = { schedule = "*/15 9-22 * * 1-5", path = "/internal/market-data/ingest", deadline = "600s" }
     "cri-ingest-crypto"      = { schedule = "*/5 * * * *", path = "/internal/market-data/ingest?markets=CRYPTO", deadline = "600s" }
     "cri-monitoring-tick"    = { schedule = var.monitoring_tick_schedule, path = "/internal/monitoring/tick-all", deadline = "300s" }
+    "cri-wallets-tick"       = { schedule = "* * * * *", path = "/internal/wallets/tick", deadline = "120s" }
     "cri-webhook-sweep"      = { schedule = "* * * * *", path = "/internal/webhooks/dispatch", deadline = "120s" }
     "cri-shadow-models"      = { schedule = "7,37 * * * *", path = "/internal/shadow/run-all", deadline = "900s" }
   } : {}

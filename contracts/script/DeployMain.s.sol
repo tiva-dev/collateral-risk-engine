@@ -16,6 +16,7 @@ import {VaultFactory} from "../src/v2/VaultFactory.sol";
 interface ISafe {
     function getOwners() external view returns (address[] memory);
     function getThreshold() external view returns (uint256);
+    function getModulesPaginated(address start, uint256 pageSize) external view returns (address[] memory, address);
 }
 
 contract DeployMain is Stored {
@@ -31,6 +32,11 @@ contract DeployMain is Stored {
             require(found, "an owner named in OWNERS is not on the multisig");
             for (uint256 j; j < i; ++j) require(expected[j] != expected[i], "OWNERS repeats an address");
         }
+        // a module can act without the owners, and a guard can stop them
+        (address[] memory modules,) = ISafe(admin).getModulesPaginated(address(1), 10);
+        require(modules.length == 0, "the multisig has a module");
+        require(vm.load(admin, keccak256("guard_manager.guard.address")) == 0, "the multisig has a guard");
+        console2.log("the multisig's code is a proxy to (check it is Safe's own)", address(uint160(uint256(vm.load(admin, 0)))));
     }
 
     function run() external returns (address factory) {

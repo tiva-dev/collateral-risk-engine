@@ -1214,7 +1214,8 @@ def _compute(job: dict[str, Any]) -> dict[str, Any]:
 
 # F50: urgent risk work first (recovery plans, then transaction assessments), then
 # capacity refreshes and conditional assessments, then new origination.
-JOB_PRIORITY = {"recovery_plan": 0, "transaction": 1, "markets_terms": 1, "markets_withdrawal": 1, "markets_levels": 2, "markets_view": 4, "conditional_risk": 2, "evaluation": 3}
+PUBLIC_JOBS = {"markets_terms", "markets_withdrawal", "markets_view"}      # anyone may ask: at most half of a pass
+JOB_PRIORITY = {"recovery_plan": 0, "transaction": 1, "markets_levels": 1, "markets_terms": 2, "markets_withdrawal": 2, "markets_view": 4, "conditional_risk": 2, "evaluation": 3}
 
 
 def partition() -> tuple[int, int]:
@@ -1242,7 +1243,8 @@ def pending_jobs(db: Any, limit: int = 20, part: tuple[int, int] | None = None) 
             "SELECT tenant_id, job_id, created_by, kind, request, tenant_kind FROM ("
             "SELECT p.tenant_id, p.job_id, p.created_by, p.kind, p.request, p.created_at, t.kind AS tenant_kind, "
             "ROW_NUMBER() OVER (PARTITION BY p.tenant_id, p.kind ORDER BY p.created_at) AS place FROM product_jobs p "
-            "JOIN tenants t ON t.tenant_id=p.tenant_id WHERE p.status='queued' OR (p.status='running' AND p.lease_until < %s)) q "
+            "JOIN tenants t ON t.tenant_id=p.tenant_id WHERE t.status='active' AND "
+            "(p.status='queued' OR (p.status='running' AND p.lease_until < %s))) q "
             "WHERE place <= %s ORDER BY created_at", (_now(), limit))
     rows = [r for r in rows if in_partition(r["tenant_id"], part)]
 
@@ -1261,6 +1263,9 @@ def pending_jobs(db: Any, limit: int = 20, part: tuple[int, int] | None = None) 
             for t in sorted(by_t):
                 if by_t[t]:
                     out.append(by_t[t].pop(0))
+    public = [r for r in out if r["kind"] in PUBLIC_JOBS]
+    late = {id(r) for r in public[limit // 2:]}
+    out = [r for r in out if id(r) not in late] + public[limit // 2:]
     return [{k: v for k, v in r.items() if k != "request"} for r in out[:limit]]
 
 

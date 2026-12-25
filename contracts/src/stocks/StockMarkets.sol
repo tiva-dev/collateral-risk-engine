@@ -130,7 +130,7 @@ contract StockMarkets is Ownable2Step {
     }
 
     /// Open the market on an independent price feed instead of Lombard's: a Chainlink price feed
-    /// wrapped by Morpho's Chainlink oracle factory, or a Chainlink Data Streams feed verified on
+    /// wrapped by Morpho's Chainlink oracle factory, or another outside feed on
     /// chain. Lombard then never sets this market's price; the keeper only watches it.
     function openWithOracle(address collateral, address loanToken, string calldata symbol, address oracle, address irm,
                             uint256 lltv) external onlyOwner returns (bytes32 id) {

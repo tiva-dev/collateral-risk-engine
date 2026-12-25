@@ -9,9 +9,11 @@ import math
 import os
 import secrets
 import time
+from datetime import UTC, date, datetime
 from typing import Any
 
 from app.onchain import evm
+from app.onchain.asked import by_owner
 from app.onchain.deployments import deployment, lookup
 
 BPS = 10_000
@@ -54,7 +56,35 @@ def _ceilings(d: dict[str, Any], assets: list[str], loan_token: str, lender_max:
     return out
 
 
-def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dict[str, Any]:
+def _asked(body: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in body.items() if v is not None}
+
+
+def rebuild(kind: str, req: dict[str, Any]) -> dict[str, Any]:
+    """The request as the chain has it now, from what was asked. The signer never takes holdings, a debt, ceilings or a
+    policy from the queue: whoever could write there would otherwise have it sign anything."""
+    from app.onchain.deployments import MARKETS_POLICY
+    network, body = str((req.get("onchain") or {}).get("network") or ""), req.get("asked")
+    if not isinstance(body, dict):
+        raise TermsError("the job doesn't say what was asked")
+    day = date.fromisoformat(str(req["as_of"]))
+    if not -1 <= (datetime.now(UTC).date() - day).days <= 7:
+        raise TermsError(f"the job is dated {day}")
+    if kind == "terms":
+        fresh = build_request(network, body, queued=True)
+    elif kind == "withdrawal":
+        fresh = build_withdrawal(network, body, queued=True)
+    else:
+        levels = build_levels(network, int(body["loan_id"]))
+        if levels is None:
+            raise TermsError("nothing to look at any more: the loan closed")
+        fresh = levels
+    if fresh["market"] != req.get("market"):
+        raise TermsError("the collateral changed since; ask again")
+    return {**req, **fresh, "policy": MARKETS_POLICY}
+
+
+def build_request(network: str, body: dict[str, Any], reader: Any = None, queued: bool = False) -> dict[str, Any]:
     """Validate a borrower's request against the deployment and turn the tokens into holdings.
     Vault markets (version 2): Lombard prices what the borrower's vault holds, read from the chain;
     the request only names which of the vault's tokens to borrow against."""
@@ -124,8 +154,9 @@ def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dic
         loan_token = _loan_token(d, o["loan_token"])
         ceilings = _ceilings(d, addrs, loan_token["address"], o["max_ltv_bps"], reader)
     markets = {h["market"] for h in holdings}
-    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings,
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings, "asked": _asked(body),
             "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "borrower": borrower, "ceilings": ceilings,
+                        "by_owner": by_owner(d, network, "terms", body, borrower, reader, queued),
                         "offer_id": int(body.get("offer_id", 0)), "assets": addrs,
                         "amounts": [str(q) for q in amounts], "amount": str(amount),
                         "loan_token": loan_token["address"], "loan_decimals": loan_token["decimals"],
@@ -170,7 +201,7 @@ def _build_solana(network: str, d: dict[str, Any], body: dict[str, Any]) -> dict
     offer = str(body.get("offer") or (offers[int(body.get("offer_id", 0))] if offers else ""))
     receiver = str(body.get("receiver") or SOL.associated_token_address(borrower, usd, lt.get("token_program", SOL.TOKEN)))
     markets = {h["market"] for h in holdings}
-    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings,
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings, "asked": _asked(body),
             "onchain": {"network": network, "chain": "solana", "borrower": borrower, "vault": vault, "offer": offer,
                         "assets": mints, "amounts": amounts, "collateral_accounts": accounts, "amount": str(amount),
                         "loan_token": usd, "loan_decimals": lt["decimals"], "receiver": receiver}}
@@ -301,7 +332,7 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
 
 # ---------------------------------------------------------------------------- withdrawals
 
-def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None) -> dict[str, Any]:
+def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None, queued: bool = False) -> dict[str, Any]:
     """Part of a loan's collateral back to the borrower's saved address while the loan stays
     open. The loan's debt and collateral are read from the market contract, never taken from
     the request."""
@@ -339,8 +370,11 @@ def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None) -> 
         left_in = [a for a in assets if lookup(d["assets"], a) is not None]
         more = {"ceilings": _ceilings(d, left_in, lt["address"], o["max_ltv_bps"], reader), "opened": list(st["opened"]),
                 "levels": _levels_now(d, loan_id, reader)}
+    if int(d.get("version", 1)) >= 2 and body.get("signature"):
+        owner = "0x" + reader.call(d["rpc"], st["owner_or_vault"], reader.selector("owner()"))[12:32].hex()
+        more["by_owner"] = by_owner(d, network, "withdrawal", body, owner, reader, queued)
     markets = {h["market"] for h in after}
-    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": after,
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": after, "asked": _asked(body),
             "onchain": {**more, "network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
                         "asset": asset["address"], "amount": str(amount), "debt": str(st["debt"]),
                         "loan_decimals": lt["decimals"], "version": int(d.get("version", 1))}}
@@ -382,7 +416,7 @@ def _build_solana_withdrawal(network: str, d: dict[str, Any], body: dict[str, An
     lt = next(iter(d["loan_tokens"].values()))
     src = held[mint]
     markets = {h["market"] for h in after}
-    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": after,
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": after, "asked": _asked(body),
             "onchain": {"network": network, "chain": "solana", "owner": owner, "vault": vault, "loan": loan_addr, "asset": mint,
                         "amount": str(amount), "debt": str(SOL.debt_now(loan, _t.time())), "loan_decimals": lt["decimals"],
                         "source": src["account"], "token_program": src["token_program"], "decimals": src["decimals"],
@@ -434,9 +468,12 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
         return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}
     if oc.get("levels") and L["call_bps"] < oc["levels"][0] - TIGHTER or oc.get("levels") and L["liquidation_bps"] < oc["levels"][1] - TIGHTER:
         # what stays behind needs an earlier margin call than the loan has: that must apply first
-        return {**out, "outcome": "LEVELS_FIRST", "network": oc["network"], "level_update": _sign_levels(oc, L, signer),
+        # anyone could put the update to use, so only the owner is given it
+        return {**out, "outcome": "LEVELS_FIRST", "network": oc["network"],
+                **({"level_update": _sign_levels(oc, L, signer)} if oc.get("by_owner") else {}),
                 "reason": ("what would remain needs tighter levels than this loan has; send the signed level update, and ask "
-                           "again once it applies (after the loan's notice period)")}
+                           "again once it applies (after the loan's notice period)" if oc.get("by_owner") else
+                           "what would remain needs tighter levels than this loan has; sign the request with the owner's wallet to be given them")}
     L["max_ltv_bps"] = min(L["max_ltv_bps"], oc["levels"][0] - 1) if oc.get("levels") else L["max_ltv_bps"]
     out["max_ltv_bps"] = L["max_ltv_bps"]
     nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
@@ -489,7 +526,7 @@ def build_levels(network: str, loan_id: int, reader: Any = None) -> dict[str, An
         return None
     o = _offer(d, st["offer_id"], reader)
     markets = {h["market"] for h in holdings}
-    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings,
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings, "asked": {"loan_id": loan_id},
             "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
                         "version": int(d.get("version", 1)), "opened": list(st["opened"]), "levels": _levels_now(d, loan_id, reader),
                         "ceilings": _ceilings(d, known, o["loan_token"], 0, reader)}}

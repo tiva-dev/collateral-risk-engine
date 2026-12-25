@@ -8,6 +8,7 @@ Pub/Sub invoke through Cloud Run IAM.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import itertools
@@ -15,13 +16,16 @@ import json
 import logging
 import math
 import os
+import re
 import uuid
+import weakref
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api import routes as engine_routes
@@ -37,7 +41,7 @@ from app.platform.context import (
     reset_principal,
     set_principal,
 )
-from app.platform.db import Database, current_connection
+from app.platform.db import Database, current_connection, run_all
 from app.platform.schema import migrate
 from app.platform.settings import PlatformSettings, load_settings
 from app.platform.tenancy import TenantServices, events_proxy, service_proxy
@@ -120,10 +124,16 @@ def public_home(host: str) -> str | None:
     return None
 
 
+IDEMPOTENCY_DAYS = 30             # docs/product/INTEGRATION_GUIDE.md says so
+INTEGRATION_PATH = re.compile(r"/product/integrations/[^/]+/(events|pre-trade-check)")
+
+
 class PlatformMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: Any, platform: Platform) -> None:
         super().__init__(app)
         self.p = platform
+        # each request holds a connection while its handler runs: never so many that the event loop itself waits for one
+        self._slots: weakref.WeakKeyDictionary[Any, asyncio.Semaphore] = weakref.WeakKeyDictionary()      # one per event loop
 
     async def dispatch(self, request: Request, call_next: Any) -> Response:
         path = str(request.scope["path"])          # not request.url: that is built from the Host header
@@ -219,8 +229,14 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         if principal.role == "readonly" and mutating and not path.startswith(("/risk/", "/portfolio/", "/market-data/normalize",
                                                                                      "/product/analyst/ask")):
             return _json_error(403, "read-only key")
-        with self.p.db.transaction("*"):
+        with self.p.db.transaction("*") as conn:
             controls = ctl.effective(s)
+            # F45: a custodian's or broker's credential submits events and asks the pre-trade check, nothing else
+            narrow = principal.role == "client" and conn.fetchone(
+                "SELECT 1 AS x FROM product_key_roles WHERE tenant_id=%s AND key_id=%s AND product_role='integration'",
+                (principal.tenant_id, principal.key_id)) is not None
+        if narrow and not (method == "POST" and INTEGRATION_PATH.fullmatch(path)):
+            return _json_error(403, "integration credentials only submit events and pre-trade checks")
         if controls["maintenance_mode"] and mutating and not path.startswith("/admin"):
             return _json_error(503, "platform is in maintenance mode")
         if path.startswith(LENDING_PATHS) and not controls["lending_enabled"] and principal.tenant_kind != "sandbox":
@@ -244,12 +260,21 @@ class PlatformMiddleware(BaseHTTPMiddleware):
 
     async def _run(self, request: Request, call_next: Any, principal: Principal, idem: bool,
                    tx_tenant: str) -> Response:
+        loop = asyncio.get_running_loop()
+        if loop not in self._slots:
+            self._slots[loop] = asyncio.Semaphore(max(1, self.p.db.pool_size - 2))
+        async with self._slots[loop]:
+            return await self._run_one(request, call_next, principal, idem, tx_tenant)
+
+    async def _run_one(self, request: Request, call_next: Any, principal: Principal, idem: bool,
+                       tx_tenant: str) -> Response:
         path = str(request.scope["path"])          # not request.url: that is built from the Host header
         idem_key = request.headers.get("idempotency-key") if idem else None
         if idem and not idem_key and path.startswith(IDEMPOTENCY_REQUIRED_PREFIXES):
             return _json_error(428, "Idempotency-Key header is required for this endpoint")
         body = await request.body()
-        request_hash = hashlib.sha256(request.method.encode() + b" " + path.encode() + b"\n" + body).hexdigest()
+        query = bytes(request.scope.get("query_string") or b"")
+        request_hash = hashlib.sha256(request.method.encode() + b" " + path.encode() + (b"?" + query if query else b"") + b"\n" + body).hexdigest()
         if idem_key:
             if len(idem_key) > 200:
                 return _json_error(422, "Idempotency-Key too long")
@@ -263,9 +288,10 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         request._receive = receive  # body already consumed; replay it to the endpoint
         token = set_principal(principal)
         bucket, wtoken = webhooks.collect_new_deliveries()
+        later: list[Any] = []
         try:
             try:
-                with self.p.db.transaction(tx_tenant):
+                with self.p.db.transaction(tx_tenant, later=later):
                     response = await call_next(request)
                     content = b"".join([chunk async for chunk in response.body_iterator])
                     final = Response(content=content, status_code=response.status_code,
@@ -295,9 +321,11 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         finally:
             webhooks.release_collector(wtoken)
             reset_principal(token)
+        if later:                                        # a payment sent to a slow network must not stop the whole instance
+            await run_in_threadpool(run_all, later)
         if bucket:
             try:
-                webhooks.enqueue_cloud_tasks(bucket, self.p.settings)
+                await run_in_threadpool(webhooks.enqueue_cloud_tasks, bucket, self.p.settings)
             except Exception:
                 logger.warning("cloud tasks fast-path enqueue failed", exc_info=True)
         if idem_key:
@@ -1267,9 +1295,14 @@ def build_internal_router(p: Platform) -> APIRouter:
 
     @r.post("/webhooks/dispatch")
     def dispatch() -> dict[str, Any]:
-        with p.db.transaction("*") as conn:              # stored answers are for retries, not for keeping
-            conn.execute("DELETE FROM idempotency_keys WHERE created_at < %s", ((datetime.now(UTC) - timedelta(days=7)).isoformat(),))
-        return webhooks.dispatch_due(p.db, p.settings)
+        out = webhooks.dispatch_due(p.db, p.settings)
+        try:
+            with p.db.transaction("*") as conn:          # stored answers are for retries, not for keeping
+                conn.execute("DELETE FROM idempotency_keys WHERE created_at < %s",
+                             ((datetime.now(UTC) - timedelta(days=IDEMPOTENCY_DAYS)).isoformat(),))
+        except Exception:
+            logger.warning("old idempotency keys not removed", exc_info=True)
+        return out
 
     @r.post("/webhooks/deliver/{delivery_id}")
     def deliver(delivery_id: str) -> dict[str, Any]:

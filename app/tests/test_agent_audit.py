@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -86,7 +87,8 @@ def test_anyone_may_ask_but_not_fill_the_queue(api: Any, monkeypatch: pytest.Mon
     c, _db, _ = api
     monkeypatch.setattr(routes, "_asked", {})
     monkeypatch.setattr(terms, "build_withdrawal", lambda n, b: {"market": "CRYPTO", "holdings": [{"symbol": "BTC", "market": "CRYPTO", "quantity": 1}],
-                                                                "onchain": {"network": n, "loan_id": b["loan_id"]}})
+                                                                "onchain": {"network": n, "loan_id": b["loan_id"], "by_owner": bool(b.get("signature"))},
+                                                                "asked": b})
     net = "robinhood-testnet-v2"
 
     def ask(i: int) -> Any:
@@ -94,6 +96,32 @@ def test_anyone_may_ask_but_not_fill_the_queue(api: Any, monkeypatch: pytest.Mon
     assert ask(0).json()["job_id"] == ask(0).json()["job_id"]                # the same question, the same job
     codes = [ask(i).status_code for i in range(60)]
     assert codes.count(202) == routes.MAX_WAITING and codes[-1] == 429
+    assert c.post(f"/markets/v1/withdrawals/{net}", json={"loan_id": 99, "asset": TSLA, "amount": "1", "signature": "0x1"}).status_code == 202
+
+
+def test_questions_about_one_loan_are_few_and_public_ones_take_half_a_pass(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.onchain import routes
+    c, db, _ = api
+    monkeypatch.setattr(routes, "_asked", {})
+    monkeypatch.setattr(terms, "build_withdrawal", lambda n, b: {"market": "CRYPTO", "holdings": [], "asked": b,
+                                                                "onchain": {"network": n, "loan_id": b["loan_id"], "amount": b["amount"]}})
+
+    def ask(loan: int, amount: int) -> int:
+        return int(c.post("/markets/v1/withdrawals/robinhood-testnet-v2", json={"loan_id": loan, "asset": TSLA, "amount": str(amount)}).status_code)
+    assert [ask(0, i) for i in range(1, 6)] == [202, 202, 202, 429, 429] and ask(1, 1) == 202
+    for i in range(2, 14):
+        assert [ask(i, 1), ask(i, 2)] == [202, 202]
+    from app.platform.context import reset_principal, set_principal
+    token = set_principal(levels.PRINCIPAL)
+    try:
+        with db.transaction(MARKETS_TENANT):
+            for i in range(12):
+                S.create_job("conditional_risk", None, {"market": "CRYPTO", "holdings": [], "i": i})
+            S.create_job("markets_levels", None, {"market": "CRYPTO", "holdings": []})
+    finally:
+        reset_principal(token)
+    kinds = [j["kind"] for j in S.pending_jobs(db)]
+    assert kinds[0] == "markets_levels" and kinds.count("markets_withdrawal") == 10 and kinds.count("conditional_risk") == 9
 
 
 def test_an_older_settings_message_cannot_undo_a_newer_one(api: Any) -> None:
@@ -126,7 +154,7 @@ class Chain:
         return self.held[token]
 
     def loan_state(self, url: str, market: str, i: int) -> dict[str, Any]:
-        return {"open": True, "offer_id": 2, "debt": 1_000 * 10**6, "opened": (8_500, 9_000, 8_000), "levels": self.levels}
+        return {"open": True, "offer_id": 2, "owner_or_vault": VAULT, "debt": 1_000 * 10**6, "opened": (8_500, 9_000, 8_000), "levels": self.levels}
 
     def collateral(self, url: str, market: str, i: int) -> tuple[list[str], list[int]]:
         return list(self.held), list(self.held.values())
@@ -141,6 +169,10 @@ class Chain:
             return words(1, 3600, self.slip, 1, self.own_max, 0)
         if sel == s("levelsNow(uint256)"):
             return words(*self.levels)
+        if sel == s("owner()"):
+            return words(evm.address_of(0x0E))
+        if sel == s("isValidSignature(bytes32,bytes)"):
+            raise rpc.Reverted("no code there")
         raise AssertionError(sel.hex())
 
 
@@ -184,10 +216,42 @@ def test_a_withdrawal_keeps_the_lenders_ceiling_and_stays_under_the_loans_call_l
     assert terms.compute_withdrawal(req, engine(2_600, 0.8, 0.85, 0.89, 0.7))["withdrawal"]["maxLtvBps"] == 5_999
 
 
+def signed(ask: dict[str, Any], key: int, shift: int = 0) -> dict[str, Any]:
+    from app.onchain import asked
+    at = int(time.time()) + shift
+    sig = evm.sign_digest(key, evm.personal_digest(asked.message("withdrawal", "t", ask, at)))
+    return {**ask, "issued_at": at, "signature": "0x" + (sig.r.to_bytes(32, "big") + sig.s.to_bytes(32, "big") + bytes([sig.v])).hex()}
+
+
+def test_the_signer_reads_the_chain_itself(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever could write in the queue would otherwise have it sign for collateral that isn't there."""
+    from datetime import date
+    build = terms.build_request
+    monkeypatch.setattr(terms, "build_request", lambda n, b, queued=False: build(n, b, chain, queued))
+    body = {"borrower": OWNER, "assets": [TSLA], "amount": str(1_000 * 10**6), "offer_id": 2}
+    real = {**build("t", body, chain), "as_of": date.today().isoformat(), "policy": {"label": "anything goes"}}
+    forged = json.loads(json.dumps(real))
+    forged["holdings"][0]["quantity"] = 1e6
+    forged["onchain"].update(amounts=["1"], ceilings={"max_ltv_bps": 9_900, "liquidation_bps": 9_999})
+    out = terms.rebuild("terms", forged)
+    assert out["holdings"] == real["holdings"] and out["onchain"] == real["onchain"] and out["policy"] != real["policy"]
+    with pytest.raises(terms.TermsError, match="what was asked"):
+        terms.rebuild("terms", {k: v for k, v in forged.items() if k != "asked"})
+    with pytest.raises(terms.TermsError, match="dated"):
+        terms.rebuild("terms", {**real, "as_of": "2020-01-01"})
+
+
 def test_what_stays_behind_must_first_have_levels_that_fit_it(chain: Chain) -> None:
     chain.lender_max = 0
-    req = terms.build_withdrawal("t", {"loan_id": 0, "asset": TSLA, "amount": str(10**18)}, reader=chain)
-    out = terms.compute_withdrawal(req, engine(3_400, 0.35, 0.40, 0.50, 0.30))
+    ask = {"loan_id": 0, "asset": TSLA, "amount": str(10**18)}
+    look = engine(3_400, 0.35, 0.40, 0.50, 0.30)
+    out = terms.compute_withdrawal(terms.build_withdrawal("t", ask, reader=chain), look)
+    assert out["outcome"] == "LEVELS_FIRST" and "level_update" not in out        # a stranger could put it to use
+    for key, at in ((0xBAD, 0), (0x0E, -7_200)):                                 # not the owner; long ago
+        assert not terms.build_withdrawal("t", signed(ask, key, at), reader=chain)["onchain"]["by_owner"]
+    changed = {**signed(ask, 0x0E), "amount": str(2 * 10**18)}
+    assert not terms.build_withdrawal("t", changed, reader=chain)["onchain"]["by_owner"]
+    out = terms.compute_withdrawal(terms.build_withdrawal("t", signed(ask, 0x0E), reader=chain), look)
     up = out["level_update"]
     assert out["outcome"] == "LEVELS_FIRST" and "withdrawal" not in out
     assert up["levels"] == {"callBps": 6_500, "liquidationBps": 7_000, "targetBps": 6_000}      # as far as the contract lets them move
@@ -262,3 +326,130 @@ def test_offers_beyond_the_first_two_hundred_are_listed_and_an_outage_is_not_an_
     down.append(100)
     with pytest.raises(OSError):
         wallet.offers(d)
+
+
+# ---------------------------------------------------------------------------- the second round: the platform
+
+def _endpoint(db: Database, tenant: str, url: str, n: int = 1) -> list[str]:
+    ids = []
+    now = "2026-01-01T00:00:00+00:00"
+    with db.transaction("*") as conn:
+        if conn.fetchone("SELECT 1 AS x FROM tenants WHERE tenant_id=%s", (tenant,)) is None:
+            create_tenant(conn, tenant, tenant, "client")
+        conn.execute("INSERT INTO webhook_endpoints (endpoint_id, tenant_id, url, signing_secret, event_types, active, created_at) "
+                     "VALUES (%s,%s,%s,'whsec_x','[]',1,%s)", (f"whe_{tenant}", tenant, url, now))
+        for i in range(n):
+            ids.append(f"whd_{tenant}_{i}")
+            conn.execute("INSERT INTO webhook_deliveries (delivery_id, tenant_id, endpoint_id, event_id, payload, status, attempts, "
+                         "next_attempt_at, created_at) VALUES (%s,%s,%s,%s,'{}','pending',0,%s,%s)", (ids[-1], tenant, f"whe_{tenant}", f"e{i}", now, now))
+    return ids
+
+
+def test_one_institutions_bad_address_does_not_stop_the_others(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.platform import webhooks as WH
+    from app.platform.db import _current
+    _, db, _ = api
+    st = PlatformSettings(environment="test", role="worker", database_url=db.url, api_key_pepper=PEPPER,
+                          lending_permitted=False, execution_permitted=False, webhook_allow_http=False)
+    monkeypatch.setattr(WH, "resolve_destination", lambda url, allow_http=False: ("h", 443, ["93.184.216.34"]))
+    with pytest.raises(WH.WebhookError):
+        WH.validate_url("https://evil.example/\x01")
+    _endpoint(db, "aaa", "https://evil.example/\x01", 30)
+    _endpoint(db, "bbb", "https://fine.example/hook")
+    got: list[str] = []
+
+    class Client:
+        def post(self, url: str, content: bytes, headers: dict[str, str]) -> Any:
+            got.append(url)
+            if "evil" in url:
+                raise ValueError("InvalidURL")
+            assert _current.get() is None                                            # nothing is held open while a receiver answers
+            return type("R", (), {"status_code": 200})()
+    out = WH.dispatch_due(db, st, Client())
+    assert got.count("https://fine.example/hook") == 1 and out["summary"] == {"retrying": 20, "delivered": 1}
+
+
+def test_a_slow_receiver_is_cut_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+    import threading
+
+    from app.platform import webhooks as WH
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def drip() -> None:
+        c, _ = srv.accept()
+        for ch in "HTTP/1.1 200 OK\r\nX: " + "a" * 500:
+            try:
+                c.sendall(ch.encode())
+            except OSError:
+                return
+            time.sleep(0.05)
+    threading.Thread(target=drip, daemon=True).start()
+    monkeypatch.setattr(WH, "SEND_WITHIN", 0.5)
+    t = time.monotonic()
+    with pytest.raises(TimeoutError):
+        WH._post(f"http://localhost:{srv.getsockname()[1]}/", "127.0.0.1", b"{}", {})
+    assert time.monotonic() - t < 3
+
+
+def test_work_after_a_commit_does_not_stop_the_service(api: Any) -> None:
+    import threading
+
+    from app.platform.db import current_connection
+    c, db, _ = api
+    where: list[str] = []
+
+    @c.app.post("/product/slow-test")
+    def slow() -> dict[str, Any]:
+        current_connection().after_commit(lambda: where.append(threading.current_thread().name))
+        return {}
+    with db.transaction("*") as conn:
+        create_tenant(conn, "ccc", "ccc", "client")
+        key = issue_key(conn, "ccc", "client", "t", PEPPER, "test")[1]
+    loop: list[str] = []
+
+    @c.app.get("/product/loop-test")
+    async def loop_() -> dict[str, Any]:
+        loop.append(threading.current_thread().name)
+        return {}
+    h = {"Authorization": f"Bearer {key}"}
+    assert c.get("/product/loop-test", headers=h).status_code == 200
+    assert c.post("/product/slow-test", headers={**h, "Idempotency-Key": "k"}).status_code == 200
+    assert where and where[0] != loop[0]
+
+
+def test_an_integration_credential_only_submits_events(api: Any) -> None:
+    c, db, _ = api
+    with db.transaction("*") as conn:
+        create_tenant(conn, "ddd", "ddd", "client")
+        kid, raw = issue_key(conn, "ddd", "client", "t", PEPPER, "test")[:2]
+        conn.execute("INSERT INTO product_key_roles (tenant_id, key_id, product_role, granted_by, granted_at) VALUES ('ddd',%s,'integration','x','2026-01-01')",
+                     (kid,))
+    h = {"Authorization": f"Bearer {raw}"}
+    for path in ("/product/whoami", "/product/members", "/platform/audit", "/product/keys", "/wallets/v1/networks"):
+        assert c.get(path, headers=h).status_code == 403, path
+    assert c.post("/product/integrations/x/events", headers={**h, "Idempotency-Key": "a"}, json={}).status_code != 403
+
+
+def test_a_used_key_with_another_query_is_another_request(api: Any) -> None:
+    c, db, _ = api
+    with db.transaction("*") as conn:
+        create_tenant(conn, "eee", "eee", "client")
+        key = issue_key(conn, "eee", "client", "t", PEPPER, "test")[1]
+    h = {"Authorization": f"Bearer {key}", "Idempotency-Key": "q"}
+    assert c.post("/product/monitoring/run", headers=h).status_code < 500
+    assert c.post("/product/monitoring/run?force=true", headers=h).status_code == 422
+
+
+def test_no_secret_survives_the_log_filter() -> None:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("redact", Path(__file__).parents[2] / "infra/scripts/redact.py")
+    assert spec and spec.loader
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    for secret, line in (("SuperSecretPassw0rd", "postgresql://cri_app:SuperSecretPassw0rd@10.0.0.3:5432/cri failed"),
+                         ("SuperSecretPassw0r", "postgresql://cri_app:SuperSecretPassw0r"), ("abcDEF123456", "key cri_stag_abcDEF123456 refused"),
+                         ("abc-DEF_123", "whsec_abc-DEF_123"), ("ab" * 32, "key 0x" + "ab" * 32), ("hunter2hunter2", 'password="hunter2hunter2"'),
+                         ("a" * 30, "Authorization: Bearer " + "a" * 30)):
+        assert secret not in m.clean(line), line
+    assert m.clean("GET /health 200 https://api.example.com/x?y=1") == "GET /health 200 https://api.example.com/x?y=1"

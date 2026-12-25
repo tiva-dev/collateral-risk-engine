@@ -10,6 +10,7 @@ applies to it.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 from app.learning import store as _intel
 from app.onchain import screening as _screening
@@ -467,6 +468,30 @@ def _split(sql: str) -> list[str]:
     return parts
 
 
+# The price and keeper services' own login (agents' audit, 25 Dec 2026): it reads what it watches and records what it
+# finds, and can't touch who may do what, API keys, wallets or where webhooks go.
+WATCH_ROLE = "cri_watch"
+NOT_FOR_WATCH = ("api_keys", "tenants", "product_key_roles", "platform_controls", "console_identities", "console_sessions", "product_members",
+                 "product_member_invitations", "webhook_endpoints", "markets_lender_settings", "wallet_accounts", "wallet_scan",
+                 "wallet_transactions", "wallet_numbers", "idempotency_keys", "schema_migrations")
+WATCH_READS = {"tenants": "", "product_key_roles": "", "platform_controls": "",
+               "webhook_endpoints": " (endpoint_id, tenant_id, event_types, active)"}
+
+
+def grant_watch(conn: Any) -> None:
+    """Runs with every migration, so a login made after the tables, or a table made after the login, is covered."""
+    if conn.dialect != "postgres" or not conn.fetchone("SELECT 1 AS x FROM pg_roles WHERE rolname=%s", (WATCH_ROLE,)):
+        return
+    conn.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {WATCH_ROLE}")
+    conn.execute(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {WATCH_ROLE}")
+    conn.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON audit_log, market_quote_history FROM {WATCH_ROLE}")
+    for t in NOT_FOR_WATCH:
+        if conn.fetchone("SELECT to_regclass(%s) AS t", (f"public.{t}",))["t"]:
+            conn.execute(f"REVOKE ALL ON {t} FROM {WATCH_ROLE}")
+            if t in WATCH_READS:
+                conn.execute(f"GRANT SELECT{WATCH_READS[t]} ON {t} TO {WATCH_ROLE}")
+
+
 def migrate(db: Database) -> list[int]:
     applied: list[int] = []
     with db.transaction("*") as conn:
@@ -489,4 +514,5 @@ def migrate(db: Database) -> list[int]:
                 (version, description, datetime.now(UTC).isoformat()),
             )
             applied.append(version)
+        grant_watch(conn)
     return applied

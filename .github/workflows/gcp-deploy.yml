@@ -229,7 +229,7 @@ jobs:
       - name: Seed sandbox portfolios
         if: needs.request.outputs.seed == 'true'
         run: |
-          pip install -q httpx
+          pip install -q --no-deps $(grep -oE '^(httpx|httpcore|h11|anyio|certifi|idna|sniffio|typing-extensions)==[^ ;]+' requirements.lock)
           URL=$(gcloud run services describe cri-api --project ${{ steps.cfg.outputs.project }} --region $REGION --format='value(status.url)')
           KEY=$(gcloud secrets versions access latest --secret cri-sandbox-api-key --project ${{ steps.cfg.outputs.project }}); echo "::add-mask::$KEY"
           ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }}); echo "::add-mask::$ADMIN"
@@ -238,22 +238,25 @@ jobs:
         if: needs.request.outputs.report_only != 'true' && github.event_name == 'push'
         run: |
           if [ "$(jq -r '(.lombard_members // []) | length' infra/requests/deploy.json)" = "0" ]; then echo "none requested"; exit 0; fi
-          pip install -q httpx
+          pip install -q --no-deps $(grep -oE '^(httpx|httpcore|h11|anyio|certifi|idna|sniffio|typing-extensions)==[^ ;]+' requirements.lock)
           URL=$(gcloud run services describe cri-api --project ${{ steps.cfg.outputs.project }} --region $REGION --format='value(status.url)')
           ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }}); echo "::add-mask::$ADMIN"
           python infra/scripts/lombard_members.py --url "$URL" --admin-key "$ADMIN"
       - name: Run platform jobs (shadow models, pending backtests) on the migrate job image
         if: needs.request.outputs.jobs != '[]' && needs.request.outputs.jobs != ''
+        env:
+          JOBS: ${{ needs.request.outputs.jobs }}
         run: |
           P=${{ steps.cfg.outputs.project }}
-          for cmd in $(echo '${{ needs.request.outputs.jobs }}' | jq -r '.[]'); do
+          for cmd in $(jq -r '.[]' <<<"$JOBS"); do
+            [[ "$cmd" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::not a platform command"; exit 1; }
             echo "== $cmd"
             gcloud run jobs execute cri-migrate --project $P --region $REGION --wait --task-timeout=3600s \
               --args="-m,app.platform.cli,$cmd"
           done
       - name: Operational report
         run: |
-          pip install -q httpx
+          pip install -q --no-deps $(grep -oE '^(httpx|httpcore|h11|anyio|certifi|idna|sniffio|typing-extensions)==[^ ;]+' requirements.lock)
           URL=$(gcloud run services describe cri-api --project ${{ steps.cfg.outputs.project }} --region $REGION --format='value(status.url)')
           KEY=$(gcloud secrets versions access latest --secret cri-sandbox-api-key --project ${{ steps.cfg.outputs.project }}); echo "::add-mask::$KEY"
           ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }}); echo "::add-mask::$ADMIN"
@@ -264,7 +267,7 @@ jobs:
         if: (success() || failure()) && needs.request.outputs.src1 == 'true' && needs.request.outputs.environment == 'staging'
         timeout-minutes: 180
         run: |
-          pip install -q httpx
+          pip install -q --no-deps $(grep -oE '^(httpx|httpcore|h11|anyio|certifi|idna|sniffio|typing-extensions)==[^ ;]+' requirements.lock)
           URL=$(gcloud run services describe cri-api --project ${{ steps.cfg.outputs.project }} --region $REGION --format='value(status.url)')
           KEY=$(gcloud secrets versions access latest --secret cri-sandbox-api-key --project ${{ steps.cfg.outputs.project }}); echo "::add-mask::$KEY"
           ADMIN=$(gcloud secrets versions access latest --secret cri-admin-api-key --project ${{ steps.cfg.outputs.project }}); echo "::add-mask::$ADMIN"
@@ -277,11 +280,11 @@ jobs:
           gcloud run jobs executions list --job cri-product --project $P --region $REGION --limit 15 \
             --format='table(name.basename(), createTime, completionTime, succeededCount, failedCount, runningCount)' || true
           gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-product" AND severity>=ERROR' \
-            --project $P --freshness=2h --limit=6 --format='value(timestamp, textPayload)' | sed -E 's/cri_[a-z]+_[A-Za-z0-9_-]{8,}/[key]/g; s#(postgres(ql)?|https?)://[^ ]*@#[address]@#g' | cut -c1-300 || true
+            --project $P --freshness=2h --limit=6 --format='value(timestamp, textPayload)' | python3 infra/scripts/redact.py | cut -c1-300 || true
           gcloud run jobs executions list --job cri-backtest --project $P --region $REGION --limit 30 \
             --format='table(name.basename(), createTime, completionTime, succeededCount, failedCount, runningCount)' || true
           gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="cri-backtest" AND severity>=WARNING' \
-            --project $P --freshness=4h --limit=40 --format='table(timestamp, severity, textPayload.slice(0:220))' | sed -E 's/cri_[a-z]+_[A-Za-z0-9_-]{8,}/[key]/g; s#(postgres(ql)?|https?)://[^ ]*@#[address]@#g' | cut -c1-300 || true
+            --project $P --freshness=4h --limit=40 --format='table(timestamp, severity, textPayload)' | python3 infra/scripts/redact.py | cut -c1-300 || true
       - name: Upload SRC-1 demonstration evidence
         if: always() && needs.request.outputs.src1 == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
@@ -295,7 +298,7 @@ jobs:
           P=${{ steps.cfg.outputs.project }}
           gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-worker" AND (httpRequest.requestUrl:"/internal" OR severity>=WARNING)' \
             --project $P --freshness=3h --limit=40 \
-            --format='table(timestamp, httpRequest.requestMethod, httpRequest.status, httpRequest.requestUrl, severity, textPayload.slice(0:160))' | sed -E 's/cri_[a-z]+_[A-Za-z0-9_-]{8,}/[key]/g; s#(postgres(ql)?|https?)://[^ ]*@#[address]@#g' | cut -c1-300 || true
+            --format='table(timestamp, httpRequest.requestMethod, httpRequest.status, httpRequest.requestUrl, severity, textPayload)' | python3 infra/scripts/redact.py | cut -c1-300 || true
           gcloud logging read 'resource.type="cloud_scheduler_job"' --project $P --freshness=3h --limit=20 \
             --format='table(timestamp, resource.labels.job_id, severity, jsonPayload.status, jsonPayload.debugInfo.slice(0:120))' || true
       - name: API errors (tracebacks behind any 5xx in this run)
@@ -303,4 +306,4 @@ jobs:
         run: |
           P=${{ steps.cfg.outputs.project }}
           gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="cri-api" AND severity>=ERROR' \
-            --project $P --freshness=1h --limit=8 --format='value(timestamp, severity, textPayload, jsonPayload.message)' | sed -E 's/cri_[a-z]+_[A-Za-z0-9_-]{8,}/[key]/g; s#(postgres(ql)?|https?)://[^ ]*@#[address]@#g' | cut -c1-300 || true
+            --project $P --freshness=1h --limit=8 --format='value(timestamp, severity, textPayload, jsonPayload.message)' | python3 infra/scripts/redact.py | cut -c1-300 || true

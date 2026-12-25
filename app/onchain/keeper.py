@@ -21,6 +21,7 @@ networks the keeper also stands in as the market maker (test dollars, no value).
 from __future__ import annotations
 
 import os
+import secrets
 import time
 from typing import Any
 
@@ -39,7 +40,7 @@ FEEDS_PER_PUSH = 20
 TEST_MAKER_DISCOUNT_BPS = 50   # the test market maker buys 0.5% under Lombard's price
 QUOTE_TTL = 120                # seconds
 STALE_FOR = 5 * 86400          # a long weekend
-STALE_GAIN, OLD_GAIN, UNKNOWN = 110, 150, 10       # percent, percent, times: the benefit of the doubt (judge)
+STALE_GAIN, OLD_GAIN = 110, 150    # percent: the benefit of the doubt (judge)
 CALL_LIFE = 5 * 86400          # LombardMarketV2.CALL_LIFE
 QUOTE_TYPE = (b"Quote(address maker,address collateralToken,address loanToken,uint256 amountIn,uint256 amountOut,"
               b"uint256 expiry,uint256 nonce)")
@@ -76,7 +77,10 @@ def decimals(d: dict[str, Any], token: str) -> int:
     """As the token itself has them, never as someone wrote them down."""
     k = (d["rpc"], token.lower())
     if k not in _decimals:
-        _decimals[k] = int.from_bytes(rpc.call(d["rpc"], token, rpc.selector("decimals()"))[:32], "big")
+        raw = rpc.call(d["rpc"], token, rpc.selector("decimals()"))
+        if len(raw) < 32:
+            raise RuntimeError(f"decimals of {token}: the network answered {len(raw)} bytes")
+        _decimals[k] = int.from_bytes(raw[:32], "big")
     return _decimals[k]
 
 
@@ -114,7 +118,7 @@ _wanted_now: set[tuple[Any, str]] = set()          # (chain, token) that held a 
 def _push_move(d: dict[str, Any], token: str) -> float:
     """A test network with dear gas may wait for a larger move, but not while a loan is waiting for the price; no
     network where money is real may."""
-    if not d.get("test_network") or (d.get("chain_id"), token.lower()) in _wanted_now:
+    if not d.get("test_network") or role() == "prices" or (d.get("chain_id"), token.lower()) in _wanted_now:
         return PUSH_MOVE
     return float(d.get("push_move", PUSH_MOVE))
 
@@ -302,7 +306,7 @@ def _test_maker_quote(d: dict[str, Any], adapter: str, key: int, asset: str, loa
                       value: int, now: float) -> dict[str, Any]:
     q = {"maker": evm.address_of(key), "collateral": asset, "loan_token": loan_token, "amount_in": amount,
          "amount_out": value * (10_000 - TEST_MAKER_DISCOUNT_BPS) // 10_000, "expiry": int(now) + QUOTE_TTL,
-         "nonce": int(now * 1000)}
+         "nonce": secrets.randbits(128)}
     sig = evm.sign_digest(key, quote_digest(d["chain_id"], adapter, q))
     return {"route": "market maker (test)", "adapter": adapter, "out": q["amount_out"],
             "data": quote_data(q, sig.r.to_bytes(32, "big") + sig.s.to_bytes(32, "big") + bytes([sig.v]))}
@@ -417,7 +421,8 @@ def judge(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote
       - an independent feed's price (Chainlink) counts as the contract counts it;
       - a live quote counts as it is;
       - a last trade from before (a closed stock market) at STALE_GAIN over it, or OLD_GAIN after a long weekend;
-      - an asset nobody quotes at UNKNOWN times what the chain says: dust stays dust."""
+      - an asset nobody quotes at OLD_GAIN over what the chain says, as the contract counts an old price: it is
+        reported every pass, and nothing should be listed that nobody quotes."""
     worth, doubt = 0, {}
     for h in held:
         info: dict[str, Any] = next((i for t, i in d["assets"].items() if t.lower() == h["asset"].lower()), {})
@@ -433,7 +438,7 @@ def judge(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote
             q, live = None, 0
             doubt[h["asset"]] = f"{sym}: {type(exc).__name__}: {str(exc)[:120]}"
         if q is None or live <= 0:
-            worth += UNKNOWN * max(h["counted"], h["last"])
+            worth += max(h["counted"], (h["worth"] or h["last"]) * OLD_GAIN // 100)
             doubt.setdefault(h["asset"], f"{sym}: no live price to compare with the one on chain")
         elif now - q.at > Q.MAX_ACT_AGE:
             gain = STALE_GAIN if now - q.at <= STALE_FOR else OLD_GAIN
@@ -499,8 +504,10 @@ def _sell_one(d: dict[str, Any], key: int, loan_id: int, h: dict[str, Any], rais
                 _ensure_maker_allowance(d, key, loan_token, r["adapter"], r["out"])
             tx = rpc.send(d["rpc"], d["chain_id"], key, d["market"], liquidate_calldata(loan_id, asset, amount, r["adapter"], r["data"]))
             return {**row, "route": r["route"], "liquidate_tx": tx, **({"refused": refused} if refused else {})}
-        except (RuntimeError, OSError) as exc:           # a maker without the money, a pool that moved: the next route
+        except RuntimeError as exc:                      # a maker without the money, a pool that moved: the next route
             refused.append(f"{r['route']}: {str(exc)[:160]}")
+        except OSError as exc:                           # it may have gone out: nothing more is sold until the next pass says
+            return {**row, "route": r["route"], "liquidate_tx": None, "sale": f"no answer: {str(exc)[:160]}"}
     return {**row, "sale": "every route refused" if refused else "no route at or above the floor", "refused": refused}
 
 
@@ -550,10 +557,10 @@ def check_loans(network: str, key: int, prices: dict[str, Quote] | None = None, 
     d = DEPLOYMENTS[network]
     out: list[dict[str, Any]] = []
     total, closed, failed, loan_id = loan_count(d), _done.setdefault((network, d["market"]), {}), 0, -1
-    now = now or time.time()
+    clock = time.time if now is None else (lambda: now)       # a long pass must not judge a quote by the time it began
     while loan_id + 1 < (MOST_LOANS if total is None else total):
         loan_id += 1
-        if now - closed.get(loan_id, float("-inf")) < LOOK_AGAIN:
+        if clock() - closed.get(loan_id, float("-inf")) < LOOK_AGAIN:
             continue
         try:
             st = _patiently(rpc.loan_state, d["rpc"], d["market"], loan_id)
@@ -567,10 +574,10 @@ def check_loans(network: str, key: int, prices: dict[str, Quote] | None = None, 
             continue
         failed = 0
         if not st["open"]:
-            closed[loan_id] = now
+            closed[loan_id] = clock()
             continue
         try:
-            out.append(_check_loan(d, network, key, loan_id, st, prices or {}, now))
+            out.append(_check_loan(d, network, key, loan_id, st, prices or {}, clock()))
         except Exception as exc:  # noqa: BLE001 - this loan is reported, the others go on
             out.append({"network": network, "loan_id": loan_id, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
     return out
@@ -598,7 +605,7 @@ def _check_loan(d: dict[str, Any], network: str, key: int, loan_id: int, st: dic
     def send(field: str, call: str) -> None:
         try:
             row[f"{field}_tx"] = rpc.send(d["rpc"], d["chain_id"], key, d["market"], rpc.selector(call) + evm.encode((loan_id, "uint256")))
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:
             row[f"{field}_refused"] = str(exc)[:200]
 
     if deadline and 0 < ltv <= call_bps:                 # answered: clear it, or it would still count at the next fall

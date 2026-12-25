@@ -6,8 +6,13 @@ import {DeployMain} from "../script/DeployMain.s.sol";
 import {VaultFactory} from "../src/v2/VaultFactory.sol";
 
 contract Multisig {
+    address public singleton;
     address[] owners;
+    address[] modules;
     uint256 public getThreshold;
+    function add(address m) external { modules.push(m); }
+    function drop() external { modules.pop(); }
+    function getModulesPaginated(address, uint256) external view returns (address[] memory, address) { return (modules, address(1)); }
     function set(address[] memory o, uint256 n) external { (owners, getThreshold) = (o, n); }
     function getOwners() external view returns (address[] memory) { return owners; }
 }
@@ -41,6 +46,14 @@ contract DeployMainTest is Test {
         vm.expectRevert(bytes("ADMIN must be a deployed multisig, not a key"));
         d.run();
         vm.setEnv("ADMIN", vm.toString(address(m)));
+        m.add(address(0xDEAD));
+        vm.expectRevert(bytes("the multisig has a module"));
+        d.run();
+        m.drop();
+        vm.store(address(m), keccak256("guard_manager.guard.address"), bytes32(uint256(1)));
+        vm.expectRevert(bytes("the multisig has a guard"));
+        d.run();
+        vm.store(address(m), keccak256("guard_manager.guard.address"), 0);
         if (C2.code.length == 0) {
             vm.etch(C2, hex"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3");
         }

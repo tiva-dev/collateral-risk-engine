@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -20,6 +21,8 @@ GAS_CEILING_GWEI = {1: 300, 11155111: 300}      # what we pay at most, whatever 
 DEFAULT_CEILING_GWEI = 2_000
 STUCK_AFTER = 600                    # seconds: then the next transaction replaces the one everything waits behind
 _waiting: dict[tuple[int, str], tuple[int, float]] = {}
+_one_at_a_time = threading.Lock()
+_locks: dict[tuple[int, str], threading.Lock] = {}
 
 
 class Reverted(RuntimeError):
@@ -141,6 +144,13 @@ def send(rpc: str, chain_id: int, key: int, to: str, data: bytes, value: int = 0
     """Sign and send a transaction from ``key`` (the keeper). Gas is estimated first, so a call
     the contract would refuse is never sent."""
     sender = evm.address_of(key)
+    with _one_at_a_time:
+        lock = _locks.setdefault((chain_id, sender), threading.Lock())
+    with lock:                                           # two threads with one key would take the same number
+        return _send(rpc, chain_id, key, sender, to, data, value)
+
+
+def _send(rpc: str, chain_id: int, key: int, sender: str, to: str, data: bytes, value: int) -> str:
     tx = {"from": sender, "to": to, "data": "0x" + data.hex(), "value": hex(value)}
     gas = gas_limit(int(request(rpc, "eth_estimateGas", [tx]), 16))
     price = gas_price(rpc, chain_id)

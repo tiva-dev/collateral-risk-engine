@@ -58,6 +58,9 @@ on:
         type: choice
         options: ["true", "false"]
 
+permissions:
+  contents: read
+
 jobs:
   provider-validation:
     runs-on: ubuntu-latest
