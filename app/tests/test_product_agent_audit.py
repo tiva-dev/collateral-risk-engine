@@ -478,29 +478,29 @@ def test_a_slow_receiver_is_cut_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_work_after_a_commit_does_not_stop_the_service(api: Any) -> None:
-    import threading
+    import asyncio
 
     from app.platform.db import current_connection
     c, db, _ = api
-    where: list[str] = []
+    where: list[bool] = []
+
+    def on_the_loop() -> None:
+        try:
+            asyncio.get_running_loop()
+            where.append(True)
+        except RuntimeError:
+            where.append(False)
 
     @c.app.post("/product/slow-test")
     def slow() -> dict[str, Any]:
-        current_connection().after_commit(lambda: where.append(threading.current_thread().name))
+        current_connection().after_commit(on_the_loop)
         return {}
     with db.transaction("*") as conn:
         create_tenant(conn, "ccc", "ccc", "client")
         key = issue_key(conn, "ccc", "client", "t", PEPPER, "test")[1]
-    loop: list[str] = []
-
-    @c.app.get("/product/loop-test")
-    async def loop_() -> dict[str, Any]:
-        loop.append(threading.current_thread().name)
-        return {}
     h = {"Authorization": f"Bearer {key}"}
-    assert c.get("/product/loop-test", headers=h).status_code == 200
     assert c.post("/product/slow-test", headers={**h, "Idempotency-Key": "k"}).status_code == 200
-    assert where and where[0] != loop[0]
+    assert where == [False]
 
 
 def test_an_integration_credential_only_submits_events(api: Any) -> None:

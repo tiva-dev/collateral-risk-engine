@@ -17,6 +17,7 @@ import secrets
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as Expired
 from datetime import UTC, datetime, timedelta
 from decimal import Context, Decimal, InvalidOperation
 from typing import Any
@@ -40,6 +41,8 @@ GONE_AFTER = 600                     # seconds before a transaction nobody can f
 EMPTY_AFTER = 600                    # seconds before a child with nothing in it is off the sweep list
 REST = 3_600                         # seconds before a sweep that wasn't worth it, or was refused, is looked at again
 READ_WAIT = 5.0                      # seconds for all networks side by side: one that hangs counts as not read
+SLOW_FOR = 15.0                      # seconds during which one that hung is given SLOW_WAIT only: a request that waits
+SLOW_WAIT = 1.0                      # holds a place that every partner needs
 PASS_TIME = 80.0                     # seconds of a pass of the worker, which has 120
 AGAIN = 20                           # times the usual depth: blocks are read a second time then, in case a node that
                                      # was behind had answered "nothing", or the network took some back
@@ -112,6 +115,7 @@ class Wallets:
         self.gw = gateway or Gateway()
         self._counted: dict[tuple[str, str], float] = {}    # when the operator's number was last compared with the network's
         self._resting: dict[tuple[str, str, str], tuple[str, float]] = {}     # sweeps not worth it: (last deposit, until)
+        self._hung: dict[str, float] = {}                   # when a network last didn't answer in time
         self._stuck: dict[str, tuple[int, float]] = {}      # a block the provider refuses, and since when
         self._range: dict[str, int] = {}                    # blocks this network's provider answers for at once,
         self._refused: dict[str, tuple[int, float]] = {}    # and the size it last refused, and when
@@ -246,13 +250,16 @@ class Wallets:
 
     def _everywhere(self, f: Any) -> dict[str, Any]:
         """``f(network)`` on every network side by side: its answer, or the exception if it couldn't be read in time."""
-        names, until = list(self.gw.networks()), time.monotonic() + READ_WAIT
+        names, start = list(self.gw.networks()), time.monotonic()
         pool = ThreadPoolExecutor(max_workers=max(1, min(16, len(names))))
         try:
             asked, out = {n: pool.submit(f, n) for n in names}, {}
             for n, x in asked.items():
                 try:
-                    out[n] = x.result(timeout=max(0.0, until - time.monotonic()))
+                    wait = SLOW_WAIT if start - self._hung.get(n, float("-inf")) < SLOW_FOR else READ_WAIT
+                    out[n] = x.result(timeout=max(0.0, start + wait - time.monotonic()))
+                except Expired as exc:
+                    self._hung[n], out[n] = start, exc
                 except Exception as exc:  # noqa: BLE001 - this network's trouble, not the others'
                     out[n] = exc
             return out

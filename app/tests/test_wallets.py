@@ -811,7 +811,10 @@ def test_a_network_that_hangs_costs_a_few_seconds_at_most(w: World, monkeypatch:
     t0 = time.monotonic()
     b = w.call("a", "GET", f"/wallets/v1/wallets/{a['wallet_id']}")
     assert b["networks_not_read"] == ["arbitrum"] and b["spendable_usd"] == 100 and time.monotonic() - t0 < 1.5
-    assert w.debit(a, "10", "tap")["status"] == "submitted"
+    t0 = time.monotonic()
+    monkeypatch.setattr("app.wallets.service.READ_WAIT", 1.8)                # it hung a moment ago: now it gets less time than the others
+    monkeypatch.setattr("app.wallets.service.SLOW_WAIT", 0.2)
+    assert w.debit(a, "10", "tap")["status"] == "submitted" and time.monotonic() - t0 < 1.5
 
 
 def test_one_wrong_count_leaves_no_gap_and_a_gap_is_filled(w: World):

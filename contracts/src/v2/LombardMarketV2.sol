@@ -214,7 +214,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
 
     function _setKeys(address riskSigner_, address keeper_) internal {
         if (riskSigner_ == address(0) || keeper_ == address(0) || riskSigner_ == keeper_) revert NotAllowed();
-        if (riskSigner_ != riskSigner) signerSince = uint64(block.timestamp);
+        if (riskSigner != address(0) && riskSigner_ != riskSigner) signerSince = uint64(block.timestamp);
         riskSigner = riskSigner_;
         keeper = keeper_;
         emit KeysSet(riskSigner_, keeper_);
