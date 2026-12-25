@@ -734,7 +734,7 @@ contract AgentAuditTest is ReviewBase {
         oUsdc.set(1500e36);
         assertEq(mkt.levelsNow(id).liquidationBps, 8000);
         vm.prank(keeper);
-        vm.expectRevert(LombardMarketV2.NotAllowed.selector);
+        vm.expectRevert(LombardMarketV2.NotLiquidatable.selector);
         mkt.liquidate(id, address(usdc), 3_000e6, sale, "");
         vm.revertToState(s);
         _levels(id, 6500, 7500, 5500);
