@@ -252,7 +252,7 @@ The branches left are mostly refusals no test triggers. LombardVault's 76% is th
 
 ## 11. Test-network deployment
 
-This version runs on 13 test networks, all from the stored bytecode. On all of them:
+This version runs on all 16 EVM test networks, from the stored bytecode. On all of them:
 
 - Factory: `0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1`
 - Vault implementation: `0x6c4C59e214Dcc9f69282c2Df2790E70101544360`
@@ -261,10 +261,13 @@ This version runs on 13 test networks, all from the stored bytecode. On all of t
 | Network | Chain id | Market | CCTP adapter |
 |---|---|---|---|
 | Arc testnet | 5042002 | `0x189d70AFA3cD12A73aFc617a4705fcca416d6086` | `0x81612d1cE0D39dE598082976FfB076B3f39a9f96` |
+| Arbitrum Sepolia | 421614 | `0xd6C4e8d34dae256c33d5DC85D8F42816358dEC76` | `0x73fE1a5CA32A8F52D8B0cb883e351d2518721A00` |
 | Avalanche Fuji | 43113 | `0x365e8CA90F3C62dc9A67a3D73E06557B82B3A799` | `0x002A899D1ffEe4778c14D2D02efE31299aF55eCd` |
 | BNB Chain testnet | 97 | `0xCF5A70D11498f5a93e222331Fe4d68933a7879b8` | – |
 | Base Sepolia | 84532 | `0xF6E46A7e09b18F69DD14A80b95C8a217b73473bF` | `0x002A899D1ffEe4778c14D2D02efE31299aF55eCd` |
+| Ethereum Sepolia | 11155111 | `0x3730a8660D1579A4e3558a935DAA2b08AeCf9d94` | `0x234BAa1b4b1701CC4bCCFDBDe67765B1c5c8A219` |
 | Ink Sepolia | 763373 | `0x3Ff5D0c6EDEB9B43CC17e458F1DCB0368C8f728D` | `0x32D9917FF10C9F7E4D1De22Ed9A31485CFCC8af1` |
+| Monad testnet | 10143 | `0x1d7B498c61D5B98E3946C51691bCdA82D4634411` | `0x7ef0fE882094e05588b7010608E382695882783D` |
 | OP Sepolia | 11155420 | `0x3Ff5D0c6EDEB9B43CC17e458F1DCB0368C8f728D` | `0x32D9917FF10C9F7E4D1De22Ed9A31485CFCC8af1` |
 | Plasma testnet | 9746 | `0xF6E46A7e09b18F69DD14A80b95C8a217b73473bF` | `0x32D9917FF10C9F7E4D1De22Ed9A31485CFCC8af1` |
 | Polygon Amoy | 80002 | `0x3a5bAB21Ad2Dd80531b7957e9bC379BFA8A7d866` | `0x3cAd75FFcC9643fAB75f1ca1A0b9C261F65613a8` |
@@ -274,7 +277,7 @@ This version runs on 13 test networks, all from the stored bytecode. On all of t
 | Unichain Sepolia | 1301 | `0xd6C4e8d34dae256c33d5DC85D8F42816358dEC76` | `0x73fE1a5CA32A8F52D8B0cb883e351d2518721A00` |
 | X Layer testnet | 1952 | `0x5A2Ed386F8D85E5959C1cb4900F20692eD8Ec060` | `0x577c5c309d258e2F7e3a84cD5fCb1B4963bd64da` |
 
-Ethereum Sepolia, Arbitrum Sepolia and Monad testnet still run the version of 24 December, because the test deployer has too little of their test coins. Their vault addresses are therefore different from the others'.
+Ethereum Sepolia, Arbitrum Sepolia and Monad testnet were deployed last, in the evening of 25 December. The first run on Ethereum Sepolia stopped at a lagging public node, and a second one went on from its market, so that market also lists a few test tokens that nothing uses.
 
 On Arc testnet, StockMarkets is `0xb1A7fcD6F8A10D913e628966fB6C78e48519b2d8` with 11 markets, priced by the separate price key, and the test vault borrowed 50 test dollars against 1 TSLA there.
 

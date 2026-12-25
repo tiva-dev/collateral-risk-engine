@@ -1,27 +1,240 @@
 {
-  "action": "deploy-network",
-  "network": "all",
-  "networks": [
-    "ethereum-sepolia"
-  ],
-  "assets": {
-    "TSLA": "",
-    "NVDA": "",
-    "AAPL": "",
-    "AMZN": "",
-    "MSFT": "",
-    "PLTR": "",
-    "NFLX": "",
-    "AMD": ""
+ "action": "balances",
+ "network": "all",
+ "assets": {},
+ "inspect": [
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x35782DeF85081549d29acB22471a3348BAc51BFF",
+   "sig": "code"
   },
-  "demo": {
-    "TSLA": "2000000000000000000",
-    "NVDA": "2000000000000000000",
-    "PLTR": "2000000000000000000",
-    "BTC": "5000000"
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1",
+   "sig": "market()(address)"
   },
-  "note": "25 Dec 2026: Ethereum Sepolia from its market on; a node that lagged stopped the first run.",
-  "resume_tusd": {
-    "ethereum-sepolia": "0xB7E7A4C1B1EC3084EAcd91577F8A2F5Cc25ba1fF"
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1",
+   "sig": "implementation()(address)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x3730a8660D1579A4e3558a935DAA2b08AeCf9d94",
+   "sig": "loanCount()(uint256)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x3730a8660D1579A4e3558a935DAA2b08AeCf9d94",
+   "sig": "keeper()(address)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x81FCA86a94d035D13A4d1aDc75af0447F88f4EF7",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x4DCA5D73bf1C8637344D26065e3C3B90eEd22e6a",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xcC04F30995F4Ccb1CD4E95F94595C01F8826c8B5",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x5Ab8C2b563a68a4a80155e93279737e6DA7444b9",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xDC4a29dba01591615725FEa9327141a208AD5E9e",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0xc1B0132c2731a2cbeD8164A1A4b567a8AcF87413",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x2F0fc79510034778c1bDA476e21E1B9A37cA77A1",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "ethereum-sepolia",
+   "to": "0x8721Ca27743D150B1f44964DE6C46467EDAc5DC2",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x35782DeF85081549d29acB22471a3348BAc51BFF",
+   "sig": "code"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1",
+   "sig": "market()(address)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1",
+   "sig": "implementation()(address)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0xd6C4e8d34dae256c33d5DC85D8F42816358dEC76",
+   "sig": "loanCount()(uint256)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0xd6C4e8d34dae256c33d5DC85D8F42816358dEC76",
+   "sig": "keeper()(address)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x5CB84e3e38898c7df5bD6cd7Dc29b4e29C2216E5",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x49d705Bb2822D6cc44391bb10612e1d6c8d44264",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x81FCA86a94d035D13A4d1aDc75af0447F88f4EF7",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x4DCA5D73bf1C8637344D26065e3C3B90eEd22e6a",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x2fABE317428C52B78950e1c171613c6D443979c7",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x034B695ACA55781E02A81A8DefAA7E3D3Fe3FFC0",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0xF6E46A7e09b18F69DD14A80b95C8a217b73473bF",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "arbitrum-sepolia",
+   "to": "0x365e8CA90F3C62dc9A67a3D73E06557B82B3A799",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x35782DeF85081549d29acB22471a3348BAc51BFF",
+   "sig": "code"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1",
+   "sig": "market()(address)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1",
+   "sig": "implementation()(address)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x1d7B498c61D5B98E3946C51691bCdA82D4634411",
+   "sig": "loanCount()(uint256)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x1d7B498c61D5B98E3946C51691bCdA82D4634411",
+   "sig": "keeper()(address)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x81E9786e1Ff5c1CD5e8C865D37B3f50A27750028",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0xf5a550e05B474Da2942B32BB6d695bc661CeAD13",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x722c74c358C9e706b80D46d44460bCc3D1DC4dc7",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x37732BC60970f609ae8D12f2BB1C46a922C4700F",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x8d22aE46b3BB2C6c943439226745366f050bAdB2",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x4449Fca715aAb0aA2ad2b209ff4aa4242BCa98DF",
+   "sig": "latest()(uint256,uint256)"
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0xfC8e88e7C23E4b227C95362f65f2f0Df71d1b130",
+   "sig": "balanceOf(address)(uint256)",
+   "args": [
+    "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+   ]
+  },
+  {
+   "network": "monad-testnet",
+   "to": "0x6C636e1F9e5991618F46A74EFE500f6bd54156Cb",
+   "sig": "latest()(uint256,uint256)"
   }
+ ],
+ "watcher_hours": 3,
+ "note": "25 Dec 2026: the last three networks read back from the chain."
 }

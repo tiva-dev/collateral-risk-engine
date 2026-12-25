@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "25 Dec 2026: the vault after the agents' audit, on 13 test networks; the services with the fourth round's fixes.",
+  "note": "25 Dec 2026: the audited vault and market on all 16 test networks.",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",

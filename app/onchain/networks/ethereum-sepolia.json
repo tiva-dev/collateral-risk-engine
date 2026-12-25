@@ -4,58 +4,89 @@
   "chain_id": 11155111,
   "rpc": "https://ethereum-sepolia-rpc.publicnode.com",
   "gas": "ETH",
+  "price_times": true,
   "explorer": "https://sepolia.etherscan.io",
   "mark": "ethereum",
   "order": 1,
-  "deployed_run": "51643159813",
-  "tusd": "0xfE65656d7748440A0896d7EAcFE664c3CEb40338",
-  "factory": "0xFCAc5095d1b8292E397559529A283de1FC4206f2",
-  "market": "0x058e2d151C10f9D9194E2d412cfB668D730E91d4",
-  "vault": "0x7385eEA9Ab3a4d1d31cA303627C03352fb287eED",
-  "quote_adapter": "0xD29693a5678325272708C71cBb422ed24500be15",
-  "liquidity_factory": "0x306c1c7060ac51aCD04Ed677C83b0a0dAb774462",
-  "vault_impl": "0x7D250429Af97303dC3eFA04296ADeD0890f63f0d",
-  "cctp_adapter": "0x235224F0AfBA3BB9792728D570402f8db35334bF",
+  "deployed_run": "51845850340",
+  "tusd": "0xB7E7A4C1B1EC3084EAcd91577F8A2F5Cc25ba1fF",
+  "factory": "0xc41686f3af7E9F0caDaA4d366ACf70Ee43Bbf5F1",
+  "market": "0x3730a8660D1579A4e3558a935DAA2b08AeCf9d94",
+  "vault": "0x35782DeF85081549d29acB22471a3348BAc51BFF",
+  "quote_adapter": "0x32D9917FF10C9F7E4D1De22Ed9A31485CFCC8af1",
+  "liquidity_factory": "0xD358299D33f587dF390b5228F354BbC2A60D7642",
+  "vault_impl": "0x6c4C59e214Dcc9f69282c2Df2790E70101544360",
+  "cctp_adapter": "0x234BAa1b4b1701CC4bCCFDBDe67765B1c5c8A219",
   "price_updater": "0xEbe9a6c97D600A34dbbeEb59A714F7e22A65F7BD",
   "wrapped_native": "0x1eA5399682490d7db12bD4D0FC5563aC321B636C",
   "cctp_usdc": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
   "cctp_domain": 0,
   "assets": [
     {
+      "symbol": "AAPL",
+      "decimals": 18,
+      "token": "0x849238D6d6d5A26d129261a87F5E1a396f054b51",
+      "oracle": "0xcB00031D4Cd1E76883063C69655e3733e360465c"
+    },
+    {
+      "symbol": "AMD",
+      "decimals": 18,
+      "token": "0xD93d4ED5938737fd7A473f4dEB7d68d893766280",
+      "oracle": "0x799005f68342f972951EFAb49e5476c8D3e4528A"
+    },
+    {
+      "symbol": "AMZN",
+      "decimals": 18,
+      "token": "0xA8602b609b9A4d5C3B1e00217E45188F6BaFEE2E",
+      "oracle": "0x5eF251ce96f34F51c6a2208D1fa684c3ab185268"
+    },
+    {
       "symbol": "BTC",
       "decimals": 8,
-      "token": "0x2F6dc0cdA89e335528FcA4442b2766c59bc95c5c",
-      "oracle": "0x51F1C152D28F0C6D3D44cC5da2f01D2d68F13B75"
+      "token": "0x81FCA86a94d035D13A4d1aDc75af0447F88f4EF7",
+      "oracle": "0x4DCA5D73bf1C8637344D26065e3C3B90eEd22e6a"
     },
     {
       "symbol": "ETH",
       "decimals": 18,
-      "token": "0xcAACCCC173e45AB7D43777fE53030480bA4Cd99E",
-      "oracle": "0x83dbaD5EB9e0712E6fFB1893C0F1244E50cbc443"
+      "token": "0xcC04F30995F4Ccb1CD4E95F94595C01F8826c8B5",
+      "oracle": "0x5Ab8C2b563a68a4a80155e93279737e6DA7444b9"
+    },
+    {
+      "symbol": "MSFT",
+      "decimals": 18,
+      "token": "0x57f837590096df87B85Bb04171c26371517a2327",
+      "oracle": "0xdD2D121a8eed8E90f7E7C8c2B9B55A4D38E89de7"
+    },
+    {
+      "symbol": "NFLX",
+      "decimals": 18,
+      "token": "0x58801Af2b670233d2486Baf6f21f2552b7CC61F1",
+      "oracle": "0xcf4BEC032E0E16cC1B88323BBe0584b5A5B8f735"
     },
     {
       "symbol": "NVDA",
       "decimals": 18,
-      "token": "0x0c59f4e00eB52c67ebC8E5213108e6E7e40a5238",
-      "oracle": "0x3c9b8D923F2C2851373D2DeFFDf7EcaDdbD37824"
+      "token": "0x87f568938cB55647A89CEfAC242FE3e91695DF73",
+      "oracle": "0x27ffFbaE694E26eB81cd31f16fB43d99abc9584c"
     },
     {
       "symbol": "PLTR",
       "decimals": 18,
-      "token": "0x3551B7ac627252dD4b851A7249475178FD619aD1",
-      "oracle": "0x1Dc063f7fe13ac51ed9961A9bffBa498686C362d"
+      "token": "0xDC4a29dba01591615725FEa9327141a208AD5E9e",
+      "oracle": "0xc1B0132c2731a2cbeD8164A1A4b567a8AcF87413"
     },
     {
       "symbol": "TSLA",
       "decimals": 18,
-      "token": "0x507D9a48ff5147d4Ba545fc28a4CcCe7F2d73686",
-      "oracle": "0xB1E016476ac77929DDE7fdb3A9fEe44746FD82fc"
+      "token": "0x2F0fc79510034778c1bDA476e21E1B9A37cA77A1",
+      "oracle": "0x8721Ca27743D150B1f44964DE6C46467EDAc5DC2"
     },
     {
       "symbol": "WETH",
       "decimals": 18,
       "token": "0x1eA5399682490d7db12bD4D0FC5563aC321B636C",
-      "oracle": "0x2cD6AdD162dB83372F6DeA69586bd40E62FA8F38"
+      "oracle": "0x0Ff0B0d413bcb955fA146C7D0EDbf59050d87D40"
     }
   ]
 }
