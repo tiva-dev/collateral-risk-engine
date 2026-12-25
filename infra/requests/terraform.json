@@ -1,1 +1,6 @@
-{"environment": "staging", "action": "apply", "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app", "note": "24 Dec 2026, apply: the live watcher reads the test-network price key (created earlier today)."}
+{
+  "environment": "staging",
+  "action": "plan",
+  "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app",
+  "note": "26 Dec 2026, plan: alarms for the on-chain keeper (markets_alarm, silent watcher). The key vault stays off."
+}
