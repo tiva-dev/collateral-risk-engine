@@ -1,26 +1,9 @@
 {
-  "action": "deploy-network",
-  "network": "all",
-  "networks": [
-    "base-sepolia",
-    "arc-testnet",
-    "xlayer-testnet"
-  ],
-  "assets": {
-    "TSLA": "",
-    "NVDA": "",
-    "AAPL": "",
-    "AMZN": "",
-    "MSFT": "",
-    "PLTR": "",
-    "NFLX": "",
-    "AMD": ""
-  },
-  "demo": {
-    "TSLA": "2000000000000000000",
-    "NVDA": "2000000000000000000",
-    "PLTR": "2000000000000000000",
-    "BTC": "5000000"
-  },
-  "note": "25 Dec 2026: the audited vault and market on the three networks that missed the first run."
+ "action": "bridge",
+ "network": "all",
+ "assets": {},
+ "amounts": {
+  "base-sepolia": "0.0003"
+ },
+ "note": "25 Dec 2026: test ether for Base Sepolia, which ran short at the end of its deploy."
 }

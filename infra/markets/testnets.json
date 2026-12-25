@@ -198,7 +198,7 @@
   "xlayer-testnet": {
     "label": "X Layer testnet",
     "chain_id": 1952,
-    "rpc": "https://testrpc.xlayer.tech/terigon",
+    "rpc": "https://xlayertestrpc.okx.com/terigon",
     "gas": "OKB",
     "mainnet": "X Layer",
     "explorer": "https://www.oklink.com/xlayer-test",
@@ -207,7 +207,7 @@
     "min_wei": "4000000000000000",
     "keeper_gas": "0.001",
     "rpc_fallbacks": [
-      "https://xlayertestrpc.okx.com/terigon",
+      "https://testrpc.xlayer.tech/terigon",
       "https://testrpc.xlayer.tech"
     ],
     "cctp_usdc": "0xDec90b78111Ba2fc6FC6d84d8B9ec159A2d4b9B3",
