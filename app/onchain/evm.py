@@ -46,9 +46,9 @@ def _f1600(a: list[list[int]]) -> None:
 
 def keccak256(data: bytes) -> bytes:
     rate = 136
-    msg = bytearray(data) + b"\x01" + b"\x00" * ((-len(data) - 2) % rate) + b"\x80"
-    if len(msg) % rate:  # data of rate-1 bytes: the 0x01 and 0x80 share one byte
-        raise AssertionError("padding")
+    msg = bytearray(data) + b"\0" * (rate - len(data) % rate)
+    msg[len(data)] ^= 0x01
+    msg[-1] ^= 0x80                      # the same byte when only one is left to pad (135 mod 136): 0x81
     a = [[0] * 5 for _ in range(5)]
     for off in range(0, len(msg), rate):
         block = msg[off:off + rate]
@@ -318,5 +318,7 @@ def sign_legacy_tx(private_key: int, *, nonce: int, gas_price: int, gas: int, to
     to_b = bytes.fromhex(to.removeprefix("0x"))
     unsigned = rlp([nonce, gas_price, gas, to_b, value, data, chain_id, 0, 0])
     sig = sign_digest(private_key, keccak256(unsigned))
+    if recover(keccak256(unsigned), sig.r.to_bytes(32, "big") + sig.s.to_bytes(32, "big") + bytes([sig.v])) != address_of(private_key):
+        raise RuntimeError("the signature does not lead back to its key: nothing is sent")
     v = (sig.v - 27) + chain_id * 2 + 35
     return rlp([nonce, gas_price, gas, to_b, value, data, v, sig.r, sig.s])

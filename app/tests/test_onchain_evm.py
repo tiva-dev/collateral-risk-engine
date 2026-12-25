@@ -1,12 +1,16 @@
 """app.onchain.evm against published vectors: Keccak-256, Ethereum addresses and the EIP-712
 specification's own example (Mail from Cow to Bob, signed with keccak256("cow"))."""
 from app.onchain import evm, rpc
+from app.onchain.quotes import Quote
 
 
 def test_keccak256_vectors():
     assert evm.keccak256(b"").hex() == "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
     assert evm.keccak256(b"abc").hex() == "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"
     assert evm.keccak256(b"a" * 136).hex() != evm.keccak256(b"a" * 135).hex()     # padding across a block
+    # one byte left to pad, so both markers share it (the agents' audit, 25 Dec 2026); values from Foundry's cast
+    assert evm.keccak256(b"a" * 135).hex() == "34367dc248bbd832f4e3e69dfaac2f92638bd0bbd18f2912ba4ef454919cf446"
+    assert evm.keccak256(bytes(271)).hex() == "3bb611e98ca876adc01436a582979ecfd012389033aca7dbf76dcb424fe02a0c"
 
 
 def test_address_of_key_one():
@@ -173,28 +177,33 @@ def test_keeper_pushes_moved_or_stale_prices_and_calls_margins(monkeypatch):
         if data[:4] == rpc.selector("ltvBps(uint256)"):
             return evm.encode((7000, "uint256"))
         if data[:4] == rpc.selector("bounds()"):
-            raise RuntimeError("execution reverted")       # a deployment from before the limits
+            raise rpc.Reverted("execution reverted")       # a deployment from before the limits
         if data[:4] == rpc.selector("levelsNow(uint256)"):
             return evm.encode((6500, "uint256"), (7500, "uint256"), (5500, "uint256"))
+        if data[:4] in (rpc.selector("loanCount()"), rpc.selector("assetConfig(address,address)")):
+            raise rpc.Reverted("execution reverted")       # the first market can't say
         raise AssertionError(data[:4].hex())
 
     loans = {0: {"open": True, "debt": 1, "owner_or_vault": "0x" + "0" * 40, "levels": (0, 0, 0), "call_deadline": 0}}
 
     def fake_loan_state(url, market, loan_id):
         if loan_id not in loans:
-            raise RuntimeError("execution reverted")
+            raise rpc.Reverted("execution reverted")
         return loans[loan_id]
 
     monkeypatch.setattr(rpc, "call", fake_call)
     monkeypatch.setattr(rpc, "loan_state", fake_loan_state)
     monkeypatch.setattr(rpc, "send", lambda url, chain, key, to, data: sent.append((to, data[:4])) or "0xtx")
-    out = keeper.push_prices("robinhood-testnet", {"TSLA": 351.0, "AMZN": 100.2}, key=1, now=now)
+    monkeypatch.setattr(rpc, "collateral", lambda url, m, i: (["0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E"], [10**18]))
+    monkeypatch.setattr(keeper, "decimals", lambda d, t: 6 if t in d["loan_tokens"] else 18)
+    out = keeper.push_prices("robinhood-testnet", {"TSLA": Quote(351.0, now), "AMZN": Quote(100.2, now)}, key=1, now=now)
     assert [r["symbol"] for r in out] == []                         # 0.3% and 0.2%: within 0.5%, fresh
-    out = keeper.push_prices("robinhood-testnet", {"TSLA": 340.0}, key=1, now=now)
+    out = keeper.push_prices("robinhood-testnet", {"TSLA": Quote(340.0, now)}, key=1, now=now)
     assert [r["symbol"] for r in out] == ["TSLA"]                   # 2.9% move
-    out = keeper.push_prices("robinhood-testnet", {"TSLA": 350.0}, key=1, now=now + 7 * 3600)
+    later = now + 7 * 3600
+    out = keeper.push_prices("robinhood-testnet", {"TSLA": Quote(350.0, later)}, key=1, now=later)
     assert [r["symbol"] for r in out] == ["TSLA"]                   # same price, but older than 6 hours
-    rows = keeper.check_loans("robinhood-testnet", key=1)
+    rows = keeper.check_loans("robinhood-testnet", 1, {"TSLA": Quote(351.0, now)}, now)
     assert rows[0]["ltv_bps"] == 7000 and rows[0]["margin_call_tx"] == "0xtx"
     assert sent[-1][1] == rpc.selector("marginCall(uint256)")
 
@@ -217,10 +226,13 @@ def test_keeper_sells_through_the_best_route_above_the_floor(monkeypatch):
     monkeypatch.setattr(rpc, "collateral", lambda url, m, i: ([tsla], [10 * 10**18]))
     monkeypatch.setattr(keeper, "oracle_price", lambda url, o: (keeper.wanted_price(182.0), 1_800_000_000 - 60))
     monkeypatch.setattr(keeper, "_ensure_maker_allowance", lambda *a: None)
+    monkeypatch.setattr(keeper, "decimals", lambda d, t: 6 if t in d["loan_tokens"] else 18)
+    monkeypatch.setattr(rpc, "call", lambda url, to, data: evm.encode((1, "uint256"), (4 * 86400, "uint256"), (500, "uint256"), (1, "uint256")))
     monkeypatch.setattr(rpc, "send", lambda url, chain, key, to, data: sent.append((to, data)) or "0xliq")
-    row = keeper.liquidate(d, 0x3A4E, 4, {"debt": 1_500_000_000}, 5500, False, 1_800_000_000)
+    live = {"TSLA": Quote(182.0, 1_800_000_000)}
+    row = keeper.liquidate(d, 0x3A4E, 4, {"debt": 1_500_000_000}, 5500, False, 1_800_000_000, live)
     assert row["route"] == "market maker (test)" and row["liquidate_tx"] == "0xliq"
-    assert abs(row["value"] - 1_108_888_888) < 200_000            # back to the 55% target
+    assert abs(row["value"] - 1_108_888_888 * 995 // 1000) < 200_000   # back to the 55% target, less half a percent of room
     assert row["routes"][0]["out"] >= row["floor"]
     assert sent[0][0] == d["market"] and sent[0][1][:4] == rpc.selector("liquidate(uint256,address,uint256,address,bytes)")
 
@@ -547,10 +559,12 @@ def test_keeper_prices_crypto_collateral_from_live_quotes_or_coinbase() -> None:
     from app.onchain import keeper
 
     btc = {"symbol": "BTC", "market": "CRYPTO", "decimals": 8}
-    assert keeper.price_of({"symbol": "TSLA", "market": "US"}, {"TSLA": 400.0}) == 400.0
-    assert keeper.price_of(btc, {"CRYPTO:BTC": 90_000.0}, fetch=lambda s: 1 / 0) == 90_000.0
-    assert keeper.price_of(btc, {"BTC": 50.0}, fetch=lambda s: {"bid": 89_990, "ask": 90_010}) == 90_000.0  # not the US trust
-    assert keeper.price_of(btc, {}, fetch=lambda s: 1 / 0) is None
+    q = Quote(90_000.0, 1_000.0)
+    assert keeper.price_of({"symbol": "TSLA", "market": "US"}, {"TSLA": Quote(400.0, 1.0)}) == (400.0, 1.0)   # with its own time
+    assert keeper.price_of(btc, {"CRYPTO:BTC": q}, fetch=lambda s, now: 1 / 0, now=1_100.0) == q
+    assert keeper.price_of(btc, {"CRYPTO:BTC": q}, fetch=lambda s, now: Quote(91_000.0, now), now=9_000.0) == (91_000.0, 9_000.0)
+    assert keeper.price_of(btc, {"BTC": Quote(50.0, 1_000.0)}, fetch=lambda s, now: q, now=1_100.0) == q        # not the US trust
+    assert keeper.price_of(btc, {}, fetch=lambda s, now: 1 / 0) is None
     # 1 BTC (8 decimals) at $90,000 in tUSD (6 decimals), scaled 1e36 per base unit
     assert keeper.wanted_price(90_000.0, 8) == 90_000 * 10**6 * 10**36 // 10**8
 

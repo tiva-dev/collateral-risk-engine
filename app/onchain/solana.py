@@ -130,7 +130,7 @@ def holdings(url: str, owner: str) -> dict[str, dict[str, Any]]:
 # ---------------------------------------------------------------------------- scaled UI amounts
 
 SCALED_UI_AMOUNT = 25          # Token-2022 extension type (xStocks and Ondo mints use it: dividends, splits)
-_multipliers: dict[str, tuple[float, float]] = {}
+_mints: dict[str, tuple[bytes, float]] = {}
 
 
 def multiplier_from_mint(data: bytes, now: float) -> float:
@@ -151,15 +151,13 @@ def multiplier_from_mint(data: bytes, now: float) -> float:
 
 
 def multiplier(url: str, mint: str, now: float | None = None) -> float:
-    """Cached an hour (an issuer announces a change ahead of its effective time)."""
+    """The mint is read every ten minutes; the multiplier is worked out at each use, because the mint already carries
+    the next value and the moment it starts."""
     now = now or time.time()
-    hit = _multipliers.get(mint)
-    if hit and now - hit[1] < 3600:
-        return hit[0]
-    raw = account_data(url, mint)
-    m = multiplier_from_mint(raw, now) if raw else 1.0
-    _multipliers[mint] = (m, now)
-    return m
+    hit = _mints.get(mint)
+    if hit is None or now - hit[1] >= 600:
+        hit = _mints[mint] = (account_data(url, mint) or b"", now)
+    return multiplier_from_mint(hit[0], now) if hit[0] else 1.0
 
 
 # ---------------------------------------------------------------------------- terms

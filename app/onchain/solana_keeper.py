@@ -21,6 +21,7 @@ from typing import Any
 
 from app.onchain import solana as SOL
 from app.onchain.deployments import DEPLOYMENTS
+from app.onchain.quotes import MAX_ACT_AGE, Quote
 
 PUSH_MOVE = 0.005
 PUSH_AGE = 6 * 3600
@@ -48,16 +49,17 @@ def wanted_price(d: dict[str, Any], mint: str, dollars: float) -> int:
     return round(dollars * m * 10**loan_dec * 10**18 / 10**dec)
 
 
-def push_prices(d: dict[str, Any], prices: dict[str, float], seed: bytes, now: float) -> list[dict[str, Any]]:
+def push_prices(d: dict[str, Any], prices: dict[str, Quote], seed: bytes, now: float) -> list[dict[str, Any]]:
     me = SOL.address_of(seed)
     prog = d["loan_program"]
     cfg = SOL.find_program_address([b"market"], prog)[0]
     out = []
     for mint, info in d["assets"].items():
-        from app.onchain.keeper import price_of
-        px = price_of(info, prices)
-        if not px:
-            continue
+        from app.onchain.keeper import MAX_JUMP, price_of
+        q = price_of(info, prices, now=now)
+        if q is None or now - q.at > MAX_ACT_AGE:
+            continue                                     # the program stamps a price itself: only a live one may go
+        px = q.price
         acct = SOL.price_account(prog, mint)
         raw = SOL.account_data(d["rpc"], acct)
         if raw is None:
@@ -65,6 +67,9 @@ def push_prices(d: dict[str, Any], prices: dict[str, float], seed: bytes, now: f
         have, at, _ = SOL.parse_price(raw)
         want = wanted_price(d, mint, px)
         moved = abs(want - have) / have if have else 1.0
+        if have and moved > MAX_JUMP:
+            out.append({"symbol": info["symbol"], "error": f"{moved:.0%} from the price on chain: a split or a mistake, so the owner sets it"})
+            continue
         if moved < PUSH_MOVE and now - at < PUSH_AGE:
             continue
         ix = {"program": prog, "accounts": [_acct(me, True), _acct(cfg), _acct(acct, w=True)],
@@ -178,7 +183,7 @@ def check_loans(d: dict[str, Any], seed: bytes, now: float) -> list[dict[str, An
     return out
 
 
-def tick(prices: dict[str, float]) -> dict[str, Any]:
+def tick(prices: dict[str, Quote]) -> dict[str, Any]:
     seed = keeper_seed()
     if seed is None:
         return {}
@@ -187,8 +192,13 @@ def tick(prices: dict[str, float]) -> dict[str, Any]:
     for network, d in DEPLOYMENTS.items():
         if d.get("chain") != "solana" or not d.get("test_network"):
             continue
+        try:                                             # a failed push must not stop the margin calls
+            rows = push_prices(d, prices, seed, now)
+            out["pushed"] += [r for r in rows if "error" not in r]
+            out["errors"] += [f"{network}: price of {r['symbol']} not pushed: {r['error']}" for r in rows if "error" in r]
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"{network}: prices not pushed: {type(exc).__name__}: {str(exc)[:200]}")
         try:
-            out["pushed"] += push_prices(d, prices, seed, now)
             out["loans"] += check_loans(d, seed, now)
         except Exception as exc:  # noqa: BLE001 - one network's failure must not stop the rest
             out["errors"].append(f"{network}: {type(exc).__name__}: {str(exc)[:200]}")

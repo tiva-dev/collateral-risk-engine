@@ -1,15 +1,20 @@
 """Lombard Markets keeper (11 Dec 2026): keeps loans held in the market contracts under live watch.
 
 Run by the live watcher every minute:
-  - pushes Lombard's live prices to each listed asset's PushOracle when the price has moved by
-    more than PUSH_MOVE or the last push is older than PUSH_AGE (the contracts refuse stale prices);
+  - pushes Lombard's live prices to each listed asset's PushOracle, each with its quote's own time, when the
+    price has moved by more than PUSH_MOVE or the last push is older than PUSH_AGE (the contracts refuse
+    old prices, so a source that stopped shows). The price is the token's, not the share's behind it, in the
+    loan token's currency and both tokens' decimals as the chain has them; one that jumped is not pushed;
   - reads every open loan and sends a margin call when its LTV is past the call level and no call
     is open (the contract itself checks, and estimateGas stops a call it would refuse).
   - sells collateral of a loan past its liquidation level (or called out and not cured, or past
     maturity): enough of the largest holding to bring it back to its target LTV (all of the debt
     after maturity), through whichever route pays most right now: on-chain pools (the pool
     adapter, priced with the pool's quoter) or a market maker's signed quote (the quote
-    adapter). The market contract still refuses a sale below its own price floor.
+    adapter), the next route or holding if one fails. The market contract still refuses a sale below its
+    own price floor.
+It never calls or sells on a price that is far from the live one it reads itself (``distrust``): the key that
+sets prices is a different one, and whoever stole it would otherwise have the honest keeper sell for them.
 The keeper key comes from Secret Manager (CRI_MARKETS_KEEPER_KEY); test networks only. On test
 networks the keeper also stands in as the market maker (test dollars, no value).
 """
@@ -20,13 +25,20 @@ import time
 from typing import Any
 
 from app.onchain import evm, rpc
+from app.onchain import quotes as Q
 from app.onchain.deployments import DEPLOYMENTS
+from app.onchain.quotes import Quote
 
 PUSH_MOVE = 0.005           # 0.5%
 PUSH_AGE = 6 * 3600         # seconds
-MAX_PRICE_AGE = 4 * 86400    # the assets' maxOracleAge
+MAX_PRICE_AGE = 4 * 86400    # the assets' maxOracleAge, on markets that can't say
+MAX_GAP = 0.02               # between the price on chain and the live one, on top of what a push leaves (push_move)
+MAX_JUMP = 0.5               # a price this far from the last is a split or a mistake: the owner sets it
+LARGE_MOVE = 0.05            # a move this large needs a second source to agree
+FEEDS_PER_PUSH = 20
 TEST_MAKER_DISCOUNT_BPS = 50   # the test market maker buys 0.5% under Lombard's price
 QUOTE_TTL = 120                # seconds
+CALL_LIFE = 3 * 86400          # LombardMarketV2.CALL_LIFE
 QUOTE_TYPE = (b"Quote(address maker,address collateralToken,address loanToken,uint256 amountIn,uint256 amountOut,"
               b"uint256 expiry,uint256 nonce)")
 
@@ -55,74 +67,127 @@ def wanted_price(dollars: float, decimals: int = 18, loan_decimals: int = 6) -> 
     return round(Fraction(str(dollars)) * 10**loan_decimals * 10**36 / 10**decimals)      # exact, not float
 
 
-def price_of(info: dict[str, Any], prices: dict[str, float], fetch: Any = None) -> float | None:
+_decimals: dict[tuple[str, str], int] = {}
+
+
+def decimals(d: dict[str, Any], token: str) -> int:
+    """As the token itself has them, never as someone wrote them down."""
+    k = (d["rpc"], token.lower())
+    if k not in _decimals:
+        _decimals[k] = int.from_bytes(rpc.call(d["rpc"], token, rpc.selector("decimals()"))[:32], "big")
+    return _decimals[k]
+
+
+def price_of(info: dict[str, Any], prices: dict[str, Quote], fetch: Any = None, now: float | None = None) -> Quote | None:
     """US stocks by symbol; other markets as ``MARKET:SYMBOL`` (the watcher's crypto quotes). A coin the
     watcher is not streaming (wrapped bitcoin before anyone's portfolio holds BTC) is read from
     Coinbase's ticker, mid of bid and ask; None if that fails (the price is not pushed)."""
     market, sym = info.get("market", "US"), info.get("symbol", "")
-    if market == "US":
-        return prices.get(sym)
-    if prices.get(f"{market}:{sym}"):
-        return prices[f"{market}:{sym}"]
+    now = now or time.time()
+    q = prices.get(sym if market == "US" else f"{market}:{sym}")
+    if q is not None and (market != "CRYPTO" or now - q.at <= Q.MAX_ACT_AGE):
+        return q
     if market != "CRYPTO":
         return None
     try:
-        if fetch is None:
-            from app.historical_data.crypto_venues import coinbase_quote as fetch
-        q = fetch(sym)
-        return (float(q["bid"]) + float(q["ask"])) / 2 or None
+        return (fetch or Q.live_coin)(sym, now)
     except Exception:  # noqa: BLE001 - a missing quote only delays a price push
         return None
 
 
-def push_prices(network: str, prices: dict[str, float], key: int, now: float | None = None,
+def token_dollars(d: dict[str, Any], token: str, info: dict[str, Any], px: float) -> float:
+    """What one token is worth. An issuer's stock token is worth its share times a multiplier that changes with
+    splits and dividends; a token whose balances change instead can't be priced or lent against unwrapped."""
+    kind = info.get("multiplier") or ("none" if d.get("test_network") or info.get("market", "US") != "US" else None)
+    if kind == "none":
+        return px
+    if kind == "uiMultiplier":
+        return px * int.from_bytes(rpc.call(d["rpc"], token, rpc.selector("uiMultiplier()"))[:32], "big") / 1e18
+    raise ValueError(f"{info.get('symbol')}: say how the token follows its share (multiplier: none or uiMultiplier; wrap a rebasing one)")
+
+
+def _to_push(d: dict[str, Any], token: str, info: dict[str, Any], q: Quote, have: int, at: int, now: float,
+             loan_token: str) -> tuple[int, float] | None:
+    """(price, move) if the chain needs it, None if not. Raises when the price must not be pushed."""
+    cur = (d["loan_tokens"].get(loan_token) or {}).get("currency", "USD") if d.get("loan_tokens") else "USD"
+    if cur != "USD":
+        raise ValueError(f"prices are in dollars and the loan token is in {cur}")
+    want = wanted_price(token_dollars(d, token, info, q.price), decimals(d, token), decimals(d, loan_token))
+    moved = abs(want - have) / have if have else 1.0
+    if moved < d.get("push_move", PUSH_MOVE) and (now - at < d.get("push_age", PUSH_AGE) or q.at <= at):
+        return None
+    if q.at < at:
+        return None                                      # the chain has a later quote than ours
+    if have and moved > MAX_JUMP:
+        raise ValueError(f"{info.get('symbol')} is {moved:.0%} from the price on chain: a split or a mistake, so the owner sets it")
+    market, sym = info.get("market", "US"), info.get("symbol", "")
+    if (moved > LARGE_MOVE or not d.get("test_network")) and not Q.agree(q.price, Q.second_source(market, sym, now)):
+        if not d.get("test_network"):
+            raise ValueError(f"{sym}: no second source agrees with {q.price}")
+        if now - q.at > Q.MAX_ACT_AGE:
+            raise ValueError(f"{sym}: a {moved:.0%} move on an old quote")
+    return want, moved
+
+
+def push_prices(network: str, prices: dict[str, Quote], key: int, now: float | None = None,
                 fetch: Any = None) -> list[dict[str, Any]]:
-    """``prices``: symbol -> dollars, from the watcher's live quotes (``CRYPTO:BTC`` for coins)."""
+    """``prices``: symbol -> the watcher's live quote (``CRYPTO:BTC`` for coins). One asset's failure is reported
+    in its own row (``error``) and stops no other."""
     d = DEPLOYMENTS[network]
     now = now or time.time()
-    out = []
+    out: list[dict[str, Any]] = []
     for token, oracle in (d.get("oracles") or {}).items():
         info = d["assets"].get(token) or {}
-        px = price_of(info, prices, fetch)
-        if not px:
+        if info.get("independent"):                       # Chainlink's, not Lombard's to set
             continue
-        want = wanted_price(px, info.get("decimals", 18))
-        have, at = oracle_price(d["rpc"], oracle)
-        moved = abs(want - have) / have if have else 1.0
-        if moved < d.get("push_move", PUSH_MOVE) and now - at < d.get("push_age", PUSH_AGE):
-            continue
-        lo, hi = _bounds(d["rpc"], oracle, b"")            # a big move is taken in steps; the next tick continues
-        want = max(lo, min(want, hi))
-        tx = rpc.send(d["rpc"], d["chain_id"], key, oracle, rpc.selector("set(uint256)") + evm.encode((want, "uint256")))
-        out.append({"network": network, "symbol": info["symbol"], "price": px, "moved": round(moved, 5), "tx": tx})
+        try:
+            q = price_of(info, prices, fetch, now)
+            if q is None:
+                continue
+            have, at = oracle_price(d["rpc"], oracle)
+            todo = _to_push(d, token, info, q, have, at, now, next(iter(d["loan_tokens"])))
+            if todo is None:
+                continue
+            want, moved = todo
+            lo, hi = _bounds(d["rpc"], oracle, b"")            # a big move is taken in steps; the next tick continues
+            want = max(lo, min(want, hi))
+            if d.get("price_times"):
+                data = rpc.selector("setAt(uint256,uint256)") + evm.encode((want, "uint256"), (int(q.at), "uint256"))
+            elif now - q.at > Q.MAX_ACT_AGE:
+                continue                                  # deployed before prices carried a time: only live ones
+            else:
+                data = rpc.selector("set(uint256)") + evm.encode((want, "uint256"))
+            tx = rpc.send(d["rpc"], d["chain_id"], key, oracle, data)
+            out.append({"network": network, "symbol": info["symbol"], "price": q.price, "moved": round(moved, 5), "tx": tx})
+        except Exception as exc:  # noqa: BLE001
+            out.append({"network": network, "symbol": info.get("symbol"), "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
     return out
 
 
 # ---------------------------------------------------------------------------- every tokenized stock's Morpho market
 
-STOCK_MAX_STEP = 0.24        # StockMarkets refuses a keeper push over 25% from the last price
-
-
-def stock_feed_pushes(d: dict[str, Any], prices: dict[str, float], now: float, read: Any = None) -> list[tuple[str, int, str]]:
-    """(feed, price, symbol) for each Lombard-set stock feed that moved or aged enough, a big move taken
-    in steps the contract accepts (the next tick continues). Feeds on Chainlink are not Lombard's to set."""
+def stock_feed_pushes(d: dict[str, Any], prices: dict[str, Quote], now: float, read: Any = None
+                      ) -> tuple[list[tuple[str, int, str, int]], list[str]]:
+    """(feed, price, symbol, quote's time) for each Lombard-set stock feed that moved or aged enough, and what went
+    wrong with the others. Feeds on Chainlink are not Lombard's to set."""
     read = read or oracle_price
-    out = []
+    out: list[tuple[str, int, str, int]] = []
+    errors: list[str] = []
     for m in d.get("stock_markets_opened") or []:
         if m.get("independent"):
             continue
-        px = prices.get(m["symbol"])
-        if not px:
+        q = prices.get(m["symbol"])
+        if q is None or (not d.get("price_times") and now - q.at > Q.MAX_ACT_AGE):
             continue
-        want = wanted_price(px, int(m.get("decimals", 18)), 6)
-        have, at = read(d["rpc"], m["feed"])
-        moved = abs(want - have) / have if have else 1.0
-        if moved < d.get("push_move", PUSH_MOVE) and now - at < d.get("push_age", PUSH_AGE):
+        try:
+            have, at = read(d["rpc"], m["feed"])
+            todo = _to_push(d, m["collateral_token"], m, q, have, at, now, m["loan_address"])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{m['symbol']}: {type(exc).__name__}: {str(exc)[:200]}")
             continue
-        if have and moved > STOCK_MAX_STEP:
-            want = int(have * (1 + STOCK_MAX_STEP)) if want > have else int(have * (1 - STOCK_MAX_STEP))
-        out.append((m["feed"], want, m["symbol"]))
-    return out
+        if todo is not None:
+            out.append((m["feed"], todo[0], m["symbol"], int(q.at)))
+    return out, errors
 
 
 def feed_bounds(d: dict[str, Any], feed: str) -> tuple[int, int]:
@@ -133,27 +198,44 @@ def feed_bounds(d: dict[str, Any], feed: str) -> tuple[int, int]:
 def _bounds(url: str, contract: str, arg: bytes) -> tuple[int, int]:
     try:
         out = rpc.call(url, contract, rpc.selector("bounds(address)" if arg else "bounds()") + arg)
-    except RuntimeError:                       # deployed before the limits (24 Dec 2026)
+    except rpc.Reverted:                       # deployed before the limits (24 Dec 2026)
         return 0, 2**256 - 1
     if len(out) < 64:
         return 0, 2**256 - 1
     return int.from_bytes(out[:32], "big"), int.from_bytes(out[32:64], "big")
 
 
-def push_stock_feeds(network: str, prices: dict[str, float], key: int, now: float | None = None) -> list[dict[str, Any]]:
-    """One StockMarkets.push for every stock feed on the network that needs it."""
+def _array(typ: str, values: list[Any]) -> bytes:
+    return evm.encode((len(values), "uint256")) + b"".join(evm.encode((v, typ)) for v in values)
+
+
+def stock_push_calldata(todo: list[tuple[str, int, str, int]], times: bool) -> bytes:
+    cols = [_array("address", [t[0] for t in todo]), _array("uint256", [t[1] for t in todo])]
+    if times:
+        cols.append(_array("uint256", [t[3] for t in todo]))
+    heads, at = b"", 32 * len(cols)
+    for c in cols:
+        heads += evm.encode((at, "uint256"))
+        at += len(c)
+    return rpc.selector("push(address[],uint256[],uint256[])" if times else "push(address[],uint256[])") + heads + b"".join(cols)
+
+
+def push_stock_feeds(network: str, prices: dict[str, Quote], key: int, now: float | None = None) -> list[dict[str, Any]]:
+    """The stock feeds on the network that need it, FEEDS_PER_PUSH to a transaction."""
     d = DEPLOYMENTS[network]
-    todo = stock_feed_pushes(d, prices, now or time.time())
-    if not todo or not d.get("stock_markets"):
+    if not d.get("stock_markets"):
         return []
-    # the contract bounds the keeper's total move per window: stay inside, the next window continues
-    todo = [(f, max(lo, min(p, hi)), sym) for f, p, sym in todo for lo, hi in [feed_bounds(d, f)]]
-    n = len(todo)
-    data = (rpc.selector("push(address[],uint256[])") + evm.encode((64, "uint256"), (64 + 32 + 32 * n, "uint256"), (n, "uint256"))
-            + b"".join(evm.encode((f, "address")) for f, _, _ in todo)
-            + evm.encode((n, "uint256")) + b"".join(evm.encode((p, "uint256")) for _, p, _ in todo))
-    tx = rpc.send(d["rpc"], d["chain_id"], key, d["stock_markets"], data)
-    return [{"network": network, "symbol": sym, "feed": f, "tx": tx} for f, _, sym in todo]
+    todo, errors = stock_feed_pushes(d, prices, now or time.time())
+    out: list[dict[str, Any]] = [{"network": network, "error": e} for e in errors]
+    for i in range(0, len(todo), FEEDS_PER_PUSH):
+        try:
+            # the contract bounds the keeper's total move per window: stay inside, the next window continues
+            part = [(f, max(lo, min(p, hi)), sym, at) for f, p, sym, at in todo[i:i + FEEDS_PER_PUSH] for lo, hi in [feed_bounds(d, f)]]
+            tx = rpc.send(d["rpc"], d["chain_id"], key, d["stock_markets"], stock_push_calldata(part, bool(d.get("price_times"))))
+            out += [{"network": network, "symbol": sym, "feed": f, "tx": tx} for f, _, sym, _ in part]
+        except Exception as exc:  # noqa: BLE001 - the other batches still go
+            out.append({"network": network, "error": f"stock prices {i}-{i + FEEDS_PER_PUSH}: {type(exc).__name__}: {str(exc)[:200]}"})
+    return out
 
 
 # ---------------------------------------------------------------------------- selling
@@ -250,8 +332,10 @@ def routes(d: dict[str, Any], key: int, asset: str, loan_token: str, amount: int
         try:
             raw = rpc.call(d["rpc"], pool["quoter"], rpc.selector("quoteExactInput(bytes,uint256)")
                            + evm.encode((2 * 32, "uint256"), (amount, "uint256")) + _abi_bytes(bytes.fromhex(path[2:])))
-            out.append({"route": "on-chain pool", "adapter": pool["adapter"], "out": int.from_bytes(raw[:32], "big"),
-                        "data": bytes.fromhex(path[2:])})
+            got = int.from_bytes(raw[:32], "big")
+            # the least the router may pay: half a percent under this quote, not the market's own floor
+            least = evm.encode((got * 995 // 1000, "uint256")) if pool.get("takes_minimum") else b""
+            out.append({"route": "on-chain pool", "adapter": pool["adapter"], "out": got, "data": least + bytes.fromhex(path[2:])})
         except (RuntimeError, OSError) as exc:
             out.append({"route": "on-chain pool", "error": str(exc)[:160], "out": 0})
     quote = sale.get("quote")
@@ -262,42 +346,112 @@ def routes(d: dict[str, Any], key: int, asset: str, loan_token: str, amount: int
     return sorted(out, key=lambda r: -r["out"])
 
 
-def liquidate(d: dict[str, Any], key: int, loan_id: int, st: dict[str, Any], target_bps: int, matured: bool,
-              now: float) -> dict[str, Any]:
-    loan_token = next(iter(d["loan_tokens"]))
+def holdings(d: dict[str, Any], loan_id: int, loan_token: str, now: float) -> tuple[int, list[dict[str, Any]]]:
+    """The loan's value as the contract counts it for calls and sales (an old price at 150% of itself, or of the last
+    one the market used; off the list, at its last price), and each holding."""
     assets, amounts = rpc.collateral(d["rpc"], d["market"], loan_id)
-    held = []
+    value, held = 0, []
     for a, q in zip(assets, amounts, strict=True):
         oracle = lookup_oracle(d, a)
         if not q or not oracle:
             continue
+        cfg = _asset_config(d, a, loan_token)
         price, at = oracle_price(d["rpc"], oracle)
-        if now - at > MAX_PRICE_AGE:
-            continue                                      # the market won't sell at an old price; it sells the others
-        held.append((q * price // 10**36, a, q, price))
-    if not held:
-        return {"sale": "nothing to sell"}
-    value = sum(h[0] for h in held)
+        fresh = price != 0 and at + cfg["max_age"] >= now
+        counted = price
+        if not fresh and cfg["listed"]:
+            counted = (price or cfg["last_price"]) * 15_000 // 10_000
+        value += q * counted // 10**36
+        held.append({"asset": a, "held": q, "price": price, "at": at, "fresh": fresh, "worth": q * price // 10**36,
+                     "slippage_bps": cfg["slippage_bps"]})
+    return value, held
+
+
+def _asset_config(d: dict[str, Any], asset: str, loan_token: str) -> dict[str, Any]:
+    """LombardMarketV2.assetConfig: (oracle, maxOracleAge, maxSlippageBps, listed, maxLtvBps, lastPrice)."""
+    slip = int(d.get("max_slippage_bps", 500))
+    try:
+        raw = rpc.call(d["rpc"], d["market"], rpc.selector("assetConfig(address,address)")
+                       + evm.encode((asset, "address"), (loan_token, "address")))
+    except rpc.Reverted:
+        raw = b""
+    w = [int.from_bytes(raw[i:i + 32], "big") for i in range(0, len(raw) - 31, 32)]
+    if len(w) < 4:                                       # the first market (11 Dec 2026)
+        return {"max_age": MAX_PRICE_AGE, "slippage_bps": slip, "listed": True, "last_price": 0}
+    return {"max_age": w[1], "slippage_bps": w[2], "listed": bool(w[3]), "last_price": w[5] if len(w) > 5 else 0}
+
+
+def distrust(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote], now: float, loan_token: str,
+             fetch: Any = None) -> dict[str, str]:
+    """asset -> why its price on chain may not be acted on now: no live price to compare it with, or one too far away.
+    An independent feed's price (Chainlink) is taken as it is. An old price is left to the contract, which gives the
+    borrower the benefit of the doubt."""
+    out: dict[str, str] = {}
+    for h in held:
+        info = next((i for t, i in d["assets"].items() if t.lower() == h["asset"].lower()), {})
+        if info.get("independent") or not h["fresh"]:
+            continue
+        try:
+            q = price_of(info, prices, fetch, now)
+            if q is None or now - q.at > Q.MAX_ACT_AGE:
+                out[h["asset"]] = f"{info.get('symbol')}: no live price to compare with the one on chain"
+                continue
+            live = wanted_price(token_dollars(d, h["asset"], info, q.price), decimals(d, h["asset"]), decimals(d, loan_token))
+            gap = abs(h["price"] - live) / live
+            if gap > MAX_GAP + d.get("push_move", PUSH_MOVE):
+                out[h["asset"]] = f"{info.get('symbol')}: the price on chain is {gap:.1%} from the live one"
+        except Exception as exc:  # noqa: BLE001 - can't compare: don't act
+            out[h["asset"]] = f"{info.get('symbol')}: {type(exc).__name__}: {str(exc)[:120]}"
+    return out
+
+
+def liquidate(d: dict[str, Any], key: int, loan_id: int, st: dict[str, Any], target_bps: int, matured: bool,
+              now: float, prices: dict[str, Quote] | None = None) -> dict[str, Any]:
+    """Sells from the largest holding, or the next if that one can't be sold now."""
+    loan_token = next(iter(d["loan_tokens"]))
+    value, held = holdings(d, loan_id, loan_token, now)
+    doubt = distrust(d, held, prices or {}, now, loan_token)
+    if doubt and not matured:                            # one wrong price is enough to make a healthy loan look bad
+        return {"sale": "held back", "why": sorted(doubt.values())}
+    ready = sorted((h for h in held if h["fresh"] and h["price"] and h["asset"] not in doubt), key=lambda h: -h["worth"])
+    if not ready:
+        return {"sale": "held back", "why": sorted(doubt.values())} if doubt else {"sale": "nothing to sell"}
     raise_ = sale_size(st["debt"], value, target_bps, matured)
     if raise_ <= 0:
         return {"sale": "nothing to raise"}
-    _, asset, bal, price = max(held)
-    amount = min(bal, raise_ * 10**36 // price) if price else bal
+    tried: list[dict[str, Any]] = []
+    for h in ready:
+        row = _sell_one(d, key, loan_id, h, raise_, matured, loan_token, now)
+        if "liquidate_tx" in row:
+            return {**row, **({"tried": tried} if tried else {})}
+        tried.append(row)
+    return {"sale": tried[0].get("sale", "refused"), "tried": tried}
+
+
+def _sell_one(d: dict[str, Any], key: int, loan_id: int, h: dict[str, Any], raise_: int, matured: bool, loan_token: str,
+              now: float) -> dict[str, Any]:
+    asset, price, slip = h["asset"], h["price"], h["slippage_bps"]
+    if matured:                                          # enough to clear the debt even at the floor; the rest is the borrower's
+        raise_ = raise_ * 10_000 // (10_000 - slip)
+    # a little under the most the contract allows: a small repayment in between doesn't void a maker's quote
+    amount = min(h["held"], max(1, raise_ * 995 // 1000 * 10**36 // price))
     sell_value = amount * price // 10**36
-    floor = sell_value * (10_000 - d.get("max_slippage_bps", 500)) // 10_000
+    floor = sell_value * (10_000 - slip) // 10_000
     options = routes(d, key, asset, loan_token, amount, sell_value, now)
-    best = next((r for r in options if r.get("out", 0) >= floor and r.get("adapter")), None)
     row: dict[str, Any] = {"asset": asset, "amount": amount, "value": sell_value, "floor": floor,
                            "routes": [{k: r[k] for k in ("route", "out", "error") if k in r} for r in options]}
-    if best is None:
-        row["sale"] = "no route at or above the floor"
-        return row
-    if best["route"].startswith("market maker (test)"):
-        _ensure_maker_allowance(d, key, loan_token, best["adapter"], best["out"])
-    row["route"] = best["route"]
-    row["liquidate_tx"] = rpc.send(d["rpc"], d["chain_id"], key, d["market"],
-                                   liquidate_calldata(loan_id, asset, amount, best["adapter"], best["data"]))
-    return row
+    refused = []
+    for r in options:
+        if r.get("out", 0) < floor or not r.get("adapter"):
+            continue
+        try:
+            if r["route"].startswith("market maker (test)"):
+                _ensure_maker_allowance(d, key, loan_token, r["adapter"], r["out"])
+            tx = rpc.send(d["rpc"], d["chain_id"], key, d["market"], liquidate_calldata(loan_id, asset, amount, r["adapter"], r["data"]))
+            return {**row, "route": r["route"], "liquidate_tx": tx, **({"refused": refused} if refused else {})}
+        except (RuntimeError, OSError) as exc:           # a maker without the money, a pool that moved: the next route
+            refused.append(f"{r['route']}: {str(exc)[:160]}")
+    return {**row, "sale": "every route refused" if refused else "no route at or above the floor", "refused": refused}
 
 
 def lookup_oracle(d: dict[str, Any], token: str) -> str | None:
@@ -311,53 +465,101 @@ def _ltv(d: dict[str, Any], loan_id: int, view: str) -> int:
     return int.from_bytes(rpc.call(d["rpc"], d["market"], rpc.selector(view) + evm.encode((loan_id, "uint256")))[:32], "big")
 
 
-def check_loans(network: str, key: int, max_loans: int = 100_000) -> list[dict[str, Any]]:
-    d = DEPLOYMENTS[network]
-    out = []
-    for loan_id in range(max_loans):
+def _patiently(read: Any, *args: Any) -> Any:
+    """Three tries; the contract's own refusal at once."""
+    for attempt in range(3):
         try:
-            st = rpc.loan_state(d["rpc"], d["market"], loan_id)
+            return read(*args)
+        except rpc.Reverted:
+            raise
         except (RuntimeError, OSError, IndexError):
-            break                                        # past the last loan
-        if not st["open"]:
+            if attempt == 2:
+                raise
+            time.sleep(attempt + 1)
+    raise AssertionError("unreachable")
+
+
+def loan_count(d: dict[str, Any]) -> int | None:
+    """None: a market that can't say (before 25 Dec 2026)."""
+    try:
+        raw = _patiently(rpc.call, d["rpc"], d["market"], rpc.selector("loanCount()"))
+    except rpc.Reverted:
+        return None
+    return int.from_bytes(raw[:32], "big") if len(raw) >= 32 else None
+
+
+_done: dict[tuple[str, str], set[int]] = {}               # loans that closed: a closed loan never opens again
+
+
+def check_loans(network: str, key: int, prices: dict[str, Quote] | None = None, now: float | None = None) -> list[dict[str, Any]]:
+    """Every open loan. One that can't be read is reported (``error``) and hides no other."""
+    d = DEPLOYMENTS[network]
+    out: list[dict[str, Any]] = []
+    total, closed, failed, loan_id = loan_count(d), _done.setdefault((network, d["market"]), set()), 0, -1
+    while total is None or loan_id + 1 < total:
+        loan_id += 1
+        if loan_id in closed:
             continue
-        now = time.time()
-        matured = bool(st.get("maturity")) and now > st["maturity"]
         try:
-            # what the contract calls and sells by: one stopped price does not hold up the rest
-            ltv = _ltv(d, loan_id, "callLtvBps(uint256)" if d.get("price_updater") else "ltvBps(uint256)")
-        except RuntimeError as exc:                      # an old price: this loan waits, the others don't
-            if not matured:
-                out.append({"network": network, "loan_id": loan_id, "unpriced": str(exc)[:200]})
-                continue
-            ltv = 0
-        lv = rpc.call(d["rpc"], d["market"], rpc.selector("levelsNow(uint256)") + evm.encode((loan_id, "uint256")))
-        call_bps, liq_bps = int.from_bytes(lv[:32], "big"), int.from_bytes(lv[32:64], "big")
-        target_bps = int.from_bytes(lv[64:96], "big")
-        row: dict[str, Any] = {"network": network, "loan_id": loan_id, "ltv_bps": ltv, "call_bps": call_bps,
-                               "liquidation_bps": liq_bps, "call_open": bool(st.get("call_deadline"))}
-        if ltv > call_bps and not st.get("call_deadline"):
-            try:
-                row["margin_call_tx"] = rpc.send(d["rpc"], d["chain_id"], key, d["market"],
-                                                 rpc.selector("marginCall(uint256)") + evm.encode((loan_id, "uint256")))
-            except RuntimeError as exc:
-                row["margin_call_refused"] = str(exc)[:200]
-        if st.get("call_deadline") and 0 < ltv <= call_bps:
-            # answered: clear it, or the old deadline would count against the borrower at the next fall
-            try:
-                row["call_cleared_tx"] = rpc.send(d["rpc"], d["chain_id"], key, d["market"],
-                                                  rpc.selector("refresh(uint256)") + evm.encode((loan_id, "uint256")))
-            except RuntimeError as exc:
-                row["call_clear_refused"] = str(exc)[:200]
-        called_out = bool(st.get("call_deadline")) and now >= st["call_deadline"] and ltv > call_bps
-        if ltv > liq_bps or called_out or matured:
-            row["past_liquidation_level"] = ltv > liq_bps
-            try:
-                row["sale"] = liquidate(d, key, loan_id, st, target_bps, matured, now)
-            except RuntimeError as exc:
-                row["sale"] = {"refused": str(exc)[:200]}
-        out.append(row)
+            st = _patiently(rpc.loan_state, d["rpc"], d["market"], loan_id)
+        except rpc.Reverted:
+            break                                        # past the last loan
+        except Exception as exc:  # noqa: BLE001
+            out.append({"network": network, "loan_id": loan_id, "error": f"not read: {type(exc).__name__}: {str(exc)[:200]}"})
+            failed += 1
+            if total is None and failed == 3:            # no telling where the loans end
+                break
+            continue
+        failed = 0
+        if not st["open"]:
+            closed.add(loan_id)
+            continue
+        try:
+            out.append(_check_loan(d, network, key, loan_id, st, prices or {}, now or time.time()))
+        except Exception as exc:  # noqa: BLE001 - this loan is reported, the others go on
+            out.append({"network": network, "loan_id": loan_id, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
     return out
+
+
+def _check_loan(d: dict[str, Any], network: str, key: int, loan_id: int, st: dict[str, Any], prices: dict[str, Quote],
+                now: float) -> dict[str, Any]:
+    matured = bool(st.get("maturity")) and now > st["maturity"]
+    try:
+        # what the contract calls and sells by: one stopped price does not hold up the rest
+        ltv = _patiently(_ltv, d, loan_id, "callLtvBps(uint256)" if d.get("price_updater") else "ltvBps(uint256)")
+    except rpc.Reverted as exc:                          # an old price: this loan waits, the others don't
+        if not matured:
+            return {"network": network, "loan_id": loan_id, "unpriced": str(exc)[:200]}
+        ltv = 0
+    lv = _patiently(rpc.call, d["rpc"], d["market"], rpc.selector("levelsNow(uint256)") + evm.encode((loan_id, "uint256")))
+    call_bps, liq_bps = int.from_bytes(lv[:32], "big"), int.from_bytes(lv[32:64], "big")
+    target_bps = int.from_bytes(lv[64:96], "big")
+    deadline = st.get("call_deadline") or 0
+    # an unanswered call allows a sale for three days after its deadline; then the borrower is called again
+    lapsed = bool(d.get("price_times")) and bool(deadline) and now > deadline + CALL_LIFE
+    row: dict[str, Any] = {"network": network, "loan_id": loan_id, "ltv_bps": ltv, "call_bps": call_bps,
+                           "liquidation_bps": liq_bps, "call_open": bool(deadline)}
+
+    def send(field: str, call: str) -> None:
+        try:
+            row[f"{field}_tx"] = rpc.send(d["rpc"], d["chain_id"], key, d["market"], rpc.selector(call) + evm.encode((loan_id, "uint256")))
+        except RuntimeError as exc:
+            row[f"{field}_refused"] = str(exc)[:200]
+
+    if deadline and 0 < ltv <= call_bps:                 # answered: clear it, or it would still count at the next fall
+        send("call_cleared", "refresh(uint256)")
+    elif ltv > call_bps and (not deadline or lapsed):
+        loan_token = next(iter(d["loan_tokens"]))
+        doubt = distrust(d, holdings(d, loan_id, loan_token, now)[1], prices, now, loan_token)
+        if doubt:
+            row["margin_call_held_back"] = sorted(doubt.values())
+        else:
+            send("margin_call", "marginCall(uint256)")
+    called_out = bool(deadline) and not lapsed and now >= deadline and ltv > call_bps
+    if ltv > liq_bps or called_out or matured:
+        row["past_liquidation_level"] = ltv > liq_bps
+        row["sale"] = liquidate(d, key, loan_id, st, target_bps, matured, now, prices)
+    return row
 
 
 # ---------------------------------------------------------------------------- allocation
@@ -424,34 +626,57 @@ def allocate_defi(d: dict[str, Any], key: int, read: Any = None) -> list[dict[st
     return out
 
 
-def tick(prices: dict[str, float]) -> dict[str, Any]:
+def _network_pass(items: list[tuple[str, dict[str, Any]]], prices: dict[str, Quote], key: int) -> dict[str, list[Any]]:
+    """Every deployment on one chain, one after another: they share the keys' transaction numbers."""
+    out: dict[str, list[Any]] = {"pushed": [], "loans": [], "allocated": [], "errors": []}
+    done_oracles: set[str] = set()
+    for network, d in items:
+        pk = price_key(d, key)
+        try:                                             # a failed push must not stop this network's margin calls
+            oracles = {o.lower() for o in (d.get("oracles") or {}).values()}
+            if pk is None:
+                out["errors"].append(f"{network}: no price key, so no prices were pushed")
+            else:
+                rows = [] if oracles <= done_oracles else push_prices(network, prices, pk)
+                done_oracles |= oracles
+                rows += push_stock_feeds(network, prices, pk)
+                out["pushed"] += [r for r in rows if "error" not in r]
+                out["errors"] += [f"{network}: price of {r.get('symbol') or 'stocks'} not pushed: {r['error']}" for r in rows if "error" in r]
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"{network}: prices not pushed: {type(exc).__name__}: {str(exc)[:200]}")
+        try:
+            loans = check_loans(network, key, prices)
+            out["loans"] += loans
+            out["errors"] += [f"{network}: loan {r['loan_id']}: {r['error']}" for r in loans if "error" in r]
+            for r in loans:
+                why = r.get("margin_call_held_back") or ((r.get("sale") or {}).get("why") if isinstance(r.get("sale"), dict) else None)
+                if why:
+                    out["errors"].append(f"{network}: loan {r['loan_id']} held back: {'; '.join(why)}")
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"{network}: loans not checked: {type(exc).__name__}: {str(exc)[:200]}")
+        try:
+            out["allocated"] += allocate(d, key)
+            out["allocated"] += allocate_defi(d, key)
+        except Exception as exc:  # noqa: BLE001 - one network's failure must not stop the rest
+            out["errors"].append(f"{network}: {type(exc).__name__}: {str(exc)[:200]}")
+    return out
+
+
+def tick(prices: dict[str, Quote]) -> dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
     key = keeper_key()
     if key is None:
         return {"keeper": "no key"}
-    pushed, loans, errors, allocated = [], [], [], []
-    done_oracles: set[tuple[int, str]] = set()           # the same address on two networks is two oracles
+    chains: dict[int, list[tuple[str, dict[str, Any]]]] = {}
     for network, d in DEPLOYMENTS.items():
-        if not d.get("test_network") or d.get("chain") == "solana":
-            continue                                     # Solana prices and sales come later
-        pk = price_key(d, key)
-        try:                                             # a failed push must not stop this network's margin calls
-            oracles = {(int(d["chain_id"]), o.lower()) for o in (d.get("oracles") or {}).values()}
-            if pk is None:
-                errors.append(f"{network}: no price key, so no prices were pushed")
-            else:
-                if not oracles <= done_oracles:
-                    pushed += push_prices(network, prices, pk)
-                    done_oracles |= oracles
-                pushed += push_stock_feeds(network, prices, pk)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{network}: prices not pushed: {type(exc).__name__}: {str(exc)[:200]}")
-        try:
-            loans += check_loans(network, key)
-            allocated += allocate(d, key)
-            allocated += allocate_defi(d, key)
-        except Exception as exc:  # noqa: BLE001 - one network's failure must not stop the rest
-            errors.append(f"{network}: {type(exc).__name__}: {str(exc)[:200]}")
-    return {"pushed": pushed, "loans": loans, "allocated": allocated, "errors": errors}
+        if d.get("test_network") and d.get("chain") != "solana":
+            chains.setdefault(int(d["chain_id"]), []).append((network, d))
+    total: dict[str, Any] = {"pushed": [], "loans": [], "allocated": [], "errors": []}
+    with ThreadPoolExecutor(max_workers=8) as pool:      # a slow network delays only itself
+        for part in pool.map(lambda items: _network_pass(items, prices, key), chains.values()):
+            for k, v in part.items():
+                total[k] += v
+    return total
 
 
 def symbols() -> set[str]:
