@@ -80,6 +80,8 @@ def loan_state(rpc: str, market: str, loan_id: int) -> dict[str, Any]:
             "call_deadline": _word(t, 4), "maturity": _word(t, 2),
             "debt": _word(t, 14), "levels": (_word(t, 8), _word(t, 9), _word(t, 10)),
             "pending_call": _word(t, 11) if _word(t, 5) else 0,
+            "pending": [_word(t, i) for i in (11, 12, 13)] if _word(t, 5) else None,
+            "withdrawals": _word(t, 21) if len(t) >= 22 * 32 else None,
             "opened": (_word(t, 17), _word(t, 18), _word(t, 19)) if len(t) >= 20 * 32 else None}
 
 

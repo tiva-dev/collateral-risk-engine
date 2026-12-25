@@ -76,6 +76,17 @@ contract RevertingOracle is IPriceOracle {
 }
 
 /// The agents' audit of 25 December 2026: each finding on the Lombard contracts, which must now be refused.
+/// A feed whose contract was replaced by one that answers with nothing.
+contract RetiredFeed {
+    bool gone;
+    function decimals() external pure returns (uint8) { return 8; }
+    function retire() external { gone = true; }
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80) {
+        if (gone) assembly { return(0, 0) }
+        return (1, 1e8, block.timestamp, block.timestamp, 1);
+    }
+}
+
 contract AgentAuditTest is ReviewBase {
     address bob = address(0xB0B);
     address thief = address(0x7EEF);
@@ -110,7 +121,7 @@ contract AgentAuditTest is ReviewBase {
     function _withdraw(uint256 id, uint256 amount, uint16 cap, bytes4 err) internal {
         uint64 n = nonce++;
         uint64 dl = uint64(block.timestamp + 600);
-        bytes memory sig = _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, address(btc), amount, cap, n, dl)));
+        bytes memory sig = _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, address(btc), amount, cap, mkt.loan(id).withdrawals, n, dl)));
         if (err != bytes4(0)) vm.expectRevert(err);
         vm.prank(bob);
         mkt.withdrawCollateral(id, address(btc), amount, bob, cap, n, dl, sig);
@@ -703,6 +714,99 @@ contract AgentAuditTest is ReviewBase {
         assertEq(mkt.callLtvBps(id), uint256(9_000_000) * 10_000 / 13_500_000);
     }
 
+    // ---------------------------------------------------------------- third round
+
+    /// Tighter levels that a stolen key had signed end with the key, unless they were in effect already.
+    function test_levels_that_wait_end_with_the_key_that_signed_them() public {
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 10_000e6);
+        uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_300_000e6);           // 62%
+        uint256 s = vm.snapshotState();
+        _levels(id, 5100, 6100, 4100);
+        assertGt(mkt.loan(id).pendingFrom, 0);
+        vm.prank(admin);
+        mkt.setKeys(address(0x9999), keeper);
+        assertEq(mkt.loan(id).pendingFrom, 0);
+        vm.prank(keeper);
+        vm.expectRevert(LombardMarketV2.NotAllowed.selector);
+        mkt.marginCall(id);                                                                     // nor called on them
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        oUsdc.set(1500e36);
+        assertEq(mkt.levelsNow(id).liquidationBps, 8000);
+        vm.prank(keeper);
+        vm.expectRevert(LombardMarketV2.NotAllowed.selector);
+        mkt.liquidate(id, address(usdc), 3_000e6, sale, "");
+        vm.revertToState(s);
+        _levels(id, 6500, 7500, 5500);
+        address signer = mkt.riskSigner();
+        vm.prank(admin);
+        mkt.setKeys(signer, address(0x8888));                                         // the keeper's key only
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        assertEq(mkt.levelsNow(id).liquidationBps, 7500);
+        vm.prank(admin);
+        mkt.setKeys(address(0x9999), address(0x8888));                                          // in effect by now
+        assertEq(mkt.levelsNow(id).liquidationBps, 7500);
+    }
+
+    /// Two approvals, each for what is left if the other isn't used.
+    function test_a_withdrawal_is_approved_for_what_the_last_one_left() public {
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 10_000e6);
+        btc.mint(address(v), 1e8);
+        uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 5_000_000e6);
+        vm.prank(bob);
+        mkt.includeAsset(id, address(btc));
+        uint64 dl = uint64(vm.getBlockTimestamp() + 600);
+        bytes[2] memory sigs;
+        for (uint64 i; i < 2; ++i) {
+            sigs[i] = _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, address(usdc), uint256(5_000e6), uint16(6500),
+                uint64(0), 700 + i, dl)));
+        }
+        vm.startPrank(bob);
+        mkt.withdrawCollateral(id, address(usdc), 5_000e6, bob, 6500, 700, dl, sigs[0]);
+        vm.expectRevert(LombardMarketV2.BadSignature.selector);
+        mkt.withdrawCollateral(id, address(usdc), 5_000e6, bob, 6500, 701, dl, sigs[1]);
+        vm.stopPrank();
+        assertEq(mkt.loan(id).withdrawals, 1);
+    }
+
+    /// A crumb whose price is pushed can't end the lender's right to sell the rest after maturity.
+    function test_a_crumb_of_a_pushed_asset_does_not_stop_the_lenders_sale() public {
+        LombardVault v = _vault(bob);
+        usdc.mint(address(v), 10_000e6);
+        uint256 id = _borrow(bob, ngnOffer, v, address(usdc), 10_000e6, 9_300_000e6);
+        PushOracle o = new PushOracle(admin, address(0xFEED), "GOLD");
+        MockToken gold = new MockToken("GOLD", 18);
+        vm.startPrank(admin);
+        o.set(1e30);
+        mkt.listAsset(address(gold), address(ngn), IPriceOracle(address(o)), 4 days, 300, true);
+        vm.stopPrank();
+        gold.mint(address(v), 1e6);
+        vm.prank(bob);
+        mkt.includeAsset(id, address(gold));
+        vm.warp(vm.getBlockTimestamp() + 97 days + 1);
+        oUsdc.set(1500e36);
+        vm.prank(admin);
+        o.set(1e30);
+        vm.startPrank(lender);
+        vm.expectRevert(LombardMarketV2.SameKey.selector);
+        mkt.liquidate(id, address(gold), 1e6, sale, "");                                        // the crumb itself: no
+        mkt.liquidate(id, address(usdc), 100e6, sale, "");
+        vm.stopPrank();
+    }
+
+    function test_a_feed_that_answers_with_nothing_is_no_price() public {
+        RetiredFeed g = new RetiredFeed();
+        ChainlinkOracle c = new ChainlinkOracle(address(usdc), address(ngn),
+            ChainlinkOracle.Feed(IAggregatorV3(address(g)), 1 days, 1, 1e12),
+            ChainlinkOracle.Feed(IAggregatorV3(address(0)), 0, 0, 0), IAggregatorV3(address(1)));
+        (uint256 p, uint256 at) = c.latest();
+        assertTrue(p != 0 && at != 0);
+        g.retire();
+        (p, at) = c.latest();
+        assertEq(p + at, 0);
+    }
+
     /// Off the list, an asset backs no withdrawal, whatever its feed still says.
     function test_a_delisted_asset_backs_no_withdrawal() public {
         (MockToken x, MockOracle ox) = _stock(18, 1e30);
@@ -714,7 +818,7 @@ contract AgentAuditTest is ReviewBase {
         mkt.includeAsset(id, address(x));
         _list(x, ox, false);
         uint64 dl = uint64(vm.getBlockTimestamp() + 600);
-        bytes32 h = keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, address(usdc), uint256(5_000e6), uint16(6500), uint64(9911), dl));
+        bytes32 h = keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, address(usdc), uint256(5_000e6), uint16(6500), uint64(0), uint64(9911), dl));
         bytes memory sig = _sign(h);
         vm.prank(bob);
         vm.expectRevert(LombardMarketV2.OverLtv.selector);

@@ -40,7 +40,8 @@ FEEDS_PER_PUSH = 20
 TEST_MAKER_DISCOUNT_BPS = 50   # the test market maker buys 0.5% under Lombard's price
 QUOTE_TTL = 120                # seconds
 STALE_FOR = 5 * 86400          # a long weekend
-STALE_GAIN, OLD_GAIN = 110, 150    # percent: the benefit of the doubt (judge)
+STALE_GAIN, OLD_GAIN, UNKNOWN = 110, 150, 10       # percent, percent, times: the benefit of the doubt (judge)
+LOOK_WHILE_FINE = 600          # seconds between comparisons of a loan that looks fine on chain with the live prices
 CALL_LIFE = 5 * 86400          # LombardMarketV2.CALL_LIFE
 QUOTE_TYPE = (b"Quote(address maker,address collateralToken,address loanToken,uint256 amountIn,uint256 amountOut,"
               b"uint256 expiry,uint256 nonce)")
@@ -91,14 +92,15 @@ def price_of(info: dict[str, Any], prices: dict[str, Quote], fetch: Any = None, 
     market, sym = info.get("market", "US"), info.get("symbol", "")
     now = now or time.time()
     q = prices.get(sym if market == "US" else f"{market}:{sym}")
-    if q is not None and (market != "CRYPTO" or now - q.at <= Q.MAX_ACT_AGE):
+    if q is not None and now - q.at <= Q.MAX_ACT_AGE:
         return q
     if market != "CRYPTO":
-        return None
+        last = Q.last_trade(sym, now)
+        return last if last is not None and (q is None or last.at > q.at) else q
     try:
-        return (fetch or Q.live_coin)(sym, now)
-    except Exception:  # noqa: BLE001 - a missing quote only delays a price push
-        return None
+        return (fetch or Q.live_coin)(sym, now) or q
+    except Exception:  # noqa: BLE001 - the last one known, with its own time
+        return q
 
 
 def token_dollars(d: dict[str, Any], token: str, info: dict[str, Any], px: float) -> float:
@@ -387,7 +389,10 @@ def holdings(d: dict[str, Any], loan_id: int, loan_token: str, now: float) -> tu
         oracle = cfg["oracle"] or lookup_oracle(d, a)    # the one the market itself uses, whatever our records say
         if not oracle:
             continue
-        price, at = oracle_price(d["rpc"], oracle)
+        try:
+            price, at = oracle_price(d["rpc"], oracle)
+        except rpc.Reverted:                             # as the contract takes it: no price
+            price, at = 0, 0
         fresh = price != 0 and at + cfg["max_age"] >= now
         counted = price
         if not fresh and cfg["listed"]:
@@ -421,8 +426,9 @@ def judge(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote
       - an independent feed's price (Chainlink) counts as the contract counts it;
       - a live quote counts as it is;
       - a last trade from before (a closed stock market) at STALE_GAIN over it, or OLD_GAIN after a long weekend;
-      - an asset nobody quotes at OLD_GAIN over what the chain says, as the contract counts an old price: it is
-        reported every pass, and nothing should be listed that nobody quotes."""
+      - an asset no source quotes at all at UNKNOWN times what the chain says. The chain's price may be the thief's, so it
+        can't make a loan look bad; dust stays dust. A US stock always has a last trade, so this means that the
+        provider is down, or that something was listed which nobody quotes. It is reported every pass."""
     worth, doubt = 0, {}
     for h in held:
         info: dict[str, Any] = next((i for t, i in d["assets"].items() if t.lower() == h["asset"].lower()), {})
@@ -438,7 +444,7 @@ def judge(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Quote
             q, live = None, 0
             doubt[h["asset"]] = f"{sym}: {type(exc).__name__}: {str(exc)[:120]}"
         if q is None or live <= 0:
-            worth += max(h["counted"], (h["worth"] or h["last"]) * OLD_GAIN // 100)
+            worth += UNKNOWN * max(h["counted"], h["last"])
             doubt.setdefault(h["asset"], f"{sym}: no live price to compare with the one on chain")
         elif now - q.at > Q.MAX_ACT_AGE:
             gain = STALE_GAIN if now - q.at <= STALE_FOR else OLD_GAIN
@@ -549,6 +555,7 @@ def loan_count(d: dict[str, Any]) -> int | None:
 
 MOST_LOANS = 5_000                # read from a market that can't say how many it has
 LOOK_AGAIN = 6 * 3600             # seconds: a network can take back a block that closed a loan
+_compared: dict[tuple[str, int], float] = {}
 _done: dict[tuple[str, str], dict[int, float]] = {}       # loans seen closed, and when
 
 
@@ -618,6 +625,13 @@ def _check_loan(d: dict[str, Any], network: str, key: int, loan_id: int, st: dic
             row["margin_call_held_back"] = _held_back(st["debt"], worth, call_bps, doubt)
         else:
             send("margin_call", "marginCall(uint256)")
+    elif ltv <= call_bps and now - _compared.get((d["market"], loan_id), float("-inf")) >= LOOK_WHILE_FINE:
+        # a price kept too high hides a bad loan: nothing can be called on it, but it is said
+        _compared[(d["market"], loan_id)] = now
+        loan_token = next(iter(d["loan_tokens"]))
+        worth, _ = judge(d, holdings(d, loan_id, loan_token, now)[1], prices, now, loan_token)
+        if worth and st["debt"] * 10_000 > worth * call_bps:
+            row["looks_better_on_chain"] = f"{st['debt'] / worth:.1%} by the live prices, {ltv / 100:.1f}% on chain"
     called_out = bool(deadline) and not lapsed and now >= deadline and ltv > call_bps
     if ltv > liq_bps or called_out or matured:
         row["past_liquidation_level"] = ltv > liq_bps
@@ -727,6 +741,8 @@ def _network_pass(items: list[tuple[str, dict[str, Any]]], prices: dict[str, Quo
                 why = r.get("margin_call_held_back") or ((r.get("sale") or {}).get("why") if isinstance(r.get("sale"), dict) else None)
                 if why:
                     out["errors"].append(f"{network}: loan {r['loan_id']} held back: {'; '.join(why)}")
+                if r.get("looks_better_on_chain"):
+                    out["errors"].append(f"{network}: loan {r['loan_id']} is past its call level: {r['looks_better_on_chain']}")
         except Exception as exc:  # noqa: BLE001
             out["errors"].append(f"{network}: loans not checked: {type(exc).__name__}: {str(exc)[:200]}")
         try:

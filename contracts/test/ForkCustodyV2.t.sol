@@ -103,7 +103,7 @@ contract ForkCustodyV2Test is Test {
         assertEq(token.balanceOf(address(mkt)), 0, "the market never holds the collateral");
         uint256 part = held / 5;
         (uint64 n, uint64 dl) = (nonce++, uint64(block.timestamp + 600));
-        bytes memory sig = _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, address(token), part, uint16(6000), n, dl)));
+        bytes memory sig = _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, address(token), part, uint16(6000), mkt.loan(id).withdrawals, n, dl)));
         vm.prank(holder);
         mkt.withdrawCollateral(id, address(token), part, holder, 6000, n, dl, sig);
         assertApproxEqAbs(token.balanceOf(vault), held - part, 2, "part came back while the loan is open");

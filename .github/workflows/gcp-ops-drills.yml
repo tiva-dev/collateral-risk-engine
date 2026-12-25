@@ -164,7 +164,7 @@ jobs:
           #    restored to exactly that instant, so later writes cannot show up as differences.
           SNAP=""; PIT=""
           if gcloud run jobs execute cri-migrate --project $P --region $REGION --wait --args="-m,app.platform.cli,dr-snapshot"; then
-            line=$(joblog | grep -o 'DR_SNAPSHOT {.*}' | head -1); echo "$line"
+            line=$(joblog | grep -o 'DR_SNAPSHOT {.*}' | head -1); echo "$line" | python3 infra/scripts/redact.py
             SNAP=$(echo "${line#DR_SNAPSHOT }" | jq -r .snapshot_id); PIT=$(echo "${line#DR_SNAPSHOT }" | jq -r .at)
             PIT="${PIT:0:23}Z"   # milliseconds
           fi
@@ -184,7 +184,7 @@ jobs:
           gcloud run jobs execute cri-migrate --project $P --region $REGION --wait --args="-m,app.platform.cli,dr-verify,$IP${SNAP:+,$SNAP}"
           rc=$?
           EXEC=$(gcloud run jobs executions list --job cri-migrate --project $P --region $REGION --limit 1 --format='value(metadata.name)')
-          joblog | tee job.log | tail -60
+          joblog | tee job.log | python3 infra/scripts/redact.py | tail -60
           grep '"tables"' job.log | head -1 | sed 's/^/DR_RESULT /' || true
           [ "$rc" = 0 ] || gcloud run jobs executions describe "$EXEC" --project $P --region $REGION --format='yaml(status.conditions,status.failedCount)' || true
           exit $rc

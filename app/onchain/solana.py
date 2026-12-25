@@ -228,6 +228,14 @@ def borrow_instructions(d: dict[str, Any], t: dict[str, Any], signature: bytes, 
             {"program": prog, "accounts": accounts, "data": base64.b64encode(bytes([3]) + terms_bytes(t) + bytes([dec])).decode()}]
 
 
+def only_ours(d: dict[str, Any], instructions: list[dict[str, Any]]) -> None:
+    """A stored result becomes something a borrower signs: nothing but Lombard's own program, its signature's check and
+    the opening of a token account may be in it, so that a changed result can't move anything else of theirs."""
+    for ix in instructions:
+        if ix.get("program") not in (d["loan_program"], ED25519_PROGRAM, ATA_PROGRAM):
+            raise RuntimeError(f"not an instruction of Lombard's: {ix.get('program')}")
+
+
 # ---------------------------------------------------------------------------- transactions
 
 def _cu16(n: int) -> bytes:

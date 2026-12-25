@@ -143,7 +143,7 @@ class Chain:
     selector = staticmethod(rpc.selector)
 
     def __init__(self) -> None:
-        self.lender_max, self.own_max, self.slip = 4_000, 0, 500
+        self.lender_max, self.own_max, self.slip, self.last = 4_000, 0, 500, 0
         self.levels = (8_500, 9_000, 8_000)
         self.prices: dict[str, int] = {}
         self.held = {TSLA: 10 * 10**18, WEAK: 10 * 10**18}
@@ -167,7 +167,7 @@ class Chain:
         if sel == s("offer(uint64)"):
             return words(OWNER, USD, 1, 1, 1, self.lender_max, 1200, 1, 1, 10**12)
         if sel == s("assetConfig(address,address)"):
-            return words("0x" + data[16:36].hex(), 3600, self.slip, 1, self.own_max, 0)      # each token is its own oracle here
+            return words("0x" + data[16:36].hex(), 3600, self.slip, 1, self.own_max, self.last)      # each token is its own oracle here
         if sel == s("latest()"):
             return words(self.prices.get(to.lower(), 0), 1)
         if sel == s("levelsNow(uint256)"):
@@ -181,6 +181,7 @@ class Chain:
 
 @pytest.fixture()
 def chain(monkeypatch: pytest.MonkeyPatch) -> Chain:
+    monkeypatch.setattr(terms, "_in_the_datasets", lambda market, symbol: True)
     monkeypatch.setitem(DEPLOYMENTS, "t", {
         "rpc": "https://x", "chain_id": 9, "version": 2, "market": "0x" + "77" * 20, "factory": "0x" + "fa" * 20, "price_times": True,
         "test_network": True, "morpho": MORPHO, "loan_tokens": {USD: {"symbol": "tUSD", "decimals": 6, "currency": "USD"}},
@@ -260,14 +261,54 @@ def test_nothing_is_signed_when_lombards_prices_and_the_chains_are_far_apart(cha
     assert lv and terms.compute_levels(lv, engine(9_000, 0.7, 0.8, 0.9, 0.6))["outcome"] == "PRICES_DISAGREE"
 
 
+def test_the_signer_uses_no_stored_quote_it_does_not_see_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The service that stores live quotes holds the price key too: both prices compared would be its own."""
+    from app.onchain import quotes as Q
+    seen = {"TSLA": Q.Quote(400.0, 1.0), "BTC": Q.Quote(90_000.0, 1.0)}
+    monkeypatch.setattr(Q, "last_trade", lambda s, now: seen.get(s))
+    monkeypatch.setattr(Q, "live_coin", lambda s, now: seen.get(s))
+    held = [{"symbol": "TSLA", "market": "US"}, {"symbol": "BTC", "market": "CRYPTO"}, {"symbol": "NVDA", "market": "US"}]
+    good = {"TSLA": {"bid": 399, "ask": 402}, "BTC": {"last": 91_000}}
+    assert terms.own_check({**good, "NVDA": {"bid": 1, "ask": 1}}, held, "US+CRYPTO", 1.0) == good      # nobody confirms the third
+    assert terms.own_check({"TSLA": {"bid": 440, "ask": 441}, "BTC": {"last": 0}}, held, "US+CRYPTO", 1.0) == {}
+
+
+def test_a_crumb_does_not_stop_the_check_of_a_loans_levels(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    chain.lender_max, chain.prices = 0, {TSLA: 350 * 10**24, WEAK: 10**25}
+    lv = terms.build_levels("t", 0, chain)
+    assert lv and len(lv["holdings"]) == 2 and lv["onchain"]["left_out"] == []
+    chain.held[WEAK] = 1
+    lv = terms.build_levels("t", 0, chain)
+    assert lv and [h["symbol"] for h in lv["holdings"]] == ["TSLA"] and lv["onchain"]["chain_value"] == 3_500
+    chain.held[WEAK] = 10 * 10**18                                               # not dust, and the engine has no data for it
+    monkeypatch.setattr(terms, "_in_the_datasets", lambda market, symbol: symbol == "TSLA")
+    lv = terms.build_levels("t", 0, chain)
+    assert lv and len(lv["holdings"]) == 1 and lv["onchain"]["left_out"][0]["part"] == round(100 / 3_600, 4)
+    monkeypatch.setattr(terms, "_in_the_datasets", lambda market, symbol: True)
+    chain.last, chain.prices = 350 * 10**24, {WEAK: 10**25}                      # what matters has no price now: nothing is signed
+    lv = terms.build_levels("t", 0, chain)
+    assert lv and len(lv["holdings"]) == 2 and terms.compute_levels(lv, engine(3_600, 0.7, 0.8, 0.9, 0.6))["outcome"] == "PRICES_DISAGREE"
+
+
+def test_a_changed_result_moves_nothing_else_of_the_borrowers() -> None:
+    from app.onchain import solana as SOL
+    d = {"loan_program": "Lomb"}
+    ours = [{"program": SOL.ED25519_PROGRAM}, {"program": "Lomb"}, {"program": SOL.ATA_PROGRAM}]
+    SOL.only_ours(d, ours)
+    for p in (SOL.TOKEN, SOL.SYSTEM):
+        with pytest.raises(RuntimeError, match="not an instruction"):
+            SOL.only_ours(d, [*ours, {"program": p}])
+
+
 def test_a_signed_job_starts_from_the_source(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _, db, _ = api
     monkeypatch.setattr(terms, "rebuild", lambda kind, req: {**req, "holdings": [{"symbol": kind}]})
     monkeypatch.setattr(S, "_feed_supplement", lambda req: {"now": [{"x": 1}]})
     monkeypatch.setattr(S, "_feed_quotes", lambda req: {})
-    job = {"kind": "markets_terms", "request": {"feed_supplement": {"TSLA": [{"close": 1e9}]}, "feed_quotes": {"TSLA": {"mid": 1e9}}, "fx_history": 1}}
+    monkeypatch.setattr(S, "clock", lambda market: date(2026, 12, 24))
+    job = {"kind": "markets_terms", "request": {"market": "US", "as_of": "2026-12-18", "feed_supplement": {"TSLA": [{"close": 1e9}]}, "feed_quotes": {"TSLA": {"mid": 1e9}}, "fx_history": 1}}
     S._from_the_source(db, MARKETS_TENANT, job)
-    assert job["request"] == {"holdings": [{"symbol": "terms"}], "feed_supplement": {"now": [{"x": 1}]}}
+    assert job["request"] == {"market": "US", "as_of": "2026-12-24", "holdings": [{"symbol": "terms"}], "feed_supplement": {"now": [{"x": 1}]}}
 
 
 def test_what_stays_behind_must_first_have_levels_that_fit_it(chain: Chain) -> None:
@@ -291,6 +332,7 @@ def test_what_stays_behind_must_first_have_levels_that_fit_it(chain: Chain) -> N
 
 def test_open_loans_get_new_levels_once_a_day(chain: Chain, api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _, db, _ = api
+    chain.prices = {TSLA: 350 * 10**24, WEAK: 10**24}
     monkeypatch.setattr(levels, "_looked", {})
     monkeypatch.setattr(levels, "_jobs", {})
     build = terms.build_levels
@@ -307,6 +349,14 @@ def test_open_loans_get_new_levels_once_a_day(chain: Chain, api: Any, monkeypatc
     assert levels.step(db, {"t": [0]}, 1, now=3_000.0) == [] and len(sent) == 1                  # asked again tomorrow
     same = terms.compute_levels(build("t", 0, chain) or {}, engine(3_400, 0.8, 0.851, 0.9, 0.8))
     assert same["outcome"] == "UNCHANGED"
+    # tighter ones wait: today's are compared with them, and looser ones replace them at once
+    waits = {**(build("t", 0, chain) or {})}
+    waits["onchain"] = {**waits["onchain"], "pending": [6_600, 7_100, 6_100]}
+    again = terms.compute_levels(waits, engine(3_400, 0.8, 0.851, 0.9, 0.8))
+    assert again["outcome"] == "SIGNED" and again["level_update"]["levels"]["callBps"] > 6_600
+    waits["onchain"]["pending"] = again["levels_wanted"]
+    assert terms.compute_levels(waits, engine(3_400, 0.8, 0.851, 0.9, 0.8))["outcome"] == "UNCHANGED"
+    assert terms.compute_levels(waits, engine(3_400, 0.6, 0.65, 0.7, 0.6))["outcome"] == "UNCHANGED"        # tighter still: after them
 
 
 def test_the_level_update_calldata_is_the_contracts() -> None:

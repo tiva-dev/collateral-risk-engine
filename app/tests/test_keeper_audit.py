@@ -26,6 +26,7 @@ class Chain:
         self.broken: set[int] = set()
         self.sent: list[tuple[str, bytes]] = []
         self.refuse: set[str] = set()
+        self.dead: set[str] = set()
         self.stopped = False
         self.pending_call = 0
 
@@ -35,12 +36,15 @@ class Chain:
         sel, sig = data[:4], rpc.selector
         for a, o in ORACLES.items():
             if to.lower() == o.lower():
+                if a in self.dead:
+                    raise rpc.Reverted("execution reverted")
                 return words(0, 2**256 - 1) if sel == sig("bounds()") else words(*self.price[a])
         if sel == sig("loanCount()"):
             return words(len(self.held))
         if sel == sig("assetConfig(address,address)"):
             asset = "0x" + data[16:36].hex()
-            return words(int(ORACLES[next(a for a in ORACLES if a.lower() == asset)], 16), 3600, 500, 1, 0, K.wanted_price(80_000.0, 8))
+            last = K.wanted_price(80_000.0, 8) if asset == COIN else K.wanted_price(100.0)
+            return words(int(ORACLES[next(a for a in ORACLES if a.lower() == asset)], 16), 3600, 500, 1, 0, last)
         if sel == sig("callLtvBps(uint256)"):
             return words(self.ltv)
         if sel == sig("ltvBps(uint256)"):
@@ -80,7 +84,9 @@ def chain(monkeypatch: pytest.MonkeyPatch) -> Chain:
     monkeypatch.setattr(K, "_ensure_maker_allowance", lambda *a: None)
     monkeypatch.setattr(K.time, "sleep", lambda s: None)
     monkeypatch.setattr(K.Q, "second_source", lambda m, s, now=None: None)
+    monkeypatch.setattr(K.Q, "last_trade", lambda s, now: None)
     monkeypatch.setattr(K, "_done", {})
+    monkeypatch.setattr(K, "_compared", {})
     monkeypatch.setattr(K, "_wanted_now", set())
     monkeypatch.setattr(K, "block_time", lambda d: int(NOW) - 7)
     return c
@@ -333,7 +339,7 @@ def test_the_market_says_which_oracle_it_uses(chain: Chain) -> None:
     value, held = K.holdings(d, 0, USD, NOW)
     assert value == 67_000 * 10**6 and len(held) == 2
     worth, doubt = K.judge({**d, "assets": {}}, held, live(), NOW, USD)
-    assert worth == value * 3 // 2 and "not in Lombard's records" in doubt[STOCK]
+    assert worth == value * K.UNKNOWN and "not in Lombard's records" in doubt[STOCK]
 
 
 def test_a_replacement_is_not_itself_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -433,12 +439,55 @@ def test_a_sale_nobody_answered_for_is_not_made_twice(chain: Chain, monkeypatch:
     assert "no answer" in row["sale"]["sale"] and len(chain.sent) == 2                          # the call, and one sale
 
 
-def test_a_listed_token_nobody_quotes_does_not_carry_a_loan(chain: Chain) -> None:
-    chain.held = {0: {STOCK: 80 * 10**18, COIN: 6 * 10**7}}                                     # 8,000 and 54,000
-    chain.debt = 60_000 * 10**6
-    row = K.check_loans("t", 1, {"CRYPTO:BTC": Quote(90_000.0, NOW)}, NOW)[0]
-    assert row.get("margin_call_tx"), row
-    assert row["sale"]["asset"] == COIN
+def test_nothing_is_sold_on_a_pushed_price_that_nobody_can_check(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stolen price key walks the stock from 400 to 160 while no quote is in memory (a restart over a weekend)."""
+    chain.held = {0: {STOCK: 225 * 10**18, COIN: 10**8}}                                        # 90,000 and 90,000
+    chain.debt, chain.ltv = 108_000 * 10**6, 8_571                                              # really 60%
+    chain.price[STOCK] = (K.wanted_price(160.0), NOW - 60)
+    coin = {"CRYPTO:BTC": Quote(90_000.0, NOW)}
+    row = K.check_loans("t", 1, coin, NOW)[0]                                                   # the provider is down too
+    assert "no live price" in row["margin_call_held_back"][0] and not chain.sent
+    friday = Quote(400.0, NOW - 2 * 86_400)
+    monkeypatch.setattr(K.Q, "last_trade", lambda s, now: friday)                               # asked for: Friday's last trade
+    row = K.check_loans("t", 1, coin, NOW)[0]
+    assert row["margin_call_held_back"] and not chain.sent
+    # and a loan that is bad by any price is sold, though nothing was in memory
+    chain.price = {STOCK: (K.wanted_price(300.0), NOW - 60), COIN: (K.wanted_price(45_000.0, 8), NOW - 60)}
+    friday, chain.ltv = Quote(300.0, NOW - 2 * 86_400), 9_600
+    row = K.check_loans("t", 1, {"CRYPTO:BTC": Quote(45_000.0, NOW)}, NOW)[0]
+    assert row["margin_call_tx"] and row["sale"]["asset"] == COIN and row["sale"]["liquidate_tx"]
+
+
+def test_the_last_trade_is_asked_for_once_a_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[set[str]] = []
+    monkeypatch.setenv("ALPACA_API_KEY", "k")
+    monkeypatch.setattr(K.Q, "_last", {})
+    monkeypatch.setattr(K.Q, "own", lambda s: asked.append(s) or {"ACME": Quote(7.0, 1.0)})
+    assert K.Q.last_trade("ACME", 100.0) == K.Q.last_trade("ACME", 150.0) == Quote(7.0, 1.0) and len(asked) == 1
+    K.Q.last_trade("ACME", 161.0)
+    assert len(asked) == 2
+
+
+def test_the_last_known_coin_quote_is_used_when_no_exchange_answers() -> None:
+    old = {"CRYPTO:BTC": Quote(90_000.0, NOW - 3_600)}
+    assert K.price_of({"symbol": "BTC", "market": "CRYPTO"}, old, lambda s, now: None, NOW) == old["CRYPTO:BTC"]
+
+
+def test_an_oracle_that_refuses_to_answer_does_not_stop_the_keeper(chain: Chain) -> None:
+    chain.held = {0: {STOCK: 1, COIN: 10**8}}
+    chain.price[COIN] = (K.wanted_price(50_000.0, 8), NOW - 60)
+    chain.debt, chain.ltv, chain.dead = 45_000 * 10**6, 9_000, {STOCK}
+    row = K.check_loans("t", 1, live(coin=50_000.0), NOW)[0]
+    assert row["margin_call_tx"] and row["sale"]["asset"] == COIN and row["sale"]["liquidate_tx"]
+
+
+def test_a_bad_loan_that_the_chain_calls_healthy_is_said(chain: Chain) -> None:
+    chain.held = {0: {COIN: 10**8}}
+    chain.debt, chain.ltv = 50_000 * 10**6, 5_555                                               # 90,000 on chain
+    row = K.check_loans("t", 1, live(coin=52_000.0), NOW)[0]
+    assert "96.2% by the live prices, 55.5% on chain" in row["looks_better_on_chain"] and not chain.sent
+    assert "looks_better_on_chain" not in K.check_loans("t", 1, live(coin=52_000.0), NOW + 60)[0]          # every ten minutes
+    assert "looks_better_on_chain" not in K.check_loans("t", 1, live(), NOW + 700)[0]
 
 
 def test_the_price_service_alone_never_waits_for_a_large_move(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -102,6 +102,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         uint256 principal;          // the part of ``debt`` that bears interest
         Levels opened;
         uint64 levelsSignedTo;      // the last level update's deadline: an older one can't follow it
+        uint64 withdrawals;         // each approval of a withdrawal is for the next one: it was judged on what the last left
     }
 
     struct Request {
@@ -138,10 +139,11 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         "LevelUpdate(uint256 loanId,Levels levels,uint64 nonce,uint64 deadline)"
         "Levels(uint16 callBps,uint16 liquidationBps,uint16 targetBps)");
     bytes32 public constant WITHDRAWAL_TYPEHASH = keccak256(
-        "Withdrawal(uint256 loanId,address asset,uint256 amount,uint16 maxLtvBps,uint64 nonce,uint64 deadline)");
+        "Withdrawal(uint256 loanId,address asset,uint256 amount,uint16 maxLtvBps,uint64 count,uint64 nonce,uint64 deadline)");
 
     VaultFactory public immutable factory;
     address public riskSigner;
+    uint64 public signerSince;      // tighter levels that waited when the signer changed never take effect
     address public keeper;
     mapping(address => bool) public adapterAllowed;
     mapping(uint64 => bool) public usedNonce;
@@ -212,6 +214,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
 
     function _setKeys(address riskSigner_, address keeper_) internal {
         if (riskSigner_ == address(0) || keeper_ == address(0) || riskSigner_ == keeper_) revert NotAllowed();
+        if (riskSigner_ != riskSigner) signerSince = uint64(block.timestamp);
         riskSigner = riskSigner_;
         keeper = keeper_;
         emit KeysSet(riskSigner_, keeper_);
@@ -418,7 +421,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         if (!l.open || v.owner() != msg.sender || !v.withdrawalAddress(to)) revert NotAllowed();
         // Only the loan's own collateral: anything else in the vault leaves by the owner's own withdraw.
         if (_slot(l, asset) == l.assets.length) revert NotAllowed();
-        _useSignature(keccak256(abi.encode(WITHDRAWAL_TYPEHASH, loanId, asset, amount, maxLtvBps, nonce, deadline)),
+        _useSignature(keccak256(abi.encode(WITHDRAWAL_TYPEHASH, loanId, asset, amount, maxLtvBps, l.withdrawals++, nonce, deadline)),
                       nonce, deadline, sig);
         v.release(asset, amount, to);
         if (maxLtvBps >= _effective(l).callBps) revert OverLtv();
@@ -474,6 +477,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         // in the order they were signed; a tighter one that waits takes effect on its own date before another can
         if (deadline <= l.levelsSignedTo) revert Expired();
         l.levelsSignedTo = deadline;
+        if (!_pendingCounts(l)) l.pendingFrom = 0;
         if (l.pendingFrom != 0 && block.timestamp < l.pendingFrom && (lv.liquidationBps < l.pending.liquidationBps
             || lv.callBps < l.pending.callBps || lv.targetBps < l.pending.targetBps)) revert Pending();
         _checkLevels(lv, 0);
@@ -525,8 +529,9 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
             && block.timestamp <= l.callDeadline + CALL_LIFE && ltv > lv.callBps;
         if (ltv <= lv.liquidationBps && !calledOut && !matured) revert NotLiquidatable();
         AssetConfig storage c = _asset[asset][address(o.loanToken)];
-        // a lender may be anyone: it never sells at a price someone pushes
-        _notPricedBy(l, msg.sender == keeper ? msg.sender : address(0));
+        if (msg.sender == keeper) _notPricedBy(l, msg.sender);
+        // a lender may be anyone: it never sells at a price someone pushes (after maturity no other price matters)
+        else if (_updater(c) != address(0)) revert SameKey();
         uint256 worth = _valueOf(c, amount);                      // a fresh price: this asset is being sold
         uint256 floor = worth * (BPS - c.maxSlippageBps) / BPS;
         // no more than the target needs, at the oracle's price; after maturity, enough to clear the debt
@@ -592,6 +597,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
     function loan(uint256 id) external view returns (Loan memory l) {
         l = _loans[id];
         if (l.open) l.debt += _interest(l.principal, l.rateBps, l.accruedAt);
+        if (!_pendingCounts(_loans[id])) l.pendingFrom = 0;
     }
 
     /// A loan's collateral: the vault's balance of each token the loan counts.
@@ -694,7 +700,7 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
     /// The level a margin call goes by: the loan's own, or a tighter one already signed and pending.
     function _callAt(Loan storage l) internal view returns (uint16 callAt) {
         callAt = _effective(l).callBps;
-        if (l.pendingFrom != 0 && l.pending.callBps < callAt) callAt = l.pending.callBps;
+        if (_pendingCounts(l) && l.pending.callBps < callAt) callAt = l.pending.callBps;
     }
 
     /// On an old price nothing is cleared and nothing fails: a repayment always goes through, and anyone
@@ -709,8 +715,15 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
     }
 
     function _effective(Loan storage l) internal view returns (Levels memory) {
-        if (l.pendingFrom != 0 && block.timestamp >= l.pendingFrom) return l.pending;
+        if (_pendingCounts(l) && block.timestamp >= l.pendingFrom) return l.pending;
         return l.levels;
+    }
+
+    /// There are tighter levels, waiting or in effect. Not ones that a key replaced since had signed and that still
+    /// waited then.
+    function _pendingCounts(Loan storage l) internal view returns (bool) {
+        uint256 from = l.pendingFrom;
+        return from != 0 && (from <= signerSince || from - _offers[l.offerId].cureWindow > signerSince);
     }
 
     function _slot(Loan storage l, address a) internal view returns (uint256 i) {
@@ -719,11 +732,11 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
 
     /// The price now, or a refusal: zero, old, or an oracle that fails.
     function _price(AssetConfig storage c) internal view returns (uint256 price, bool fresh) {
-        try c.oracle.latest() returns (uint256 p, uint256 updatedAt) {
-            return (p, p != 0 && updatedAt + c.maxOracleAge >= block.timestamp);
-        } catch {
-            return (0, false);
-        }
+        (bool ok, bytes memory out) = address(c.oracle).staticcall(abi.encodeCall(IPriceOracle.latest, ()));
+        if (!ok || out.length < 64) return (0, false);
+        uint256 updatedAt;
+        (price, updatedAt) = abi.decode(out, (uint256, uint256));
+        fresh = price != 0 && updatedAt <= block.timestamp && updatedAt + c.maxOracleAge >= block.timestamp;
     }
 
     /// What the loan's assets are worth, two ways.
@@ -789,13 +802,16 @@ contract LombardMarketV2 is IVaultMarket, ReentrancyGuard, Ownable2Step {
         _within(address(o.loanToken), l.assets, _holdings(l.vault, l.assets), _owed(l), cap);
     }
 
-    /// ``who`` may not set any of the loan's prices (PushOracle, StockPriceFeed: ``updater``); 0: nobody may.
+    /// ``who`` may not set any of the loan's prices.
     function _notPricedBy(Loan storage l, address who) internal view {
         address lt = address(_offers[l.offerId].loanToken);
-        for (uint256 i; i < l.assets.length; ++i) {
-            (bool ok, bytes memory out) = address(_asset[l.assets[i]][lt].oracle).staticcall(abi.encodeWithSignature("updater()"));
-            if (ok && out.length == 32 && (who == address(0) || abi.decode(out, (address)) == who)) revert SameKey();
-        }
+        for (uint256 i; i < l.assets.length; ++i) if (_updater(_asset[l.assets[i]][lt]) == who) revert SameKey();
+    }
+
+    /// The key that pushes this asset's price (PushOracle, StockPriceFeed). Zero: an outside feed.
+    function _updater(AssetConfig storage c) internal view returns (address u) {
+        (bool ok, bytes memory out) = address(c.oracle).staticcall(abi.encodeWithSignature("updater()"));
+        if (ok && out.length == 32) u = abi.decode(out, (address));
     }
 
     /// Every fresh price is kept for the day its feed stops.

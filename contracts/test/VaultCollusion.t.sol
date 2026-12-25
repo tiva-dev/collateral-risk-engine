@@ -179,13 +179,16 @@ contract Colluder is Test {
             try v.refinanceLombardToMorpho(address(mo), p, id - 1, debt + _r() % 1e6, q, debt) { did["refi out"]++; } catch {}
         }
         if (k == 23) try mkt.includeAsset(id - 1, _token()) { did["included"]++; } catch {}
-        if (k == 24) {
-            address t = _token();
-            uint256 q = _r() % (_some(t) + 1);
-            uint64 n = nonce++;
-            bytes memory sig = _sig(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id - 1, t, q, uint16(6500), n, _until())));
-            try mkt.withdrawCollateral(id - 1, t, q, address(this), 6500, n, _until(), sig) { did["took out"]++; } catch {}
-        }
+        if (k == 24) _takeOut(id - 1);
+    }
+
+    function _takeOut(uint256 loan) internal {
+        address t = _token();
+        uint256 q = _r() % (_some(t) + 1);
+        uint64 n = nonce++;
+        uint64 count = mkt.loan(loan).withdrawals;
+        bytes memory sig = _sig(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), loan, t, q, uint16(6500), count, n, _until())));
+        try mkt.withdrawCollateral(loan, t, q, address(this), 6500, n, _until(), sig) { did["took out"]++; } catch {}
     }
 
     function _until() internal view returns (uint64) { return uint64(block.timestamp + 1 hours); }

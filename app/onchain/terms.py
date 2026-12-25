@@ -5,6 +5,7 @@ Runs as a product job (kind "markets_terms") on the job runner, which holds the 
 and, on test networks, the signer key (Secret Manager, env CRI_MARKETS_RISK_SIGNER_KEY)."""
 from __future__ import annotations
 
+import json
 import math
 import os
 import secrets
@@ -12,7 +13,7 @@ import time
 from datetime import UTC, date, datetime
 from typing import Any
 
-from app.onchain import evm
+from app.onchain import evm, rpc
 from app.onchain.asked import by_owner
 from app.onchain.deployments import deployment, lookup
 
@@ -21,6 +22,7 @@ TERMS_TTL = 900                  # seconds a signed offer of terms stays valid
 DEFAULT_MAX_LTV_BPS = 7_500      # LombardMarketV2: an asset's ceiling unless the owner set another
 LEVEL_RANGE = 2_000              # and how far levels may move from those a loan opened with
 MAX_APART = 0.10                 # between Lombard's value of the collateral and the chain's
+DUST = 200                       # an asset worth less than one part in so many is left out when levels are looked at
 TIGHTER = 100                    # basis points: levels this much lower than the loan's own matter
 
 
@@ -61,6 +63,27 @@ def _asked(body: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in body.items() if v is not None}
 
 
+OWN_APART = 0.03                 # a stored quote this far from the one the signer reads itself isn't used
+
+
+def own_check(quotes: dict[str, Any], holdings: list[dict[str, Any]], market: str, now: float) -> dict[str, Any]:
+    """The stored live quotes that agree with what the signer reads itself. The service that writes them holds the price
+    key as well, so together they could make up both prices that are compared. A quote dropped here is no loss: the last
+    close counts instead, and that service can't write closes."""
+    from app.onchain import quotes as Q
+    of = {str(h["symbol"]).upper(): str(h.get("market") or market) for h in holdings}
+    out = {}
+    for sym, q in quotes.items():
+        try:
+            seen = Q.live_coin(sym, now) if of.get(sym) == "CRYPTO" else Q.last_trade(sym, now)
+            mid = (float(q["bid"]) + float(q["ask"])) / 2 if q.get("bid") and q.get("ask") else float(q["last"])
+        except Exception:  # noqa: BLE001 - no answer, or not a quote
+            seen, mid = None, 0.0
+        if seen is not None and seen.price > 0 and abs(mid / seen.price - 1) <= OWN_APART:
+            out[sym] = q
+    return out
+
+
 def rebuild(kind: str, req: dict[str, Any]) -> dict[str, Any]:
     """The request as the chain has it now, from what was asked. The signer never takes holdings, a debt, ceilings or a
     policy from the queue: whoever could write there would otherwise have it sign anything."""
@@ -82,20 +105,37 @@ def rebuild(kind: str, req: dict[str, Any]) -> dict[str, Any]:
         fresh = levels
     if fresh["market"] != req.get("market"):
         raise TermsError("the collateral changed since; ask again")
+    if fresh["onchain"].get("left_out"):
+        print(json.dumps({"event": "levels_left_out", "network": network, "loan_id": fresh["onchain"].get("loan_id"),
+                          "assets": fresh["onchain"]["left_out"]}), flush=True)
     return {**req, **fresh, "policy": MARKETS_POLICY}
 
 
+def _chain_worth(d: dict[str, Any], asset: str, amount: int, loan_token: str, reader: Any, last: bool = False) -> int:
+    """What the market's own oracle says it is worth, in units of the loan token. Zero: it gives no price (``last``: then
+    the last one the market used)."""
+    raw = reader.call(d["rpc"], d["market"], reader.selector("assetConfig(address,address)")
+                      + evm.encode((asset, "address"), (loan_token, "address")))
+    try:
+        out = reader.call(d["rpc"], "0x" + raw[12:32].hex(), reader.selector("latest()"))
+    except rpc.Reverted:
+        out = b""
+    price = int.from_bytes(out[:32], "big") or (int.from_bytes(raw[160:192], "big") if last else 0)
+    return amount * price // 10**36
+
+
 def _chain_value(d: dict[str, Any], held: list[tuple[str, int]], loan_token: str, decimals: int, reader: Any) -> float | None:
-    """What the market's own oracles say it is worth. None if one gives no price (the contract then opens nothing)."""
-    total = 0
-    for a, q in held:
-        raw = reader.call(d["rpc"], d["market"], reader.selector("assetConfig(address,address)")
-                          + evm.encode((a, "address"), (loan_token, "address")))
-        price = int.from_bytes(reader.call(d["rpc"], "0x" + raw[12:32].hex(), reader.selector("latest()"))[:32], "big")
-        if price == 0:
-            return None
-        total += q * price // 10**36
-    return total / 10**decimals
+    """None if one of them has no price (the contract then opens nothing)."""
+    worths = [_chain_worth(d, a, q, loan_token, reader) for a, q in held]
+    return sum(worths) / 10**decimals if all(worths) else None
+
+
+def _in_the_datasets(market: str, symbol: str) -> bool:
+    from app.lab import data as labdata
+    try:
+        return bool(labdata.market_of_symbol(market, symbol))
+    except labdata.LabDataError:
+        return False
 
 
 def _disagree(value: float, oc: dict[str, Any]) -> str | None:
@@ -395,7 +435,7 @@ def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None, que
         lt = _loan_token(d, o["loan_token"])
         left_in = [a for a in assets if lookup(d["assets"], a) is not None]
         more = {"ceilings": _ceilings(d, left_in, lt["address"], o["max_ltv_bps"], reader), "opened": list(st["opened"]),
-                "levels": _levels_now(d, loan_id, reader),
+                "levels": _levels_now(d, loan_id, reader), "withdrawals": st.get("withdrawals"),
                 "chain_value": _chain_value(d, [(a, q - (amount if a.lower() == asset["address"].lower() else 0)) for a, q in
                                                 zip(assets, amounts, strict=True) if lookup(d["assets"], a) is not None],
                                             lt["address"], int(lt["decimals"]), reader)}
@@ -510,7 +550,7 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
     digest = evm.withdrawal_digest(int(oc["chain_id"]), oc["market"], loan_id=int(oc["loan_id"]), asset=oc["asset"],
                                    amount=int(oc["amount"]), max_ltv_bps=L["max_ltv_bps"], nonce=nonce,
-                                   deadline=deadline, version=int(oc.get("version", 1)))
+                                   deadline=deadline, version=int(oc.get("version", 1)), count=oc.get("withdrawals"))
     sig = signer[0](digest)
     return {**out, "outcome": "SIGNED", "network": oc["network"], "market": oc["market"],
             "withdrawal": {"loanId": int(oc["loan_id"]), "asset": oc["asset"], "amount": oc["amount"],
@@ -547,23 +587,27 @@ def build_levels(network: str, loan_id: int, reader: Any = None) -> dict[str, An
     if not st["open"] or not d.get("price_times"):
         return None
     assets, amounts = reader.collateral(d["rpc"], d["market"], loan_id)
-    holdings, known = [], []
-    for a, q in zip(assets, amounts, strict=True):
-        info = lookup(d["assets"], a)
-        if info is not None and q > 0:
-            known.append(a)
-            holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": q / 10 ** info["decimals"]})
-    if not holdings:
-        return None
     o = _offer(d, st["offer_id"], reader)
     lt = _loan_token(d, o["loan_token"])
+    held = [(a, q, _chain_worth(d, a, q, lt["address"], reader, last=True), lookup(d["assets"], a)) for a, q in zip(assets, amounts, strict=True) if q > 0]
+    total = sum(w for _, _, w, _ in held)
+    holdings, known, left_out = [], [], []
+    for a, q, w, info in held:
+        # a crumb anyone can add must not stop the check of the rest: neither dust, nor something the engine has no data for
+        if info is None or w * DUST <= total or not _in_the_datasets(info["market"], info["symbol"]):
+            left_out.append({"asset": a, "symbol": (info or {}).get("symbol"), "part": round(w / total, 4) if total else 0.0})
+            continue
+        known.append((a, q))
+        holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": q / 10 ** info["decimals"]})
+    if not holdings:
+        return None
     markets = {h["market"] for h in holdings}
     return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings, "asked": {"loan_id": loan_id},
             "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
                         "version": int(d.get("version", 1)), "opened": list(st["opened"]), "levels": _levels_now(d, loan_id, reader),
-                        "chain_value": _chain_value(d, [(a, q) for a, q in zip(assets, amounts, strict=True) if a in known],
-                                                    lt["address"], int(lt["decimals"]), reader),
-                        "ceilings": _ceilings(d, known, o["loan_token"], 0, reader)}}
+                        "pending": st.get("pending"),
+                        "left_out": left_out, "chain_value": _chain_value(d, known, lt["address"], int(lt["decimals"]), reader),
+                        "ceilings": _ceilings(d, [a for a, _ in known], o["loan_token"], 0, reader)}}
 
 
 def compute_levels(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
@@ -572,12 +616,20 @@ def compute_levels(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     if lv.get("status") != "LEVELS":
         return {"outcome": "UNSUPPORTED_DATA", "reason": lv.get("message") or lv.get("status")}
     oc = req["onchain"]
+    if "chain_value" in oc and not oc["chain_value"]:        # terms and withdrawals then are refused by the contract; this isn't
+        return {"outcome": "PRICES_DISAGREE", "reason": "an asset has no price on the network at the moment"}
     if lv.get("collateral_value") and (apart := _disagree(float(lv["collateral_value"]), oc)):
         return {"outcome": "PRICES_DISAGREE", "reason": apart}
     L = levels_from(lv, oc["ceilings"])
     want = [L["call_bps"], L["liquidation_bps"], L["target_bps"]]
+    # tighter ones that wait are what the loan will have: they are compared too. Until their date nothing tighter still
+    # can follow them, only something looser.
+    then = oc.get("pending") or oc["levels"]
+    if then != oc["levels"]:
+        want = [max(a, b) for a, b in zip(want, then, strict=True)]
+        L = {**L, "call_bps": want[0], "liquidation_bps": want[1], "target_bps": want[2]}
     out = {"network": oc["network"], "loan_id": oc["loan_id"], "levels_now": oc["levels"], "levels_wanted": want, "as_of": req.get("as_of")}
-    if all(abs(a - b) <= TIGHTER for a, b in zip(want, oc["levels"], strict=True)):
+    if all(abs(a - b) <= TIGHTER for a, b in zip(want, then, strict=True)):
         return {**out, "outcome": "UNCHANGED"}
     signer = evm_signer()
     if signer is None:

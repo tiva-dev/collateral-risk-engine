@@ -300,7 +300,7 @@ jobs:
             --project $P --freshness=3h --limit=40 \
             --format='table(timestamp, httpRequest.requestMethod, httpRequest.status, httpRequest.requestUrl, severity, textPayload)' | python3 infra/scripts/redact.py | cut -c1-300 || true
           gcloud logging read 'resource.type="cloud_scheduler_job"' --project $P --freshness=3h --limit=20 \
-            --format='table(timestamp, resource.labels.job_id, severity, jsonPayload.status, jsonPayload.debugInfo.slice(0:120))' || true
+            --format='table(timestamp, resource.labels.job_id, severity, jsonPayload.status, jsonPayload.debugInfo.slice(0:120))' | python3 infra/scripts/redact.py || true
       - name: API errors (tracebacks behind any 5xx in this run)
         if: always()
         run: |

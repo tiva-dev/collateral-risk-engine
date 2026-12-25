@@ -81,21 +81,23 @@ contract ChainlinkOracle is IPriceOracle {
 
     /// The answer (zero if it is refused), and whether it is recent.
     function _read(Feed storage f) internal view returns (uint256 answer, bool good) {
-        try f.aggregator.latestRoundData() returns (uint80, int256 a, uint256, uint256 updated, uint80) {
-            if (a <= 0 || uint256(a) < f.min || uint256(a) > f.max) return (0, false);
-            return (uint256(a), updated <= block.timestamp && block.timestamp - updated <= f.maxAge);
-        } catch {
-            return (0, false);
-        }
+        (bool ok, int256 a,, uint256 updated) = _round(f.aggregator);
+        if (!ok || a <= 0 || uint256(a) < f.min || uint256(a) > f.max) return (0, false);
+        return (uint256(a), updated <= block.timestamp && block.timestamp - updated <= f.maxAge);
+    }
+
+    /// An aggregator that refuses, is gone or answers with nothing gives no price; it never makes this fail.
+    function _round(IAggregatorV3 g) internal view returns (bool ok, int256 answer, uint256 since, uint256 updated) {
+        bytes memory out;
+        (ok, out) = address(g).staticcall(abi.encodeCall(IAggregatorV3.latestRoundData, ()));
+        if (!ok || out.length < 160) return (false, 0, 0, 0);
+        (, answer, since, updated,) = abi.decode(out, (uint256, int256, uint256, uint256, uint256));
     }
 
     /// Chainlink's uptime feed answers 0 while the sequencer is up, and says since when.
     function _sequencerUp() internal view returns (bool) {
         if (address(sequencer) == NO_SEQUENCER_FEED) return true;
-        try sequencer.latestRoundData() returns (uint80, int256 a, uint256 since, uint256, uint80) {
-            return a == 0 && since != 0 && block.timestamp >= since + GRACE;
-        } catch {
-            return false;
-        }
+        (bool ok, int256 a, uint256 since,) = _round(sequencer);
+        return ok && a == 0 && since != 0 && block.timestamp >= since + GRACE;
     }
 }

@@ -5,6 +5,7 @@ watcher hands the keeper ``Quote``s, never bare numbers, and the oracle stores t
 """
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -60,6 +61,23 @@ def second_source(market: str, symbol: str, now: float | None = None) -> float |
         px = None
     _second[(market, symbol)] = (now, px)
     return px
+
+
+_last: dict[str, tuple[float, Quote | None]] = {}
+
+
+def last_trade(symbol: str, now: float) -> Quote | None:
+    """A US stock's last trade, whenever it was, read here (kept a minute). The stream says nothing until the first trade
+    after a restart; over a weekend that would leave a stock without any price."""
+    hit = _last.get(symbol)
+    if hit and now - hit[0] < 60:
+        return hit[1]
+    try:
+        q = own({symbol}).get(symbol) if os.environ.get("ALPACA_API_KEY") else None
+    except Exception:  # noqa: BLE001 - the provider is down: no quote, and the caller holds back
+        q = None
+    _last[symbol] = (now, q)
+    return q
 
 
 def agree(a: float, b: float | None) -> bool:

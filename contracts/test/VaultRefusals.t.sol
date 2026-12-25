@@ -41,7 +41,7 @@ contract VaultRefusalsTest is LombardMarketV2Test {
     }
 
     function _wsig(uint256 id, address asset, uint256 amount, uint16 max, uint64 n, uint64 dl) internal view returns (bytes memory) {
-        return _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, asset, amount, max, n, dl)));
+        return _sign(keccak256(abi.encode(mkt.WITHDRAWAL_TYPEHASH(), id, asset, amount, max, mkt.loan(id).withdrawals, n, dl)));
     }
 
     function test_only_the_owner_configures_and_not_wrongly() public {

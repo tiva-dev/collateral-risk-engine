@@ -204,7 +204,7 @@ def build_markets_router(platform: Any) -> APIRouter:
                     return {"job_id": known[0], "status": "queued", "poll": f"/markets/v1/{poll}/{network}/{known[0]}"}
                 _room(kind, network, req)
                 job = S.create_job(kind, None, req)
-                _asked[fp] = (job["job_id"], time.time())
+                current_connection().after_commit(lambda: _asked.__setitem__(fp, (job["job_id"], time.time())))      # not a job that was undone
                 for k in [k for k, (_, at) in _asked.items() if time.time() - at > 60]:
                     del _asked[k]
                 st = platform.settings
@@ -345,6 +345,7 @@ def build_markets_router(platform: Any) -> APIRouter:
             # the whole transaction, with a fresh blockhash: the wallet only signs and sends it
             from app.onchain import solana as SOL
             d = _chain(network)
+            SOL.only_ours(d, res["instructions"])
             out["transaction"] = _read(SOL.unsigned_transaction, d["rpc"], res["terms"]["borrower"], res["instructions"])
             return out
         if res.get("outcome") == "SIGNED" and int(res.get("version") or 1) >= 2:
@@ -737,6 +738,7 @@ def build_markets_router(platform: Any) -> APIRouter:
         d = _chain(network)
         if res.get("chain") == "solana":
             from app.onchain import solana as SOL
+            SOL.only_ours(d, res["instructions"])
             out["transaction"] = _read(SOL.unsigned_transaction, d["rpc"], res["owner"], res["instructions"])
         elif to:
             if len(to) != 42 or not to.startswith("0x"):

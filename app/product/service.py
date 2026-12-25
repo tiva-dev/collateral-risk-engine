@@ -1168,11 +1168,16 @@ SIGNED_JOBS = {"markets_terms": "terms", "markets_withdrawal": "withdrawal", "ma
 
 
 def _from_the_source(db: Any, tenant_id: str, job: dict[str, Any]) -> None:
+    import time
+
     from app.onchain import terms
     req = terms.rebuild(SIGNED_JOBS[job["kind"]], job["request"])
     req = {k: v for k, v in req.items() if k not in ("feed_supplement", "feed_quotes", "fx_history")}
     with db.transaction(tenant_id):
-        more = {"feed_supplement": _feed_supplement(req), "feed_quotes": _feed_quotes(req)}
+        req["as_of"] = clock(str(req["market"])).isoformat()
+        more: dict[str, Any] = {"feed_supplement": _feed_supplement(req)}
+        stored = _feed_quotes(req)
+    more["feed_quotes"] = terms.own_check(stored, req["holdings"], str(req["market"]), time.time())
     job["request"] = {**req, **{k: v for k, v in more.items() if v}}
 
 

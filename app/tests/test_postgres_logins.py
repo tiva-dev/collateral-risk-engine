@@ -26,7 +26,9 @@ def watch() -> Iterator[object]:
     "SELECT * FROM api_keys", "INSERT INTO api_keys (key_id) VALUES ('x')", "UPDATE tenants SET kind='internal'",
     "INSERT INTO product_key_roles (tenant_id) VALUES ('x')", "SELECT signing_secret FROM webhook_endpoints",
     "UPDATE webhook_endpoints SET url='https://x'", "SELECT * FROM wallet_transactions", "INSERT INTO wallet_accounts (tenant_id) VALUES ('x')",
-    "UPDATE platform_controls SET value='1'", "SELECT * FROM console_sessions", "DELETE FROM audit_log", "UPDATE product_credits SET reason='x'", "DELETE FROM product_fx_rates", "UPDATE markets_lender_settings SET lender='x'"])
+    "UPDATE platform_controls SET value='1'", "SELECT * FROM console_sessions", "DELETE FROM audit_log", "UPDATE product_credits SET reason='x'", "DELETE FROM product_fx_rates", "UPDATE markets_lender_settings SET lender='x'",
+    "UPDATE product_jobs SET result='{}'", "DELETE FROM product_jobs", "UPDATE product_market_bars SET close=1",
+    "INSERT INTO product_data_sources (tenant_id) VALUES ('x')", "INSERT INTO product_client_bars (tenant_id) VALUES ('x')"])
 def test_the_watch_login_is_refused(watch: object, sql: str) -> None:
     import psycopg
     with pytest.raises(psycopg.errors.InsufficientPrivilege), watch.transaction("*") as conn:  # type: ignore[attr-defined]

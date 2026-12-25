@@ -279,10 +279,12 @@ def level_update_digest(chain_id: int, market: str, *, loan_id: int, levels: tup
 
 
 def withdrawal_digest(chain_id: int, market: str, *, loan_id: int, asset: str, amount: int, max_ltv_bps: int,
-                      nonce: int, deadline: int, version: int = 1) -> bytes:
-    sh = keccak256(keccak256(WITHDRAWAL_TYPE) + encode(
-        (loan_id, "uint256"), (asset, "address"), (amount, "uint256"), (max_ltv_bps, "uint16"), (nonce, "uint64"),
-        (deadline, "uint64")))
+                      nonce: int, deadline: int, version: int = 1, count: int | None = None) -> bytes:
+    """``count``: how many withdrawals the loan has had (markets of 25 Dec 2026; None before)."""
+    kind = WITHDRAWAL_TYPE if count is None else WITHDRAWAL_TYPE.replace(b"uint64 nonce", b"uint64 count,uint64 nonce")
+    sh = keccak256(keccak256(kind) + encode(
+        (loan_id, "uint256"), (asset, "address"), (amount, "uint256"), (max_ltv_bps, "uint16"),
+        *([] if count is None else [(count, "uint64")]), (nonce, "uint64"), (deadline, "uint64")))
     return typed_digest(market_domain(chain_id, market, version), sh)
 
 
