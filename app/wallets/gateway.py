@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from typing import Any, NamedTuple
 
@@ -13,6 +14,8 @@ from app.wallets.spendable import Asset
 # don't all have the last few. A network's record can say its own (``depth``).
 DEPTHS = {1: 6, 11155111: 6, 42161: 40, 421614: 40}
 DEPTH = 10
+LEAST_GAS = 120_000                  # no call to a wallet costs less: an estimate below it was made where the wallet isn't yet
+DEBITED_TOPIC = "0x" + evm.keccak256(b"Debited(bytes32,address,uint256)").hex()
 DEAREST = 3                          # times the network's price of the moment: past that, the price isn't what holds it up
 TRANSFER_TOPIC = "0x" + evm.keccak256(b"Transfer(address,address,uint256)").hex()
 
@@ -92,12 +95,22 @@ class Gateway:
 
     # ------------------------------------------------------------ writes
 
-    def estimate(self, network: str, to: str, data: bytes) -> tuple[int, int]:
+    def estimate(self, network: str, to: str, data: bytes, block: int | None = None) -> tuple[int, int]:
         """(gas, price) of a transaction from the operator. A call the contract would refuse raises GatewayError here,
-        before anything is signed; a network that doesn't answer, or not well, raises something else."""
+        before anything is signed; a network that doesn't answer, or not well, raises something else. ``block``: the one
+        the balance was read at, so that a node which is behind doesn't refuse for money it hasn't seen."""
         d, sender = self.networks()[network], self.operator()
+        ask: list[Any] = [{"from": sender, "to": to, "data": "0x" + data.hex()}]
         try:
-            gas = rpc.gas_limit(int(rpc.request(d["rpc"], "eth_estimateGas", [{"from": sender, "to": to, "data": "0x" + data.hex()}]), 16))
+            try:
+                got = rpc.request(d["rpc"], "eth_estimateGas", [*ask, hex(block)] if block else ask)
+            except rpc.Reverted:
+                raise
+            except RuntimeError as exc:
+                if not block or not re.search(r"param|argument|unsupported", str(exc), re.IGNORECASE):
+                    raise
+                got = rpc.request(d["rpc"], "eth_estimateGas", ask)              # a node that takes no block here
+            gas = max(LEAST_GAS, rpc.gas_limit(int(got, 16)))
         except rpc.Reverted as exc:
             raise GatewayError(str(exc)[:300]) from exc
         return gas, rpc.gas_price(d["rpc"], int(d["chain_id"]))
@@ -176,6 +189,16 @@ class Gateway:
         if done is None or not self.says(network, done[0], done[1], hex(block)):
             return False
         return done[2] is None or not self.says(network, done[0], done[2], hex(block))
+
+    def paid(self, network: str, wallet: str, did: bytes) -> int | None:
+        """What the wallet paid under this id, from its own log. None: the provider doesn't say."""
+        d = self.networks()[network]
+        try:
+            logs = rpc.request(d["rpc"], "eth_getLogs", [{"address": wallet, "fromBlock": hex(int(d["start_block"])), "toBlock": "latest",
+                                                          "topics": [DEBITED_TOPIC, "0x" + did.hex()]}])
+            return int(logs[0]["data"][:66], 16) if logs else None
+        except (RuntimeError, OSError, KeyError, ValueError):
+            return None
 
     # ------------------------------------------------------------ deposits
 

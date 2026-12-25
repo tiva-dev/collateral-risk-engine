@@ -173,7 +173,7 @@ contract WalletsTest is Base {
         hub.setDestination(master, false);
         hub.setOperator(bad, true);
         hub.setDestination(bad, true);
-        hub.transferOwnership(bad);
+        hub.transferOwnership(address(0xBAD3));
         hub.proposeGuardian(address(0xBAD2));              // another of the thief's: no key has two roles
         hub.proposeImplementation(address(usdc));
         hub.setDailyLossLimit(1e30);
@@ -251,19 +251,21 @@ contract WalletsTest is Base {
         vm.prank(OP);
         wallet.debit("x", master, 1e6, _none());
         vm.startPrank(ADMIN);
+        hub.proposeGuardian(address(0xBEEF));
         hub.setOperator(OP, true);
         hub.setDestination(master, true);
         hub.setPriceSigner(p, true);
         hub.setAdapter(address(via), true);
         hub.setSeller(address(con), true);
         hub.resumeAsset(address(wiki));
-        hub.proposeGuardian(address(0xBEEF));
         vm.stopPrank();
         vm.startPrank(GUARD);
         vm.expectRevert(WalletHub.NotAllowed.selector);
         hub.removeOperator(OP);
         vm.expectRevert(WalletHub.NotAllowed.selector);
         hub.removeDestination(master);
+        vm.expectRevert(WalletHub.NotAllowed.selector);
+        hub.stopAsset(address(wiki));
         vm.stopPrank();
         Sale[] memory s = _sale(wiki, 5_100e18, WIKI, address(via));
         vm.prank(OP);
@@ -273,6 +275,42 @@ contract WalletsTest is Base {
         vm.prank(GUARD);
         vm.expectRevert(WalletHub.NotGuardian.selector);
         hub.removeOperator(OP);
+    }
+
+    /// After a false alarm the same guardian can still act at once when the key is really stolen.
+    function test_a_false_alarm_does_not_disarm_the_guardian() public {
+        vm.prank(GUARD);
+        hub.removeOperator(OP);
+        vm.prank(ADMIN);
+        hub.setOperator(OP, true);
+        assertTrue(hub.operator(OP));
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        vm.prank(GUARD);
+        hub.removeOperator(OP);                            // no other guardian waits
+        assertFalse(hub.operator(OP));
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        vm.prank(ADMIN);
+        hub.setOperator(OP, true);                         // too late to come back at once
+        assertFalse(hub.operator(OP));
+    }
+
+    /// The thief queues a dead feed for every asset. The guardian drops each, and sales go on.
+    function test_a_waiting_asset_change_can_be_dropped_without_stopping_its_sales() public {
+        weth.mint(address(wallet), 1e18);
+        Feed dead = new Feed();
+        vm.startPrank(ADMIN);
+        hub.setAsset(address(weth), dead, 1 hours, 100);
+        for (uint160 i = 1; i < 10; ++i) hub.setAsset(address(0x9000 + i), dead, 1 hours, 100);
+        vm.expectRevert(WalletHub.TooMany.selector);
+        hub.setAsset(address(wiki), dead, 1 hours, 100);
+        vm.stopPrank();
+        vm.prank(GUARD);
+        hub.dropAsset(address(weth));
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        ethFeed.set(ETH, block.timestamp);
+        Sale[] memory s = _sale(weth, 0.01e18, ETH, address(via));
+        vm.prank(OP);
+        wallet.debit("x", master, 39e6, s);
     }
 
     /// Only what had proved itself comes back at once: not what a thief with the owner's key added.
@@ -326,6 +364,12 @@ contract WalletsTest is Base {
     function test_no_key_has_two_roles() public {
         address p = vm.addr(PRICE_KEY);
         vm.startPrank(ADMIN);
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.setOperator(ADMIN, true);
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.setPriceSigner(ADMIN, true);
+        vm.expectRevert(WalletHub.SameKey.selector);
+        hub.transferOwnership(OP);
         vm.expectRevert(WalletHub.SameKey.selector);
         hub.setOperator(GUARD, true);
         vm.expectRevert(WalletHub.SameKey.selector);
@@ -426,7 +470,11 @@ contract WalletsTest is Base {
     /// A stolen operator key sells customers' assets at the floor, again and again, through its own pool.
     function test_what_sales_may_lose_in_a_day_is_limited() public {
         vm.prank(ADMIN);
+        hub.setDailyLossLimit(2_000e6);                    // lower: at once, but not so low that sales stop
+        assertEq(hub.dailyLossLimit(), 2_000e6);
+        vm.prank(ADMIN);
         hub.setDailyLossLimit(1e6);
+        assertEq(hub.dailyLossLimit(), 2_000e6);
         vm.warp(block.timestamp + 2 days);
         wiki.mint(address(wallet), 1_000_000e18);
         router.set(0, 9_600);

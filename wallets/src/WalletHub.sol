@@ -26,8 +26,10 @@ import {TivaWallet} from "./TivaWallet.sol";
 ///   - ``guardian`` (other people, another key): can only take things back, at once: a waiting change, a new owner
 ///     not in place yet, an operator, destination, price signer, seller or adapter, the sales of an asset. It can't add
 ///     anything or move money, and it can't lock Tiva out either: what was there when the hub opened, or has worked for
-///     ESTABLISHED, the owner puts back at once, and for GUARDIAN_DELAY the guardian can't take it off again. The owner
-///     replaces the guardian after GUARDIAN_DELAY, which it can't stop.
+///     ESTABLISHED, the owner puts back at once, within BACK_FOR. While a new guardian waits, the old one can't take
+///     it off again. The owner replaces the guardian after GUARDIAN_DELAY, which it can't stop. Against a stolen
+///     guardian key: propose another guardian, then put everything back. After removing a stolen key for good, the owner
+///     clears it with set...(key, false).
 ///     Keep a second operator and price signer listed: a new one can't be added in an emergency.
 ///   - ``operator``: Tiva's service. Debits wallets, only to a listed destination.
 ///   - ``priceSigner``: signs prices of assets with no feed. Never also an operator, so neither key alone
@@ -46,8 +48,10 @@ contract WalletHub is Ownable2Step, EIP712 {
     uint256 public constant OWNER_DELAY = 4 days;
     uint256 public constant GUARDIAN_DELAY = 7 days;
     uint256 public constant ESTABLISHED = 30 days;
+    uint256 public constant BACK_FOR = 3 days;
     uint256 public constant MOST_ADDED = 10;                // to the lists in a day: a guardian has to be able to look at each
     uint256 public constant FIRST_LOSS_LIMIT = 10_000;      // USDC
+    uint256 public constant LEAST_LOSS_LIMIT = 1_000;       // USDC: down to this, a lower limit works at once
     uint256 public constant QUOTE_AGE = 2 minutes;
     uint256 public constant CLOCK_SKEW = 15 seconds;
     uint16 public constant DEFAULT_LOSS_BPS = 500;
@@ -83,7 +87,7 @@ contract WalletHub is Ownable2Step, EIP712 {
         uint64 from;               // zero: not listed
         uint64 until;              // zero: no removal is waiting
         uint64 shield;             // BACK: taken off by the guardian, the owner may put it back. Later: until when
-                                   // the guardian can't take it off
+                                   // the guardian can't take it off, as long as another guardian waits
     }
 
     uint64 internal constant BACK = 1;
@@ -95,6 +99,7 @@ contract WalletHub is Ownable2Step, EIP712 {
     mapping(address => Asset) internal _nextAsset;
     mapping(address => uint256) public nextAssetFrom;       // zero: no change is waiting
     mapping(address => bool) internal _stopped;
+    mapping(address => uint256) public assetShield;         // as Entry.shield, after the owner resumed its sales
     mapping(address => Entry) public destinations;
     mapping(address => Entry) public adapters;
     mapping(address => Entry) public sellers;               // contracts besides the wallets that sell (ConnectedWallets)
@@ -116,6 +121,7 @@ contract WalletHub is Ownable2Step, EIP712 {
     event AssetSet(address token, address oracle, uint32 maxAge, uint16 maxLossBps, uint256 from);
     event AssetStopped(address token);
     event AssetResumed(address token);
+    event AssetDropped(address token);
     event WalletCreated(address indexed wallet, address indexed owner, address indexed parent, bytes32 ref, bool autoSweep);
 
     error AlreadySet();
@@ -171,14 +177,14 @@ contract WalletHub is Ownable2Step, EIP712 {
 
     /// The new owner accepts after OWNER_DELAY, unless the guardian took it back.
     function transferOwnership(address newOwner) public override onlyOwner {
-        if (newOwner != address(0) && _isGuardian(newOwner)) revert SameKey();
+        if (newOwner != address(0) && (_isGuardian(newOwner) || _hasRole(newOwner))) revert SameKey();
         super.transferOwnership(newOwner);
-        newOwnerFrom = opened ? block.timestamp + OWNER_DELAY : block.timestamp;
+        newOwnerFrom = newOwner == address(0) ? 0 : opened ? block.timestamp + OWNER_DELAY : block.timestamp;
     }
 
     function acceptOwnership() public override {
         if (newOwnerFrom == 0 || block.timestamp < newOwnerFrom) revert NotReady();
-        if (_isGuardian(msg.sender)) revert SameKey();
+        if (_isGuardian(msg.sender) || _hasRole(msg.sender)) revert SameKey();
         newOwnerFrom = 0;
         super.acceptOwnership();
     }
@@ -193,16 +199,24 @@ contract WalletHub is Ownable2Step, EIP712 {
         return who == guardian || who == nextGuardian;
     }
 
+    function _isOwner(address who) internal view returns (bool) {
+        return who == owner() || (newOwnerFrom != 0 && who == pendingOwner());
+    }
+
+    function _hasRole(address who) internal view returns (bool) {
+        return _onList(operators[who]) || _onList(priceSigners[who]);
+    }
+
     // ------------------------------------------------------------------ roles and lists
 
     function setOperator(address who, bool allowed) external onlyOwner {
-        if (allowed && (_onList(priceSigners[who]) || _isGuardian(who))) revert SameKey();
+        if (allowed && (_onList(priceSigners[who]) || _isGuardian(who) || _isOwner(who))) revert SameKey();
         Entry memory e = _set(operators[who], allowed);
         emit OperatorSet(who, e.from, e.until);
     }
 
     function setPriceSigner(address who, bool allowed) external onlyOwner {
-        if (allowed && (_onList(operators[who]) || _isGuardian(who))) revert SameKey();
+        if (allowed && (_onList(operators[who]) || _isGuardian(who) || _isOwner(who))) revert SameKey();
         Entry memory e = _set(priceSigners[who], allowed);
         emit PriceSignerSet(who, e.from, e.until);
     }
@@ -234,15 +248,11 @@ contract WalletHub is Ownable2Step, EIP712 {
         bool on = _onList(e);
         if (allowed && on) {
             e.until = 0;
-        } else if (allowed && e.shield == BACK) {
+        } else if (allowed && e.shield == BACK && block.timestamp < e.until + BACK_FOR) {
             e = Entry(e.from, 0, uint64(block.timestamp + GUARDIAN_DELAY));
         } else if (allowed) {
             e = Entry(uint64(_from()), 0, 0);
-            if (opened) {
-                uint64 today = uint64(block.timestamp / 1 days);
-                if (addedDay != today) (addedDay, addedToday) = (today, 0);
-                if (++addedToday > MOST_ADDED) revert TooMany();
-            }
+            _countAdded();
         } else if (opened && _listed(e)) {
             if (e.until == 0) e.until = uint64(block.timestamp + LIST_DELAY);
         } else {
@@ -251,11 +261,19 @@ contract WalletHub is Ownable2Step, EIP712 {
         (s.from, s.until, s.shield) = (e.from, e.until, e.shield);
     }
 
-    /// The most that sales may lose in a day, in USDC units.
+    function _countAdded() internal {
+        if (!opened) return;
+        uint64 today = uint64(block.timestamp / 1 days);
+        if (addedDay != today) (addedDay, addedToday) = (today, 0);
+        if (++addedToday > MOST_ADDED) revert TooMany();
+    }
+
+    /// The most that sales may lose in a day, in USDC units. Lower works at once, but not so low that sales stop.
     function setDailyLossLimit(uint256 limit) external onlyOwner {
         dailyLossLimit = _lossLimit();
         (nextDailyLossLimit, nextDailyLossLimitFrom) = (limit, _from());
-        emit DailyLossLimitSet(limit, nextDailyLossLimitFrom);
+        if (limit <= dailyLossLimit && limit >= LEAST_LOSS_LIMIT * oneUsdc) (dailyLossLimit, nextDailyLossLimitFrom) = (limit, 0);
+        emit DailyLossLimitSet(limit, nextDailyLossLimitFrom == 0 ? block.timestamp : nextDailyLossLimitFrom);
     }
 
     function _lossLimit() internal view returns (uint256) {
@@ -300,10 +318,15 @@ contract WalletHub is Ownable2Step, EIP712 {
 
     function _remove(Entry storage e) internal {
         if (e.shield == BACK) return;                      // off already
-        if (e.shield > block.timestamp) revert NotAllowed();
+        if (_shielded(e.shield)) revert NotAllowed();
         bool back = _listed(e) && (e.from <= openedAt || block.timestamp >= e.from + ESTABLISHED);
         if (back) (e.until, e.shield) = (uint64(block.timestamp), BACK);
         else (e.from, e.until, e.shield) = (0, 0, 0);
+    }
+
+    /// Only while another guardian waits: a guardian whose owner trusts it can always act, also after a false alarm.
+    function _shielded(uint256 until) internal view returns (bool) {
+        return until > block.timestamp && nextGuardian != address(0);
     }
 
     /// A removal that waits doesn't happen.
@@ -366,9 +389,7 @@ contract WalletHub is Ownable2Step, EIP712 {
 
     /// A guardian has no other role.
     function _apart(address who) internal view {
-        if (who == owner() || (newOwnerFrom != 0 && who == pendingOwner()) || _onList(operators[who]) || _onList(priceSigners[who])) {
-            revert SameKey();
-        }
+        if (_isOwner(who) || _hasRole(who)) revert SameKey();
     }
 
     // ------------------------------------------------------------------ assets
@@ -378,6 +399,7 @@ contract WalletHub is Ownable2Step, EIP712 {
         if (token == address(0) || token == usdc || maxLossBps > MAX_LOSS_BPS) revert BadValue();
         if (address(oracle) != address(0) && maxAge == 0) revert BadValue();
         (_asset[token], _stopped[token]) = asset(token);            // a change that waited long enough took effect
+        _countAdded();
         _nextAsset[token] = Asset(oracle, maxAge, maxLossBps);
         nextAssetFrom[token] = _from();
         emit AssetSet(token, address(oracle), maxAge, maxLossBps, nextAssetFrom[token]);
@@ -385,15 +407,23 @@ contract WalletHub is Ownable2Step, EIP712 {
 
     /// No sale of this asset, at once: its feed is wrong, or the token is. Also ends a change that waits.
     function stopAsset(address token) external onlyGuardian {
+        if (_shielded(assetShield[token])) revert NotAllowed();
         (_asset[token],) = asset(token);
         (nextAssetFrom[token], _stopped[token]) = (0, true);
         emit AssetStopped(token);
     }
 
+    /// A change that waits doesn't happen, and sales go on as they are.
+    function dropAsset(address token) external onlyGuardian {
+        (_asset[token], _stopped[token]) = asset(token);
+        nextAssetFrom[token] = 0;
+        emit AssetDropped(token);
+    }
+
     /// Sold again as it was before the guardian stopped it.
     function resumeAsset(address token) external onlyOwner {
         (_asset[token],) = asset(token);
-        _stopped[token] = false;
+        (_stopped[token], assetShield[token]) = (false, block.timestamp + GUARDIAN_DELAY);
         emit AssetResumed(token);
     }
 
