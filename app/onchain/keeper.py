@@ -388,7 +388,7 @@ def distrust(d: dict[str, Any], held: list[dict[str, Any]], prices: dict[str, Qu
     borrower the benefit of the doubt."""
     out: dict[str, str] = {}
     for h in held:
-        info = next((i for t, i in d["assets"].items() if t.lower() == h["asset"].lower()), {})
+        info: dict[str, Any] = next((i for t, i in d["assets"].items() if t.lower() == h["asset"].lower()), {})
         if info.get("independent") or not h["fresh"]:
             continue
         try:
@@ -440,7 +440,7 @@ def _sell_one(d: dict[str, Any], key: int, loan_id: int, h: dict[str, Any], rais
     options = routes(d, key, asset, loan_token, amount, sell_value, now)
     row: dict[str, Any] = {"asset": asset, "amount": amount, "value": sell_value, "floor": floor,
                            "routes": [{k: r[k] for k in ("route", "out", "error") if k in r} for r in options]}
-    refused = []
+    refused: list[str] = []
     for r in options:
         if r.get("out", 0) < floor or not r.get("adapter"):
             continue
@@ -626,15 +626,17 @@ def allocate_defi(d: dict[str, Any], key: int, read: Any = None) -> list[dict[st
     return out
 
 
-def _network_pass(items: list[tuple[str, dict[str, Any]]], prices: dict[str, Quote], key: int) -> dict[str, list[Any]]:
+def _network_pass(items: list[tuple[str, dict[str, Any]]], prices: dict[str, Quote], key: int | None) -> dict[str, list[Any]]:
     """Every deployment on one chain, one after another: they share the keys' transaction numbers."""
     out: dict[str, list[Any]] = {"pushed": [], "loans": [], "allocated": [], "errors": []}
     done_oracles: set[str] = set()
     for network, d in items:
-        pk = price_key(d, key)
+        pk = price_key(d, key or 0) if key is not None or d.get("price_updater") else None
         try:                                             # a failed push must not stop this network's margin calls
             oracles = {o.lower() for o in (d.get("oracles") or {}).values()}
-            if pk is None:
+            if role() == "sales":
+                pass                                     # the watcher's, with its own key
+            elif pk is None:
                 out["errors"].append(f"{network}: no price key, so no prices were pushed")
             else:
                 rows = [] if oracles <= done_oracles else push_prices(network, prices, pk)
@@ -644,6 +646,8 @@ def _network_pass(items: list[tuple[str, dict[str, Any]]], prices: dict[str, Quo
                 out["errors"] += [f"{network}: price of {r.get('symbol') or 'stocks'} not pushed: {r['error']}" for r in rows if "error" in r]
         except Exception as exc:  # noqa: BLE001
             out["errors"].append(f"{network}: prices not pushed: {type(exc).__name__}: {str(exc)[:200]}")
+        if key is None or role() == "prices":
+            continue
         try:
             loans = check_loans(network, key, prices)
             out["loans"] += loans
@@ -662,11 +666,20 @@ def _network_pass(items: list[tuple[str, dict[str, Any]]], prices: dict[str, Quo
     return out
 
 
+def role() -> str:
+    """CRI_MARKETS_ROLE: ``prices`` or ``sales`` where the two keys are on separate services, else ``all``."""
+    return os.environ.get("CRI_MARKETS_ROLE") or "all"
+
+
+def enabled() -> bool:
+    return bool(keeper_key() is not None or (role() == "prices" and price_key({"price_updater": "own"}, 0) is not None))
+
+
 def tick(prices: dict[str, Quote]) -> dict[str, Any]:
     from concurrent.futures import ThreadPoolExecutor
-    key = keeper_key()
-    if key is None:
+    if not enabled():
         return {"keeper": "no key"}
+    key = keeper_key()
     chains: dict[int, list[tuple[str, dict[str, Any]]]] = {}
     for network, d in DEPLOYMENTS.items():
         if d.get("test_network") and d.get("chain") != "solana":

@@ -16,10 +16,42 @@ from app.onchain.deployments import deployment, lookup
 
 BPS = 10_000
 TERMS_TTL = 900                  # seconds a signed offer of terms stays valid
+DEFAULT_MAX_LTV_BPS = 7_500      # LombardMarketV2: an asset's ceiling unless the owner set another
+LEVEL_RANGE = 2_000              # and how far levels may move from those a loan opened with
+TIGHTER = 100                    # basis points: levels this much lower than the loan's own matter
 
 
 class TermsError(ValueError):
     pass
+
+
+def _offer(d: dict[str, Any], offer_id: int, reader: Any) -> dict[str, Any]:
+    """What the lender's offer itself says: its loan token and its own ceiling (0: none)."""
+    raw = reader.call(d["rpc"], d["market"], reader.selector("offer(uint64)") + evm.encode((offer_id, "uint64")))
+    if len(raw) < 6 * 32:
+        raise TermsError("no such offer on this market")
+    return {"loan_token": "0x" + raw[32 + 12:64].hex(), "max_ltv_bps": int.from_bytes(raw[5 * 32:6 * 32], "big")}
+
+
+def _loan_token(d: dict[str, Any], address: str) -> dict[str, Any]:
+    t = lookup(d["loan_tokens"], address)
+    if t is None:
+        raise TermsError("the offer's currency is not a loan currency on this network")
+    return t
+
+
+def _ceilings(d: dict[str, Any], assets: list[str], loan_token: str, lender_max: int, reader: Any) -> dict[str, int]:
+    """The limits the contract holds every signature to, so that nothing is signed that it would refuse."""
+    out = {"max_ltv_bps": lender_max or BPS, "liquidation_bps": BPS - 1}
+    if not d.get("price_times"):                         # a market from before the ceilings (25 Dec 2026)
+        return out
+    for a in assets:
+        raw = reader.call(d["rpc"], d["market"], reader.selector("assetConfig(address,address)")
+                          + evm.encode((a, "address"), (loan_token, "address")))
+        slip, own = int.from_bytes(raw[64:96], "big"), int.from_bytes(raw[128:160], "big")
+        out["max_ltv_bps"] = min(out["max_ltv_bps"], own or DEFAULT_MAX_LTV_BPS)
+        out["liquidation_bps"] = min(out["liquidation_bps"], BPS - slip - 1)
+    return out
 
 
 def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dict[str, Any]:
@@ -55,6 +87,8 @@ def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dic
         # the vault in the same transaction, so it counts (read from Morpho, never from the request)
         rf = body.get("refinance_from") or None
         if rf:
+            if str(rf.get("morpho") or "").lower() not in {str(m).lower() for m in [d.get("morpho"), *(d.get("morphos") or [])] if m}:
+                raise TermsError("this network's listed Morpho only")
             mp = rf["params"]
             mid = evm.keccak256(evm.encode((mp["loan_token"], "address"), (mp["collateral_token"], "address"),
                                            (mp["oracle"], "address"), (mp["irm"], "address"), (int(mp["lltv"]), "uint256")))
@@ -84,9 +118,14 @@ def build_request(network: str, body: dict[str, Any], reader: Any = None) -> dic
     amount = int(str(body.get("amount") or 0))
     if amount <= 0:
         raise TermsError("amount (in the loan token's smallest units) must be positive")
+    ceilings = {"max_ltv_bps": BPS, "liquidation_bps": BPS - 1}
+    if vault and d.get("price_times"):                   # the offer's own currency and ceiling, not what the request says
+        o = _offer(d, int(body.get("offer_id", 0)), reader)
+        loan_token = _loan_token(d, o["loan_token"])
+        ceilings = _ceilings(d, addrs, loan_token["address"], o["max_ltv_bps"], reader)
     markets = {h["market"] for h in holdings}
     return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings,
-            "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "borrower": borrower,
+            "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "borrower": borrower, "ceilings": ceilings,
                         "offer_id": int(body.get("offer_id", 0)), "assets": addrs,
                         "amounts": [str(q) for q in amounts], "amount": str(amount),
                         "loan_token": loan_token["address"], "loan_decimals": loan_token["decimals"],
@@ -160,9 +199,10 @@ def bps(x: float) -> int:
     return math.floor(float(x) * BPS)
 
 
-def levels_from(lv: dict[str, Any]) -> dict[str, Any]:
+def levels_from(lv: dict[str, Any], ceilings: dict[str, int] | None = None) -> dict[str, Any]:
     """Engine LTVs to the contract's basis points, ordered target < call < liquidation < 100%
-    and the starting cap below the call level, with any adjustment stated."""
+    and the starting cap below the call level, with any adjustment stated. ``ceilings``: the contract's
+    own limits for these assets and this lender."""
     target, call, liq, cap = bps(lv["target_ltv"]), bps(lv["call_ltv"]), bps(lv["liquidation_ltv"]), bps(lv["approved_ltv"])
     notes = []
     if not 0 < target < call:
@@ -172,6 +212,15 @@ def levels_from(lv: dict[str, Any]) -> dict[str, Any]:
                      "near the call level, so liquidation follows an unanswered call")
         liq = call + 1
     liq = min(liq, 9_900)
+    if ceilings:
+        if liq > ceilings["liquidation_bps"]:
+            liq = ceilings["liquidation_bps"]
+            notes.append(f"liquidation level held to {liq} bps, so that a sale there still covers the debt")
+            call = min(call, liq - 1)
+            target = min(target, call - 1)
+        if cap > ceilings["max_ltv_bps"]:
+            cap = ceilings["max_ltv_bps"]
+            notes.append(f"held to the {cap} bps ceiling of the asset or the lender")
     if cap >= call:
         cap = call - 1
     return {"target_bps": target, "call_bps": call, "liquidation_bps": liq, "max_ltv_bps": cap, "notes": notes}
@@ -212,7 +261,7 @@ def compute(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     if lv.get("status") != "LEVELS":
         return {"outcome": "UNSUPPORTED_DATA", "reason": lv.get("message") or lv.get("status"), "data": lv}
     oc = req["onchain"]
-    L = levels_from(lv)
+    L = levels_from(lv, oc.get("ceilings"))
     value = float(lv["collateral_value"])
     asked = int(oc["amount"]) / 10 ** int(oc["loan_decimals"])
     most = value * L["max_ltv_bps"] / BPS
@@ -283,9 +332,16 @@ def build_withdrawal(network: str, body: dict[str, Any], reader: Any = None) -> 
     if not after:
         raise TermsError("withdrawing everything: repay the loan instead")
     lt = next(iter(d["loan_tokens"].values()))
+    more: dict[str, Any] = {}
+    if d.get("price_times"):
+        o = _offer(d, st["offer_id"], reader)
+        lt = _loan_token(d, o["loan_token"])
+        left_in = [a for a in assets if lookup(d["assets"], a) is not None]
+        more = {"ceilings": _ceilings(d, left_in, lt["address"], o["max_ltv_bps"], reader), "opened": list(st["opened"]),
+                "levels": _levels_now(d, loan_id, reader)}
     markets = {h["market"] for h in after}
     return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": after,
-            "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
+            "onchain": {**more, "network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
                         "asset": asset["address"], "amount": str(amount), "debt": str(st["debt"]),
                         "loan_decimals": lt["decimals"], "version": int(d.get("version", 1))}}
 
@@ -357,7 +413,7 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     if lv.get("status") != "LEVELS":
         return {"outcome": "UNSUPPORTED_DATA", "reason": lv.get("message") or lv.get("status"), "data": lv}
     oc = req["onchain"]
-    L = levels_from(lv)
+    L = levels_from(lv, oc.get("ceilings"))
     value_after = float(lv["collateral_value"])
     debt = int(oc["debt"]) / 10 ** int(oc["loan_decimals"])
     limit = value_after * L["max_ltv_bps"] / BPS
@@ -376,6 +432,13 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
     signer = evm_signer()
     if signer is None:
         return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}
+    if oc.get("levels") and L["call_bps"] < oc["levels"][0] - TIGHTER or oc.get("levels") and L["liquidation_bps"] < oc["levels"][1] - TIGHTER:
+        # what stays behind needs an earlier margin call than the loan has: that must apply first
+        return {**out, "outcome": "LEVELS_FIRST", "network": oc["network"], "level_update": _sign_levels(oc, L, signer),
+                "reason": ("what would remain needs tighter levels than this loan has; send the signed level update, and ask "
+                           "again once it applies (after the loan's notice period)")}
+    L["max_ltv_bps"] = min(L["max_ltv_bps"], oc["levels"][0] - 1) if oc.get("levels") else L["max_ltv_bps"]
+    out["max_ltv_bps"] = L["max_ltv_bps"]
     nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
     digest = evm.withdrawal_digest(int(oc["chain_id"]), oc["market"], loan_id=int(oc["loan_id"]), asset=oc["asset"],
                                    amount=int(oc["amount"]), max_ltv_bps=L["max_ltv_bps"], nonce=nonce,
@@ -385,3 +448,65 @@ def compute_withdrawal(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
             "withdrawal": {"loanId": int(oc["loan_id"]), "asset": oc["asset"], "amount": oc["amount"],
                            "maxLtvBps": L["max_ltv_bps"], "nonce": str(nonce), "deadline": deadline},
             "signature": sig.hex(), "signer": signer[1]}
+
+
+# ---------------------------------------------------------------------------- the levels of an open loan
+
+def _levels_now(d: dict[str, Any], loan_id: int, reader: Any) -> list[int]:
+    raw = reader.call(d["rpc"], d["market"], reader.selector("levelsNow(uint256)") + evm.encode((loan_id, "uint256")))
+    return [int.from_bytes(raw[32 * i:32 * i + 32], "big") for i in range(3)]
+
+
+def _sign_levels(oc: dict[str, Any], L: dict[str, Any], signer: Any) -> dict[str, Any]:
+    """Within LEVEL_RANGE of what the loan opened with, as the contract requires."""
+    call, liq, target = (max(o - LEVEL_RANGE, min(o + LEVEL_RANGE, v)) for v, o in
+                         zip((L["call_bps"], L["liquidation_bps"], L["target_bps"]), oc["opened"], strict=True))
+    call = min(call, liq - 1)
+    target = min(target, call - 1)
+    nonce, deadline = secrets.randbits(63), int(time.time()) + TERMS_TTL
+    digest = evm.level_update_digest(int(oc["chain_id"]), oc["market"], loan_id=int(oc["loan_id"]), levels=(call, liq, target),
+                                     nonce=nonce, deadline=deadline, version=int(oc.get("version", 1)))
+    return {"loanId": int(oc["loan_id"]), "levels": {"callBps": call, "liquidationBps": liq, "targetBps": target},
+            "nonce": str(nonce), "deadline": deadline, "signature": signer[0](digest).hex(), "signer": signer[1]}
+
+
+def build_levels(network: str, loan_id: int, reader: Any = None) -> dict[str, Any] | None:
+    """An open loan's collateral as it is now, to see whether its levels still fit. None: nothing to look at."""
+    from app.onchain import rpc as R
+    d = deployment(network)
+    reader = reader or R
+    st = reader.loan_state(d["rpc"], d["market"], loan_id)
+    if not st["open"] or not d.get("price_times"):
+        return None
+    assets, amounts = reader.collateral(d["rpc"], d["market"], loan_id)
+    holdings, known = [], []
+    for a, q in zip(assets, amounts, strict=True):
+        info = lookup(d["assets"], a)
+        if info is not None and q > 0:
+            known.append(a)
+            holdings.append({"symbol": info["symbol"], "market": info["market"], "quantity": q / 10 ** info["decimals"]})
+    if not holdings:
+        return None
+    o = _offer(d, st["offer_id"], reader)
+    markets = {h["market"] for h in holdings}
+    return {"market": "US+CRYPTO" if len(markets) > 1 else markets.pop(), "holdings": holdings,
+            "onchain": {"network": network, "chain_id": d["chain_id"], "market": d["market"], "loan_id": loan_id,
+                        "version": int(d.get("version", 1)), "opened": list(st["opened"]), "levels": _levels_now(d, loan_id, reader),
+                        "ceilings": _ceilings(d, known, o["loan_token"], 0, reader)}}
+
+
+def compute_levels(req: dict[str, Any], levels_fn: Any) -> dict[str, Any]:
+    """Signs the levels the engine gives for the collateral today, if they differ enough from the loan's."""
+    lv = levels_fn(req)
+    if lv.get("status") != "LEVELS":
+        return {"outcome": "UNSUPPORTED_DATA", "reason": lv.get("message") or lv.get("status")}
+    oc = req["onchain"]
+    L = levels_from(lv, oc["ceilings"])
+    want = [L["call_bps"], L["liquidation_bps"], L["target_bps"]]
+    out = {"network": oc["network"], "loan_id": oc["loan_id"], "levels_now": oc["levels"], "levels_wanted": want, "as_of": req.get("as_of")}
+    if all(abs(a - b) <= TIGHTER for a, b in zip(want, oc["levels"], strict=True)):
+        return {**out, "outcome": "UNCHANGED"}
+    signer = evm_signer()
+    if signer is None:
+        return {**out, "outcome": "NO_SIGNER", "reason": "the risk signer key is not available to this process"}
+    return {**out, "outcome": "SIGNED", "level_update": _sign_levels(oc, L, signer)}

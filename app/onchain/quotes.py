@@ -64,3 +64,15 @@ def second_source(market: str, symbol: str, now: float | None = None) -> float |
 
 def agree(a: float, b: float | None) -> bool:
     return b is not None and b > 0 and abs(a - b) / b <= AGREE
+
+
+def own(symbols: set[str]) -> dict[str, Quote]:
+    """US stocks' last trades, read here and not taken from the watcher, each with the trade's own time. The keeper on its
+    own service compares the price on chain with these; coins are read one by one (``live_coin``)."""
+    from app.platform.ingestion import _alpaca_latest_trades
+    syms = sorted(symbols)
+    out: dict[str, Quote] = {}
+    for i in range(0, len(syms), 100):
+        for s, (px, at) in _alpaca_latest_trades(syms[i:i + 100]).items():
+            out[s] = Quote(px, at.timestamp())
+    return out

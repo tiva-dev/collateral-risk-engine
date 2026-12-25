@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: staging
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: cfg
         run: |
           R=infra/requests/markets_deploy.json
@@ -41,12 +41,12 @@ jobs:
             --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "${{ steps.cfg.outputs.rpc }}" | jq -r .result)
           echo "chain id $((id))"
           [ "$((id))" = "${{ steps.cfg.outputs.chain }}" ] || { echo "::error::unexpected chain id"; exit 1; }
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
-      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
         with:
           version: v1.5.1
       - name: Vault v2 end to end, USDC from the deployer's vault to its own address on another network (CCTP; test networks)

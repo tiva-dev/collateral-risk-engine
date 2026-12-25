@@ -418,21 +418,27 @@ class Watcher:
         staging, which runs the keeper for the test networks, keeps the connection (16 Dec 2026)."""
         try:
             from app.onchain import keeper
-            return keeper.symbols() if keeper.keeper_key() is not None else set()
+            return keeper.symbols() if keeper.enabled() and keeper.role() != "sales" else set()
         except Exception:  # noqa: BLE001
             return set()
 
     async def _markets(self) -> None:
         """Lombard Markets (11 Dec 2026): every minute, push live prices to the on-chain oracles and
         check every loan held in the market contracts (app.onchain.keeper)."""
-        from app.onchain import keeper
-        if keeper.keeper_key() is None:
+        from app.onchain import keeper, quotes
+        if not keeper.enabled():
             return
         while True:
             await asyncio.sleep(60)
             # each with the time it was made: a stream that stopped must look stopped on chain too
             prices = {(s_ if m == "US" else f"{m}:{s_}"): Quote(float(q["last"]), unix(q["quoted_at"]))
                       for (m, s_), q in self.quotes.items() if q.get("last")}
+            if keeper.role() == "sales":
+                try:
+                    prices = await asyncio.to_thread(quotes.own, keeper.symbols())
+                except Exception as exc:  # noqa: BLE001 - with nothing to compare with, the keeper holds back and says so
+                    prices = {}
+                    print(json.dumps({"watcher": "own_quotes_failed", "error": str(exc)[:300]}), flush=True)
             try:
                 from app.onchain import solana_keeper
                 sol = await asyncio.to_thread(solana_keeper.tick, prices)
@@ -447,6 +453,12 @@ class Watcher:
                                                                    if r.get("margin_call_tx") or r.get("past_liquidation_level")]
                 if acted:
                     print(json.dumps({"watcher": "markets", **out}, default=str)[:4000], flush=True)
+                from app.onchain import levels
+                key = keeper.keeper_key()
+                changed = [] if key is None else await asyncio.to_thread(
+                    levels.step, self.platform.db, levels.open_loans_of(out.get("loans") or []), key)
+                if changed:
+                    print(json.dumps({"watcher": "markets_levels", "loans": changed}, default=str)[:4000], flush=True)
                 self.stats["markets_ticks"] = self.stats.get("markets_ticks", 0) + 1
             except Exception as exc:  # noqa: BLE001
                 self.stats["errors"] += 1
@@ -485,6 +497,9 @@ class Watcher:
             await server.serve_forever()
 
     async def run(self) -> None:
+        if os.environ.get("CRI_MARKETS_ROLE") == "sales":          # cri-keeper: margin calls and sales, nothing else
+            await asyncio.gather(self._health(), self._markets())
+            return
         await asyncio.gather(self._health(), self._refresh_loop(), self._rechecks(), self._coinbase(),
                              self._kraken(), self._alpaca(), self._alpaca_left_out(), self._ngx(), self._markets())
 

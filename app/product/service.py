@@ -1207,12 +1207,14 @@ def _compute(job: dict[str, Any]) -> dict[str, Any]:
         return compute.with_supplement(req, compute.markets_withdrawal)
     if job["kind"] == "markets_view":
         return compute.with_supplement(req, compute.markets_view)
+    if job["kind"] == "markets_levels":
+        return compute.with_supplement(req, compute.markets_levels)
     raise ProductError(f"unknown job kind {job['kind']}")
 
 
 # F50: urgent risk work first (recovery plans, then transaction assessments), then
 # capacity refreshes and conditional assessments, then new origination.
-JOB_PRIORITY = {"recovery_plan": 0, "transaction": 1, "markets_terms": 1, "markets_withdrawal": 1, "markets_view": 4, "conditional_risk": 2, "evaluation": 3}
+JOB_PRIORITY = {"recovery_plan": 0, "transaction": 1, "markets_terms": 1, "markets_withdrawal": 1, "markets_levels": 2, "markets_view": 4, "conditional_risk": 2, "evaluation": 3}
 
 
 def partition() -> tuple[int, int]:
@@ -1235,10 +1237,13 @@ def pending_jobs(db: Any, limit: int = 20, part: tuple[int, int] | None = None) 
     """Runnable jobs by priority, fair across tenants (round-robin within a priority level),
     restricted to this worker's partition (by tenant)."""
     with db.transaction("*") as conn:
+        # the oldest of each kind from each tenant: a thousand of one can't hide another's urgent one
         rows = conn.fetchall(
-            "SELECT p.tenant_id, p.job_id, p.created_by, p.kind, p.request, t.kind AS tenant_kind FROM product_jobs p "
-            "JOIN tenants t ON t.tenant_id=p.tenant_id WHERE p.status='queued' OR (p.status='running' AND "
-            "p.lease_until < %s) ORDER BY p.created_at LIMIT %s", (_now(), max(limit * 10, 200)))
+            "SELECT tenant_id, job_id, created_by, kind, request, tenant_kind FROM ("
+            "SELECT p.tenant_id, p.job_id, p.created_by, p.kind, p.request, p.created_at, t.kind AS tenant_kind, "
+            "ROW_NUMBER() OVER (PARTITION BY p.tenant_id, p.kind ORDER BY p.created_at) AS place FROM product_jobs p "
+            "JOIN tenants t ON t.tenant_id=p.tenant_id WHERE p.status='queued' OR (p.status='running' AND p.lease_until < %s)) q "
+            "WHERE place <= %s ORDER BY created_at", (_now(), limit))
     rows = [r for r in rows if in_partition(r["tenant_id"], part)]
 
     def prio(r: dict[str, Any]) -> int:

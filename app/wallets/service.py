@@ -2,17 +2,20 @@
 
 Two rules hold everywhere. Money that is promised is never promised twice: every decision about a wallet is
 made under that wallet's lock, against its balance less what pending debits and
-transfers already claim. And a transaction is recorded before it is sent: a crash in between is repaired
-by ``reconcile``, never by paying again, because the contract takes each payment's id once.
+transfers already claim. And a transaction is saved before it is sent (``after_commit``): a crash in between is
+repaired by ``reconcile``, never by paying again, because the contract takes each payment's id once.
+Locks are always taken in one order, the wallet's and then the network operator's, and one transaction of the
+database never covers more than one wallet, so the worker and the payments can't block each other for long.
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -22,6 +25,8 @@ from app.platform.audit import append_audit
 from app.platform.db import current_connection
 from app.wallets import chain, spendable
 from app.wallets.gateway import Gateway, GatewayError
+
+logger = logging.getLogger("cri.wallets")
 
 REF = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
 TRANSFER_TTL = 600                   # seconds an unsigned transfer stays open
@@ -222,10 +227,13 @@ class Wallets:
         nonce, raw, h = self.gw.prepare(network, to, data, floor)
         c.execute("UPDATE wallet_transactions SET status='submitted', sender=%s, nonce=%s, raw_tx=%s, tx_hash=%s, network=%s, "
                   "updated_at=%s WHERE tx_id=%s", (sender, nonce, raw, h, network, _now(), tx_id))
+        c.after_commit(lambda: self._broadcast(network, raw))
+
+    def _broadcast(self, network: str, raw: str) -> None:
         try:
             self.gw.broadcast(network, raw)
-        except (RuntimeError, OSError):
-            pass                                            # it may have arrived: reconcile sends it again or settles it
+        except (RuntimeError, OSError) as exc:              # it may have arrived: reconcile sends it again or settles it
+            logger.warning("a wallet transaction on %s was not confirmed as sent: %s", network, str(exc)[:200])
 
     def _ensure_deployed(self, w: dict[str, Any], network: str) -> None:
         """Returns only if the wallet is there. If not, it is ordered and this raises ``wallet_deploying``: a call to an
@@ -267,7 +275,9 @@ class Wallets:
         if old:
             if int(old["amount"]) != cents:
                 raise WalletError(409, "reference_reused", "this reference was used for a different amount")
-            return self.tx_view(old)
+            if old["status"] != "declined" or old["reason"] != "wallet_deploying":
+                return self.tx_view(old)
+            c.execute("DELETE FROM wallet_transactions WHERE tx_id=%s", (old["tx_id"],))      # the wallet may be ready now
         assets: list[spendable.Asset] = []
         read = 0
         for n in self.gw.networks():
@@ -305,6 +315,15 @@ class Wallets:
                 raise
             return self._decline(w, reference, cents, "wallet_deploying")
         except GatewayError as exc:
+            if self._already_paid(p.network, w["address"], chain.debit_id(wallet_id, reference)):
+                # made before and its record lost: it is paid, not refused
+                c.execute("UPDATE wallet_transactions SET status='confirmed', reason='found_on_chain', updated_at=%s WHERE wallet_id=%s "
+                          "AND type='debit' AND reference=%s", (_now(), wallet_id, reference))
+                found = c.fetchone("SELECT * FROM wallet_transactions WHERE wallet_id=%s AND type='debit' AND reference=%s",
+                                   (wallet_id, reference))
+                assert found is not None
+                self._event(found, "wallet.debit.confirmed")
+                return self.tx_view(found)
             c.execute("DELETE FROM wallet_transactions WHERE wallet_id=%s AND type='debit' AND reference=%s", (wallet_id, reference))
             return self._decline(w, reference, cents, "refused_by_network", str(exc))
         row = c.fetchone("SELECT * FROM wallet_transactions WHERE tx_id=%s", (tx,))
@@ -313,6 +332,12 @@ class Wallets:
         append_audit("wallet_debit", {"wallet_id": wallet_id, "tx_id": tx, "amount": amount, "reference": reference, "to": dest},
                      tenant_id=w["tenant_id"])
         return self.tx_view(row)
+
+    def _already_paid(self, network: str, address: str, did: bytes) -> bool:
+        try:
+            return self.gw.says(network, address, chain.debited_calldata(did))
+        except (RuntimeError, OSError):
+            return False
 
     def _decline(self, w: dict[str, Any], reference: str, cents: int, reason: str, detail: str = "") -> dict[str, Any]:
         tx = self._record(w, "debit", "declined", reference, amount=cents, reason=reason, details={"detail": detail} if detail else None)
@@ -430,53 +455,85 @@ class Wallets:
 
     # ------------------------------------------------------------ the worker's passes
 
-    def reconcile(self) -> dict[str, int]:
-        """Settles every submitted transaction from what the chain says."""
+    def tick(self, db: Any) -> tuple[dict[str, int], dict[str, int]]:
+        """The worker's pass: settle what was sent, then record deposits, set wallets up and sweep. Each step on a
+        wallet is its own short transaction, and networks are read outside any."""
+        return self.reconcile(db), self.scan(db)
+
+    def _done_view(self, r: dict[str, Any]) -> tuple[str, bytes] | None:
+        """What the wallet itself can say about this transaction."""
+        if r["type"] == "debit":
+            return r["address"], chain.debited_calldata(chain.debit_id(r["wallet_id"], r["reference"]))
+        return None
+
+    def reconcile(self, db: Any) -> dict[str, int]:
+        """Settles every submitted transaction from what the chain says, and looks once more, for a day, at those that
+        failed: a node that was behind may have been believed."""
         out = {"confirmed": 0, "failed": 0, "open": 0, "unread": 0}
-        c = current_connection()
-        for r in c.fetchall("SELECT * FROM wallet_transactions WHERE status='submitted' ORDER BY network, nonce"):
+        with db.transaction("*") as c:
+            rows = c.fetchall("SELECT t.*, w.address FROM wallet_transactions t JOIN wallet_accounts w ON w.wallet_id=t.wallet_id "
+                              "WHERE t.status='submitted' OR (t.status='failed' AND t.raw_tx<>'' AND t.updated_at>%s) "
+                              "ORDER BY t.network, t.nonce", ((datetime.now(UTC) - timedelta(days=1)).isoformat(),))
+        for r in rows:
             try:
-                state = self.gw.outcome(r["network"], r["tx_hash"], r["sender"], int(r["nonce"]))
+                state = self.gw.outcome(r["network"], r["tx_hash"], r["sender"], int(r["nonce"]), self._done_view(r))
             except (RuntimeError, OSError):
                 state = "unread"
+            if r["status"] == "failed" and state != "confirmed":
+                continue
             if state == "open":
-                try:
-                    self.gw.broadcast(r["network"], r["raw_tx"])
-                except (RuntimeError, OSError):
-                    pass                                    # the network already has it
+                self._broadcast(r["network"], r["raw_tx"])
             out[state] += 1
-            if state in ("confirmed", "failed"):
-                c.execute("UPDATE wallet_transactions SET status=%s, updated_at=%s WHERE tx_id=%s", (state, _now(), r["tx_id"]))
-                if r["type"] != "create":
-                    self._event({**r, "status": state, "updated_at": _now()}, f"wallet.{r['type']}.{state}")
+            if state not in ("confirmed", "failed"):
+                continue
+            with db.transaction("*") as c:
+                now = _now()
+                n = c.execute("UPDATE wallet_transactions SET status=%s, updated_at=%s WHERE tx_id=%s AND status=%s",
+                              (state, now, r["tx_id"], r["status"])).rowcount
+                if n and r["type"] != "create":
+                    self._event({**r, "status": state, "updated_at": now}, f"wallet.{r['type']}.{state}")
         return out
 
-    def scan(self) -> dict[str, int]:
+    def scan(self, db: Any) -> dict[str, int]:
         """Records deposits, deploys the wallets that got them, and sends sweeping children's money on."""
         out = {"deposits": 0, "sweeps": 0, "unread": 0}
-        c = current_connection()
-        ours = {r["address"].lower(): r for r in c.fetchall("SELECT * FROM wallet_accounts WHERE kind<>'connected'")}
+        with db.transaction("*") as c:
+            ours = {r["address"].lower(): r for r in c.fetchall("SELECT * FROM wallet_accounts WHERE kind<>'connected'")}
+            blocks = {r["network"]: int(r["block"]) for r in c.fetchall("SELECT network, block FROM wallet_scan")}
         if not ours:
             return out
+        got: list[tuple[str, str]] = []
         for n in self.gw.networks():
             try:
                 last = self.gw.head(n) - CONFIRMATIONS
-                at = c.fetchone("SELECT block FROM wallet_scan WHERE network=%s FOR UPDATE", (n,))
-                first = int(at["block"]) + 1 if at else last
+                first = blocks[n] + 1 if n in blocks else last
                 last = min(last, first + SCAN_BLOCKS - 1)
                 if last < first:
                     continue
-                found = self.gw.deposits(n, [r["address"] for r in ours.values()], first, last)
-            except (RuntimeError, OSError):
+                found, last = self.gw.deposits(n, [r["address"] for r in ours.values()], first, last)
+            except (RuntimeError, OSError) as exc:
+                logger.warning("deposits on %s not read: %s", n, str(exc)[:200])
                 out["unread"] += 1
                 continue
-            for x in found:
-                out["deposits"] += self._deposit(ours[x["to"].lower()], n, x)
-            if at:
-                c.execute("UPDATE wallet_scan SET block=%s WHERE network=%s", (last, n))
-            else:
-                c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,%s)", (n, last))
-        out["sweeps"] = self._sweep()
+            with db.transaction("*") as c:
+                at = c.fetchone("SELECT block FROM wallet_scan WHERE network=%s FOR UPDATE", (n,))
+                if (int(at["block"]) if at else None) != blocks.get(n):
+                    continue                                # another pass did this range
+                for x in found:
+                    if self._deposit(ours[x["to"].lower()], n, x):
+                        out["deposits"] += 1
+                        got.append((ours[x["to"].lower()]["wallet_id"], n))
+                if at:
+                    c.execute("UPDATE wallet_scan SET block=%s WHERE network=%s", (last, n))
+                else:
+                    c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,%s)", (n, last))
+        for wallet_id, n in dict.fromkeys(got):             # ready before the first payment
+            with db.transaction("*"):
+                try:
+                    self._ensure_deployed(self._row(wallet_id, None, lock=True), n)
+                except (WalletError, RuntimeError, OSError):
+                    pass                                    # under way, or tried again when it is needed
+        out["sweeps"] = self._sweep(db)
         return out
 
     def _deposit(self, w: dict[str, Any], network: str, x: dict[str, Any]) -> int:
@@ -494,37 +551,43 @@ class Wallets:
         row = c.fetchone("SELECT * FROM wallet_transactions WHERE tx_id=%s", (tx,))
         assert row is not None
         self._event(row, "wallet.deposit.confirmed")
-        try:
-            self._ensure_deployed(self._row(w["wallet_id"], None, lock=True), network)     # ready before the first payment
-        except (WalletError, RuntimeError, OSError):
-            pass                                            # under way, or tried again when it is needed
         return 1
 
-    def _sweep(self) -> int:
+    _DUE = ("SELECT DISTINCT d.wallet_id, d.network, d.token, d.details FROM wallet_transactions d "
+            "JOIN wallet_accounts w ON w.wallet_id=d.wallet_id WHERE w.auto_sweep=1 AND d.type='deposit' AND NOT EXISTS "
+            "(SELECT 1 FROM wallet_transactions s WHERE s.wallet_id=d.wallet_id AND s.type='sweep' AND s.network=d.network "
+            "AND s.token=d.token AND s.status IN ('submitted','confirmed') AND s.created_at>=d.created_at)")
+
+    def _sweep(self, db: Any) -> int:
         """Every deposit into a sweeping child that hasn't been followed by a sweep of that token."""
-        c, n = current_connection(), 0
-        due = c.fetchall("SELECT DISTINCT d.wallet_id, d.network, d.token, d.details FROM wallet_transactions d "
-                         "JOIN wallet_accounts w ON w.wallet_id=d.wallet_id WHERE w.auto_sweep=1 AND d.type='deposit' AND NOT EXISTS "
-                         "(SELECT 1 FROM wallet_transactions s WHERE s.wallet_id=d.wallet_id AND s.type='sweep' AND s.network=d.network "
-                         "AND s.token=d.token AND s.status IN ('submitted','confirmed') AND s.created_at>=d.created_at)")
+        n = 0
+        with db.transaction("*") as c:
+            due = c.fetchall(self._DUE)
         for r in due:
-            w = self._row(r["wallet_id"], None, lock=True)
-            try:
-                self._ensure_deployed(w, r["network"])
-                have = self.gw.balance(r["network"], r["token"], w["address"]) - self._promised(w, r["network"]).get(r["token"].lower(), 0)
-                if have <= 0:
-                    continue
-                parent = self._row(w["parent_id"], w["tenant_id"])
-                tx = self._record(w, "sweep", "submitted", f"s:{uuid.uuid4().hex}", r["network"], r["token"], have, parent["address"],
-                                  {"decimals": json.loads(r["details"])["decimals"]})
+            with db.transaction("*") as c:
                 try:
-                    self._submit(tx, r["network"], w["address"], chain.to_parent_calldata(r["token"], have))
-                    n += 1
-                except GatewayError:
-                    c.execute("DELETE FROM wallet_transactions WHERE tx_id=%s", (tx,))
-            except (WalletError, RuntimeError, OSError):
-                continue                                    # being deployed, or not readable now: the next pass
+                    w = self._row(r["wallet_id"], None, lock=True)
+                    if not c.fetchone(self._DUE + " AND d.wallet_id=%s AND d.network=%s AND d.token=%s", (r["wallet_id"], r["network"], r["token"])):
+                        continue                            # swept since
+                    n += self._sweep_one(c, w, r)
+                except (WalletError, RuntimeError, OSError):
+                    continue                                # being deployed, or not readable now: the next pass
         return n
+
+    def _sweep_one(self, c: Any, w: dict[str, Any], r: dict[str, Any]) -> int:
+        self._ensure_deployed(w, r["network"])
+        have = self.gw.balance(r["network"], r["token"], w["address"]) - self._promised(w, r["network"]).get(r["token"].lower(), 0)
+        if have <= 0:
+            return 0
+        parent = self._row(w["parent_id"], w["tenant_id"])
+        tx = self._record(w, "sweep", "submitted", f"s:{uuid.uuid4().hex}", r["network"], r["token"], have, parent["address"],
+                          {"decimals": json.loads(r["details"])["decimals"]})
+        try:
+            self._submit(tx, r["network"], w["address"], chain.to_parent_calldata(r["token"], have))
+            return 1
+        except GatewayError:
+            c.execute("DELETE FROM wallet_transactions WHERE tx_id=%s", (tx,))
+            return 0
 
 
 __all__ = ["WalletError", "Wallets"]

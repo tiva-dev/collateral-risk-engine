@@ -73,13 +73,13 @@ jobs:
       ALPACA_MAX_CALLS_PER_RUN: "500"
       SIMULATION_OUTPUT_DIR: data/simulation_results
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Reject validation after dry-run build
         if: ${{ inputs.dry_run == 'true' && inputs.run_validation_after_build == 'true' }}
         run: |
           echo "Cannot run official validation after a dry-run dataset build because no provider cache data is generated."
           exit 1
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.11"
       - name: Install test/runtime dependencies
@@ -87,7 +87,7 @@ jobs:
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
       - name: Restore same-window provider cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
         with:
           path: data/historical_cache
           key: official-provider-cache-v1-${{ inputs.start_date || '2018-01-01' }}-${{ inputs.end_date }}
@@ -132,7 +132,7 @@ jobs:
           python -m app.simulations.run_official_validation --dataset-manifest "$manifest" --scenario "$SCENARIO" --stress "$STRESS" --strict-coverage --qa --calibration --output-dir data/simulation_results
       - name: Upload evidence artifacts
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: official-provider-validation-evidence
           path: |
@@ -155,7 +155,7 @@ jobs:
           retention-days: 90
       - name: Upload checksummed snapshot
         if: ${{ always() && inputs.dry_run != 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: historical-data-snapshot
           path: data/snapshots/**

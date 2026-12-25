@@ -1,0 +1,41 @@
+# Lombard Markets: who holds which key
+
+Four keys act on chain. Each limits the others, but only if one break-in can't reach two of them.
+
+| Key | What it can do | What it can't |
+|---|---|---|
+| Price key | Move a pushed price, one step at a time; pause a feed | Call or sell. The keeper also holds back when the price on chain is more than 2% (plus the network's push threshold) from the live one it reads itself |
+| Keeper key | Call margins; sell collateral of loans past their level, at no less than the asset's floor | Set a price of any asset in the loan |
+| Risk signer | Sign loan terms, withdrawals and levels | Pass an asset's ceiling (75% unless the owner set another, never over 90%) or the lender's own; sign for longer than a day |
+| Owner (a multisig) | Lists, oracles, ceilings, keys | Move a vault's tokens. It is trusted for what it lists |
+
+## Where the keys live
+
+Today, on the test networks, one service (`cri-watcher`) holds the price key and the keeper key, and its identity
+(`cri-jobs`) can also read the risk signer. The public API's identity can't read any of them.
+
+With `markets_split_keys = true` (Terraform, `infra/terraform/envs/<environment>`):
+
+- `cri-watcher` runs as `cri-prices` and reads only the price key;
+- `cri-keeper`, a second always-on service (about USD 50 a month), runs as `cri-keeper`, reads only the keeper keys, and takes its own
+  quotes from the market-data provider;
+- the analytical jobs (`cri-jobs`) read only the risk signer.
+
+**This must be on before any main network.** On a main network the risk signer is the Cloud KMS key
+(`app/onchain/kms_signer.py`), which can't be read at all.
+
+## Who can deploy
+
+Whoever controls a deployment controls the keys of the services it deploys. So, before any main network, in GitHub's settings:
+
+- the `staging`, `terraform-staging`, `production` and `terraform-production` environments need a required reviewer, and take
+  deployments only from `main` or `consolidated/institutional`;
+- both branches need a rule: pull requests only, with the checks required.
+
+These are repository settings, not files. The agents' audit of 25 December 2026 could not see whether they are set.
+
+## If a key may be out
+
+1. Price key: pause every feed with it or the owner (`PushOracle.pause`, `StockMarkets.pause`), then `setUpdater` / `setKeeper`.
+2. Keeper key or risk signer: `LombardMarketV2.setKeys` from the owner. Signatures already made last a day at most.
+3. Rotate with the `markets-keys` workflow and deploy.

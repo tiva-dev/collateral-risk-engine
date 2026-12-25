@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: terraform-${{ matrix.env }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: cfg
         run: |
           echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
@@ -34,12 +34,12 @@ jobs:
             staging) echo "own=tiva-cri-stg-cda9" >> "$GITHUB_OUTPUT"; echo "other=tiva-cri-dev-cda9" >> "$GITHUB_OUTPUT";;
             production) echo "own=tiva-cri-prd-cda9" >> "$GITHUB_OUTPUT"; echo "other=tiva-cri-stg-cda9" >> "$GITHUB_OUTPUT";; esac
           echo "sa=$([ "${{ matrix.env }}" = production ] && echo terraform-prod || echo terraform-${{ matrix.env }})" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: ${{ steps.cfg.outputs.sa }}@tiva-cri-ops-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
-      - uses: hashicorp/setup-terraform@v3
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3
         with:
           terraform_wrapper: false
       - name: Authenticated identity
@@ -83,7 +83,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: terraform-production
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - id: cfg
         run: |
           echo "ops_number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
@@ -91,12 +91,12 @@ jobs:
             staging) echo "own=tiva-cri-stg-cda9" >> "$GITHUB_OUTPUT"; echo "other=tiva-cri-dev-cda9" >> "$GITHUB_OUTPUT";;
             production) echo "own=tiva-cri-prd-cda9" >> "$GITHUB_OUTPUT"; echo "other=tiva-cri-stg-cda9" >> "$GITHUB_OUTPUT";; esac
           echo "sa=$([ "production" = production ] && echo terraform-prod || echo terraform-production)" >> "$GITHUB_OUTPUT"
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
         with:
           workload_identity_provider: projects/${{ steps.cfg.outputs.ops_number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
           service_account: ${{ steps.cfg.outputs.sa }}@tiva-cri-ops-cda9.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
-      - uses: hashicorp/setup-terraform@v3
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3
         with:
           terraform_wrapper: false
       - name: Authenticated identity

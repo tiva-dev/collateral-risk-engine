@@ -355,6 +355,15 @@ def markets_withdrawal(req: dict[str, Any]) -> dict[str, Any]:
     return {**out, "seconds": time.perf_counter() - t0}
 
 
+def markets_levels(req: dict[str, Any]) -> dict[str, Any]:
+    """Lombard Markets: an open loan's margin-call and sale levels for the collateral it has today."""
+    from app.onchain import terms
+    pol = req["policy"]
+    lr = _lab_request(pol, req["market"], req["holdings"], 0.0, date.fromisoformat(req["as_of"]), "admissible")
+    lr["time_to_cash"] = pol.get("time_to_cash") or {}
+    return terms.compute_levels(req, lambda _r: lab.onchain_levels(lr))
+
+
 def markets_view(req: dict[str, Any]) -> dict[str, Any]:
     """Lombard Markets (12 Dec 2026): Lombard's own view of each collateral that Aave and Morpho
     markets lend against, where Lombard covers it: the most it would lend, its margin-call and

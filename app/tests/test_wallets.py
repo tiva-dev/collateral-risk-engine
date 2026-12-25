@@ -16,14 +16,14 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
 from app.onchain import evm
-from app.platform.db import Database
+from app.platform.db import Database, has_transaction
 from app.platform.keys import create_tenant, issue_key
 from app.platform.schema import migrate
 from app.platform.settings import PlatformSettings
 from app.tests.test_product_api import create_app_for
 from app.wallets import chain, routes
 from app.wallets import spendable as S
-from app.wallets.gateway import GatewayError
+from app.wallets.gateway import Gateway, GatewayError
 from app.wallets.service import Wallets
 
 PEPPER = "test-pepper-0123456789"
@@ -44,6 +44,7 @@ class FakeChain:
         self.refuse = self.drop = self.down = False
         self.logs: list[dict[str, Any]] = []
         self.block = 100
+        self.paid: set[tuple[str, str, bytes]] = set()
 
     def networks(self) -> dict[str, dict[str, Any]]:
         return NETS
@@ -79,23 +80,29 @@ class FakeChain:
         raw = json.dumps([n, nonce, to, data.hex()])
         return nonce, raw, "0x" + evm.keccak256(raw.encode()).hex()
 
+    def says(self, n: str, to: str, data: bytes) -> bool:
+        self._up()
+        return (n, to.lower(), data) in self.paid
+
     def broadcast(self, n: str, raw: str) -> None:
+        if has_transaction():
+            raise AssertionError("sent before its record was saved")
         if self.drop:
             raise OSError("connection reset")
         if not any(x["raw"] == raw for x in self.sent):
             _, nonce, to, data = json.loads(raw)
             self.sent.append({"n": n, "raw": raw, "nonce": nonce, "to": to, "data": bytes.fromhex(data)})
 
-    def outcome(self, n: str, h: str, sender: str, nonce: int) -> str:
+    def outcome(self, n: str, h: str, sender: str, nonce: int, done: Any = None) -> str:
         self._up()
         return self.state.get(h, "open")
 
     def head(self, n: str) -> int:
         return self.block
 
-    def deposits(self, n: str, wallets: list[str], first: int, last: int) -> list[dict[str, Any]]:
+    def deposits(self, n: str, wallets: list[str], first: int, last: int) -> tuple[list[dict[str, Any]], int]:
         mine = {w.lower() for w in wallets}
-        return [x for x in self.logs if x["n"] == n and first <= x["block"] <= last and x["to"].lower() in mine]
+        return [x for x in self.logs if x["n"] == n and first <= x["block"] <= last and x["to"].lower() in mine], last
 
 
 class World:
@@ -121,10 +128,7 @@ class World:
         return self.call("tiva", "POST", f"/admin/wallets/{w['wallet_id']}/debits", {"amount": amount, "reference": ref}, status)
 
     def tick(self) -> tuple[dict[str, int], dict[str, int]]:
-        with self.db.transaction("*"):
-            a = routes.service().reconcile()
-        with self.db.transaction("*"):
-            return a, routes.service().scan()
+        return routes.service().tick(self.db)
 
 
 @pytest.fixture()
@@ -412,10 +416,15 @@ def test_no_payment_is_ever_sent_to_a_wallet_that_is_not_there(w: World):
     w.fund(a, USDC, 10)
     assert w.debit(a, "1", "first")["reason"] == "wallet_deploying"
     t = _start(w, a, "1")
-    assert _sign(w, t["tx_id"], 409)["detail"]["code"] == "wallet_deploying"
+    key = {"Authorization": f"Bearer {w.keys['a']}", "Idempotency-Key": "same"}
+    path, sig = f"/wallets/v1/transfers/{t['tx_id']}/signature", {"signature": "0x" + "01" * 65}
+    assert w.c.post(path, json=sig, headers=key).json()["detail"]["code"] == "wallet_deploying"
     assert [x["to"] for x in w.chain.sent] == [HUB]                          # its creation, once, and nothing else
     w.chain.code.add(("base", a["address"].lower()))
-    assert _sign(w, t["tx_id"])["status"] == "submitted"
+    assert w.c.post(path, json=sig, headers=key).json()["status"] == "submitted"      # the same request, tried again
+    w.chain.state[w.chain.sent[-1]["raw"] and "0x" + evm.keccak256(w.chain.sent[-1]["raw"].encode()).hex()] = "confirmed"
+    w.tick()
+    assert w.debit(a, "1", "first")["status"] == "submitted"                          # and so is the declined payment
 
 
 def test_every_step_reaches_the_partners_webhook(w: World):
@@ -433,3 +442,72 @@ def test_every_step_reaches_the_partners_webhook(w: World):
         got = [json.loads(r["payload"]) for r in c.fetchall("SELECT payload FROM webhook_deliveries ORDER BY created_at")]
     assert sorted(x["type"] for x in got) == ["wallet.debit.confirmed", "wallet.debit.declined", "wallet.debit.submitted"]
     assert next(x for x in got if x["type"].endswith("confirmed"))["data"]["status"] == "confirmed"
+
+
+# ---------------------------------------------------------------------------- the agents' audit, 25 December 2026
+
+def test_a_payment_whose_record_was_lost_is_found_on_the_chain_not_declined(w: World):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    w.chain.refuse = True                                                    # the contract: this id is done
+    w.chain.paid.add(("base", a["address"].lower(), chain.debited_calldata(chain.debit_id(a["wallet_id"], "tap"))))
+    t = w.debit(a, "10", "tap")
+    assert (t["status"], t["reason"], w.chain.sent) == ("confirmed", "found_on_chain", [])
+
+
+def test_a_debit_wrongly_taken_for_failed_is_put_right(w: World):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    t = w.debit(a, "60", "tap")
+    w.chain.state[t["tx_hash"]] = "failed"
+    assert w.tick()[0]["failed"] == 1
+    assert w.tick()[0] == {"confirmed": 0, "failed": 0, "open": 0, "unread": 0}
+    w.chain.state[t["tx_hash"]] = "confirmed"
+    assert w.tick()[0]["confirmed"] == 1
+    assert w.call("a", "GET", f"/wallets/v1/transactions/{t['tx_id']}")["status"] == "confirmed"
+
+
+def _gateway(monkeypatch: pytest.MonkeyPatch, answer: Any) -> Gateway:
+    g = Gateway()
+    monkeypatch.setattr(Gateway, "networks", lambda self: NETS)
+    monkeypatch.setattr("app.wallets.gateway.rpc.request", lambda url, m, p: answer(m, p))
+    return g
+
+
+def test_nothing_is_settled_before_it_is_deep_enough_or_against_the_contracts_word(monkeypatch: pytest.MonkeyPatch):
+    said = {"receipt": {"blockNumber": hex(99), "status": "0x1"}, "count": 9}
+
+    def answer(m: str, p: list[Any]) -> Any:
+        if m == "eth_getTransactionCount":
+            assert p[1] == hex(97)                                           # as it stood three blocks ago
+            return hex(said["count"])
+        return hex(100) if m == "eth_blockNumber" else said["receipt"]
+    g = _gateway(monkeypatch, answer)
+    assert g.outcome("base", "0xh", USER, 5) == "open"
+    said["receipt"] = {"blockNumber": hex(97), "status": "0x1"}
+    assert g.outcome("base", "0xh", USER, 5) == "confirmed"
+    said["receipt"] = None
+    assert g.outcome("base", "0xh", USER, 9) == "open"
+    assert g.outcome("base", "0xh", USER, 5) == "failed"                     # its number went to another one
+    monkeypatch.setattr("app.wallets.gateway.rpc.call", lambda url, to, data: (1).to_bytes(32, "big"))
+    assert g.outcome("base", "0xh", USER, 5, (USER, b"")) == "confirmed"     # the wallet says it paid
+
+
+def test_a_flood_of_transfers_only_shortens_the_range(monkeypatch: pytest.MonkeyPatch):
+    asked = []
+
+    def answer(m: str, p: list[Any]) -> Any:
+        first, last = int(p[0]["fromBlock"], 16), int(p[0]["toBlock"], 16)
+        asked.append((first, last))
+        assert p[0]["address"] == [USDC, WIKI]                               # made-up tokens don't count
+        if last - first > 100:
+            raise RuntimeError("query returned more than 10000 results")
+        return []
+    assert _gateway(monkeypatch, answer).deposits("base", [USER], 1, 500) == ([], 63)
+    assert asked == [(1, 500), (1, 250), (1, 125), (1, 63)]
+
+
+def test_a_hash_the_network_does_not_share_is_an_error(monkeypatch: pytest.MonkeyPatch):
+    g = _gateway(monkeypatch, lambda m, p: "0x" + "00" * 32)
+    with pytest.raises(RuntimeError, match="not by our hash"):
+        g.broadcast("base", "0x01")

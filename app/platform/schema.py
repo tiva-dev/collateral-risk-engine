@@ -381,6 +381,13 @@ ALTER TABLE shadow_evaluations ADD COLUMN approved_ltv DOUBLE PRECISION;
 ALTER TABLE shadow_evaluations ADD COLUMN uncapped_capacity_ltv DOUBLE PRECISION;
 """
 
+# Answers to /admin requests were stored whole for replays, new keys and signing secrets included.
+M27 = """
+UPDATE idempotency_keys SET response_body='{{"detail": "this answer held a secret and was not kept"}}'
+  WHERE replace(replace(response_body, '"api_key"', ''), '"signing_secret"', '') <> response_body;
+CREATE INDEX IF NOT EXISTS idempotency_keys_created ON idempotency_keys(created_at);
+"""
+
 MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (1, "initial platform schema", {"postgres": _M1, "sqlite": _M1}),
     (2, "append-only audit and row-level security", {"postgres": _M2_POSTGRES + _rls_statements(), "sqlite": ""}),
@@ -437,6 +444,8 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (26, "Tiva wallets: user wallets, treasuries, child wallets and their transactions",
      {"postgres": _wallets.M26 + _wallets.rls() + _grants() + _intel.revoke() + _credits.revoke()
       + _billing.revoke() + _sources.revoke(), "sqlite": _wallets.M26}),
+    (27, "levels of open on-chain loans (product jobs); no stored answer keeps a key or signing secret",
+     {"postgres": _product.M27_POSTGRES + M27, "sqlite": M27}),
 ]
 
 

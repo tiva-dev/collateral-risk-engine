@@ -68,7 +68,8 @@ def loan_state(rpc: str, market: str, loan_id: int) -> dict[str, Any]:
     t = raw[_word(raw, 0):]
     return {"offer_id": _word(t, 0), "owner_or_vault": evm.checksum("0x" + t[32 + 12:64].hex()), "open": bool(_word(t, 7)),
             "call_deadline": _word(t, 4), "maturity": _word(t, 2),
-            "debt": _word(t, 14), "levels": (_word(t, 8), _word(t, 9), _word(t, 10))}
+            "debt": _word(t, 14), "levels": (_word(t, 8), _word(t, 9), _word(t, 10)),
+            "opened": (_word(t, 17), _word(t, 18), _word(t, 19)) if len(t) >= 20 * 32 else None}
 
 
 def collateral(rpc: str, market: str, loan_id: int) -> tuple[list[str], list[int]]:

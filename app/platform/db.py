@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import logging
 import os
 import re
 import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("cri.db")
 
 _current: contextvars.ContextVar[Connection | None] = contextvars.ContextVar(
     "cri_db_connection", default=None
@@ -29,6 +32,19 @@ class Connection:
     def __init__(self, raw: Any, dialect: str) -> None:
         self.raw = raw
         self.dialect = dialect
+        self.after: list[Callable[[], None]] = []
+
+    def after_commit(self, f: Callable[[], None]) -> None:
+        """Runs once this transaction is saved, outside it, and never if it is undone: for what can't be taken back
+        (a signed transaction sent to a network). Its own errors are logged, since the record already stands."""
+        self.after.append(f)
+
+    def run_after(self) -> None:
+        for f in self.after:
+            try:
+                f()
+            except Exception:
+                logger.warning("work after a commit failed", exc_info=True)
 
     def _sql(self, sql: str) -> str:
         if self.dialect == "sqlite":
@@ -126,6 +142,7 @@ class Database:
                     raise
                 finally:
                     _current.reset(token)
+            conn.run_after()
             return
         assert self._pool is not None
         with self._pool.connection() as raw:
@@ -140,6 +157,7 @@ class Database:
                 raise
             finally:
                 _current.reset(token)
+        conn.run_after()
 
     @contextlib.contextmanager
     def snapshot(self, tenant_id: str | None = None) -> Iterator[Connection]:

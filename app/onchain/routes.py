@@ -4,6 +4,8 @@ the terms to LombardMarket. No API key: on test networks only invited wallets ge
 before real money)."""
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from typing import Any
 
@@ -24,8 +26,13 @@ from app.onchain import (
 )
 from app.onchain.deployments import DEPLOYMENTS, MARKETS_POLICY, MARKETS_TENANT
 from app.platform.context import Principal, reset_principal, set_principal
+from app.platform.db import current_connection
 
 PRINCIPAL = Principal(tenant_id=MARKETS_TENANT, role="system", key_id="markets-api", tenant_kind="internal")
+
+
+MAX_WAITING = 40                 # jobs Lombard Markets may have waiting at once
+_asked: dict[str, tuple[str, float]] = {}
 
 
 class TermsIn(BaseModel):
@@ -171,7 +178,18 @@ def build_markets_router(platform: Any) -> APIRouter:
         try:
             with platform.db.transaction(MARKETS_TENANT):
                 req = {**req, "policy": MARKETS_POLICY, "as_of": S.clock(req["market"]).isoformat()}
+                # anyone may ask, without a key: the same question gets the same job, and only so many wait
+                fp = hashlib.sha256(json.dumps([kind, req], sort_keys=True, default=str).encode()).hexdigest()
+                if (known := _asked.get(fp)) and time.time() - known[1] < 60:
+                    return {"job_id": known[0], "status": "queued", "poll": f"/markets/v1/{poll}/{network}/{known[0]}"}
+                waiting = current_connection().fetchone("SELECT COUNT(*) AS n FROM product_jobs WHERE tenant_id=%s AND status='queued'",
+                                                        (MARKETS_TENANT,))
+                if waiting and int(waiting["n"]) >= MAX_WAITING:
+                    raise HTTPException(429, "many requests are being worked on; try again in a minute", headers={"Retry-After": "60"})
                 job = S.create_job(kind, None, req)
+                _asked[fp] = (job["job_id"], time.time())
+                for k in [k for k, (_, at) in _asked.items() if time.time() - at > 60]:
+                    del _asked[k]
                 st = platform.settings
                 if st.gcp_project:
                     from app.platform import gcp
@@ -290,7 +308,10 @@ def build_markets_router(platform: Any) -> APIRouter:
         _tenant()
         msg = screening.settings_message(network, lender, body.sanctions_screening, body.issued_at)
         with platform.db.transaction(MARKETS_TENANT) as conn:
-            screening.save(conn, MARKETS_TENANT, network, lender, body.sanctions_screening, signer, msg, body.signature)
+            try:
+                screening.save(conn, MARKETS_TENANT, network, lender, body.sanctions_screening, signer, msg, body.signature)
+            except screening.ScreeningError as exc:
+                raise HTTPException(409, str(exc)) from exc
             from app.platform.audit import append_audit
             append_audit("markets_lender_settings_changed", {"network": network, "lender": lender.lower(),
                                                              "sanctions_screening": body.sanctions_screening},

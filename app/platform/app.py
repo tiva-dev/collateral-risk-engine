@@ -76,6 +76,25 @@ class _Rollback(Exception):
         self.response = response
 
 
+SECRET_FIELDS = ("api_key", "signing_secret")
+
+
+def without_secrets(content: bytes) -> str:
+    """The answer as it is stored for replays: a new key or signing secret is shown once, and never kept."""
+    text = content.decode("utf-8", "replace")
+    if not any(f'"{k}"' in text for k in SECRET_FIELDS):
+        return text
+
+    def clean(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: "(shown once, when it was made)" if k in SECRET_FIELDS and x else clean(x) for k, x in v.items()}
+        return [clean(x) for x in v] if isinstance(v, list) else v
+    try:
+        return json.dumps(clean(json.loads(text)))
+    except ValueError:
+        return json.dumps({"detail": "this answer held a secret and was not kept"})
+
+
 def _json_error(status: int, detail: Any) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=status)
 
@@ -107,7 +126,7 @@ class PlatformMiddleware(BaseHTTPMiddleware):
         self.p = platform
 
     async def dispatch(self, request: Request, call_next: Any) -> Response:
-        path = request.url.path
+        path = str(request.scope["path"])          # not request.url: that is built from the Host header
         s = self.p.settings
         if s.role == "api" and path == "/":
             # Lombard's public domain (11 Dec 2026): uselombard.io opens Lombard, markets. opens
@@ -225,7 +244,7 @@ class PlatformMiddleware(BaseHTTPMiddleware):
 
     async def _run(self, request: Request, call_next: Any, principal: Principal, idem: bool,
                    tx_tenant: str) -> Response:
-        path = request.url.path
+        path = str(request.scope["path"])          # not request.url: that is built from the Host header
         idem_key = request.headers.get("idempotency-key") if idem else None
         if idem and not idem_key and path.startswith(IDEMPOTENCY_REQUIRED_PREFIXES):
             return _json_error(428, "Idempotency-Key header is required for this endpoint")
@@ -254,11 +273,15 @@ class PlatformMiddleware(BaseHTTPMiddleware):
                                      media_type=response.media_type)
                     if response.status_code >= 500:
                         raise _Rollback(final)
-                    if idem_key:
+                    if idem_key and response.status_code == 409 and "retry-after" in response.headers:
+                        # "try again in a few seconds": the same request, with the same key, must be able to
+                        current_connection().execute("DELETE FROM idempotency_keys WHERE tenant_id=%s AND idem_key=%s",
+                                                     (principal.tenant_id, idem_key))
+                    elif idem_key:
                         current_connection().execute(
                             "UPDATE idempotency_keys SET status='completed', response_status=%s, response_body=%s, "
                             "response_content_type=%s, completed_at=%s WHERE tenant_id=%s AND idem_key=%s",
-                            (final.status_code, content.decode("utf-8", "replace"),
+                            (final.status_code, without_secrets(content),
                              response.headers.get("content-type", "application/json"),
                              datetime.now(UTC).isoformat(), principal.tenant_id, idem_key))
             except _Rollback as rb:
@@ -1051,12 +1074,10 @@ def build_internal_router(p: Platform) -> APIRouter:
     def wallets_tick() -> dict[str, Any]:
         """Settles sent transactions, records deposits, deploys wallets that got money and sweeps children."""
         from app.wallets.routes import service
-        with p.db.transaction("*") as conn:
-            if not service().gw.networks() or not conn.try_advisory_lock("wallets-tick"):
-                return {"skipped": True}
-            settled = service().reconcile()
-        with p.db.transaction("*"):
-            return {"settled": settled, "seen": service().scan()}
+        if not service().gw.networks():
+            return {"skipped": True}
+        settled, seen = service().tick(p.db)
+        return {"settled": settled, "seen": seen}
 
     def _controls() -> dict[str, Any]:
         with p.db.transaction("*"):
@@ -1246,6 +1267,8 @@ def build_internal_router(p: Platform) -> APIRouter:
 
     @r.post("/webhooks/dispatch")
     def dispatch() -> dict[str, Any]:
+        with p.db.transaction("*") as conn:              # stored answers are for retries, not for keeping
+            conn.execute("DELETE FROM idempotency_keys WHERE created_at < %s", ((datetime.now(UTC) - timedelta(days=7)).isoformat(),))
         return webhooks.dispatch_due(p.db, p.settings)
 
     @r.post("/webhooks/deliver/{delivery_id}")

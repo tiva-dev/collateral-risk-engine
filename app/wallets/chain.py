@@ -122,5 +122,9 @@ def create_child_calldata(parent: str, ref: bytes, auto_sweep: bool) -> bytes:
             + evm.encode((parent, "address"), (ref, "bytes32"), (int(auto_sweep), "uint256")))
 
 
+def debited_calldata(did: bytes) -> bytes:
+    return rpc.selector("debited(bytes32)") + did
+
+
 def to_parent_calldata(token: str, amount: int) -> bytes:
     return rpc.selector("toParent(address,uint256)") + evm.encode((token, "address"), (amount, "uint256"))

@@ -168,3 +168,9 @@ variable "markets_testnet_keys_enabled" {
   type        = bool
   default     = false
 }
+
+variable "markets_split_keys" {
+  description = "Lombard Markets: prices, sales and signing on three identities, with a second always-on service (cri-keeper, one CPU). Required before any main network."
+  type        = bool
+  default     = false
+}

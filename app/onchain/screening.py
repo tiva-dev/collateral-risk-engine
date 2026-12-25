@@ -75,6 +75,12 @@ def verify(network: str, lender: str, screening: bool, issued_at: int, signature
 
 
 def save(conn: Any, tenant: str, network: str, lender: str, screening: bool, signer: str, message: str, signature: str) -> None:
+    def issued(m: str) -> int:
+        return int(m.rsplit("Issued at: ", 1)[1])
+    conn.advisory_lock(f"lender-settings:{network}:{lender.lower()}")
+    old = conn.fetchone("SELECT message FROM markets_lender_settings WHERE network=%s AND lender=%s", (network, lender.lower()))
+    if old and issued(message) <= issued(old["message"]):
+        raise ScreeningError("a later settings message was already applied; sign a new one")      # an old one sent again
     conn.execute(
         "INSERT INTO markets_lender_settings (tenant_id, network, lender, sanctions_screening, signed_by, message, signature, updated_at) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (tenant_id, network, lender) DO UPDATE SET "

@@ -8,7 +8,7 @@ version = "0.6.2"
 description = "Dynamic collateral risk and liquidation intelligence engine for investment-backed lending."
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.110.0",
+  "fastapi>=0.120.0",
   "opentelemetry-api<1.46",  # 1.46.0 breaks FastAPI 0.165 telemetry (_logs.get_logger signature)
   "uvicorn[standard]>=0.27.0",
   "pydantic>=2.5.0",

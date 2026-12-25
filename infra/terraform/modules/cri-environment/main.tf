@@ -93,6 +93,23 @@ resource "google_service_account" "migrator" {
   depends_on   = [google_project_service.apis]
 }
 
+# Lombard Markets' keys apart (agents' audit, 25 Dec 2026; var.markets_split_keys): the watcher sets prices, the keeper
+# calls margins and sells, and the analytical jobs sign terms, each as its own identity that can read
+# only its own key.
+resource "google_service_account" "markets" {
+  for_each     = var.markets_split_keys ? { prices = "watches live prices and sets them on chain", keeper = "margin calls and sales" } : {}
+  project      = var.project_id
+  account_id   = "cri-${each.key}"
+  display_name = "Lombard Markets: ${each.value} (Cloud Run)"
+  depends_on   = [google_project_service.apis]
+}
+
+locals {
+  markets_prices_sa = var.markets_split_keys ? google_service_account.markets["prices"].email : google_service_account.jobs.email
+  markets_keeper_sa = var.markets_split_keys ? google_service_account.markets["keeper"].email : google_service_account.jobs.email
+  markets_own_sas   = { for k, sa in google_service_account.markets : k => sa.email }
+}
+
 # Identity that Cloud Scheduler, Cloud Tasks and Pub/Sub use to call the worker.
 resource "google_service_account" "invoker" {
   project      = var.project_id
@@ -155,7 +172,8 @@ resource "google_project_iam_member" "deployer_domain_mapper" {
 }
 
 resource "google_service_account_iam_member" "deployer_acts_as" {
-  for_each           = { api = google_service_account.api.name, worker = google_service_account.worker.name, jobs = google_service_account.jobs.name, migrator = google_service_account.migrator.name }
+  for_each = merge({ api = google_service_account.api.name, worker = google_service_account.worker.name, jobs = google_service_account.jobs.name, migrator = google_service_account.migrator.name },
+    { for k, sa in google_service_account.markets : "markets-${k}" => sa.name })
   service_account_id = each.value
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.deployer.email}"
@@ -186,7 +204,7 @@ resource "google_project_iam_member" "analyst_vertex" {
 }
 
 resource "google_project_iam_member" "runtime_roles" {
-  for_each = {
+  for_each = merge({ for p in setproduct(keys(local.markets_own_sas), ["roles/logging.logWriter", "roles/monitoring.metricWriter"]) : "markets-${p[0]}-${p[1]}" => [p[1], local.markets_own_sas[p[0]]] }, {
     "api-log"       = ["roles/logging.logWriter", google_service_account.api.email]
     "api-metric"    = ["roles/monitoring.metricWriter", google_service_account.api.email]
     "api-trace"     = ["roles/cloudtrace.agent", google_service_account.api.email]
@@ -198,7 +216,7 @@ resource "google_project_iam_member" "runtime_roles" {
     "jobs-metric"   = ["roles/monitoring.metricWriter", google_service_account.jobs.email]
     "migr-log"      = ["roles/logging.logWriter", google_service_account.migrator.email]
     "migr-metric"   = ["roles/monitoring.metricWriter", google_service_account.migrator.email]
-  }
+  })
   project = var.project_id
   role    = each.value[0]
   member  = "serviceAccount:${each.value[1]}"
@@ -468,7 +486,8 @@ resource "google_secret_manager_secret_version" "provider_placeholder" {
 }
 
 resource "google_secret_manager_secret_iam_member" "access" {
-  for_each = {
+  for_each = merge({ for k, e in local.markets_own_sas : "markets-${k}-db" => ["cri-database-url-app", e] },
+    { for k, e in local.markets_own_sas : "markets-${k}-pepper" => ["cri-api-key-pepper", e] }, {
     "api-db"         = ["cri-database-url-app", google_service_account.api.email]
     "api-pepper"     = ["cri-api-key-pepper", google_service_account.api.email]
     "worker-db"      = ["cri-database-url-app", google_service_account.worker.email]
@@ -481,7 +500,7 @@ resource "google_secret_manager_secret_iam_member" "access" {
     "migr-sandbox"   = ["cri-sandbox-api-key", google_service_account.migrator.email]
     "deploy-sandbox" = ["cri-sandbox-api-key", google_service_account.deployer.email]
     "deploy-admin"   = ["cri-admin-api-key", google_service_account.deployer.email]
-  }
+  })
   project   = var.project_id
   secret_id = google_secret_manager_secret.generated[each.value[0]].secret_id
   role      = "roles/secretmanager.secretAccessor"
@@ -494,6 +513,14 @@ resource "google_secret_manager_secret_iam_member" "provider_access" {
   secret_id = google_secret_manager_secret.provider[each.value[0]].secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${each.value[1] == "worker" ? google_service_account.worker.email : google_service_account.jobs.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "provider_access_markets" {
+  for_each  = { for p in setproduct(["alpaca-api-key", "alpaca-secret-key", "ngnmarket-api-key"], keys(local.markets_own_sas)) : "${p[0]}-${p[1]}" => p }
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.provider[each.value[0]].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.markets_own_sas[each.value[1]]}"
 }
 
 resource "google_secret_manager_secret_iam_member" "provider_writer" {
@@ -510,16 +537,16 @@ resource "google_secret_manager_secret_iam_member" "provider_writer" {
 locals {
   markets_keys = var.markets_testnet_keys_enabled ? {
     "markets-testnet-deployer-key"    = [google_service_account.deployer.email]
-    "markets-testnet-risk-signer-key" = [google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
-    "markets-testnet-keeper-key"      = [google_service_account.jobs.email]
-    "markets-testnet-price-key"       = [google_service_account.jobs.email] # sets prices; the key that sells must be another
+    "markets-testnet-risk-signer-key" = [google_service_account.jobs.email, google_service_account.worker.email] # not the public API
+    "markets-testnet-keeper-key"      = [local.markets_keeper_sa]
+    "markets-testnet-price-key"       = [local.markets_prices_sa] # sets prices; the key that sells must be another
     # Solana devnet (11 Dec 2026): deployer, the two program keys (upgrades keep their
     # addresses) and Lombard's Ed25519 risk signer for Solana terms.
     "markets-devnet-solana-deployer-key"       = [google_service_account.deployer.email]
     "markets-devnet-solana-vault-program-key"  = [google_service_account.deployer.email]
     "markets-devnet-solana-market-program-key" = [google_service_account.deployer.email]
-    "markets-devnet-solana-risk-signer-key"    = [google_service_account.deployer.email, google_service_account.api.email, google_service_account.jobs.email, google_service_account.worker.email]
-    "markets-devnet-solana-keeper-key"         = [google_service_account.deployer.email, google_service_account.jobs.email]
+    "markets-devnet-solana-risk-signer-key"    = [google_service_account.deployer.email, google_service_account.jobs.email, google_service_account.worker.email]
+    "markets-devnet-solana-keeper-key"         = [google_service_account.deployer.email, local.markets_keeper_sa]
   } : {}
   markets_key_readers = merge([for k, v in local.markets_keys : { for e in v : "${k}|${e}" => [k, e] }]...)
 
@@ -529,9 +556,9 @@ locals {
     CRI_MARKETS_SOLANA_RISK_SIGNER_KEY = ["markets", "markets-devnet-solana-risk-signer-key"]
   } : {}
   # The live watcher runs the Markets keeper: price pushes and margin calls (test networks).
+  markets_price_env = var.markets_testnet_keys_enabled ? { CRI_MARKETS_PRICE_KEY = ["markets", "markets-testnet-price-key"] } : {}
   markets_keeper_env = var.markets_testnet_keys_enabled ? {
     CRI_MARKETS_KEEPER_KEY        = ["markets", "markets-testnet-keeper-key"]
-    CRI_MARKETS_PRICE_KEY         = ["markets", "markets-testnet-price-key"]
     CRI_MARKETS_SOLANA_KEEPER_KEY = ["markets", "markets-devnet-solana-keeper-key"]
   } : {}
 }
@@ -555,7 +582,9 @@ resource "google_secret_manager_secret_iam_member" "markets_key_reader" {
   member    = "serviceAccount:${each.value[1]}"
 }
 
-# The workflow adds the first version; the deployer can add, not read, the signer and keeper keys.
+# The workflow adds the first version. The deployer has no read access to the signer and keeper keys of its own, but it
+# deploys the services that do: whoever controls a deploy controls those keys, which is why deploys need a
+# reviewer (docs/governance/MARKETS_KEYS.md).
 resource "google_secret_manager_secret_iam_member" "markets_key_writer" {
   for_each  = local.markets_keys
   project   = var.project_id
@@ -1097,7 +1126,7 @@ resource "google_cloud_run_v2_service" "watcher" {
   labels              = local.labels
 
   template {
-    service_account = google_service_account.jobs.email
+    service_account = local.markets_prices_sa
     scaling {
       min_instance_count = 1
       max_instance_count = 1
@@ -1124,6 +1153,90 @@ resource "google_cloud_run_v2_service" "watcher" {
       dynamic "env" {
         for_each = merge(local.common_env, {
           CRI_SERVICE_ROLE         = "job"
+          CRI_MARKETS_ROLE         = var.markets_split_keys ? "prices" : "all"
+          CRI_RESEARCH_DATA_BUCKET = google_storage_bucket.research_data.name
+        })
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = merge({
+          CRI_DATABASE_URL   = ["generated", "cri-database-url-app"]
+          CRI_API_KEY_PEPPER = ["generated", "cri-api-key-pepper"]
+          ALPACA_API_KEY     = ["provider", "alpaca-api-key"]
+          ALPACA_SECRET_KEY  = ["provider", "alpaca-secret-key"]
+          NGNMARKET_API_KEY  = ["provider", "ngnmarket-api-key"]
+        }, local.markets_price_env, var.markets_split_keys ? {} : local.markets_keeper_env)
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value[0] == "generated" ? google_secret_manager_secret.generated[env.value[1]].secret_id : env.value[0] == "markets" ? google_secret_manager_secret.markets_key[env.value[1]].secret_id : google_secret_manager_secret.provider[env.value[1]].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      template[0].containers[0].command,
+      template[0].containers[0].args,
+      template[0].labels,
+      template[0].revision,
+      client,
+      client_version,
+    ]
+  }
+  # first-time creation: the runtime identity must already read its secrets (production, 15 Dec 2026)
+  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access]
+}
+
+# Margin calls and sales on their own identity, with quotes it reads itself (not the watcher's): a price key in the wrong
+# hands can then neither sell nor make the honest keeper sell.
+resource "google_cloud_run_v2_service" "keeper" {
+  count               = var.live_watcher_enabled && var.markets_split_keys ? 1 : 0
+  project             = var.project_id
+  name                = "cri-keeper"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = false
+  labels              = local.labels
+
+  template {
+    service_account = local.markets_keeper_sa
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 1
+    }
+    vpc_access {
+      network_interfaces {
+        network    = google_compute_network.vpc.id
+        subnetwork = google_compute_subnetwork.run.id
+        tags       = ["cri-run"]
+      }
+      egress = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      # The placeholder image runs until the first deploy, which sets the image and the command
+      # (python -m app.platform.watcher); both are then left to deploys.
+      image = var.placeholder_image
+      resources {
+        cpu_idle = false
+        limits = {
+          cpu    = "1"
+          memory = "1Gi"
+        }
+      }
+      dynamic "env" {
+        for_each = merge(local.common_env, {
+          CRI_SERVICE_ROLE         = "job"
+          CRI_MARKETS_ROLE         = "sales"
           CRI_RESEARCH_DATA_BUCKET = google_storage_bucket.research_data.name
         })
         content {
