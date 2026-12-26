@@ -28,7 +28,7 @@ def use(s: Wallets | None) -> None:
 
 
 class WalletIn(BaseModel):
-    kind: str = Field(..., pattern=r"^(user|treasury|child)$")
+    kind: str = Field(..., pattern=r"^(user|treasury|child|connected)$")
     ref: str = Field(..., min_length=1, max_length=100)
     owner: str | None = Field(None, max_length=42)
     parent_id: str | None = Field(None, max_length=40)
@@ -45,6 +45,11 @@ class TransferIn(BaseModel):
 
 class SignatureIn(BaseModel):
     signature: str = Field(..., max_length=4200)
+
+
+class ConnectionIn(BaseModel):
+    network: str = Field(..., max_length=40)
+    daily_limit: str = Field(..., min_length=1, max_length=40, description="US dollars a day")
 
 
 class MasterIn(BaseModel):
@@ -115,6 +120,21 @@ def build_wallets_router() -> APIRouter:
     @r.post("/transfers/{tx_id}/signature")
     def sign(tx_id: str, b: SignatureIn) -> dict[str, Any]:
         return _do(service().sign_transfer, tx_id, me(), b.signature)
+
+    @r.post("/wallets/{wallet_id}/connections", status_code=201)
+    def connect(wallet_id: str, b: ConnectionIn) -> dict[str, Any]:
+        """A wallet of kind connected. Returns what the user must sign (EIP-712), once per network, and the approvals to
+        send from their wallet. Then POST the signature."""
+        return _do(service().connect, wallet_id, me(), b.network, b.daily_limit)
+
+    @r.post("/connections/{tx_id}/signature")
+    def sign_connection(tx_id: str, b: SignatureIn) -> dict[str, Any]:
+        return _do(service().sign_connection, tx_id, me(), b.signature)
+
+    @r.post("/wallets/{wallet_id}/disconnect")
+    def disconnect(wallet_id: str) -> dict[str, Any]:
+        """Payments stop at once, on every network."""
+        return _do(service().disconnect, wallet_id, me())
 
     return r
 

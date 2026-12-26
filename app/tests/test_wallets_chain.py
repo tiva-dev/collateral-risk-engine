@@ -30,7 +30,7 @@ from app.wallets.service import Wallets
 
 WALLETS = Path(__file__).resolve().parents[2] / "wallets"
 RPC, CHAIN_ID = "https://rehearsal.invalid", 31337
-ROLES = ("owner", "operator", "spare_operator", "price_signer", "spare_price_signer", "guardian", "user", "payer")
+ROLES = ("owner", "operator", "spare_operator", "price_signer", "spare_price_signer", "guardian", "user", "payer", "holder", "holder2")
 sqlite = sqlite_world                                                            # its fixture, under another name
 
 pytestmark = pytest.mark.skipif(not (shutil.which("anvil") and shutil.which("forge") and (WALLETS / "lib/forge-std/src").is_dir()),
@@ -40,6 +40,7 @@ pytestmark = pytest.mark.skipif(not (shutil.which("anvil") and shutil.which("for
 class Net:
     def __init__(self, patch: pytest.MonkeyPatch) -> None:
         self.key = {r: secrets.randbits(250) + 1 for r in ROLES}
+        self.lag = 0.0                                                           # seconds each question to the network takes
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -51,6 +52,7 @@ class Net:
             url = req if isinstance(req, str) else req.full_url
             if not url.startswith(RPC):
                 raise urllib.error.URLError(f"the rehearsal reaches nothing outside: {url}")
+            time.sleep(self.lag)
             return real(urllib.request.Request(self.url, data=req.data, headers=dict(req.headers)), timeout=timeout)
 
         patch.setattr(urllib.request, "urlopen", urlopen)
@@ -66,7 +68,7 @@ class Net:
         first = self.deploy()
         assert self.deploy() == first, "a second run changed something"
         self.record: dict[str, Any] = {"rpc": RPC, "chain_id": CHAIN_ID, "hub": first["hub"], "usdc": first["usdc"], "usdc_decimals": 6, "wrapped_native": C.NATIVE,
-                       "master": first["master"], "start_block": 0, "depth": 2, "tokens": [{"symbol": "USDC", "token": first["usdc"], "decimals": 6}]}
+                       "master": first["master"], "connected": first["connected"], "start_block": 0, "depth": 2, "tokens": [{"symbol": "USDC", "token": first["usdc"], "decimals": 6}]}
         patch.setattr(C, "networks", lambda: {"rehearsal": self.record})
 
     def at(self, who: str) -> str:
@@ -200,3 +202,103 @@ def test_the_guardian_stops_a_stolen_operator_at_once(world: World, net: Net) ->
     assert w.debit(one, "5", "back")["status"] in ("submitted", "confirmed")
     passes(w, net)
     assert net.usdc(one["address"]) == 35
+
+
+# ---------------------------------------------------------------------------- the user's own wallet, connected
+
+def _connect(w: World, net: Net, who: str, partner: str, ref: str, limit: str = "100", approve: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
+    one = w.call(partner, "POST", "/wallets/v1/wallets", {"kind": "connected", "ref": ref, "owner": net.at(who)}, 201)
+    ask = w.call(partner, "POST", f"/wallets/v1/wallets/{one['wallet_id']}/connections", {"network": "rehearsal", "daily_limit": limit}, 201)
+    m = ask["typed_data"]["message"]
+    digest = C.connect_digest(CHAIN_ID, net.record["connected"], m["user"], int(m["dailyLimit"]), int(m["nonce"]), int(m["deadline"]))
+    if approve:
+        rpc.send(RPC, CHAIN_ID, net.key[who], ask["approvals"][0]["to"], bytes.fromhex(ask["approvals"][0]["data"][2:]))
+    out = w.call(partner, "POST", f"/wallets/v1/connections/{ask['tx_id']}/signature", {"signature": "0x" + C.sign(net.key[who], digest).hex()})
+    assert out.get("status") == "submitted", out
+    passes(w, net, 2)
+    return one, ask
+
+
+def test_a_connected_wallet_pays_within_its_limit(world: World, net: Net) -> None:
+    w = world
+    me = net.at("holder")
+    net.pay(me, 500)
+    before = net.usdc(net.record["master"])
+    bare = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "connected", "ref": "bare", "owner": me}, 201)
+    assert bare["address"] == me
+    assert w.debit(bare, "5", "x")["reason"] == "not_connected"                  # an address alone is nothing
+    one, _ = _connect(w, net, "holder", "a", "mine")
+    seen = w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
+    assert seen["connections"][0] | {"disconnect": 0} == {"network": "rehearsal", "connected": True, "daily_limit": "100.000000", "spent_today": "0.000000", "disconnect": 0}
+    assert seen["spendable_usd"] == 500
+    paid = w.debit(one, "60", "tap-1")
+    assert paid["status"] == "submitted", paid
+    assert w.debit(one, "60", "tap-2")["reason"] == "over_daily_limit"           # before the first is even in a block
+    passes(w, net)
+    assert w.debit(one, "60", "tap-1")["status"] == "confirmed"
+    assert net.usdc(me) == 440 and net.usdc(net.record["master"]) == pytest.approx(before + 60)
+    assert w.debit(one, "40.01", "tap-3")["reason"] == "over_daily_limit"
+    assert w.debit(bare, "5", "y")["reason"] == "not_connected"                  # the same address, a record nobody signed for
+
+    # the user takes their money away: the next payment is declined, not promised
+    net.send("holder", net.record["usdc"], "transfer(address,uint256)", net.at("payer"), int(435e6))
+    assert w.debit(one, "20", "tap-4")["status"] == "declined"
+    assert w.debit(one, "5", "tap-5")["status"] == "submitted"
+    passes(w, net)
+    gone = w.call("a", "POST", f"/wallets/v1/wallets/{one['wallet_id']}/transfers", {"network": "rehearsal", "token": "USDC", "amount": "1", "to": me})
+    assert gone["detail"]["code"] == "not_ours"
+    net.pay(me, 50)
+    assert w.call("a", "POST", f"/wallets/v1/wallets/{one['wallet_id']}/disconnect")["disconnected"] == 1
+    assert w.debit(one, "1", "tap-6")["reason"] == "not_connected"               # though the chain still has the connection
+    assert w.call("a", "GET", "/wallets/v1/transactions?type=deposit")["transactions"] == []      # their own receipts are not ours to list
+
+
+def test_one_partner_cannot_spend_what_was_signed_for_another(world: World, net: Net) -> None:
+    w = world
+    net.pay(net.at("holder2"), 300)
+    theirs, _ = _connect(w, net, "holder2", "a", "card")
+    assert w.debit(theirs, "10", "a1")["status"] == "submitted"
+    passes(w, net)
+    copy = w.call("b", "POST", "/wallets/v1/wallets", {"kind": "connected", "ref": "steal", "owner": net.at("holder2")}, 201)
+    ask = w.call("b", "POST", f"/wallets/v1/wallets/{copy['wallet_id']}/connections", {"network": "rehearsal", "daily_limit": "9999"}, 201)
+    m = ask["typed_data"]["message"]
+    forged = C.sign(net.key["payer"], C.connect_digest(CHAIN_ID, net.record["connected"], m["user"], int(m["dailyLimit"]), int(m["nonce"]), int(m["deadline"])))
+    assert w.call("b", "POST", f"/wallets/v1/connections/{ask['tx_id']}/signature", {"signature": "0x" + forged.hex()})["detail"]["code"] == "refused"
+    assert w.debit(copy, "10", "b1")["reason"] == "not_connected"
+    assert net.usdc(net.at("holder2")) == 290
+    moved, _ = _connect(w, net, "holder2", "b", "moved", "50")                    # signed for the other partner: from now on it is theirs
+    assert w.debit(moved, "10", "b2")["status"] == "submitted" and w.debit(theirs, "10", "a2")["reason"] == "not_connected"
+    passes(w, net)
+    net.send("holder2", net.record["connected"], "disconnect(uint64)", 0)         # by the user, on the network: at once, for everyone
+    assert w.debit(moved, "10", "b3")["reason"] == "not_connected"
+
+
+# ---------------------------------------------------------------------------- speed, and the hub's own changes
+
+def test_a_payment_is_decided_well_under_a_second_on_a_slow_network(world: World, net: Net) -> None:
+    w = world
+    one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "fast", "owner": net.at("user")}, 201)
+    net.pay(one["address"], 100)
+    passes(w, net)
+    net.lag, took = 0.15, []                                                     # a far-away node: 150 ms for every answer
+    try:
+        for i in range(3):
+            began = time.perf_counter()
+            assert w.debit(one, "10", f"fast-{i}")["status"] == "submitted"
+            took.append(time.perf_counter() - began)
+    finally:
+        net.lag = 0.0
+    print(f"REHEARSAL at 150 ms an answer, payments took {', '.join(f'{t * 1000:.0f}' for t in took)} ms", flush=True)
+    assert max(took) < 0.9
+    passes(w, net)
+    assert net.usdc(one["address"]) == 70
+
+
+def test_a_change_to_the_hub_is_told_once(world: World, net: Net, capsys: pytest.CaptureFixture[str]) -> None:
+    passes(world, net, 2)
+    capsys.readouterr()
+    net.send("owner", net.record["hub"], "proposeGuardian(address)", net.at("payer"))
+    passes(world, net, 3)
+    out = [json.loads(x) for x in capsys.readouterr().out.splitlines() if "wallets_alarm" in x]
+    assert len(out) == 1 and len(out[0]["say"]) == 1
+    assert "URGENT: a new guardian" in out[0]["say"][0] and net.at("payer") in out[0]["say"][0]

@@ -87,6 +87,7 @@ class FakeChain:
 
 
     def estimate(self, n: str, to: str, data: bytes, block: int | None = None) -> tuple[int, int]:
+        self._up()
         if self.unset:
             raise NotSetUp("no key")
         if self.busy:
@@ -143,6 +144,9 @@ class FakeChain:
     def outcome(self, n: str, hashes: list[str], nonce: int, upto: tuple[int, int], done: Any = None) -> str:
         self._up()
         return next((self.state[h] for h in hashes if h in self.state), "open")
+
+    def hub_logs(self, n: str, topics: list[str], first: int, last: int) -> list[dict[str, Any]]:
+        return []
 
     def head(self, n: str) -> int:
         return self.block
@@ -377,7 +381,7 @@ def test_no_transfer_while_a_payment_is_pending_even_one_already_prepared(w: Wor
     assert d["status"] == "submitted"
     assert _start(w, a, status=409)["detail"]["code"] == "payment_pending"
     assert _sign(w, t["tx_id"], 409)["detail"]["code"] == "payment_pending"
-    w.chain.state[d["tx_hash"]] = "confirmed"
+    w.chain.state[d["tx_hash"]], w.chain.block = "confirmed", 110               # in a block after the one its balance was read at
     w.fund(a, USDC, 20)
     w.tick()
     assert _sign(w, t["tx_id"], 409)["detail"]["code"] == "insufficient_funds"
@@ -618,12 +622,14 @@ def test_money_that_already_left_is_not_also_counted_as_promised(w: World):
     w.fund(a, USDC, 100)
     t = w.debit(a, "60", "tap")
     w.fund(a, USDC, 40)                                                      # mined, but not settled here yet
+    _forget(w)
     w.chain.mined_[t["tx_hash"]] = 140                                       # newer than what this node calls the head
     assert w.debit(a, "40", "tap2")["status"] == "submitted"
     assert 140 in w.chain.read_at[-4:]                                       # and the balance is from that block, or there is no answer
     w.chain.state[t["tx_hash"]] = "confirmed"
     w.chain.block = 150
     w.tick()
+    _forget(w)
     w.chain.block = 120                                                      # now a node that is far behind answers
     assert w.debit(a, "40", "tap3")["status"] == "declined"
     assert sorted(w.chain.read_at[-4:]) == [119, 119, 147, 147]              # (the other network has no such payment)
@@ -1022,9 +1028,18 @@ def test_tiny_deposits_do_not_hide_what_was_settled(w: World):
     with w.db.transaction("*") as c:
         c.execute("DELETE FROM wallet_scan")
     w.tick()
+    with w.db.transaction("*") as c:                                         # what we know is no older either; then without it
+        assert c.fetchone("SELECT block FROM wallet_known WHERE wallet_id=%s AND network='base'", (a["wallet_id"],))["block"] >= 197
+        c.execute("DELETE FROM wallet_known")
     w.chain.block = 120                                                      # a node far behind, which still has the money
     w.debit(a, "100", "tap2")
     assert max(w.chain.read_at[-4:]) == 197
+
+
+def _forget(w: World) -> None:
+    """The balances we know: then the network is asked."""
+    with w.db.transaction("*") as c:
+        c.execute("DELETE FROM wallet_known")
 
 
 def _old(w: World, **where: str) -> None:
@@ -1172,6 +1187,7 @@ def test_an_earlier_payment_that_cannot_be_read_declines_nobody(w: World, monkey
     w.fund(a, USDC, 100)
     w.debit(a, "60", "tap")
     w.fund(a, USDC, 40)
+    _forget(w)
     monkeypatch.setattr(w.chain, "mined", lambda n, h: (_ for _ in ()).throw(OSError("no answer")))
     assert w.debit(a, "40", "tap2", 503)["detail"]["code"] == "networks_unavailable"
 
@@ -1217,3 +1233,62 @@ def test_a_voided_transfer_is_asked_about_and_a_childs_parent_is_locked(w: World
     w.debit(ch, "1", "tap", 409)
     locks = [k for k in keys if k.startswith("wallet")]
     assert locks == [f"wallet:{ch['wallet_id']}", f"wallet:{tr['wallet_id']}", "wallet-operator:base"]
+
+
+# ---------------------------------------------------------------------------- balances known without asking (26 Dec 2026)
+
+def test_a_known_balance_pays_without_reading_the_network(w: World):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    assert w.debit(a, "40", "t1")["status"] == "submitted"
+    w.chain.read_at.clear()
+    assert w.debit(a, "35", "t2")["status"] == "submitted"
+    assert not w.chain.read_at                                                # decided from what t1 had read, less t1
+    assert w.debit(a, "35", "t3")["status"] == "declined"                     # 100 - 40 - 35: the network is asked before a no
+    assert w.chain.read_at
+
+
+def test_a_known_balance_is_not_used_after_something_settled_later(w: World):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    t = w.debit(a, "60", "t1")
+    w.fund(a, USDC, 40)                                                       # it left, in a later block
+    w.chain.state[t["tx_hash"]], w.chain.block, w.chain.down = "confirmed", 200, False
+    routes.service()._touched.clear()
+    with w.db.transaction("*") as c:
+        c.execute("UPDATE wallet_transactions SET status='confirmed', details=%s WHERE tx_id=%s", (json.dumps({"block": 197}), t["tx_id"]))
+    assert w.debit(a, "60", "t2")["status"] == "declined"                     # the 100 we know of is older than that
+
+
+def test_a_known_balance_the_network_does_not_have_is_looked_up_again(w: World):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    w.debit(a, "10", "t1")
+    w.chain.refuse, real = True, routes.service().gw.estimate                 # a deposit was taken back, say: the first try is refused
+    calls: list[int] = []
+
+    def once(*x: Any, **k: Any) -> tuple[int, int]:
+        calls.append(1)
+        w.chain.refuse = len(calls) == 1
+        return real(*x, **k)
+    routes.service().gw.estimate = once                                       # type: ignore[method-assign]
+    assert w.debit(a, "20", "t2")["status"] == "submitted" and len(calls) == 2
+
+
+def test_after_a_restore_nothing_is_decided_from_a_known_balance(w: World, monkeypatch: pytest.MonkeyPatch):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    w.debit(a, "10", "t1")
+    monkeypatch.setenv("CRI_WALLETS_AFTER_RESTORE", "true")
+    with w.db.transaction("*"):
+        assert routes.service()._quick(routes.service()._row(a["wallet_id"], None), 10_000_000) is None
+
+
+def test_a_known_balance_on_a_network_that_is_down_leaves_the_others(w: World, monkeypatch: pytest.MonkeyPatch):
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    w.debit(a, "10", "t1")
+    w.fund(a, USDC, 50, "arbitrum")
+    monkeypatch.setattr(w.chain, "balance", lambda n, t, h, b, real=w.chain.balance: real(n, t, h, b) if n == "arbitrum" else (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(w.chain, "estimate", lambda n, *x, real=w.chain.estimate: real(n, *x) if n == "arbitrum" else (_ for _ in ()).throw(OSError()))
+    assert w.debit(a, "20", "t2")["network"] == "arbitrum"

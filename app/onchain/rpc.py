@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from app.onchain import evm
+from app.onchain import errors, evm
 
 # Some public RPC endpoints sit behind bot filters that refuse Python's default user agent.
 HEADERS = {"content-type": "application/json", "accept": "application/json", "user-agent": "rpc-client/1.0"}
@@ -53,7 +53,7 @@ def _post(rpc: str, method: str, params: list[Any], timeout: float) -> Any:
                 return out["result"]
             text = str(err)
             if (isinstance(err, dict) and err.get("code") == 3) or REFUSED.search(text):
-                raise Reverted(f"{method} failed: {text[:300]}")
+                raise Reverted(f"{method} failed: {errors.named(text[:300])}")
             if attempt == 2 or not any(w in text.lower() for w in ("rate", "limit", "too many", "timeout", "temporar")):
                 raise RuntimeError(f"{method} failed: {text[:300]}")
         time.sleep(0.5 * (attempt + 1))

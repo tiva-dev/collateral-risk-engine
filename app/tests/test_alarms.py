@@ -37,3 +37,16 @@ def test_other_figures_are_the_same_trouble_and_another_loan_is_not() -> None:
 
 def test_two_assets_are_two_troubles() -> None:
     assert len(_run(["prices: ETH has had no new one for 1.0 hours", "prices: BTC has had no new one for 1.0 hours"], 0, 15)) == 2
+
+
+def test_a_refusal_is_said_by_name_and_no_name_is_missing() -> None:
+    import re
+    from pathlib import Path
+
+    from app.onchain import errors
+    assert errors.named("{'code': 3, 'message': 'execution reverted', 'data': '0x9a280f39'}").startswith("NotUpdater: ")
+    assert errors.named("0x" + "9a280f39" + "00" * 32).startswith("NotUpdater: ")
+    assert errors.named("transaction 0x9a280f39" + "ab" * 28) == "transaction 0x9a280f39" + "ab" * 28 and errors.named("0xdeadbeef") == "0xdeadbeef"
+    root = Path(__file__).resolve().parents[2]
+    ours = {n for d in ("contracts/src", "wallets/src") for f in (root / d).rglob("*.sol") for n in re.findall(r"^\s*error (\w+)\(", f.read_text(), re.MULTILINE)}
+    assert ours and not ours - {e.partition("(")[0] for e in errors.ERRORS}
