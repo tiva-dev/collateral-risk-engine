@@ -1,12 +1,8 @@
 {
- "action": "open",
- "network": "base-sepolia",
- "symbol": "ETH",
- "collateral": 1,
- "lend": 1500,
- "rate_bps": 65535,
- "term_seconds": 2592000,
- "share": 0.999,
+ "action": "follow",
+ "network": "optimism-sepolia",
+ "loan": 0,
+ "minutes": 14,
  "hours": 1,
- "note": "26 Dec 2026: the largest loan at the highest interest, left to grow into its margin call."
+ "note": "26 Dec 2026: what the keeper does with the loan nobody repaid."
 }
