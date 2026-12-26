@@ -1,12 +1,8 @@
 {
- "action": "open",
+ "action": "follow",
  "network": "arbitrum-sepolia",
- "symbol": "ETH",
- "collateral": 1,
- "lend": 1500,
- "rate_bps": 1000,
- "term_seconds": 900,
- "share": 0.6,
+ "loan": 0,
+ "minutes": 8,
  "hours": 1,
- "note": "26 Dec 2026: the sale again on a network that never sold, after the two fixes."
+ "note": "26 Dec 2026: the repeat sale on Arbitrum Sepolia."
 }
