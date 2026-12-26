@@ -253,8 +253,8 @@
    "usdc_decimals": 6,
    "wrapped_native": "0x4200000000000000000000000000000000000006",
    "coin": "ETH",
-   "router": "0x63951637d667f23D5251DEdc0f9123D22d8595be",
-   "quoter": "0x3FA596fAC2D6f7d16E01984897Ac04200Cb9cA05",
+   "router": "0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418",
+   "quoter": "0x1dDfeC5058180C207F55BB77D95AcDd0d8227868",
    "via": [
     "0x0200C29006150606B650577BBE7B6248F58470c1"
    ],
@@ -266,7 +266,7 @@
     100,
     200
    ],
-   "note": "Velodrome Slipstream: the path holds tick spacings, not fees. Addresses from a third party's guide, checked here by a real sale on a copy of the network; compare them with Velodrome's own list before a hub uses them."
+   "note": "Aero Slipstream (app.aero.xyz/docs/security): the path holds tick spacings, not fees."
   },
   "xlayer": {
    "rpc": "https://rpc.xlayer.tech",
