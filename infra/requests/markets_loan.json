@@ -1,8 +1,8 @@
 {
  "action": "follow",
- "network": "base-sepolia",
+ "network": "arbitrum-sepolia",
  "loan": 0,
  "minutes": 0,
- "hours": 2,
- "note": "26 Dec 2026, evening: the loan that grows into its margin call."
+ "hours": 1,
+ "note": "26 Dec 2026: the repeat sale, read back on Arbitrum Sepolia."
 }
