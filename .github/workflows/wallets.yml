@@ -4,7 +4,7 @@ name: Tiva wallet contracts
 on:
   push:
     branches: ["**"]
-    paths: ["wallets/**", ".github/workflows/wallets.yml"]
+    paths: ["wallets/**", "app/wallets/**", "app/onchain/rpc.py", "app/onchain/evm.py", "app/tests/test_wallets_chain.py", ".github/workflows/wallets.yml"]
   workflow_dispatch:
 
 permissions:
@@ -55,3 +55,25 @@ jobs:
           PY
       - name: Coverage
         run: forge coverage --report summary --ir-minimum --no-match-coverage "test" 2>&1 | tail -15
+
+  service:
+    # the deploy script and the wallet service against the real contracts, on a private chain; no keys of ours
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
+        with:
+          version: v1.5.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - name: Dependencies (pinned)
+        run: |
+          (cd wallets && forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git && forge install foundry-rs/forge-std@v1.9.4 --no-git)
+          python -m pip install --require-hashes -r requirements.lock && python -m pip install -r requirements-dev.txt
+      - name: Deposit, payment, transfer, sweep and a stolen key
+        run: |
+          set -o pipefail
+          python -m pytest -s -rs app/tests/test_wallets_chain.py | tee chain.log
+          if grep -q "skipped" chain.log; then echo "::error::it did not run"; exit 1; fi

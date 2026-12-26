@@ -97,7 +97,7 @@ Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.d
 
 ## Not done yet
 
-1. Deploy to the test networks, with the operator's and price keys as new secrets.
+1. Deploy to the test networks, with the operator's and price keys as new secrets. The script is ready (`wallets/script/DeployWallets.s.sol`). On a private chain it sets up a network, and the service then takes a deposit, a payment, an owner's transfer and a sweep through the real contracts; a removed operator key can pay nothing (`app/tests/test_wallets_chain.py`).
 2. Live prices, depth and sale routes for assets other than USDC. Until then the API counts only USDC as spendable.
 3. The API for connected wallets.
 4. Balances kept in memory. Today a debit reads each network first, which is too slow for a card's one-second limit.
