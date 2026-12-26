@@ -59,7 +59,7 @@ def latest() -> dict[tuple[str, str], dict[str, Any]]:
 def moved(points: list[tuple[float, float]], since: float) -> float:
     """How much it really moved from then on, as daily volatility."""
     p = [x for x in points if x[0] >= since]
-    span = p[-1][0] - p[0][0] if len(p) > 1 else 0.0
+    span = max(p[-1][0] - p[0][0], EVERY) if len(p) > 1 else 0.0        # two looks within a second would make a breath a storm
     return math.sqrt(sum(math.log(b[1] / a[1]) ** 2 for a, b in pairwise(p)) / span * DAY) if span > 0 else 0.0
 
 
@@ -169,7 +169,7 @@ class Prices:
         except Exception:  # noqa: BLE001 - then the other exchange
             logger.info("%s: no price from the first exchange", symbol)
         hit = self._second.get(symbol)                       # it takes one question a second: not every coin at every look
-        if hit and time.time() - hit.at < 2 * EVERY:
+        if hit and time.time() - hit.at < 1.5 * EVERY:
             return hit
         end = time.monotonic() + EXCHANGE_TIME
         with self._slowly:
@@ -214,7 +214,11 @@ class Prices:
             except Exception as exc:  # noqa: BLE001 - this token has no fresh price then, and can't pay
                 self._say(n, t["symbol"], str(exc)[:200])
         at = time.time()                                     # before the pools are asked: a price is never younger than it says
-        paid = self.gw.pool_quotes(n, [(path, u) for *_, path, units in jobs for u in units])
+        asks = [(path, u) for *_, path, units in jobs for u in units]
+        paid = self.gw.pool_quotes(n, asks)
+        missed = [i for i, x in enumerate(paid) if x is None]           # one coin's large sale can use up the gas of the others' questions
+        for i, x in zip(missed, self.gw.pool_quotes(n, [asks[i] for i in missed]), strict=True):
+            paid[i] = x
         done = 0
         for i, (t, out, path, units) in enumerate(jobs):
             try:

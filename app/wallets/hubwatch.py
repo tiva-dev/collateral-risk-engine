@@ -23,6 +23,7 @@ EVENTS = {"GuardianProposed": "address,uint256", "GuardianSet": "address", "Owne
           "Opened": "address", **{n: "address,uint256,uint256" for n in LISTS}}
 TOPICS = {"0x" + evm.keccak256(f"{n}({a})".encode()).hex(): n for n, a in EVENTS.items()}
 BLOCKS, ROUNDS = 500, 8
+LIMITED = 600                          # seconds before more blocks than a provider answers for are asked again
 UNREAD, AGAIN = 900, 6 * 3_600        # seconds: when a hub nobody could read is told, and told again
 
 
@@ -84,20 +85,33 @@ def _one(gw: Any, db: Any, n: str, d: dict[str, Any], st: dict[str, Any]) -> int
             with db.transaction("*") as c:
                 row = c.fetchone("SELECT block FROM wallet_scan WHERE network=%s", (key,))
             first = int(row["block"]) + 1 if row else int(d["start_block"])
-            last = min(gw.head(n) - gw.depth(n), first + st["blocks"] - 1)
+            head = gw.head(n) - gw.depth(n)
+            last = min(head, first + st["blocks"] - 1)
             if last < first:
                 st["since"] = time.time()                    # up to date
                 break
-            logs = [(TOPICS[x["topics"][0]], x) for x in gw.hub_logs(n, list(TOPICS), first, last)]
+            try:
+                found = gw.hub_logs(n, list(TOPICS), first, last)
+            except Exception:
+                if last - first < st.get("good", BLOCKS):
+                    raise
+                st["top"], st["until"], st["blocks"] = st["good"], time.time() + LIMITED, st["good"]
+                continue                                     # it answered for fewer just now: that is its limit, for a while
+            logs = [(TOPICS[x["topics"][0]], x) for x in found]
             opened = max((i for i, (name, _) in enumerate(logs) if name == "Opened"), default=0)     # before it, we were setting it up
             say = [f"{n}: {_words(name, x)} ({x['transactionHash']})" for name, x in logs[opened:]]
             _tell(say)
             told += len(say)
             with db.transaction("*") as c:
                 c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,%s) ON CONFLICT (network) DO UPDATE SET block=excluded.block", (key, last))
-            st["blocks"] = min(BLOCKS, st["blocks"] * 2)
+            if last == head:
+                st["since"] = time.time()                    # up to date, though a fast network has new blocks again
+            if last - first + 1 < st["blocks"]:
+                continue                                     # fewer were asked: that says nothing about the limit
+            st["good"] = st["blocks"]
+            st["blocks"] = min(BLOCKS if time.time() > st.get("until", 0.0) else st["top"], st["blocks"] * 2)
     except Exception as exc:  # noqa: BLE001 - this network's trouble, not the others'
-        st["blocks"] = max(1, st["blocks"] // 2)             # a provider that doesn't answer for so many
+        st["blocks"] = max(1, st["blocks"] // 2)             # a limit not found yet, or nobody answers
         logger.warning("the hub's changes on %s not read, %d blocks at a time from now: %s", n, st["blocks"], str(exc)[:200])
         told = told or -1
     now = time.time()

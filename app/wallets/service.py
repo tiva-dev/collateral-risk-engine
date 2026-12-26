@@ -372,10 +372,10 @@ class Wallets(ConnectedMixin, CoinsMixin):
                 links.append({"network": n, "connected": link["connected"], **({"daily_limit": _text(link["daily_limit"], dec),
                               "spent_today": _text(link["spent_today"], dec), "disconnect": {"to": self._network(n)["connected"],
                               "data": "0x" + chain.disconnect_calldata(link["nonce"]).hex()}} if link["connected"] else {})})
+            total += sum(spendable.most([a for *_, a in assets if a], json.loads(w["spend_order"])).values())
             pays = iter(spendable.together([a for *_, a in assets if a]))
             for t, have, free, a in assets:
                 s = next(pays) if a else 0.0
-                total += s
                 value += float(Decimal(have).scaleb(-int(t["decimals"]), EXACT)) * a.price if a else 0.0
                 rows.append({"network": n, "symbol": t["symbol"], "token": t["token"], "amount": _text(have, int(t["decimals"])),
                              "available": _text(free, int(t["decimals"])), "price_usd": a.price if a else None,
@@ -403,9 +403,12 @@ class Wallets(ConnectedMixin, CoinsMixin):
         best: tuple[int, str, dict[str, Any], int] | None = None
         for r in current_connection().fetchall("SELECT network, usdc, block FROM wallet_known WHERE wallet_id=%s", (w["wallet_id"],)):
             n, d = r["network"], self.gw.networks().get(r["network"])
-            if d is None or int(r["block"]) < self._floor(w, n):
+            if d is None:
                 continue
-            free = int(r["usdc"]) - self._promised(w, n).get(d["usdc"].lower(), 0)
+            promised = self._promised(w, n).get(d["usdc"].lower(), 0)        # before the floor: what settles in between counts in one of the two
+            if int(r["block"]) < self._floor(w, n):
+                continue
+            free = int(r["usdc"]) - promised
             if free >= cents * 10 ** int(d["usdc_decimals"]) // 10**6 and (best is None or free > best[0]):
                 best = (free, n, d, int(r["usdc"]))
         if best is None:
@@ -648,7 +651,7 @@ class Wallets(ConnectedMixin, CoinsMixin):
                 if old:
                     raise WalletError(503, "networks_unavailable", "the network says two things about this payment; ask again in a minute")
                 return self._found(w, reference, n, cents, to)
-        if old and old[1] - self._ask(old[0]["network"], lambda: self.gw.mined(old[0]["network"], old[0]["tx_hash"])) < DEEP * self.gw.depth(old[0]["network"]):
+        if old and not self._deep(*old):
             read = {n: x for n, x in read.items() if n == old[0]["network"]}    # on another network only when it can't come back here any more
             p = spendable.plan(float(Decimal(cents).scaleb(-6)), [a for rows, *_ in read.values() for *_, a in rows if a], json.loads(w["spend_order"]))
         if not p.approved:                                   # money that has left already must not count as promised too
@@ -711,9 +714,18 @@ class Wallets(ConnectedMixin, CoinsMixin):
         out: dict[tuple[str, str], float] = {}
         since = (datetime.now(UTC) - timedelta(seconds=JUST)).isoformat()
         known = getattr(self.gw, "known", {})
-        for r in current_connection().fetchall("SELECT tx_id, network, details, status, updated_at FROM wallet_transactions WHERE type='debit' AND (status='submitted' OR "
-                                               "(status='confirmed' AND updated_at>%s))", (since,)):
-            for u in json.loads(r["details"]).get("uses") or [] if r["tx_id"] not in but else []:
+        c = current_connection()
+        who = c.fetchone("SELECT current_setting('cri.tenant_id', true) AS t") if c.dialect == "postgres" else None
+        c.set_tenant("*")                                    # sums of every partner's sales: a partner sees only that a market takes less
+        try:
+            rows = c.fetchall("SELECT tx_id, network, details, status, updated_at FROM wallet_transactions WHERE type='debit' AND (status='submitted' OR "
+                              "(status='confirmed' AND updated_at>%s))", (since,))
+        finally:
+            if who:
+                c.set_tenant(who["t"])
+        for r in rows:
+            x = json.loads(r["details"])
+            for u in x.get("uses") or [] if r["tx_id"] not in but and not x.get("waiting") else []:
                 if u.get("pool"):
                     k = (r["network"], u["pool"])
                     if r["status"] == "confirmed" and k in known and datetime.fromisoformat(str(r["updated_at"])).timestamp() < float(known[k]["at"]):
@@ -792,11 +804,12 @@ class Wallets(ConnectedMixin, CoinsMixin):
             return True
         usdc = self._network(network)["usdc"]
         try:
+            promised = self._promised(w, network).get(usdc.lower(), 0)        # before the floor, as in ``_quick``
             block = max(self._floor(w, network), at - self.gw.depth(network))
             have = self._ask(network, lambda: self.gw.balance(network, usdc, w["address"], block))
         except Exception:  # noqa: BLE001 - then it isn't sure
             return False
-        return have - self._promised(w, network).get(usdc.lower(), 0) >= out
+        return bool(have - promised >= out)
 
     def _found(self, w: dict[str, Any], reference: str, network: str, cents: int, to: str | None) -> dict[str, Any]:
         d = self._network(network)
@@ -1055,20 +1068,41 @@ class Wallets(ConnectedMixin, CoinsMixin):
                 self._event({**r, "status": state, "reason": reason, "updated_at": now}, f"wallet.{r['type']}.{state}")
         return state
 
+    def _deep(self, r: dict[str, Any], block: int) -> bool:
+        """The transaction that was turned back is in a block so old that the network won't take it back. Under whichever of
+        its hashes; a node that doesn't know it says nothing."""
+        n = r["network"]
+        mined = self._ask(n, lambda: max(self.gw.mined(n, h) for h in _hashes(r)))
+        return bool(mined and block - mined >= DEEP * self.gw.depth(n))
+
     def _made_elsewhere(self, db: Any, r: dict[str, Any]) -> str | None:
-        """Before a payment is called failed: a restored database may not know that it was made again on another network."""
+        """Before a payment is called failed: a restored database may not know that it was made again on another network. One
+        that can't be read keeps this payment open, and holds up no other."""
         with db.transaction("*"):
             w = self._row(r["wallet_id"], None)
         did = chain.debit_id(r["wallet_id"], r["reference"])
-        for n in self.gw.networks():
-            if n == r["network"] or not self._contract(w, n) or not self.gw.says(n, self._contract(w, n), self._debited(w, did)):
+        for n, d in self.gw.networks().items():
+            at = self._contract(w, n)
+            if n == r["network"] or not at:
                 continue
-            block = self.gw.at(n, 0)
-            with db.transaction("*") as c:
+            try:
+                if not self.gw.says(n, at, self._debited(w, did)):
+                    continue
+                block = self.gw.head(n) - self.gw.depth(n)
+                if not self.gw.says(n, at, self._debited(w, did), hex(block)):
+                    return "open"                            # in a block that is too new to be told
+            except Exception as exc:  # noqa: BLE001 - not known yet, so not failed yet
+                logger.warning("payment %s: it can't be read whether it was made on %s: %s", r["tx_id"], n, str(exc)[:200])
+                return "open"
+            with db.transaction("*") as c:                   # the transaction itself is unknown: its hash and number were the other network's
                 now, x = _now(), json.loads(r["details"])
-                if c.execute("UPDATE wallet_transactions SET status='confirmed', reason='found_on_chain', network=%s, details=%s, updated_at=%s WHERE tx_id=%s "
-                             "AND status='submitted' AND tx_hash=%s", (n, json.dumps({**x, "block": block}, sort_keys=True), now, r["tx_id"], r["tx_hash"])).rowcount:
-                    self._event({**r, "status": "confirmed", "reason": "found_on_chain", "network": n, "updated_at": now}, "wallet.debit.confirmed")
+                x = {**x, "block": block, "earlier": [*(x.get("earlier") or []), *_hashes(r)]}
+                x.pop("sent", None)
+                if c.execute("UPDATE wallet_transactions SET status='confirmed', reason='found_on_chain', network=%s, token=%s, details=%s, sender='', nonce=NULL, "
+                             "raw_tx='', tx_hash='', updated_at=%s WHERE tx_id=%s AND status='submitted' AND tx_hash=%s",
+                             (n, d["usdc"], json.dumps(x, sort_keys=True), now, r["tx_id"], r["tx_hash"])).rowcount:
+                    self._event({**r, "status": "confirmed", "reason": "found_on_chain", "network": n, "token": d["usdc"], "tx_hash": "", "updated_at": now},
+                                "wallet.debit.confirmed")
             return "confirmed"
         return None
 
@@ -1095,6 +1129,9 @@ class Wallets(ConnectedMixin, CoinsMixin):
             logger.warning("payment %s was turned back on %s and is on its way again", r["tx_id"], r["network"])
         except CannotPay as exc:                             # not now: a coin that just moved has no price for a while
             logger.warning("payment %s was turned back on %s, and can't be made again yet: %s", r["tx_id"], r["network"], exc)
+            with db.transaction("*") as c:                   # it sells nothing meanwhile: others can use that market
+                c.execute("UPDATE wallet_transactions SET details=%s WHERE tx_id=%s AND status='submitted' AND tx_hash=%s",
+                          (json.dumps({**x, "waiting": True}, sort_keys=True), r["tx_id"], r["tx_hash"]))
         return True
 
     def _holes(self, db: Any, network: str, sender: str, first: int, end: int) -> list[int]:
