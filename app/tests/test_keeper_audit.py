@@ -580,3 +580,17 @@ def test_the_test_buyers_approval_is_in_a_block_before_the_sale(monkeypatch: pyt
     monkeypatch.setattr(K.time, "sleep", lambda s: None)
     K._ensure_maker_allowance({"rpc": "https://x", "chain_id": 1}, 5, "0x" + "11" * 20, "0x" + "22" * 20, 7)
     assert said == ["sent", "asked", "asked", "asked"]
+
+
+@pytest.mark.parametrize(("ago", "other", "age"), [
+    (100, 0.2, 100), (1_800, 0.2005, 60), (1_800, 0.21, 1_800), (1_800, None, 1_800), (7 * 3_600, 0.2, 7 * 3_600)])
+def test_a_quiet_coin_is_current_when_two_exchanges_quote_the_same(monkeypatch: pytest.MonkeyPatch, ago: int, other: float | None, age: int) -> None:
+    from datetime import UTC, datetime
+
+    from app.historical_data import crypto_venues
+    from app.onchain import quotes as Q
+    now = 1_800_000_000.0
+    monkeypatch.setattr(crypto_venues, "coinbase_quote", lambda s: {"bid": 0.1999, "ask": 0.2001, "quoted_at": datetime.fromtimestamp(now - ago, UTC).isoformat()})
+    monkeypatch.setattr(Q, "second_source", lambda *a: other)
+    q = Q.live_coin("XPL", now)
+    assert q is not None and q.price == pytest.approx(0.2) and now - q.at == age
