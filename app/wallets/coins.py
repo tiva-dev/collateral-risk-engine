@@ -96,8 +96,8 @@ class CoinsMixin:
         if self._ours(w, n, token):
             logger.info("wallet %s on %s was used before its first look: what came earlier has no entry", w["wallet_id"], n)
             return 0
-        rows = current_connection().fetchall("SELECT amount, details FROM wallet_transactions WHERE wallet_id=%s AND network=%s AND token=%s AND type='deposit' "
-                                             "AND status='confirmed'", (w["wallet_id"], n, token))
+        rows = current_connection().fetchall("SELECT amount, details FROM wallet_transactions WHERE wallet_id=%s AND network=%s AND lower(token)=%s AND type='deposit' "
+                                             "AND status='confirmed'", (w["wallet_id"], n, token.lower()))
         return have - sum(int(r["amount"]) for r in rows if int(json.loads(r["details"]).get("block") or 0) <= block)
 
     def _came(self, w: dict[str, Any], n: str, before: int, had: int, block: int, have: int) -> int | None:
@@ -111,7 +111,8 @@ class CoinsMixin:
                 continue
             if settled > block:
                 return None
-            mined = self.gw.mined(n, r["tx_hash"])                                            # type: ignore[attr-defined]
+            sent = (json.loads(r["details"]).get("sent") or {}).get("hashes") or [r["tx_hash"]]
+            mined = max(self.gw.mined(n, h) for h in sent)                                    # type: ignore[attr-defined]
             if 0 < mined <= before:
                 continue
             if not mined or r["type"] == "debit":

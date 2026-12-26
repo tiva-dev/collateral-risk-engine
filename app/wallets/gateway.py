@@ -124,6 +124,8 @@ class Gateway:
         d, r = self.networks()[network], self.known.get((network, token.lower()))
         if r is None or not d.get("sell"):
             raise NotSetUp("no sale route on this network yet")
+        if not r["sig"]:
+            raise GatewayError("this coin has no signed price now")
         return {"adapter": d["sell"]["adapter"], "data": prices.sale_data(d, bytes.fromhex(r["path"]), amount_in, time.time()),
                 "price": int(r["per_unit"]), "at": int(r["at"]), "sig": bytes.fromhex(r["sig"])}
 
@@ -136,7 +138,8 @@ class Gateway:
         d = self.networks()[network]
         s = d["sell"]
         try:
-            raw = rpc.call(d["rpc"], s.get("multicall") or MULTICALL, prices.many_calldata(s["quoter"], [prices.quote_calldata(*a) for a in asks]))
+            raw = rpc.call(d["rpc"], s.get("multicall") or MULTICALL, prices.many_calldata(s["quoter"], [prices.quote_calldata(*a) for a in asks]),
+                           timeout=8.0)
         except RuntimeError as exc:
             if "gas" not in str(exc).lower():
                 raise

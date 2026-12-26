@@ -88,7 +88,7 @@ def looked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[P.Prices, P
     from app.platform.schema import migrate
     said = {"ETH": 4_000.0}
     monkeypatch.setattr(quotes, "live_coin", lambda s, now: quotes.Quote(said[s], now) if said.get(s) else None)
-    monkeypatch.setattr(quotes, "second_source", lambda *a: None)
+    monkeypatch.setattr(quotes, "second_source", lambda *a, **k: None)
     db = Database(f"sqlite:///{tmp_path / 'cri.sqlite3'}")
     migrate(db)
     pools = Pools()
@@ -105,7 +105,7 @@ def test_prices_routes_and_what_goes_wrong(looked: tuple[P.Prices, Pools, Any, d
     assert p.look(db) == 2                                                       # the coin and its wrapped form are one
     got = rows(db)
     assert set(got) == {WETH, MEME}
-    assert got[WETH]["price"] == 4_000 and got[WETH]["fee"] == pytest.approx(0.001, abs=1e-6)
+    assert got[WETH]["price"] == 4_000 and len(got[WETH]["sig"]) == 130 and got[WETH]["fee"] == pytest.approx(0.001, abs=1e-6)
     assert got[MEME]["price"] == pytest.approx(0.002 * 0.999) and got[MEME]["fee"] == 0
     assert got[WETH]["path"] == WETH[2:] + "0001f4" + USDC[2:] and got[MEME]["path"] == MEME[2:] + "000bb8" + WETH[2:] + "0001f4" + USDC[2:]
     assert int(got[WETH]["per_unit"]) == pytest.approx(4_000e6 / 1e18 * 1e36, rel=1e-9)
@@ -128,8 +128,9 @@ def test_prices_routes_and_what_goes_wrong(looked: tuple[P.Prices, Pools, Any, d
     said["ETH"] = 4_000.0
     pools.price[MEME] = 0.0                                                      # its pool is empty
     assert set(later()) == {WETH}
-    pools.price[MEME] = 0.001                                                    # back, at half
-    assert later()[MEME]["daily_vol"] > 1                                        # and nothing to pay with until it is calm
+    pools.price[MEME] = 0.0009                                                   # back, at less than half
+    got = later()
+    assert got[MEME]["daily_vol"] > 1 and got[MEME]["sig"] == ""                 # and neither used nor signed until it is calm
 
 
 def test_a_sale_goes_through_the_adapter_and_comes_back_to_it() -> None:
@@ -140,3 +141,60 @@ def test_a_sale_goes_through_the_adapter_and_comes_back_to_it() -> None:
     assert call[:4] == rpc.selector("exactInput((bytes,address,uint256,uint256))") and call[4 + 64:4 + 96] == evm.encode((HUB, "address"))
     assert old[96:100] == rpc.selector("exactInput((bytes,address,uint256,uint256,uint256))") and evm.encode((int(NOW) + 600, "uint256")) in old
     assert path in new and path in old
+
+
+def test_a_price_is_never_signed_after_a_push(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The operator's key alone must not be worth anything: whoever has it can move a pool, and write to the database."""
+    p, pools, db, _ = looked
+    clock = [time.time()]
+    monkeypatch.setattr(P.time, "time", lambda: clock[0])
+    p._used.add("net")
+    for _ in range(4):
+        clock[0] += 20
+        p.look(db)
+    fair = int(rows(db)[MEME]["per_unit"])
+    for price in (0.00186, 0.0015, 0.0011, 0.00002):                             # down by seven in a hundred, a quarter, and much more
+        pools.price[MEME] = price
+        clock[0] += 20
+        with db.transaction("*") as c:                                           # and the history is gone, or says what the thief likes
+            c.execute("DELETE FROM wallet_price_history", ())
+            c.execute("UPDATE wallet_prices SET price=1e-14 WHERE token=%s", (MEME,))
+        p.look(db)
+        r = rows(db)[MEME]
+        assert r["sig"] == "" or int(r["per_unit"]) == fair, (price, r)
+
+
+def test_a_small_pool_that_pays_a_hair_more_is_not_everybodys_route(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    p, pools, db, _ = looked
+
+    def quotes_(n: str, asks: list[tuple[bytes, int]]) -> list[int | None]:
+        out: list[int | None] = []
+        for path, units in asks:
+            fee, dollars = int.from_bytes(path[20:23], "big"), units / 1e18 * 4_000
+            deep = {100: 3e5, 500: 1e7}.get(fee) if len(path) == 43 and "0x" + path[:20].hex() == WETH else None
+            out.append(int(dollars * (1 - fee / 1e6) * deep / (deep + dollars) * 1e6) if deep else None)
+        return out
+    monkeypatch.setattr(pools, "pool_quotes", quotes_)
+    p.look(db)
+    r = rows(db)[WETH]
+    assert r["path"][40:46] == "0001f4" and r["depth"] > 50_000
+
+
+def test_an_exchange_that_hangs_costs_no_other_coin_its_price(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    p, _, db, _ = looked
+    monkeypatch.setattr(P, "FIRST_TIME", 0.05)
+    monkeypatch.setattr(quotes, "live_coin", lambda s, now: time.sleep(1))
+    assert p.look(db) == 1 and set(rows(db)) == {MEME}
+    monkeypatch.setattr(quotes, "second_source", lambda *a, **k: 4_001.0)             # the other exchange
+    p._last.clear()
+    p.look(db)
+    r = rows(db)[WETH]
+    assert r["price"] == 4_001 and 10 <= time.time() - r["at"] < 20               # it may be ten seconds old, and counts as that
+
+
+def test_prices_are_not_signed_next_to_the_operators_key(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    p, pools, db, _ = looked
+    monkeypatch.setenv("CRI_WALLETS_OPERATOR_KEY", "0x1")
+    assert p.run(db) == 0 and not pools.asked
+    pools.record["test_network"] = True                                          # where the money is not real
+    assert p.run(db) == 2

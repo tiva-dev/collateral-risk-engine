@@ -10,7 +10,6 @@ import json
 import re
 import secrets
 import time
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.platform.audit import append_audit
@@ -19,7 +18,8 @@ from app.wallets import chain
 from app.wallets.gateway import GatewayError
 
 CONNECT_TTL = 600                    # seconds an unsigned connection stays open
-MOST_CONNECTS = 10                   # sent for one wallet in a day: each costs Tiva gas
+MOST_CONNECTS = 10                   # sent for one address in a day, by all partners together: each costs Tiva gas
+CONNECT_GAS = 400_000                # most that a connection may take: a smart account checks its own signature, at Tiva's cost
 MOST_LIMIT = 10**12                  # dollars a day
 
 
@@ -98,15 +98,18 @@ class ConnectedMixin:
         x = json.loads(r["details"])
         if int(x["deadline"]) < time.time() + 30:
             raise WalletError(409, "expired", "the connection expired; make a new one")
-        sent = c.fetchone("SELECT COUNT(*) AS n FROM wallet_transactions WHERE wallet_id=%s AND type='create' AND raw_tx<>'' AND reference LIKE %s "
-                          "AND created_at>%s", (w["wallet_id"], "connect:%", (datetime.now(UTC) - timedelta(days=1)).isoformat()))
-        if sent and sent["n"] >= MOST_CONNECTS:
+        if int(x["nonce"]) not in self._signed_here(w).get(r["network"], set()):
+            raise WalletError(409, "switched_off", "this wallet was disconnected after that; make a new connection")
+        day = f"connects:{w['address'].lower()}:{int(time.time()) // 86_400}"                 # in a table that is no partner's: they can't see each other's
+        c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,1) ON CONFLICT (network) DO UPDATE SET block=wallet_scan.block+1", (day,))
+        sent = c.fetchone("SELECT block FROM wallet_scan WHERE network=%s", (day,))
+        if sent and int(sent["block"]) > MOST_CONNECTS:
             raise WalletError(429, "too_many_connections", "this wallet was connected too often today; try again tomorrow")
         if not re.fullmatch(r"0x([0-9a-fA-F]{2}){65,2048}", signature):
             raise WalletError(422, "bad_signature", "signature must be 0x-prefixed hex")
         data = chain.connect_calldata(w["address"], int(x["limit"]), int(x["nonce"]), int(x["deadline"]), bytes.fromhex(signature[2:]))
         try:
-            s = self._sign(r["network"], r["counterparty"], data)                             # type: ignore[attr-defined]
+            s = self._sign(r["network"], r["counterparty"], data, most=CONNECT_GAS)                             # type: ignore[attr-defined]
         except GatewayError as exc:                          # the contract checks it, smart accounts' signatures included
             raise WalletError(422, "refused", f"the network refused it: {exc}") from exc
         c.execute("UPDATE wallet_transactions SET status='submitted', sender=%s, nonce=%s, raw_tx=%s, tx_hash=%s, details=%s, updated_at=%s "

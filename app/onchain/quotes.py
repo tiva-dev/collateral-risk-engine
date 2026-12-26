@@ -39,12 +39,12 @@ def live_coin(symbol: str, now: float) -> Quote | None:
 _second: dict[tuple[str, str], tuple[float, float | None]] = {}
 
 
-def second_source(market: str, symbol: str, now: float | None = None) -> float | None:
+def second_source(market: str, symbol: str, now: float | None = None, keep: float = 60) -> float | None:
     """The same asset's price from an unrelated venue (Kraken: coins, and tokenized shares for US stocks), kept a
     minute. None if there is none: a large move, or any price where money is real, then waits."""
     now = now or time.time()
     hit = _second.get((market, symbol))
-    if hit and now - hit[0] < 60:
+    if hit and now - hit[0] < keep:
         return hit[1]
     px: float | None = None
     try:

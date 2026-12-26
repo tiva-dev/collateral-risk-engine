@@ -62,9 +62,9 @@ def test_a_coin_pays_through_the_networks_own_pools(name: str, sqlite: World, mo
                           tokens=[{"symbol": "USDC", "token": f["usdc"], "decimals": dec}, {"symbol": f["coin"], "token": C.NATIVE, "decimals": 18, "least": 10**15, "price": f["coin"]},
                                   *({**t, "least": 1} for t in f["tokens"])])
         service = Wallets(Real(f["rpc"]))
-        service.prices.rounds = 1
         routes.use(service)
         w.tick()
+        service.prices.look(w.db)
         with w.db.transaction("*") as c:
             rows = {r["token"]: r for r in c.fetchall("SELECT * FROM wallet_prices", ())}
         for t in [{"symbol": f["coin"], "token": f["wrapped_native"]}, *f["tokens"]]:
