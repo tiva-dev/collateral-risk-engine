@@ -21,6 +21,16 @@ First run: 26 December 2026. It passes, and CI repeats it on every change to the
 | The keeper key is stolen | The thief can't call or sell a healthy loan, or set a price |
 | The signing key is stolen | Levels the thief tightens wait 24 hours. A new key within that time cancels them |
 
+## The live key drill
+
+On 26 December 2026 the price key's right was taken away on OP Sepolia while the service ran in the cloud (`.github/workflows/markets-drill.yml`), and the ETH price there was set 3% low.
+
+- The service was refused at every pass, 15 times, and the wrong price was never touched by the old key.
+- The alarm went out after 16 minutes.
+- The right was given back, and the service had set the correct price 46 seconds later, by itself.
+
+Not shown: that the email was read, and a key replaced by a new one in Secret Manager.
+
 ## What it found
 
 1. **A price feed that stopped was safe but silent.** Now the keeper says which asset has had no new price, and for how long.
