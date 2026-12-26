@@ -1239,13 +1239,23 @@ def test_a_voided_transfer_is_asked_about_and_a_childs_parent_is_locked(w: World
 
 # ---------------------------------------------------------------------------- balances known without asking (26 Dec 2026)
 
+def _known(w: World, a: dict[str, Any], n: str = "base") -> None:
+    """The worker has read this balance."""
+    s = routes.service()
+    s._touched.add((a["wallet_id"], n))
+    s._refresh(w.db)
+    with w.db.transaction("*") as c:
+        assert c.fetchone("SELECT 1 FROM wallet_known WHERE wallet_id=%s", (a["wallet_id"],))
+
+
 def test_a_known_balance_pays_without_reading_the_network(w: World):
     a = w.wallet()
     w.fund(a, USDC, 100)
+    _known(w, a)
     assert w.debit(a, "40", "t1")["status"] == "submitted"
     w.chain.read_at.clear()
     assert w.debit(a, "35", "t2")["status"] == "submitted"
-    assert not w.chain.read_at                                                # decided from what t1 had read, less t1
+    assert not w.chain.read_at                                                # decided from what the worker had read, less t1
     assert w.debit(a, "35", "t3")["status"] == "declined"                     # 100 - 40 - 35: the network is asked before a no
     assert w.chain.read_at
 
@@ -1253,6 +1263,7 @@ def test_a_known_balance_pays_without_reading_the_network(w: World):
 def test_a_known_balance_is_not_used_after_something_settled_later(w: World):
     a = w.wallet()
     w.fund(a, USDC, 100)
+    _known(w, a)
     t = w.debit(a, "60", "t1")
     w.fund(a, USDC, 40)                                                       # it left, in a later block
     w.chain.state[t["tx_hash"]], w.chain.block, w.chain.down = "confirmed", 200, False
@@ -1265,6 +1276,7 @@ def test_a_known_balance_is_not_used_after_something_settled_later(w: World):
 def test_a_known_balance_the_network_does_not_have_is_looked_up_again(w: World):
     a = w.wallet()
     w.fund(a, USDC, 100)
+    _known(w, a)
     w.debit(a, "10", "t1")
     w.chain.refuse, real = True, routes.service().gw.estimate                 # a deposit was taken back, say: the first try is refused
     calls: list[int] = []
@@ -1280,6 +1292,7 @@ def test_a_known_balance_the_network_does_not_have_is_looked_up_again(w: World):
 def test_after_a_restore_nothing_is_decided_from_a_known_balance(w: World, monkeypatch: pytest.MonkeyPatch):
     a = w.wallet()
     w.fund(a, USDC, 100)
+    _known(w, a)
     w.debit(a, "10", "t1")
     monkeypatch.setenv("CRI_WALLETS_AFTER_RESTORE", "true")
     with w.db.transaction("*"):
@@ -1384,3 +1397,306 @@ def test_our_own_transactions_are_not_deposits_and_hide_none(coin: World):
     w.fund(a, chain.NATIVE, 8)
     _pass(w)
     assert len(_came_in(w, a)) == 3                                          # and it goes on from there
+
+
+# ---------------------------------------------------------------------------- the agents' review of 26 December 2026
+
+def test_the_service_as_deployed_has_prices() -> None:
+    from app.wallets.service import Wallets
+    s = Wallets()
+    assert s.prices.gw is s.gw
+
+
+def test_what_was_remembered_before_a_restore_is_forgotten(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    _known(w, a)
+    w.fund(a, USDC, 40)                                                       # 60 left, and the restored database lost the record
+    w.chain.block = 5_000
+    monkeypatch.setenv("CRI_WALLETS_AFTER_RESTORE", "true")
+    w.tick()
+    monkeypatch.delenv("CRI_WALLETS_AFTER_RESTORE")
+    assert [w.debit(a, "30", f"x{i}")["status"] for i in range(2)] == ["submitted", "declined"]
+
+
+def test_a_balance_with_a_deposit_that_was_taken_back_is_forgotten(w: World) -> None:
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    w.chain.logs.append({"n": "base", "block": 90, "token": USDC, "from": SHOP, "to": a["address"], "amount": 60_000_000, "tx_hash": "0xd", "log": 0})
+    w.tick()
+    _known(w, a)
+    w.chain.logs.clear()
+    w.fund(a, USDC, 40)
+    with w.db.transaction("*") as c:
+        r = c.fetchone("SELECT * FROM wallet_transactions WHERE type='deposit'")
+    routes.service()._taken_back(w.db, r)
+    assert [w.debit(a, "30", f"x{i}")["status"] for i in range(2)] == ["submitted", "declined"]
+
+
+def test_a_token_written_in_lower_case_is_the_same_token(coin: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    w, tok = coin, "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"
+    nets = {"base": {**NETS["base"], "usdc": tok, "tokens": [{"symbol": "USDC", "token": tok, "decimals": 6}]}}
+    monkeypatch.setattr(w.chain, "networks", lambda: nets)
+    a = w.wallet()
+    w.chain.logs.append({"n": "base", "block": 90, "token": evm.checksum(tok), "from": SHOP, "to": a["address"], "amount": 50_000_000, "tx_hash": "0xd", "log": 0})
+    w.chain.bal[("base", tok, a["address"].lower())] = 50_000_000
+    w.tick()
+    _pass(w)
+    assert [x[1] for x in _came_in(w, a)] == ["50.000000"]
+
+
+def test_the_hubs_changes_are_told_first_whole_and_urgent_ones_on_top(w: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from app.wallets import hubwatch
+    t = {v: k for k, v in hubwatch.TOPICS.items()}
+    logs = [{"topics": [t["ImplementationDropped"]], "data": "0x" + f"{0:064x}", "transactionHash": f"0x{i:064x}"} for i in range(60)]
+    logs.append({"topics": [t["GuardianProposed"]], "data": "0x" + f"{0xBAD:064x}{int(time.time()) + 604_800:064x}", "transactionHash": "0x" + "ab" * 32})
+    order: list[str] = []
+    todo = iter([logs])
+    monkeypatch.setattr(w.chain, "hub_logs", lambda *x: order.append("hub") or next(todo, []))
+    for i in range(5):                                                        # dust, to wallets that will never be set up
+        d = w.wallet("a", f"d{i}", deploy=False)
+        w.chain.logs.append({"n": "base", "block": 90, "token": USDC, "from": SHOP, "to": d["address"], "amount": 1, "tx_hash": f"0x{i}", "log": 0})
+    real = w.chain.deployed
+    monkeypatch.setattr(w.chain, "deployed", lambda *x: order.append("wallet") or real(*x))
+    w.tick()
+    said = [json.loads(x)["say"] for x in capsys.readouterr().out.splitlines() if "wallets_alarm" in x]
+    assert "URGENT" in said[0][0] and sum(len(x) for x in said) == 61 and max(len(json.dumps(x)) for x in said) < 8_000
+    assert order[0] == "hub"
+    w.tick()
+    order.clear()
+    w.tick()
+    assert "wallet" not in order                                              # the dust is not looked at for ever
+
+
+def test_a_provider_that_answers_for_few_blocks_still_gives_the_hubs_changes(w: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from app.wallets import hubwatch
+    w.chain.block = 5_000
+    most = [100]
+
+    def logs(n: str, topics: list[str], first: int, last: int) -> list[Any]:
+        if last - first + 1 > most[0]:
+            raise RuntimeError("eth_getLogs is limited to a 100 range")
+        return []
+    monkeypatch.setattr(w.chain, "hub_logs", logs)
+    for _ in range(4):
+        w.tick()
+    with w.db.transaction("*") as c:
+        assert c.fetchone("SELECT 1 FROM wallet_scan WHERE network='base:hub'")
+    most[0] = 0                                                               # and one that answers for none is told
+    monkeypatch.setattr(hubwatch, "UNREAD", -1)
+    capsys.readouterr()
+    w.tick()
+    w.tick()
+    out = capsys.readouterr().out
+    assert out.count("base: the hub's changes of the last") == 1
+
+
+def test_usdc_elsewhere_pays_when_one_network_refuses(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    a, real = w.wallet(), w.chain.estimate
+    w.fund(a, USDC, 100, "arbitrum")
+    w.fund(a, USDC, 50, "base")
+
+    def estimate(n: str, *x: Any, **k: Any) -> tuple[int, int]:
+        if n == "arbitrum":
+            raise GatewayError("NotOperator")
+        return real(n, *x, **k)
+    monkeypatch.setattr(w.chain, "estimate", estimate)
+    routes.service()._there.update({("arbitrum", a["address"]), ("base", a["address"])})
+    got = w.debit(a, "20", "t")
+    assert got["status"] == "submitted" and got["network"] == "base"
+
+
+def test_a_refused_sale_does_not_strike_out_the_good_coin_with_the_bad(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.wallets import spendable as S
+    s, one, d = routes.service(), w.wallet(), NETS["base"]
+    good, bad, good2 = ("0x" + c * 40 for c in ("a", "d", "f"))
+    vol = {"GOOD": .02, "BAD": .03, "GOOD2": .04}
+    monkeypatch.setitem(d, "tokens", [d["tokens"][0], *({"symbol": x, "token": t, "decimals": 18} for x, t in zip(vol, (good, bad, good2), strict=True))])
+    for t in (good, bad, good2):
+        w.chain.bal[("base", t, one["address"].lower())] = 60 * 10**18
+    monkeypatch.setattr(w.chain, "market", lambda n, t, amount: S.Asset(n, t["symbol"], t["token"], amount, 1.0, 1, 1e6, vol[t["symbol"]], 0.0))
+    real = w.chain.estimate
+
+    def estimate(n: str, to: str, data: bytes, block: int | None = None) -> tuple[int, int]:
+        if bad[2:] in data.hex():
+            raise GatewayError("this token can't be sold")
+        return real(n, to, data, block)
+    monkeypatch.setattr(w.chain, "estimate", estimate)
+    assert s.gw is w.chain
+    got = w.debit(one, "100", "tap")
+    assert got["status"] == "submitted" and {u["symbol"] for u in got["uses"]} == {"GOOD", "GOOD2"}, got
+
+
+def test_an_amount_of_nothing_is_refused(w: World) -> None:
+    a = w.wallet()
+    w.fund(a, USDC, 5)
+    w.call("a", "POST", f"/wallets/v1/wallets/{a['wallet_id']}/transfers", {"network": "base", "token": "USDC", "amount": "1e-9999999", "to": SHOP}, 422)
+    w.debit(a, "1e-9999999", "z", 422)
+
+
+def test_a_deposit_next_to_a_transfer_mined_under_its_first_hash_is_seen(coin: World) -> None:
+    w, a = coin, coin.wallet()
+    w.fund(a, chain.NATIVE, 5)
+    _pass(w)
+    at, s = w.chain.block, routes.service()
+    w.fund(a, chain.NATIVE, 7)                                                # one out by our transfer, three in
+    with w.db.transaction("*"):
+        s._record(s._row(a["wallet_id"], None), "transfer", "confirmed", "x", "base", chain.NATIVE, ETHER, SHOP,
+                  {"decimals": 18, "block": at + 3, "sent": {"hashes": ["0xfirst", "0xdearer"]}}, tx_hash="0xdearer")
+    w.chain.mined_["0xfirst"] = at + 2
+    _pass(w)
+    _pass(w)
+    assert [x[1][:2] for x in _came_in(w, a)] == ["5.", "3."]
+
+
+def test_connections_are_counted_per_address_and_end_with_a_disconnect(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w.chain, "networks", lambda: {"base": {**NETS["base"], "connected": "0x" + "cc" * 20}})
+
+    def connect(who: str, ref: str, then: str = "", code: int = 200) -> dict[str, Any]:
+        a = w.call(who, "POST", "/wallets/v1/wallets", {"kind": "connected", "ref": ref, "owner": USER}, 201)
+        ask = w.call(who, "POST", f"/wallets/v1/wallets/{a['wallet_id']}/connections", {"network": "base", "daily_limit": "100"}, 201)
+        if then:
+            w.call(who, "POST", f"/wallets/v1/wallets/{a['wallet_id']}/{then}", None, 200)
+        return w.call(who, "POST", f"/wallets/v1/connections/{ask['tx_id']}/signature", {"signature": "0x" + "11" * 65}, code)
+    assert connect("a", "off", "disconnect", 409)["detail"]["code"] == "switched_off"
+    for i in range(5):
+        connect("a", f"c{i}")
+        connect("b", f"c{i}")
+    assert connect("b", "one-more", code=429)["detail"]["code"] == "too_many_connections"
+
+
+def _tx(w: World, t: dict[str, Any]) -> dict[str, Any]:
+    with w.db.transaction("*") as c:
+        r = c.fetchone("SELECT * FROM wallet_transactions WHERE tx_id=%s", (t["tx_id"],))
+    assert r is not None
+    return dict(r)
+
+
+def test_only_money_in_settled_blocks_is_guaranteed(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = w.wallet()
+    monkeypatch.setattr(w.chain, "balance", lambda n, t, h, b: 100_000_000 if (n, t) == ("base", USDC) and b >= 99 else 0)
+    assert w.debit(a, "40", "new")["guaranteed"] is False                     # the network could still take that block back
+    w.chain.block = 200
+    assert w.debit(a, "40", "old")["guaranteed"] is True
+    assert w.debit(a, "20", "last")["guaranteed"] is True and w.debit(a, "1", "more")["status"] == "declined"
+
+
+def test_a_pass_that_is_late_cannot_fail_what_another_sent_again(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    a, s = w.wallet(), routes.service()
+    w.fund(a, WIKI, 1_000_000)
+    t = w.debit(a, "25", "tap")
+    w.chain.state[t["tx_hash"]] = "failed"
+    said: list[str] = []
+    event, real, first = s._event, s._replan, [True]
+    monkeypatch.setattr(s, "_event", lambda r, typ: said.append(typ) or event(r, typ))
+
+    def replan(db: Any, r: dict[str, Any], block: int) -> bool:
+        if not first.pop():
+            return real(db, r, block)
+        first.append(False)
+        first.append(False)
+        s.reconcile(db)                                                       # the other pass, all of it
+        return False                                                          # and this one believed that it can't be paid
+    monkeypatch.setattr(s, "_replan", replan)
+    s.reconcile(w.db)
+    assert len(w.chain.sent) == 2 and _tx(w, t)["status"] == "submitted" and "wallet.debit.failed" not in said
+
+
+def test_after_a_restore_every_network_is_asked_before_a_payment_is_called_failed(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = w.wallet()
+    w.fund(a, WIKI, 1_000_000)
+    t = w.debit(a, "25", "tap")                                               # the backup is from here
+    other = "arbitrum" if t["network"] == "base" else "base"
+    w.chain.state[t["tx_hash"]] = "failed"                                    # then it was turned back, and made on the other network
+    w.chain.done.add((other, a["address"].lower(), chain.debited_calldata(chain.debit_id(a["wallet_id"], "tap"))))
+    monkeypatch.setenv("CRI_WALLETS_AFTER_RESTORE", "true")
+    w.tick()
+    r = _tx(w, t)
+    assert (r["status"], r["network"], r["reason"]) == ("confirmed", other, "found_on_chain")
+
+
+def test_the_hub_watch_catches_up_after_an_outage_and_says_so_meanwhile(w: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    down = [False]
+
+    def logs(*x: Any) -> list[Any]:
+        if down[0]:
+            raise OSError("no answer")
+        return []
+    monkeypatch.setattr(w.chain, "hub_logs", logs)
+    w.tick()
+    down[0] = True
+    for _ in range(12):
+        w.chain.block += 30
+        w.tick()
+    down[0] = False
+    for _ in range(3):
+        w.chain.block += 30
+        w.tick()
+    with w.db.transaction("*") as c:
+        row = c.fetchone("SELECT block FROM wallet_scan WHERE network='base:hub'")
+    assert row and w.chain.block - row["block"] <= 3
+    st = routes.service()._hub_reads["base"]                                  # answers, but far behind: not up to date
+    w.chain.block += 100_000
+    st["since"], st["blocks"] = time.time() - 901, 1
+    capsys.readouterr()
+    w.tick()
+    assert "base: the hub's changes of the last 15 minutes" in capsys.readouterr().out
+
+
+def test_nobody_can_use_up_another_partners_connections(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w.chain, "networks", lambda: {"base": {**NETS["base"], "connected": "0x" + "cc" * 20}})
+
+    def ask(who: str, ref: str) -> str:
+        a = w.call(who, "POST", "/wallets/v1/wallets", {"kind": "connected", "ref": ref, "owner": USER}, 201)
+        return str(w.call(who, "POST", f"/wallets/v1/wallets/{a['wallet_id']}/connections", {"network": "base", "daily_limit": "1"}, 201)["tx_id"])
+    x = ask("b", "not-mine")
+    w.chain.refuse = True                                                     # made-up signatures
+    for _ in range(12):
+        w.call("b", "POST", f"/wallets/v1/connections/{x}/signature", {"signature": "0x" + "11" * 65}, 422)
+    w.chain.refuse = False
+    w.call("a", "POST", f"/wallets/v1/connections/{ask('a', 'mine')}/signature", {"signature": "0x" + "22" * 65}, 200)
+
+
+def test_every_market_a_plan_may_need_is_locked_before_it_is_made(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.platform.db import Connection
+    from app.wallets import spendable as S
+    a, x, y, locks = w.wallet(), "0x" + "aa" * 20, "0x" + "bb" * 20, []
+    monkeypatch.setitem(NETS["base"], "tokens", [NETS["base"]["tokens"][0], *({"symbol": n, "token": t, "decimals": 18} for n, t in (("X", x), ("Y", y)))])
+    for t in (x, y):
+        w.chain.bal[("base", t, a["address"].lower())] = 10**24
+    monkeypatch.setattr(w.chain, "market", lambda n, t, amount: S.Asset(n, t["symbol"], t["token"], amount, 1.0, 1, 1_000.0, .02 if t["symbol"] == "X" else .03, 0.0))
+    monkeypatch.setattr(Connection, "advisory_lock", lambda self, k: locks.append(k))
+    monkeypatch.setattr(routes.service(), "_selling", lambda but: {("base", x): 480.0} if locks[-1].startswith("wallet-sale") else {})
+    got = w.debit(a, "400", "tap")                                            # while it waited, another payment took X's market
+    assert [u["symbol"] for u in got["uses"]] == ["Y"]
+    assert [k for k in locks if "sale" in k] == [f"wallet-sale:base:{x}", f"wallet-sale:base:{y}"]
+    monkeypatch.setattr(routes.service(), "_selling", lambda but: {("base", x): 480.0, ("base", y): 480.0})
+    assert w.debit(a, "400", "tap2")["reason"] == "market_busy"               # the owner has it; that is another answer than "no money"
+
+
+def test_a_payment_made_again_sets_its_wallet_up_where_the_money_is(w: World) -> None:
+    a = w.wallet()
+    w.fund(a, WIKI, 1_000_000)
+    t = w.debit(a, "25", "tap")
+    other = "arbitrum" if t["network"] == "base" else "base"
+    w.fund(a, WIKI, 0, t["network"])
+    w.fund(a, USDC, 100, other)
+    w.chain.code.discard((other, a["address"].lower()))
+    routes.service()._there.clear()
+    w.chain.state[t["tx_hash"]], w.chain.mined_[t["tx_hash"]] = "failed", w.chain.block
+    w.tick()
+    assert len(w.chain.sent) == 1                                             # that block could still come back differently: nowhere else yet
+    w.chain.block += 20
+    w.tick()
+    assert len(w.chain.sent) == 2                                             # the set-up
+    w.chain.code.add((other, a["address"].lower()))
+    w.chain.state["0x" + evm.keccak256(w.chain.sent[1]["raw"].encode()).hex()] = "confirmed"
+    w.tick()
+    r = _tx(w, t)
+    assert (r["status"], r["network"]) == ("submitted", other) and len(w.chain.sent) == 3
+
+
+def test_a_turned_back_receipt_counts_only_when_its_number_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = _gateway(monkeypatch, lambda m, p: {"blockNumber": hex(90), "status": "0x0"} if m == "eth_getTransactionReceipt" else "0x" + "0" * 64)
+    assert g.outcome("base", ["0xh"], 7, (100, 7), (SHOP, b"", None)) == "open"
+    assert g.outcome("base", ["0xh"], 7, (100, 8), (SHOP, b"", None)) == "failed"

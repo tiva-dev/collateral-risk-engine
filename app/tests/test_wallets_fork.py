@@ -17,7 +17,7 @@ from app.tests import test_wallets_chain as chain_tests
 from app.tests.test_wallets import World
 from app.tests.test_wallets import w as sqlite_world
 from app.wallets import chain as C
-from app.wallets import routes
+from app.wallets import prices, routes
 from app.wallets import spendable as S
 from app.wallets.gateway import Gateway
 from app.wallets.service import Wallets
@@ -59,14 +59,36 @@ def test_a_coin_pays_through_the_networks_own_pools(name: str, sqlite: World, mo
         dec = f["usdc_decimals"]
         net.record.update(usdc_decimals=dec, start_block=int(rpc.request(chain_tests.RPC, "eth_blockNumber", []), 16),
                           sell={"adapter": net.adapter, "router": f["router"], "quoter": f["quoter"], "via": f["via"]},
-                          tokens=[{"symbol": "USDC", "token": f["usdc"], "decimals": dec}, {"symbol": f["coin"], "token": C.NATIVE, "decimals": 18, "least": 10**15, "price": f["coin"]},
-                                  *({**t, "least": 1} for t in f["tokens"])])
+                          tokens=[{"symbol": "USDC", "token": f["usdc"], "decimals": dec}, {"symbol": f["coin"], "token": C.NATIVE, "decimals": 18, "least": 10**15, "price": f["coin"]}])
         service = Wallets(Real(f["rpc"]))
-        service.prices.rounds = 1
+        monkeypatch.setattr(prices, "LOOK_TIME", 240.0)                          # public nodes are slow, and every route is new
         routes.use(service)
+
+        def look() -> dict[str, dict[str, Any]]:
+            service.prices._last.clear()
+            service.prices.look(w.db)
+            with w.db.transaction("*") as c:
+                return {r["token"]: r for r in c.fetchall("SELECT * FROM wallet_prices", ())}
         w.tick()
-        with w.db.transaction("*") as c:
-            rows = {r["token"]: r for r in c.fetchall("SELECT * FROM wallet_prices", ())}
+        rows, coin = look(), f["wrapped_native"].lower()                         # the coin first: public nodes forget the copy's block within minutes
+        one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "fork", "owner": net.at("user")}, 201)
+        if f.get("thin"):                                    # its pools pay far under the price: the coin counts as nothing, and nothing is sold
+            assert coin not in rows, f"{name} has pools now: take thin off in main_routes.json"
+            net.give(one["address"], 100)
+            chain_tests.passes(w, net)
+            assert w.debit(one, "25", "coffee")["status"] == "declined" and rpc.native_balance(chain_tests.RPC, one["address"]) == 100 * 10**18
+        else:
+            net.give(one["address"], 200 / rows[coin]["price"])
+            chain_tests.passes(w, net)
+            seen = w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
+            paid = w.debit(one, "25", "coffee")
+            print(f"WALLETFORK {name:10} ${seen['value_usd']} of {f['coin']} can pay ${seen['spendable_usd']}; a payment of $25: {paid['status']} {paid.get('reason') or ''}", flush=True)
+            assert paid["status"] == "submitted", paid
+            chain_tests.passes(w, net)
+            assert w.debit(one, "25", "coffee")["status"] == "confirmed"
+            assert rpc.balance_of(chain_tests.RPC, f["usdc"], net.record["master"]) == 25 * 10**dec
+        net.record["tokens"] += [{**t, "least": 1} for t in f["tokens"]]
+        rows = look()                                                            # the main network itself is asked, not the copy
         for t in [{"symbol": f["coin"], "token": f["wrapped_native"]}, *f["tokens"]]:
             r = rows.get(t["token"].lower())
             if r is None:
@@ -75,23 +97,5 @@ def test_a_coin_pays_through_the_networks_own_pools(name: str, sqlite: World, mo
             a = S.Asset(name, t["symbol"], t["token"], 1_000 / r["price"], r["price"], 1.0, r["depth"], max(r["daily_vol"], 0.05), r["fee"])
             print(f"WALLETROUTE {name:10} {t['symbol']:6} ${r['price']:<12.6g} within 2%: ${r['depth']:>9,.0f}  fee {r['fee']:.2%}  $1,000 of it pays ${S.spendable(a):,.0f}"
                   f"  hops {(len(r['path']) // 2 - 20) // 23}", flush=True)
-        if f.get("thin"):                                    # its pools pay far under the price: the coin counts as nothing, and nothing is sold
-            assert f["wrapped_native"].lower() not in rows, f"{name} has pools now: take thin off in main_routes.json"
-            one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "fork", "owner": net.at("user")}, 201)
-            net.give(one["address"], 100)
-            chain_tests.passes(w, net)
-            assert w.debit(one, "25", "coffee")["status"] == "declined" and rpc.native_balance(chain_tests.RPC, one["address"]) == 100 * 10**18
-            return
-        price = rows[f["wrapped_native"].lower()]["price"]
-        one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "fork", "owner": net.at("user")}, 201)
-        net.give(one["address"], 200 / price)
-        chain_tests.passes(w, net)
-        seen = w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
-        paid = w.debit(one, "25", "coffee")
-        print(f"WALLETFORK {name:10} ${seen['value_usd']} of {f['coin']} can pay ${seen['spendable_usd']}; a payment of $25: {paid['status']} {paid.get('reason') or ''}", flush=True)
-        assert paid["status"] == "submitted", paid
-        chain_tests.passes(w, net)
-        assert w.debit(one, "25", "coffee")["status"] == "confirmed"
-        assert rpc.balance_of(chain_tests.RPC, f["usdc"], net.record["master"]) == 25 * 10**dec
     finally:
         net.stop()

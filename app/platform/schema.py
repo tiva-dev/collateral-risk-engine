@@ -484,15 +484,17 @@ def _split(sql: str) -> list[str]:
 WATCH_ROLE = "cri_watch"
 NOT_FOR_WATCH = ("api_keys", "tenants", "product_key_roles", "platform_controls", "console_identities", "console_sessions", "product_members",
                  "product_member_invitations", "webhook_endpoints", "markets_lender_settings", "wallet_accounts", "wallet_scan",
-                 "wallet_transactions", "wallet_numbers", "wallet_known", "wallet_seen", "wallet_prices", "wallet_price_history",
-                 "idempotency_keys", "schema_migrations")
+                 "wallet_transactions", "wallet_numbers", "wallet_known", "wallet_seen", "idempotency_keys", "schema_migrations")
 # What the risk signer goes by, and its answers: the services that hold the price and keeper keys add jobs, and change
 # none; they write live quotes, which the signer checks against its own, and nothing else it takes prices from.
 WATCH_ADDS = {"product_jobs": "tenant_id, job_id, kind, loan_id, status, request, request_sha256, engine, created_by, created_at"}
 WATCH_ONLY_READS = ("market_bars", "product_market_bars", "product_client_bars", "product_client_quotes", "product_data_sources", "fx_rates",
                     "product_fx_rates", "product_clock")
 WATCH_READS = {"tenants": "", "product_key_roles": "", "platform_controls": "",
-               "webhook_endpoints": " (endpoint_id, tenant_id, event_types, active)"}
+               "webhook_endpoints": " (endpoint_id, tenant_id, event_types, active)",
+               "wallet_transactions": " (network, type, token, reference)"}      # whether anybody has a coin to sell
+# What it alone writes, once it has its login: whoever holds the payment service must not tell it what a coin was worth.
+WATCH_ONLY_WRITES = ("wallet_prices", "wallet_price_history")
 
 
 def plain_logins(conn: Any) -> list[str]:
@@ -543,6 +545,10 @@ def grant_watch(conn: Any) -> None:
             conn.execute(f"REVOKE ALL ON {t} FROM {WATCH_ROLE}")
             if t in WATCH_READS:
                 conn.execute(f"GRANT SELECT{WATCH_READS[t]} ON {t} TO {WATCH_ROLE}")
+    for role in APP_ROLES:
+        if conn.fetchone("SELECT 1 AS x FROM pg_roles WHERE rolname=%s", (role,)):
+            for t in WATCH_ONLY_WRITES:
+                conn.execute(f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON {t} FROM {role}")
 
 
 def migrate(db: Database) -> list[int]:

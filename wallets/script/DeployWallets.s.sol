@@ -55,7 +55,10 @@ contract DeployWallets is Script {
         console2.log("WALLETSDEPLOY implementation", impl);
         console2.log("WALLETSDEPLOY connected", con);
         console2.log("WALLETSDEPLOY master", master);
-        if (adapter != address(0)) console2.log("WALLETSDEPLOY adapter", adapter);
+        if (adapter != address(0)) {
+            console2.log("WALLETSDEPLOY adapter", adapter);
+            console2.log("WALLETSDEPLOY adapter_works", hub.adapter(adapter));
+        }
         console2.log("WALLETSDEPLOY start_block", block.number);
     }
 
@@ -73,7 +76,8 @@ contract DeployWallets is Script {
         hub.open(vm.envAddress("GUARDIAN"), op, master);
     }
 
-    /// On an open hub it works after two days.
+    /// Before the hub opens it counts at once. On an open hub only when ADD_ADAPTER says so, since the guardian may have taken
+    /// it off for a reason, and then after two days.
     function _adapter(WalletHub hub) internal returns (address a) {
         address[] memory routers = new address[](1);
         routers[0] = vm.envOr("ROUTER", address(0));
@@ -81,7 +85,7 @@ contract DeployWallets is Script {
         require(routers[0].code.length != 0, "no router there");
         a = _make("adapter", abi.encodePacked(type(RouterAdapter).creationCode, abi.encode(routers)));
         (uint64 from,,) = hub.adapters(a);
-        if (from == 0) hub.setAdapter(a, true);
+        if (from == 0 && (!hub.opened() || vm.envOr("ADD_ADAPTER", false))) hub.setAdapter(a, true);
     }
 
     function _make(string memory what, bytes memory code) internal returns (address a) {

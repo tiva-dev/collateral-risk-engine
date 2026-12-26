@@ -135,6 +135,8 @@ contract Pools {
         (out,,,) = quoteExactInput(s.path, s.amountIn);
         out = out * (10_000 - skimBps) / 10_000;
         require(out >= s.amountOutMinimum, "too little");
+        uint256[2] storage p = pool[keccak256(s.path)];
+        (p[0], p[1]) = (p[0] + s.amountIn, p[1] - out);
         ERC20(address(bytes20(s.path[:20]))).transferFrom(msg.sender, address(this), s.amountIn);
         ERC20(address(bytes20(s.path[s.path.length - 20:]))).transfer(s.recipient, out);
     }

@@ -67,9 +67,15 @@ The payment goes out in USDC, and in the same transaction just enough of the coi
 - **What the pools really pay** for 100, 1,000, 10,000 and 50,000 dollars' worth, and by which route. The best route is looked for again every hour.
 - **How much it moves:** the wilder of the last day and the last hour. A coin that no exchange lists has to be watched for a day before it can pay in full.
 
-A price older than a minute counts as none, and so does one where the exchange and the pools are more than 3% apart. If a sale is refused at the last moment, the payment is made from the owner's other coins on that network or another.
+A price older than a minute counts as none, and so does one where the exchange and the pools are more than 3% apart. If a sale is refused before it is sent, the payment is made from the owner's other coins, there or on another network. Coins sold into the same market share its depth, and so do all payments on their way.
 
-The worker signs each price with a key of its own, `CRI_WALLETS_PRICE_KEY`, and the contract refuses a sale that brings more than 5% less than a signed price. The service that takes payments never has that key.
+**When a payment is certain.** The answer to every payment has `guaranteed`. It is true at once when a Tiva wallet pays in USDC that is there in settled blocks, because only Tiva can move that money. (What could still stop it is Tiva itself: the guardian taking the operator or the Master wallet off the list in those seconds.) It is false until the payment is in a settled block when it sells a coin, comes from a connected wallet, or uses money that has only just arrived. In those seconds the market can move or the user can take the money away. If the market turns a payment back, the worker makes it again under the same reference, up to three times within ten minutes. If that fails too, the payment ends as `failed`. So for a payment that isn't guaranteed, either wait for the block or decide how much per user Tiva is ready to lose.
+
+If others are selling the same coin at that moment and its market can't take more, the answer is `market_busy`, not `insufficient_funds`. All wallets together can sell at most half of what a market takes within 2% of its price, and no more than 250,000 dollars of one coin on one network at a time.
+
+Each price is signed with a key of its own, `CRI_WALLETS_PRICE_KEY`, and the contract refuses a sale that brings more than 5% less than a signed price. A coin whose price just jumped gets no signature. A coin that no exchange lists gets none until it was watched for a day, nor while it is more than a quarter under its high of the last day (`falls` in its record), so that nobody gains much by pushing its pool down slowly. The always-on watcher holds this key, with its own database login, the only one that may write prices. The services that take or send payments never hold it. Where money is real, prices aren't signed at all in a service that also holds the operator's key.
+
+Before a coin is listed, sell some of it on a copy of the network: some tokens charge for a transfer or block it, and the pools' quotes don't show that. A coin's own loss limit on the hub must not be below 5%, because sales are planned up to 4.5%. In a public waiting line, others can see a sale and take part of the margin it leaves, at most those few per cent; on Ethereum it should be sent through a private one.
 
 A network's record says how to sell there: `sell` with the adapter, the router, the quoter and the tokens a route may pass through. A coin's `price` is its name on the exchanges.
 
@@ -121,7 +127,7 @@ Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.d
 
 ## Not done yet
 
-1. Deploy to the test networks, with the operator's and price keys as new secrets. The script is ready (`wallets/script/DeployWallets.s.sol`). On a private chain it sets up a network, and the service then takes a deposit, a payment, an owner's transfer and a sweep through the real contracts; a removed operator key can pay nothing (`app/tests/test_wallets_chain.py`).
+1. Deploy to the test networks, with the operator's and price keys as new secrets. The script is ready (`wallets/script/DeployWallets.s.sol`). The prices run in the watcher, which needs its key and its own database login (`markets_split_keys`). On a private chain the script sets up a network, and the service then takes a deposit, a payment, an owner's transfer and a sweep through the real contracts; a removed operator key can pay nothing (`app/tests/test_wallets_chain.py`).
 2. Done on 26 December 2026: live prices, depth and sale routes, so that any coin can pay (see "Paying with any coin"). Still to come: routes on pools other than Uniswap v3's kind, and tokenized stocks.
 3. Done on 26 December 2026: the API for connected wallets.
 4. Done on 26 December 2026: fast payments. The balance last read is kept, and only Tiva's transactions take money out of a Tiva wallet, so it can only be too low. A payment that its USDC covers is decided from it, and the network only checks it. With 150 ms for every answer a payment takes about 0.35 s, the first one included. When the network's fee and our transaction number have to be looked up as well, it is up to 0.8 s. A payment from a connected wallet, or one that sells a coin, still reads the network first and takes about 0.8 s.
@@ -129,4 +135,5 @@ Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.d
 6. Known limits: an NFT sent to a wallet can't be taken out. Deposits under a dollar, and of tokens without a minimum (`least`) in the network's record, are recorded, but don't set up a contract or get swept. A network added later starts with the hub's first owner, so that key must stay safe even after it is replaced.
 7. A signature of more than a few hundred bytes (large multisigs) can make a transfer fail for want of gas; it is then `failed` and nothing leaves.
 8. Done on 26 December 2026: every change to the hub is read each minute and goes out as an alarm, `GuardianProposed` and a proposed owner marked URGENT. The email starts with the next infrastructure update on staging.
-9. Card payments on top, an outside firm's audit, and legal review.
+9. Done on 26 December 2026: two fresh AI agents reviewed everything built since the audit of 25 December, in two rounds. What they found is fixed or named here as a limit. In a stress test on PostgreSQL, with two services, lost messages, slow nodes, blocks taken back and up to 60% of sales refused, no payment was made twice and no guaranteed payment failed.
+10. Card payments on top, an outside firm's audit, and legal review.

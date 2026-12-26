@@ -17,7 +17,7 @@ asset with no fresh price, depth or volatility counts as nothing. It is never gu
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 HORIZON = 120.0                      # seconds a sale may take, pessimistically
 SIGMAS = 4.0
@@ -42,6 +42,8 @@ class Asset:
     fee: float = 0.003
     reserved: float = 0.0            # tokens already promised: pending debits and transfers
     is_usdc: bool = False
+    pool: str = ""                   # assets of one network with the same one are sold into the same market
+    sold: float = 0.0                # dollars already being sold into it: payments on their way, and earlier sales of this one
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,7 @@ class Use:
     asset: Asset
     covers: float                    # dollars of the payment
     sell: float                      # tokens to sell (0 for USDC)
+    worth: float = 0.0               # dollars, by the price, of what is sold
 
 
 @dataclass
@@ -67,7 +70,7 @@ def cut(a: Asset, dollars: float) -> float | None:
         return None
     if not all(math.isfinite(x) for x in (a.price, a.depth, a.daily_vol, a.fee)):
         return None
-    impact = 0.02 * dollars / a.depth
+    impact = 0.02 * (dollars + 2 * a.sold) / a.depth        # what was sold before has moved the price twice as far as its own average
     move = SIGMAS * a.daily_vol * math.sqrt(HORIZON / 86_400)
     total = impact + move + a.fee
     return total if total <= MAX_CUT else None
@@ -78,7 +81,9 @@ def spendable(a: Asset) -> float:
     value = max(0.0, a.amount - a.reserved) * a.price
     if a.is_usdc or value <= 0:
         return value
-    size = min(value, a.depth * MAX_DEPTH_SHARE)
+    size = min(value, a.depth * MAX_DEPTH_SHARE - a.sold)
+    if size <= 0:
+        return 0.0
     c = cut(a, size)
     if c is None:                                           # too volatile or thin at that size: how much is fine?
         base = cut(a, 0.0)
@@ -89,6 +94,26 @@ def spendable(a: Asset) -> float:
         if c is None:
             return 0.0
     return size * (1 - c - SELL_OVER)
+
+
+def gross(a: Asset, covers: float) -> float:
+    """Dollars' worth to sell so that ``covers`` surely comes out."""
+    return covers / (1 - (cut(a, covers) or 0.0) - SELL_OVER)
+
+
+def together(assets: list[Asset]) -> list[float]:
+    """What each covers when all are used, in this order: two balances sold into one market share its depth."""
+    used: dict[tuple[str, str], float] = {}
+    out = []
+    for a in assets:
+        k = (a.network, a.pool)
+        if a.pool:
+            a = replace(a, sold=a.sold + used.get(k, 0.0))
+        s = spendable(a)
+        if a.pool and s > 0:
+            used[k] = used.get(k, 0.0) + gross(a, s)
+        out.append(s)
+    return out
 
 
 def ltv(a: Asset) -> float:
@@ -110,21 +135,27 @@ def plan(amount: float, assets: list[Asset], order: list[str] | None = None) -> 
                       key=lambda x: (not x[0].is_usdc, rank.get(x[0].symbol.upper(), len(rank)), 1 - ltv(x[0]), -x[1], x[0].symbol))
         uses: list[Use] = []
         left, sold, lost = amount, 0.0, 0.0
+        used: dict[str, float] = {}
         for a, s in here:
+            if a.pool and used.get(a.pool):
+                a = replace(a, sold=a.sold + used[a.pool])
+                s = spendable(a)
+                if s <= 0:
+                    continue
             if left <= 1e-9 or len(uses) == MAX_ASSETS:
                 break
             covers = min(s, left)
             if a.is_usdc:
                 uses.append(Use(a, covers, 0.0))
             else:
-                c = cut(a, covers) or 0.0
-                dollars = covers / (1 - c - SELL_OVER)
-                uses.append(Use(a, covers, min(a.amount - a.reserved, dollars / a.price)))
+                dollars = gross(a, covers)
+                uses.append(Use(a, covers, min(a.amount - a.reserved, dollars / a.price), dollars))
+                used[a.pool] = used.get(a.pool, 0.0) + dollars
                 sold, lost = sold + covers, lost + dollars - covers
             left -= covers
         if left <= 1e-9 and (best is None or (sold, lost) < best[:2]):
             best = (sold, lost, net, uses)
     if best is None:
-        total = sum(spendable(a) for a in assets)
+        total = sum(together(assets))
         return Plan(False, reason="spread_across_networks" if total >= amount else "insufficient_funds")
     return Plan(True, best[2], best[3])

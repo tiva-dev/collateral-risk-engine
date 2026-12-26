@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,6 +23,7 @@ EVENTS = {"GuardianProposed": "address,uint256", "GuardianSet": "address", "Owne
           "Opened": "address", **{n: "address,uint256,uint256" for n in LISTS}}
 TOPICS = {"0x" + evm.keccak256(f"{n}({a})".encode()).hex(): n for n, a in EVENTS.items()}
 BLOCKS, ROUNDS = 500, 8
+UNREAD, AGAIN = 900, 6 * 3_600        # seconds: when a hub nobody could read is told, and told again
 
 
 def _words(name: str, log: dict[str, Any]) -> str:
@@ -54,28 +58,50 @@ def _words(name: str, log: dict[str, Any]) -> str:
             "Opened": f"the hub was opened with the guardian {who}"}[name]
 
 
-def watch(gw: Any, db: Any) -> dict[str, int]:
-    """Told first, remembered after: a crash in between tells it twice, never not at all."""
-    out = {"hub_events": 0, "hub_unread": 0}
-    for n, d in gw.networks().items():
-        try:
-            for _ in range(ROUNDS):
-                key = f"{n}:hub"
-                with db.transaction("*") as c:
-                    row = c.fetchone("SELECT block FROM wallet_scan WHERE network=%s", (key,))
-                first = int(row["block"]) + 1 if row else int(d["start_block"])
-                last = min(gw.head(n) - 2, first + BLOCKS - 1)
-                if last < first:
-                    break
-                logs = [(TOPICS[x["topics"][0]], x) for x in gw.hub_logs(n, list(TOPICS), first, last)]
-                opened = max((i for i, (name, _) in enumerate(logs) if name == "Opened"), default=0)     # before it, we were setting it up
-                say = [f"{n}: {_words(name, x)} ({x['transactionHash']})" for name, x in logs[opened:]]
-                if say:
-                    print(json.dumps({"watcher": "wallets_alarm", "say": say})[:8000], flush=True)
-                    out["hub_events"] += len(say)
-                with db.transaction("*") as c:
-                    c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,%s) ON CONFLICT (network) DO UPDATE SET block=excluded.block", (key, last))
-        except Exception as exc:  # noqa: BLE001 - this network's trouble, not the others'
-            out["hub_unread"] += 1
-            logger.warning("the hub's changes on %s not read: %s", n, str(exc)[:200])
-    return out
+def watch(gw: Any, db: Any, state: dict[str, dict[str, Any]] | None = None) -> dict[str, int]:
+    """Told first, remembered after: a crash in between tells it twice, never not at all. ``state``: per network, how many
+    blocks its provider answers for, and since when it hasn't been read."""
+    nets, state = gw.networks(), {} if state is None else state
+    if not nets:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(nets))) as pool:                               # one that hangs holds up nobody else
+        told = list(pool.map(lambda x: _one(gw, db, x[0], x[1], state.setdefault(x[0], {"blocks": BLOCKS, "since": time.time(), "said": 0.0})), nets.items()))
+    return {"hub_events": sum(t for t in told if t > 0), "hub_unread": sum(1 for t in told if t < 0)}
+
+
+def _tell(say: list[str]) -> None:
+    """A few to a line, the urgent ones first: a line that is cut can't be read by the alarm."""
+    say = sorted(say, key=lambda x: "URGENT" not in x)
+    for i in range(0, len(say), 10):
+        sys.stdout.write(json.dumps({"watcher": "wallets_alarm", "say": say[i:i + 10]}) + "\n")       # in one piece: networks are read side by side
+        sys.stdout.flush()
+
+
+def _one(gw: Any, db: Any, n: str, d: dict[str, Any], st: dict[str, Any]) -> int:
+    told, key = 0, f"{n}:hub"
+    try:
+        for _ in range(ROUNDS):
+            with db.transaction("*") as c:
+                row = c.fetchone("SELECT block FROM wallet_scan WHERE network=%s", (key,))
+            first = int(row["block"]) + 1 if row else int(d["start_block"])
+            last = min(gw.head(n) - gw.depth(n), first + st["blocks"] - 1)
+            if last < first:
+                st["since"] = time.time()                    # up to date
+                break
+            logs = [(TOPICS[x["topics"][0]], x) for x in gw.hub_logs(n, list(TOPICS), first, last)]
+            opened = max((i for i, (name, _) in enumerate(logs) if name == "Opened"), default=0)     # before it, we were setting it up
+            say = [f"{n}: {_words(name, x)} ({x['transactionHash']})" for name, x in logs[opened:]]
+            _tell(say)
+            told += len(say)
+            with db.transaction("*") as c:
+                c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,%s) ON CONFLICT (network) DO UPDATE SET block=excluded.block", (key, last))
+            st["blocks"] = min(BLOCKS, st["blocks"] * 2)
+    except Exception as exc:  # noqa: BLE001 - this network's trouble, not the others'
+        st["blocks"] = max(1, st["blocks"] // 2)             # a provider that doesn't answer for so many
+        logger.warning("the hub's changes on %s not read, %d blocks at a time from now: %s", n, st["blocks"], str(exc)[:200])
+        told = told or -1
+    now = time.time()
+    if now - st["since"] > UNREAD and now - st["said"] > AGAIN:
+        st["said"] = now
+        _tell([f"{n}: the hub's changes of the last {(now - st['since']) / 60:.0f} minutes haven't been read. A change made by a thief would go unseen"])
+    return told

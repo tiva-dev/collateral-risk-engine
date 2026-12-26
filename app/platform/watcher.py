@@ -516,6 +516,23 @@ class Watcher:
                     print(json.dumps({"watcher": "ngx_failed", "error": str(exc)[:200]}), flush=True)
             await asyncio.sleep(120)      # NGNMarket refreshes NGX prices about every 20 minutes
 
+    async def _wallet_prices(self) -> None:
+        """What each coin in Tiva's wallets can be sold for (app.wallets.prices): here, because the payment service must not
+        hold the key that signs these prices."""
+        key = os.environ.get("CRI_WALLETS_PRICE_KEY")
+        if not key or key == "UNSET":
+            return
+        from app.wallets.gateway import Gateway
+        from app.wallets.prices import Prices
+        prices = Prices(Gateway())
+        while True:
+            start = time.monotonic()
+            try:
+                self.stats["wallet_prices"] = await asyncio.to_thread(prices.run, self.platform.db)
+            except Exception as exc:  # noqa: BLE001 - coins can't pay until it works again; dollars can
+                print(json.dumps({"watcher": "wallet_prices_failed", "error": str(exc)[:200]}), flush=True)
+            await asyncio.sleep(max(1.0, 60 - (time.monotonic() - start)))
+
     async def _health(self) -> None:
         """Cloud Run's health check and a status line: GET / answers with the watcher's counts."""
         async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -537,7 +554,7 @@ class Watcher:
             await asyncio.gather(self._health(), self._markets())
             return
         await asyncio.gather(self._health(), self._refresh_loop(), self._rechecks(), self._coinbase(),
-                             self._kraken(), self._alpaca(), self._alpaca_left_out(), self._ngx(), self._markets())
+                             self._kraken(), self._alpaca(), self._alpaca_left_out(), self._ngx(), self._markets(), self._wallet_prices())
 
 
 def main() -> None:
