@@ -563,3 +563,20 @@ def test_the_price_service_alone_never_waits_for_a_large_move(chain: Chain, monk
     assert K.push_prices("t", live(104.0), 1, NOW) == []
     monkeypatch.setenv("CRI_MARKETS_ROLE", "prices")                                            # it can't see that a loan is waiting
     assert [r["symbol"] for r in K.push_prices("t", live(104.0), 1, NOW)] == ["ACME"]
+
+
+def test_a_sale_after_a_loans_end_is_written_down() -> None:
+    fine = {"network": "n", "loan_id": 0, "ltv_bps": 3_787, "past_liquidation_level": False}
+    assert not K.acted({"pushed": [], "errors": [], "loans": [fine]})
+    assert K.acted({"loans": [{**fine, "sale": {"liquidate_tx": "0x1"}}]}) and K.acted({"errors": ["x"]})
+
+
+def test_the_test_buyers_approval_is_in_a_block_before_the_sale(monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    answers = iter([None, None, {"status": "0x1"}])
+    monkeypatch.setattr(K.rpc, "call", lambda *a: b"\0" * 32)
+    monkeypatch.setattr(K.rpc, "send", lambda *a: said.append("sent") or "0xtx")
+    monkeypatch.setattr(K.rpc, "request", lambda *a: said.append("asked") or next(answers))
+    monkeypatch.setattr(K.time, "sleep", lambda s: None)
+    K._ensure_maker_allowance({"rpc": "https://x", "chain_id": 1}, 5, "0x" + "11" * 20, "0x" + "22" * 20, 7)
+    assert said == ["sent", "asked", "asked", "asked"]

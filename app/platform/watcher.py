@@ -482,9 +482,7 @@ class Watcher:
             try:
                 out = await asyncio.to_thread(keeper.tick, prices)
                 troubles += out.get("errors") or []
-                acted = out.get("pushed") or out.get("errors") or out.get("allocated") or [r for r in out.get("loans") or []
-                                                                   if r.get("margin_call_tx") or r.get("past_liquidation_level")]
-                if acted:
+                if keeper.acted(out):
                     print(json.dumps({"watcher": "markets", **out}, default=str)[:4000], flush=True)
                 from app.onchain import levels
                 key = keeper.keeper_key()
