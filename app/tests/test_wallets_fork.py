@@ -75,6 +75,13 @@ def test_a_coin_pays_through_the_networks_own_pools(name: str, sqlite: World, mo
             a = S.Asset(name, t["symbol"], t["token"], 1_000 / r["price"], r["price"], 1.0, r["depth"], max(r["daily_vol"], 0.05), r["fee"])
             print(f"WALLETROUTE {name:10} {t['symbol']:6} ${r['price']:<12.6g} within 2%: ${r['depth']:>9,.0f}  fee {r['fee']:.2%}  $1,000 of it pays ${S.spendable(a):,.0f}"
                   f"  hops {(len(r['path']) // 2 - 20) // 23}", flush=True)
+        if f.get("thin"):                                    # its pools pay far under the price: the coin counts as nothing, and nothing is sold
+            assert f["wrapped_native"].lower() not in rows, f"{name} has pools now: take thin off in main_routes.json"
+            one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "fork", "owner": net.at("user")}, 201)
+            net.give(one["address"], 100)
+            chain_tests.passes(w, net)
+            assert w.debit(one, "25", "coffee")["status"] == "declined" and rpc.native_balance(chain_tests.RPC, one["address"]) == 100 * 10**18
+            return
         price = rows[f["wrapped_native"].lower()]["price"]
         one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "fork", "owner": net.at("user")}, 201)
         net.give(one["address"], 200 / price)

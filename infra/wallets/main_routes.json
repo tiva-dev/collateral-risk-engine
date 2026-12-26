@@ -1,5 +1,5 @@
 {
- "what": "Where the wallet service can sell coins for USDC on the main networks: Uniswap v3's router and quoter, and the coins priced so far. Read by app/tests/test_wallets_fork.py; nothing is deployed there.",
+ "what": "Where the wallet service can sell coins for USDC on the main networks: Uniswap v3's router and quoter, and the coins priced so far. Read by app/tests/test_wallets_fork.py; nothing is deployed there. thin: on 26 December 2026 its pools paid far too little for the coin, so the coin must count as nothing there.",
  "networks": {
   "ethereum": {
    "rpc": "https://ethereum-rpc.publicnode.com",
@@ -258,7 +258,8 @@
    "via": [
     "0x0200C29006150606B650577BBE7B6248F58470c1"
    ],
-   "tokens": []
+   "tokens": [],
+   "thin": true
   },
   "xlayer": {
    "rpc": "https://rpc.xlayer.tech",
@@ -272,7 +273,8 @@
    "via": [
     "0x779Ded0c9e1022225f8E0630b35a9b54bE713736"
    ],
-   "tokens": []
+   "tokens": [],
+   "thin": true
   }
  }
 }

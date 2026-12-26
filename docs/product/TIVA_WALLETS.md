@@ -73,7 +73,7 @@ The worker signs each price with a key of its own, `CRI_WALLETS_PRICE_KEY`, and 
 
 A network's record says how to sell there: `sell` with the adapter, the router, the quoter and the tokens a route may pass through. A coin's `price` is its name on the exchanges.
 
-On copies of the main networks, with their real pools, a wallet holding only the network's own coin paid 25 dollars on Ethereum, Arbitrum, Optimism, Base, Polygon, Avalanche, BNB Chain, Unichain and Monad (`app/tests/test_wallets_fork.py`, 26 December 2026). Of 200 dollars in the coin, 195 to 196 could be spent at once.
+On copies of the main networks, with their real pools, a wallet holding only the network's own coin paid 25 dollars on Ethereum, Arbitrum, Optimism, Base, Polygon, Avalanche, BNB Chain, Unichain and Monad (`app/tests/test_wallets_fork.py`, 26 December 2026). Of 200 dollars in the coin, 195 to 196 could be spent at once. On X Layer and Ink the pools paid far under the price, so there the coin counts as nothing and is not sold. Those two need a route through other exchanges first.
 
 ## Connected wallets
 
