@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "26 Dec 2026: the keeper says when prices stop, a call is refused or a sale fails, and what lasts is emailed.",
+  "note": "26 Dec 2026: no transaction number is used twice.",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",
