@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "Tiva wallets: the third round's fixes",
+  "note": "Markets: a sale after a loan's end is logged",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",
