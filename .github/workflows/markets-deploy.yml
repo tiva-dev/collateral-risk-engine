@@ -28,14 +28,14 @@ jobs:
           echo "symbols=$(jq -r '.assets | keys_unsorted | join(",")' $R)" >> "$GITHUB_OUTPUT"
           # test networks only: the registry lists nothing else, and the chain id is checked below
           N=$(jq -r .network $R)
-          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history|vault-send|stocks-testnet) SKIP=1;; *) SKIP=0;; esac
+          case "$(jq -r .action $R)" in balances|deploy-network|test|bridge|fund-keeper|mainnet-history|vault-send|stocks-testnet|set-signer) SKIP=1;; *) SKIP=0;; esac
           if [ "$SKIP" = 0 ]; then
             jq -e --arg n "$N" '.[$n]' infra/markets/testnets.json >/dev/null || { echo "::error::not a test network"; exit 1; }
             echo "rpc=$(jq -r --arg n "$N" '.[$n].rpc' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
             echo "chain=$(jq -r --arg n "$N" '.[$n].chain_id' infra/markets/testnets.json)" >> "$GITHUB_OUTPUT"
           fi
       - name: Network reachable and really a test network
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send' && steps.cfg.outputs.action != 'stocks-testnet'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'deploy-network' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'set-signer' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send' && steps.cfg.outputs.action != 'stocks-testnet'
         run: |
           id=$(curl -sS -X POST -H 'content-type: application/json' \
             --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "${{ steps.cfg.outputs.rpc }}" | jq -r .result)
@@ -172,14 +172,14 @@ jobs:
               print("WATCHER error", n, "times, last", first[e], e)
           PY
       - name: Dependencies (pinned) and tests
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'set-signer' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
         working-directory: contracts
         run: |
           forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
           forge install foundry-rs/forge-std@v1.9.4 --no-git
           FOUNDRY_DYNAMIC_TEST_LINKING=true forge test --no-match-contract DeployNetworkTest
       - name: First prices (Alpaca, last trade)
-        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
+        if: steps.cfg.outputs.action != 'balances' && steps.cfg.outputs.action != 'test' && steps.cfg.outputs.action != 'bridge' && steps.cfg.outputs.action != 'fund-keeper' && steps.cfg.outputs.action != 'set-signer' && steps.cfg.outputs.action != 'mainnet-history' && steps.cfg.outputs.action != 'vault-send'
         id: px
         env:
           K: ${{ secrets.ALPACA_API_KEY }}
@@ -191,6 +191,17 @@ jobs:
               '. as $d | ($s | split(",")) | map("\(.):\((($d[.].latestTrade.p // $d[.].dailyBar.c) * 1000000) | floor)") | join(",")')
           echo "prices $p"
           echo "prices=$p" >> "$GITHUB_OUTPUT"
+      - name: The risk signer in Cloud KMS, named in every test market
+        if: steps.cfg.outputs.action == 'set-signer'
+        run: |
+          set -euo pipefail
+          P=tiva-cri-stg-cda9
+          gcloud kms keys versions get-public-key 1 --key markets-risk-signer --keyring cri-markets --location europe-west1 --project $P --output-file /tmp/signer.pem
+          if [ "$(jq -r '.check // false' infra/requests/markets_deploy.json)" = true ]; then python3 infra/scripts/markets_signer.py /tmp/signer.pem --check; exit; fi
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project $P)
+          echo "::add-mask::$PRIVATE_KEY"
+          export PRIVATE_KEY
+          python3 infra/scripts/markets_signer.py /tmp/signer.pem
       - name: Every tokenized stock on Morpho, on one test network (Lombard's own Morpho Blue instance there)
         if: steps.cfg.outputs.action == 'stocks-testnet'
         working-directory: contracts

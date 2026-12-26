@@ -44,11 +44,13 @@ jobs:
             jq -j --arg re "$2" '(if type=="object" and has("data") then .data else . end) | (if type=="array" then .[0] else . end) | to_entries
               | map(select(.key | test($re; "i")))[0].value // ""' "$1"
           }
-          for name in deployer risk-signer keeper price; do
-            secret="markets-testnet-$name-key"
+          # the wallets' secrets (Tiva wallets, 26 Dec 2026) begin with a placeholder version, which doesn't count
+          for name in deployer risk-signer keeper price wallets:operator wallets:price wallets:guardian wallets:spare-operator wallets:spare-price; do
+            case "$name" in wallets:*) secret="wallets-testnet-${name#wallets:}-key"; empty=1;; *) secret="markets-testnet-$name-key"; empty=0;; esac
             n=$(gcloud secrets versions list "$secret" --project "$P" --format='value(name)' | wc -l)
+            n=$((n - empty))
             # replace-invalid: the 11 Dec run stored an unparsed value; a new version supersedes it
-            if [ "$n" -gt 0 ] && [ "$ACTION" != "replace-invalid" ]; then
+            if [ "$n" -gt 0 ] && { [ "$ACTION" != "replace-invalid" ] || [ "$empty" = 1 ]; }; then
               echo "MARKETSKEY $name exists (not replaced)"; continue
             fi
             k=$(mktemp)
