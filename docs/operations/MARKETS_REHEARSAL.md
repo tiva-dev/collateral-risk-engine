@@ -40,6 +40,7 @@ On 26 December 2026, with test money on public test networks, at live prices and
 - The first sale, about a minute and a half after the end, was refused: the test buyer's approval wasn't in a block yet. The next pass, within two minutes, sold.
 - 0.3967 ETH was sold for 621.76 dollars. The lender's 596.62 was paid in full, and the borrower kept 0.6033 ETH and 25.14 dollars.
 - Found: a sale after a loan's end wasn't written to the log unless the loan was also past its sale level. It is now, and the test buyer waits for its approval.
+- Repeated the same day on Arbitrum Sepolia with both fixes: 599.04 dollars against 1 test ETH. The first try sold 0.3983 ETH for 624.28 dollars within 73 seconds of the loan's end, and the sale is in the log.
 
 **A loan left to grow into its margin call** (Base Sepolia): 993.63 dollars against 1 test ETH, the most Lombard approved (63.3%), at the highest interest the contract takes. It reaches its margin call at 83.35% after about 17 days if ETH stands still, sooner if ETH falls. The lender gives an hour to answer; nobody will. Still running.
 
