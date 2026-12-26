@@ -552,7 +552,18 @@ resource "google_secret_manager_secret_iam_member" "provider_writer" {
 # Containers only. The markets-keys workflow generates each key into its secret (never printed,
 # never in Terraform state). Test networks only: these keys must never hold real funds.
 locals {
-  markets_keys = var.markets_testnet_keys_enabled ? {
+  # Tiva wallets on the test networks (founder, 26 Dec 2026). The payment service and the worker send payments; only the
+  # price service signs prices; the guardian's and the spare keys belong to no service.
+  wallets_keys = var.wallets_testnet_keys_enabled ? {
+    "wallets-testnet-operator-key"       = [google_service_account.api.email, google_service_account.worker.email]
+    "wallets-testnet-price-key"          = [local.markets_prices_sa]
+    "wallets-testnet-guardian-key"       = [google_service_account.deployer.email]
+    "wallets-testnet-spare-operator-key" = []
+    "wallets-testnet-spare-price-key"    = []
+  } : {}
+  wallets_operator_env = var.wallets_testnet_keys_enabled ? { CRI_WALLETS_OPERATOR_KEY = "wallets-testnet-operator-key" } : {}
+  wallets_price_env    = var.wallets_testnet_keys_enabled ? { CRI_WALLETS_PRICE_KEY = ["markets", "wallets-testnet-price-key"] } : {}
+  markets_keys = merge(local.wallets_keys, var.markets_testnet_keys_enabled ? {
     "markets-testnet-deployer-key"    = [google_service_account.deployer.email]
     "markets-testnet-risk-signer-key" = [google_service_account.jobs.email, google_service_account.worker.email] # not the public API
     "markets-testnet-keeper-key"      = [local.markets_keeper_sa]
@@ -564,7 +575,7 @@ locals {
     "markets-devnet-solana-market-program-key" = [google_service_account.deployer.email]
     "markets-devnet-solana-risk-signer-key"    = [google_service_account.deployer.email, google_service_account.jobs.email, google_service_account.worker.email]
     "markets-devnet-solana-keeper-key"         = [google_service_account.deployer.email, local.markets_keeper_sa]
-  } : {}
+  } : {})
   markets_key_readers = merge([for k, v in local.markets_keys : { for i, e in v : "${k}|${i}" => [k, e] }]...)
 
   # Lombard Markets (11 Dec 2026): the risk signer signs on-chain loan terms (test networks).
@@ -615,6 +626,14 @@ resource "google_kms_crypto_key_iam_member" "risk_signer" {
   member        = "serviceAccount:${each.value}"
 }
 
+# The deployer names the new signer in each market, so it reads the public half, and nothing more.
+resource "google_kms_crypto_key_iam_member" "risk_signer_public" {
+  count         = var.markets_kms_signer ? 1 : 0
+  crypto_key_id = google_kms_crypto_key.risk_signer[0].id
+  role          = "roles/cloudkms.publicKeyViewer"
+  member        = "serviceAccount:${google_service_account.deployer.email}"
+}
+
 locals {
   markets_kms_env = var.markets_kms_signer && var.markets_kms_signer_in_use ? {
     CRI_MARKETS_RISK_SIGNER_KMS = "${google_kms_crypto_key.risk_signer[0].id}/cryptoKeyVersions/1"
@@ -630,6 +649,17 @@ resource "google_secret_manager_secret" "markets_key" {
     auto {}
   }
   depends_on = [google_project_service.apis]
+}
+
+# A service doesn't start when a secret it reads has no version: these begin with a placeholder, which the wallets take
+# for "no key", until the markets-keys workflow adds the real one.
+resource "google_secret_manager_secret_version" "wallets_key_placeholder" {
+  for_each    = local.wallets_keys
+  secret      = google_secret_manager_secret.markets_key[each.key].id
+  secret_data = "UNSET"
+  lifecycle {
+    ignore_changes = [secret_data, enabled]
+  }
 }
 
 resource "google_secret_manager_secret_iam_member" "markets_key_reader" {
@@ -993,10 +1023,10 @@ resource "google_cloud_run_v2_service" "worker" {
       }
       dynamic "env" {
         # Lombard Markets: the worker sweep also runs markets_terms jobs (test networks).
-        for_each = var.markets_testnet_keys_enabled ? {
+        for_each = merge(local.wallets_operator_env, var.markets_testnet_keys_enabled ? {
           CRI_MARKETS_RISK_SIGNER_KEY        = "markets-testnet-risk-signer-key"
           CRI_MARKETS_SOLANA_RISK_SIGNER_KEY = "markets-devnet-solana-risk-signer-key"
-        } : {}
+        } : {})
         content {
           name = env.key
           value_source {
@@ -1053,6 +1083,8 @@ resource "google_cloud_run_v2_service" "worker" {
     google_secret_manager_secret_iam_member.provider_access,
     google_secret_manager_secret_version.generated,
     google_secret_manager_secret_version.provider_placeholder,
+    google_secret_manager_secret_iam_member.markets_key_reader,
+    google_secret_manager_secret_version.wallets_key_placeholder,
   ]
 }
 
@@ -1129,6 +1161,19 @@ resource "google_cloud_run_v2_service" "api" {
           }
         }
       }
+      dynamic "env" {
+        # Tiva wallets: a payment is signed while the card terminal waits, so this service signs it (test networks).
+        for_each = local.wallets_operator_env
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.markets_key[env.value].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
       startup_probe {
         http_get {
           path = "/health"
@@ -1159,7 +1204,8 @@ resource "google_cloud_run_v2_service" "api" {
     ]
   }
 
-  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_version.generated]
+  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_version.generated,
+  google_secret_manager_secret_iam_member.markets_key_reader, google_secret_manager_secret_version.wallets_key_placeholder]
 }
 
 # --------------------------------------------------------------- Cloud Run Jobs
@@ -1298,7 +1344,7 @@ resource "google_cloud_run_v2_service" "watcher" {
           ALPACA_API_KEY    = ["provider", "alpaca-api-key"]
           ALPACA_SECRET_KEY = ["provider", "alpaca-secret-key"]
           NGNMARKET_API_KEY = ["provider", "ngnmarket-api-key"]
-        }, local.markets_price_env, var.markets_split_keys ? {} : local.markets_keeper_env)
+        }, local.markets_price_env, local.wallets_price_env, var.markets_split_keys ? {} : local.markets_keeper_env)
         content {
           name = env.key
           value_source {
@@ -1325,7 +1371,7 @@ resource "google_cloud_run_v2_service" "watcher" {
   }
   # first-time creation: the runtime identity must already read its secrets (production, 15 Dec 2026)
   depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_iam_member.provider_access,
-  google_secret_manager_secret_iam_member.provider_access_markets, google_secret_manager_secret_iam_member.markets_key_reader]
+  google_secret_manager_secret_iam_member.provider_access_markets, google_secret_manager_secret_iam_member.markets_key_reader, google_secret_manager_secret_version.wallets_key_placeholder]
 }
 
 # Margin calls and sales on their own identity, with quotes it reads itself (not the watcher's): a price key in the wrong

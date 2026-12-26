@@ -186,3 +186,9 @@ variable "markets_kms_signer_in_use" {
   type        = bool
   default     = false
 }
+
+variable "wallets_testnet_keys_enabled" {
+  description = "Secret containers for the Tiva wallets' test-network keys (operator, price signer, guardian, spares), and the services' right to read their own. Made by the markets-keys workflow, never printed. Test networks only. The price key needs markets_split_keys."
+  type        = bool
+  default     = false
+}

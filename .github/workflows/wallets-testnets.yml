@@ -1,0 +1,44 @@
+name: Tiva wallets on the test networks
+
+# Deploys the wallet hub to the test networks named in the request, with the test deployer key from Secret Manager
+# (never printed): infra/scripts/wallets_testnets.py. Test networks only; the contract script refuses any other chain id.
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["infra/requests/wallets.json"]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: wallets-testnets
+  cancel-in-progress: false
+
+jobs:
+  wallets:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - id: ops
+        run: echo "number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
+        with:
+          workload_identity_provider: projects/${{ steps.ops.outputs.number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
+        with:
+          version: v1.5.1
+      - name: The hub on each network
+        env:
+          TENANT: tiva
+        run: |
+          set -euo pipefail
+          (cd wallets && forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git && forge install foundry-rs/forge-std@v1.9.4 --no-git && forge build)
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"
+          export PRIVATE_KEY
+          python3 infra/scripts/wallets_testnets.py $(jq -r '.networks[]' infra/requests/wallets.json)

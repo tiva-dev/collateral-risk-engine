@@ -1,0 +1,21 @@
+{
+ "what": "Tiva wallets on the test networks: who does what, and what a network needs beyond infra/markets/testnets.json. Read by infra/scripts/wallets_testnets.py. Addresses only.",
+ "roles": {"operator": null, "spare_operator": null, "price_signer": null, "spare_price_signer": null, "guardian": null},
+ "networks": {
+  "base-sepolia": {"wrapped_native": "0x4200000000000000000000000000000000000006", "router": "0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4", "quoter": "0xC5290058841028F1614F3A6F0F5816cAd0df5E27", "operator_gas": "0.003"},
+  "optimism-sepolia": {"wrapped_native": "0x4200000000000000000000000000000000000006", "router": "0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4", "quoter": "0xC5290058841028F1614F3A6F0F5816cAd0df5E27", "operator_gas": "0.003"},
+  "arbitrum-sepolia": {"wrapped_native": "0x980B62Da83eFf3D4576C647993b0c1D7faf17c73", "router": "0x101F443B4d1b059569D643917553c771E1b9663E", "quoter": "0x2779a0CC1c3e0E44D2542EC3e79e3864Ae93Ef0B", "operator_gas": "0.003"},
+  "unichain-sepolia": {"wrapped_native": "0x4200000000000000000000000000000000000006", "router": "0xd1AAE39293221B77B0C71fBD6dCb7Ea29Bb5B166", "quoter": "0x6Dd37329A1A225a6Fca658265D460423DCafBF89", "operator_gas": "0.003"},
+  "ink-sepolia": {"wrapped_native": "0x4200000000000000000000000000000000000006", "operator_gas": "0.003"},
+  "ethereum-sepolia": {"wrapped_native": "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14", "router": "0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E", "quoter": "0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3", "operator_gas": "0.01"},
+  "robinhood-testnet": {"operator_gas": "0.001"},
+  "polygon-amoy": {"operator_gas": "0.2"},
+  "avalanche-fuji": {"wrapped_native": "0xd00ae08403B9bbb9124bB305C09058E32C39A48c", "operator_gas": "0.05"},
+  "bnb-testnet": {"wrapped_native": "0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd", "operator_gas": "0.005"},
+  "monad-testnet": {"operator_gas": "0.3"},
+  "plasma-testnet": {"operator_gas": "0.1"},
+  "xlayer-testnet": {"operator_gas": "0.005"},
+  "stable-testnet": {"operator_gas": "0.05"},
+  "arc-testnet": {"operator_gas": "0.5"}
+ }
+}
