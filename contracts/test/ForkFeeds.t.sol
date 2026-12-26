@@ -50,7 +50,7 @@ contract ForkFeedsTest is Test {
                 assertEq(t, block.timestamp, names[i]);
                 assertApproxEqRel(q, price, 0.01e18, names[i]);
             }
-            uint256 here = block.timestamp;
+            uint256 here = vm.getBlockTimestamp();              // block.timestamp would be read again after the warp (via-ir)
             vm.warp(updated + f.maxAge + 1);                    // a feed that stopped: an old price, never a wrong one
             (price, at) = o.latest();
             assertEq(at, 0, names[i]);
