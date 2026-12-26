@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ import pytest
 from app.onchain import evm, quotes, rpc
 from app.wallets import chain as C
 from app.wallets import prices as P
+from app.wallets import spendable as S
 
 HUB, USDC, WETH, MEME, MID = ("0x" + c * 40 for c in "12345")
 NOW = 1_800_000_000.0
@@ -39,7 +42,7 @@ def test_depth_is_the_steepest_of_the_sizes_and_never_beyond_what_was_asked() ->
         return 1e6 * x / (1e6 + x)
     depth, rate = P.depth_and_rate([(s, pool(s)) for s in P.SIZES])
     assert rate == pytest.approx(1, rel=1e-3) and 18_000 < depth < 22_000
-    assert P.depth_and_rate([(s, s) for s in P.SIZES])[0] == 100_000             # endless as far as we saw: twice the largest
+    assert P.depth_and_rate([(s, s) for s in P.SIZES])[0] == 2 * P.SIZES[-1]             # endless as far as we saw: twice the largest
     cliff = [(100.0, 100.0), (1_000.0, 1_000.0), (10_000.0, 5_000.0), (50_000.0, 5_000.0)]
     assert P.depth_and_rate(cliff)[0] == pytest.approx(400)
     assert P.depth_and_rate([(100.0, 100.0), (1_000.0, None), (10_000.0, 9_000.0), (50_000.0, None)])[0] == 200
@@ -164,6 +167,64 @@ def test_a_price_is_never_signed_after_a_push(looked: tuple[P.Prices, Pools, Any
         assert r["sig"] == "" or int(r["per_unit"]) == fair, (price, r)
 
 
+def _watched(p: P.Prices, db: Any, monkeypatch: pytest.MonkeyPatch, token: str, price: float) -> list[float]:
+    """A calm day behind us, and a clock to turn."""
+    clock = [time.time()]
+    monkeypatch.setattr(P.time, "time", lambda: clock[0])
+    p._used.add("net")
+    with db.transaction("*") as c:
+        for i in range(1_440):
+            c.execute("INSERT INTO wallet_price_history (network, token, at, price) VALUES (%s,%s,%s,%s)", ("net", token, int(clock[0]) - 60 * (1_440 - i), price))
+    return clock
+
+
+def test_a_price_walked_down_step_by_step_is_not_signed_far(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    p, pools, db, _ = looked
+    clock = _watched(p, db, monkeypatch, MEME, 0.002 * 0.999)
+    signed = []
+    for _ in range(400):                                                         # a quarter of a per cent at each look, for over two hours
+        clock[0] += 20
+        p.look(db)
+        r = rows(db)[MEME]
+        signed += [r["price"]] if r["sig"] else []
+        pools.price[MEME] *= 0.9975
+    assert pools.price[MEME] < 0.0008 and 0.0014 < min(signed) < 0.0016          # no lower than a quarter under the day's high
+
+
+def test_a_coin_only_its_pool_prices_waits_a_day_and_a_calm_one_is_calm(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    p, _, db, _ = looked
+    p.look(db)
+    assert rows(db)[MEME]["sig"] == "" and rows(db)[WETH]["sig"]                  # an exchange speaks for ether
+    clock = _watched(p, db, monkeypatch, MEME, 0.002 * 0.999)
+    for _ in range(5):
+        clock[0] += 20
+        p.look(db)
+    assert rows(db)[MEME]["sig"] and rows(db)[MEME]["daily_vol"] == P.FLOOR_VOL
+
+
+def test_both_exchanges_hanging_take_nothing_from_coins_that_need_none(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    p, pools, db, _ = looked
+    monkeypatch.setattr(P, "FIRST_TIME", 0.05)
+    monkeypatch.setattr(P, "EXCHANGE_TIME", 0.3)
+    monkeypatch.setattr(quotes, "live_coin", lambda s, now: time.sleep(1.5))
+    monkeypatch.setattr(quotes, "second_source", lambda *a, **k: time.sleep(1.5))
+    pools.record["tokens"] += [{"symbol": f"C{i}", "token": "0x" + f"{i + 16:040x}", "decimals": 18, "price": f"C{i}"} for i in range(20)]
+    began = time.monotonic()
+    assert p.look(db) == 1 and set(rows(db)) == {MEME} and time.monotonic() - began < 1.4
+
+
+def test_the_second_exchange_is_asked_one_by_one(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    p, _, _, said = looked
+    said.clear()
+    asked: list[float] = []
+    monkeypatch.setattr(P, "ONE_BY_ONE", 0.1)
+    monkeypatch.setattr(quotes, "second_source", lambda *a, **k: asked.append(time.monotonic()) or 1.0)
+    with ThreadPoolExecutor(8) as pool:
+        assert all(q and q.price == 1 for q in pool.map(p._outside, [f"C{i}" for i in range(5)]))
+    assert min(b - a for a, b in pairwise(asked)) > 0.08
+    assert p._outside("C0") and len(asked) == 5                                  # and not again for a while
+
+
 def test_a_small_pool_that_pays_a_hair_more_is_not_everybodys_route(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
     p, pools, db, _ = looked
 
@@ -189,7 +250,7 @@ def test_an_exchange_that_hangs_costs_no_other_coin_its_price(looked: tuple[P.Pr
     p._last.clear()
     p.look(db)
     r = rows(db)[WETH]
-    assert r["price"] == 4_001 and 10 <= time.time() - r["at"] < 20               # it may be ten seconds old, and counts as that
+    assert r["price"] == 4_001 and time.time() - r["at"] < 5
 
 
 def test_prices_are_not_signed_next_to_the_operators_key(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -198,3 +259,15 @@ def test_prices_are_not_signed_next_to_the_operators_key(looked: tuple[P.Prices,
     assert p.run(db) == 0 and not pools.asked
     pools.record["test_network"] = True                                          # where the money is not real
     assert p.run(db) == 2
+
+
+def test_what_is_said_to_be_spendable_can_be_spent() -> None:
+    """Two balances sold into one market: whatever the order, the plan covers what ``together`` promised."""
+    for vol in (0.02, 0.0303, 0.1):
+        for units in ((20, 20), (3, 40), (2, 3), (200, 1)):
+            two = [S.Asset("n", s, t, u, 4_000, 1, 40_603, vol, 0.00055, pool=WETH) for s, t, u in zip(("ETH", "WETH"), (C.NATIVE, WETH), units, strict=True)]
+            most = min(sum(S.together(two)), sum(S.together(two[::-1])))
+            for part in (0.3, 0.7, 0.98, 0.9999):
+                p = S.plan(most * part, two)
+                assert p.approved, (vol, units, part, p.reason)
+                assert sum(u.worth for u in p.uses) <= 40_603 * S.MAX_DEPTH_SHARE * 1.001

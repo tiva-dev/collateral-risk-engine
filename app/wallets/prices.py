@@ -6,7 +6,7 @@ four figures ``spendable`` needs. Nothing here is guessed: a token without a fre
 
 It also signs the price the contract checks each sale against. The payment service, and the worker that sends
 transactions, never hold that key, so whoever takes one over still can't sell anybody's coins for less than the contract
-allows. That is why this is a job of its own (``/internal/wallets/prices``), and refuses to run next to the operator's key.
+allows. That is why this runs in the always-on watcher (app/platform/watcher.py), and refuses to run next to the operator's key.
 
 A network's record says how to sell: ``sell`` = {adapter, router, quoter, via: [tokens], legacy, multicall}, and a token's
 ``price`` names the coin on the exchanges ("ETH"). Without a name the pools' own price is used, and then the token has to be
@@ -29,16 +29,18 @@ from app.wallets import chain, spendable
 
 logger = logging.getLogger("cri.wallets")
 
-SIZES = (100.0, 1_000.0, 10_000.0, 50_000.0)
+SIZES = (100.0, 1_000.0, 10_000.0, 50_000.0, 250_000.0)
 IMPACT = 0.02                        # "depth" is what can be sold before the price has moved this much
 EVERY, ROUNDS = 20.0, 3              # seconds between looks within the worker's minute, while anyone can use them
 IDLE = 300.0                         # and where nobody holds anything but USDC
 APART = 0.03                         # an exchange and a pool further apart than this: one of them is wrong
 FLOOR_VOL, START_VOL, NEW_VOL = 0.02, 0.10, 0.30    # daily: never less; before a day of prices; the same with no exchange
+FALLS = 0.25                         # a coin without an exchange pays until it is this far under its high of the last day
 FEES = (100, 500, 3_000, 10_000)
 FIND = 3_600.0                       # a better route is looked for this often
 AT_ONCE = 16                         # questions in one call; fewer when a node finds that too much work
 FIRST_TIME, EXCHANGE_TIME, LOOK_TIME = 3.0, 10.0, 18.0     # seconds the first exchange, any exchange, and all of one look are waited for
+ONE_BY_ONE = 1.1                     # seconds between questions to the second exchange
 TRADED = 600.0                       # an exchange where a coin was last traded longer ago has no price for it
 BEST, ROOM = 4, 20_000.0             # routes looked at closely, and the depth in dollars that is enough for one
 DAY = 86_400.0
@@ -53,15 +55,22 @@ def latest() -> dict[tuple[str, str], dict[str, Any]]:
     return {(r["network"], r["token"]): r for r in current_connection().fetchall("SELECT * FROM wallet_prices", ())}
 
 
+def moved(points: list[tuple[float, float]], since: float) -> float:
+    """How much it really moved from then on, as daily volatility."""
+    p = [x for x in points if x[0] >= since]
+    span = p[-1][0] - p[0][0] if len(p) > 1 else 0.0
+    return math.sqrt(sum(math.log(b[1] / a[1]) ** 2 for a, b in pairwise(p)) / span * DAY) if span > 0 else 0.0
+
+
+def watched(points: list[tuple[float, float]], now: float) -> bool:
+    """For a day, and not just twice in it."""
+    return bool(points) and now - points[0][0] >= 0.8 * DAY and len(points) >= 200
+
+
 def daily_vol(points: list[tuple[float, float]], now: float, outside: bool) -> float:
     """From (time, price), oldest first: the wilder of the last day and the last hour, so that a coin that starts to
     move is seen at once. Too short a history counts as a nervous coin."""
-    def of(since: float) -> float:
-        p = [x for x in points if x[0] >= since]
-        span = p[-1][0] - p[0][0] if len(p) > 1 else 0.0
-        return math.sqrt(sum(math.log(b[1] / a[1]) ** 2 for a, b in pairwise(p)) / span * DAY) if span > 0 else 0.0
-    whole = bool(points) and now - points[0][0] >= 0.8 * DAY and len(points) >= 200
-    return max(of(now - DAY), of(now - 3_600), FLOOR_VOL if whole else START_VOL if outside else NEW_VOL)
+    return max(moved(points, now - DAY), moved(points, now - 3_600), FLOOR_VOL if watched(points, now) else START_VOL if outside else NEW_VOL)
 
 
 def depth_and_rate(got: list[tuple[float, float | None]]) -> tuple[float, float]:
@@ -99,6 +108,8 @@ class Prices:
         self._told: dict[tuple[str, str], float] = {}
         self._busy: set[str] = set()                         # still being looked at: a network that hangs is not asked twice
         self._lock = Lock()
+        self._second: dict[str, quotes.Quote] = {}
+        self._slowly, self._next = Lock(), 0.0
         self._first_exchange, self._first_down = ThreadPoolExecutor(max_workers=8, thread_name_prefix="exchange"), 0.0
 
     def run(self, db: Any) -> int:
@@ -131,14 +142,16 @@ class Prices:
         if not due:
             return 0
         names = sorted({t["price"] for d in due.values() for t in d["tokens"] if t.get("price")})
-        pool = ThreadPoolExecutor(max_workers=min(16, len(due) + len(names)))
+        pool = ThreadPoolExecutor(max_workers=min(16, len(due)))
+        asks = ThreadPoolExecutor(max_workers=max(1, len(names)))
         try:                                                 # exchanges side by side, networks side by side: one that hangs costs itself its price
-            outside = {s: pool.submit(self._outside, s) for s in names}
+            outside = {s: asks.submit(self._outside, s) for s in names}
             jobs = [pool.submit(self._network, db, n, d, outside) for n, d in due.items()]
             wait(jobs, timeout=LOOK_TIME)
             return sum(j.result() for j in jobs if j.done())
         finally:
             pool.shutdown(wait=False)
+            asks.shutdown(wait=False, cancel_futures=True)
 
     def _outside(self, symbol: str) -> quotes.Quote | None:
         asked = time.time()
@@ -154,9 +167,20 @@ class Prices:
                 return quotes.Quote(q.price, asked)
         except Exception:  # noqa: BLE001 - then the other exchange
             logger.info("%s: no price from the first exchange", symbol)
+        hit = self._second.get(symbol)                       # it takes one question a second: not every coin at every look
+        if hit and time.time() - hit.at < 2 * EVERY:
+            return hit
+        end = time.monotonic() + EXCHANGE_TIME
+        with self._slowly:
+            if self._next > end:
+                return None                                  # not in this look: nobody waits for it any more
+            time.sleep(max(0.0, self._next - time.monotonic()))
+            self._next = time.monotonic() + ONE_BY_ONE
         asked = time.time()
-        px = quotes.second_source("CRYPTO", symbol, asked, keep=EVERY / 2)
-        return quotes.Quote(px, asked - EVERY / 2) if px else None
+        px = quotes.second_source("CRYPTO", symbol, asked, keep=0)
+        if px:
+            self._second[symbol] = quotes.Quote(px, asked)
+        return self._second[symbol] if px else None
 
     def _network(self, db: Any, n: str, d: dict[str, Any], outside: dict[str, Future[quotes.Quote | None]]) -> int:
         self._last[n] = time.time()
@@ -236,12 +260,16 @@ class Prices:
         with db.transaction("*") as c:
             points = [(float(r["at"]), float(r["price"])) for r in c.fetchall(
                 "SELECT at, price FROM wallet_price_history WHERE network=%s AND token=%s AND at>=%s ORDER BY at", (n, token.lower(), made - DAY - 3_600))]
-            mine = [x for x in self._points.get(k, []) if x[0] >= made - 3_600]
-            vol = max(daily_vol([*points, (made, price)], made, out is not None), daily_vol([*mine, (made, price)], made, True) if mine else 0.0)
-            self._points[k] = [*mine, (made, price)]
+            mine = [*(x for x in self._points.get(k, []) if x[0] >= made - DAY), (made, price)]
+            self._points[k] = mine if len(mine) < 2_000 else mine[::2]
+            vol = max(daily_vol([*points, (made, price)], made, out is not None), moved(mine, made - 3_600))
             per_unit = int(price * 10 ** int(d["usdc_decimals"]) / one * 1e36)
             # Signed only while it could pay: a price that just jumped, or was pushed, is worth nothing to whoever holds the operator's key
             calm = spendable.cut(spendable.Asset(n, t["symbol"], token, 1.0, price, 0.0, depth, vol, fee), 0.0) is not None
+            # A coin that only its own pool prices can also be walked down slowly by someone with patience: not signed far below
+            # its day's high, nor before it was watched for a day
+            high = max(x for _, x in [*(x for x in points if x[0] >= made - DAY), *mine])
+            calm = calm and (out is not None or (watched(points, made) and price >= (1 - float(t.get("falls", FALLS))) * high))
             sig = self.gw.sign_price(n, token, per_unit, int(made)).hex() if calm else ""
             c.execute("INSERT INTO wallet_prices (network, token, at, price, depth, fee, daily_vol, path, per_unit, sig) VALUES "
                       "(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (network, token) DO UPDATE SET at=excluded.at, price=excluded.price, "

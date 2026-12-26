@@ -96,15 +96,22 @@ def spendable(a: Asset) -> float:
     return size * (1 - c - SELL_OVER)
 
 
+def gross(a: Asset, covers: float) -> float:
+    """Dollars' worth to sell so that ``covers`` surely comes out."""
+    return covers / (1 - (cut(a, covers) or 0.0) - SELL_OVER)
+
+
 def together(assets: list[Asset]) -> list[float]:
     """What each covers when all are used, in this order: two balances sold into one market share its depth."""
     used: dict[tuple[str, str], float] = {}
     out = []
     for a in assets:
         k = (a.network, a.pool)
-        s = spendable(replace(a, sold=a.sold + used.get(k, 0.0)) if a.pool else a)
         if a.pool:
-            used[k] = used.get(k, 0.0) + s
+            a = replace(a, sold=a.sold + used.get(k, 0.0))
+        s = spendable(a)
+        if a.pool and s > 0:
+            used[k] = used.get(k, 0.0) + gross(a, s)
         out.append(s)
     return out
 
@@ -141,8 +148,7 @@ def plan(amount: float, assets: list[Asset], order: list[str] | None = None) -> 
             if a.is_usdc:
                 uses.append(Use(a, covers, 0.0))
             else:
-                c = cut(a, covers) or 0.0
-                dollars = covers / (1 - c - SELL_OVER)
+                dollars = gross(a, covers)
                 uses.append(Use(a, covers, min(a.amount - a.reserved, dollars / a.price), dollars))
                 used[a.pool] = used.get(a.pool, 0.0) + dollars
                 sold, lost = sold + covers, lost + dollars - covers

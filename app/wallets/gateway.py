@@ -249,7 +249,7 @@ class Gateway:
                 # the wallet's word counts for more than the receipt: a refusal may mean that a transaction whose record
                 # was lost had paid already, and a success at an address with no contract that nothing was
                 ok = int(receipt["status"], 16) == 1 if done is None else self._made(network, done, settled)
-                return "confirmed" if ok else "failed"
+                return "confirmed" if ok else "failed" if used > nonce else "open"       # over only when its number is used for good
         if used <= nonce:
             return "open"
         if done and self.says(network, done[0], done[1], hex(settled)):

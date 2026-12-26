@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -72,7 +73,8 @@ def _tell(say: list[str]) -> None:
     """A few to a line, the urgent ones first: a line that is cut can't be read by the alarm."""
     say = sorted(say, key=lambda x: "URGENT" not in x)
     for i in range(0, len(say), 10):
-        print(json.dumps({"watcher": "wallets_alarm", "say": say[i:i + 10]}), flush=True)
+        sys.stdout.write(json.dumps({"watcher": "wallets_alarm", "say": say[i:i + 10]}) + "\n")       # in one piece: networks are read side by side
+        sys.stdout.flush()
 
 
 def _one(gw: Any, db: Any, n: str, d: dict[str, Any], st: dict[str, Any]) -> int:
@@ -84,6 +86,7 @@ def _one(gw: Any, db: Any, n: str, d: dict[str, Any], st: dict[str, Any]) -> int
             first = int(row["block"]) + 1 if row else int(d["start_block"])
             last = min(gw.head(n) - gw.depth(n), first + st["blocks"] - 1)
             if last < first:
+                st["since"] = time.time()                    # up to date
                 break
             logs = [(TOPICS[x["topics"][0]], x) for x in gw.hub_logs(n, list(TOPICS), first, last)]
             opened = max((i for i, (name, _) in enumerate(logs) if name == "Opened"), default=0)     # before it, we were setting it up
@@ -92,13 +95,13 @@ def _one(gw: Any, db: Any, n: str, d: dict[str, Any], st: dict[str, Any]) -> int
             told += len(say)
             with db.transaction("*") as c:
                 c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,%s) ON CONFLICT (network) DO UPDATE SET block=excluded.block", (key, last))
-        st["since"] = time.time()
-        return told
+            st["blocks"] = min(BLOCKS, st["blocks"] * 2)
     except Exception as exc:  # noqa: BLE001 - this network's trouble, not the others'
         st["blocks"] = max(1, st["blocks"] // 2)             # a provider that doesn't answer for so many
         logger.warning("the hub's changes on %s not read, %d blocks at a time from now: %s", n, st["blocks"], str(exc)[:200])
-        now = time.time()
-        if now - st["since"] > UNREAD and now - st["said"] > AGAIN:
-            st["said"] = now
-            _tell([f"{n}: the hub's changes couldn't be read for {(now - st['since']) / 60:.0f} minutes. A change made by a thief would go unseen"])
-        return -1
+        told = told or -1
+    now = time.time()
+    if now - st["since"] > UNREAD and now - st["said"] > AGAIN:
+        st["said"] = now
+        _tell([f"{n}: the hub's changes of the last {(now - st['since']) / 60:.0f} minutes haven't been read. A change made by a thief would go unseen"])
+    return told

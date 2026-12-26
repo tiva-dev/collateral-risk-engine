@@ -1107,12 +1107,6 @@ def build_internal_router(p: Platform) -> APIRouter:
         settled, seen = service().tick(p.db)
         return {"settled": settled, "seen": seen}
 
-    @r.post("/wallets/prices")
-    def wallets_prices() -> dict[str, Any]:
-        """What each coin can be sold for, for the next minute. For a service of its own, with the price key and no other."""
-        from app.wallets.routes import service
-        return {"prices": service().prices.run(p.db)}
-
     def _controls() -> dict[str, Any]:
         with p.db.transaction("*"):
             return ctl.effective(p.settings)

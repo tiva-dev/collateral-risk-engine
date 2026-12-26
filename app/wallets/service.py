@@ -50,6 +50,7 @@ SLOW_FOR = 15.0                      # seconds during which one that hung is giv
 SLOW_WAIT = 1.0                      # holds a place that every partner needs
 REFRESH_TIME = 15.0                  # seconds a pass spends on reading balances again
 TRIES = 5                            # plans tried for one payment, when sales are refused
+DEEP = 5                             # times the usual depth before a payment turned back is made on another network
 REPLANS, REPLAN_FOR = 3, 600         # times, and seconds from the tap, that a payment turned back in the block is made again
 ALONE = 0.01                         # a payment that sells more than this part of a coin's depth is planned with no other beside it
 JUST = 60                            # seconds a settled sale still counts: the coin's price may be from before it
@@ -647,22 +648,27 @@ class Wallets(ConnectedMixin, CoinsMixin):
                 if old:
                     raise WalletError(503, "networks_unavailable", "the network says two things about this payment; ask again in a minute")
                 return self._found(w, reference, n, cents, to)
+        if old and old[1] - self._ask(old[0]["network"], lambda: self.gw.mined(old[0]["network"], old[0]["tx_hash"])) < DEEP * self.gw.depth(old[0]["network"]):
+            read = {n: x for n, x in read.items() if n == old[0]["network"]}    # on another network only when it can't come back here any more
+            p = spendable.plan(float(Decimal(cents).scaleb(-6)), [a for rows, *_ in read.values() for *_, a in rows if a], json.loads(w["spend_order"]))
         if not p.approved:                                   # money that has left already must not count as promised too
             landed, unread = self._landed(wallet_id)
-            if landed:
+            if landed and not old:
                 read, p = look({**landed, **ended})
             if unread and not p.approved:
                 raise WalletError(503, "networks_unavailable", "it can't be read whether an earlier payment has left already; try again")
         if not p.approved:
+            idle = [replace(a, sold=0.0) for rows, *_ in read.values() for *_, a in rows if a]
             return no("over_daily_limit" if "over_daily_limit" in why.values() else
-                      "not_connected" if self._is_connected(w) and len(why) == len(read) else p.reason)
+                      "not_connected" if self._is_connected(w) and len(why) == len(read) else
+                      "market_busy" if spendable.plan(float(Decimal(cents).scaleb(-6)), idle, json.loads(w["spend_order"])).approved else p.reason)
         assets = [a for rows, *_ in read.values() for *_, a in rows if a]
         last, tries = (p.reason or "insufficient_funds", ""), 0
         dollars, order = float(Decimal(cents).scaleb(-6)), json.loads(w["spend_order"])
         # a sale can be refused after all, and it isn't said which one: then without each of them in turn, then without that network
         queue: list[frozenset[tuple[str, str]]] = [frozenset()]
         seen: set[frozenset[tuple[str, str]]] = set()
-        locked: set[tuple[str, str]] = set()
+        alone = False
         while queue and tries < TRIES:
             without = queue.pop(0)
             if without in seen:
@@ -670,11 +676,11 @@ class Wallets(ConnectedMixin, CoinsMixin):
             seen.add(without)
 
             p = spendable.plan(dollars, [a for a in assets if (a.network, a.token) not in without], order)
-            big = {(p.network, u.asset.pool) for u in p.uses if u.sell and u.covers > ALONE * u.asset.depth} - locked
-            if big:                                          # one at a time where payments could take each other's market
-                for k in sorted(big):
+            if not alone and any(u.sell and u.covers > ALONE * u.asset.depth for u in p.uses):
+                # one at a time where payments could take each other's market: every market this wallet could need, in one order
+                alone = True
+                for k in sorted({(a.network, a.pool) for a in assets if a.pool and min(dollars, a.amount * a.price) > ALONE * a.depth}):
                     c.advisory_lock("wallet-sale:" + ":".join(k))
-                locked |= big
                 selling = self._selling(set(ended))
                 assets = [replace(a, sold=selling.get((a.network, a.pool), 0.0)) for a in assets]
                 p = spendable.plan(dollars, [a for a in assets if (a.network, a.token) not in without], order)
@@ -695,6 +701,8 @@ class Wallets(ConnectedMixin, CoinsMixin):
                     logger.warning("wallet %s: a payment on %s was refused: %s", wallet_id, p.network, str(exc)[:200])
             queue += [without | {(p.network, u.asset.token)} for u in p.uses if u.sell]
             queue.append(without | {(a.network, a.token) for a in assets if a.network == p.network})
+        if last[0] == "insufficient_funds" and any(a.sold for a in assets) and spendable.plan(dollars, [replace(a, sold=0.0) for a in assets], order).approved:
+            last = ("market_busy", "")                       # the owner has it: others are selling the same coin right now
         return no(*last)
 
     def _selling(self, but: set[str]) -> dict[tuple[str, str], float]:
@@ -702,11 +710,14 @@ class Wallets(ConnectedMixin, CoinsMixin):
         have don't know of them yet."""
         out: dict[tuple[str, str], float] = {}
         since = (datetime.now(UTC) - timedelta(seconds=JUST)).isoformat()
-        for r in current_connection().fetchall("SELECT tx_id, network, details FROM wallet_transactions WHERE type='debit' AND (status='submitted' OR "
+        known = getattr(self.gw, "known", {})
+        for r in current_connection().fetchall("SELECT tx_id, network, details, status, updated_at FROM wallet_transactions WHERE type='debit' AND (status='submitted' OR "
                                                "(status='confirmed' AND updated_at>%s))", (since,)):
             for u in json.loads(r["details"]).get("uses") or [] if r["tx_id"] not in but else []:
                 if u.get("pool"):
                     k = (r["network"], u["pool"])
+                    if r["status"] == "confirmed" and k in known and datetime.fromisoformat(str(r["updated_at"])).timestamp() < float(known[k]["at"]):
+                        continue
                     out[k] = out.get(k, 0.0) + float(u["worth_usd"])
         return out
 
@@ -754,7 +765,7 @@ class Wallets(ConnectedMixin, CoinsMixin):
         sent = self._sign(p.network, self._contract(w, p.network), data, read[p.network][2])
         details: dict[str, Any] = {"uses": [{"symbol": u.asset.symbol, "covers_usd": round(u.covers, 6), "sold": u.sell,
                                              **({"pool": u.asset.pool, "worth_usd": round(u.worth, 6)} if u.sell else {})} for u in p.uses],
-                                   "claims": claims, "sure": not sales and not self._is_connected(w)}
+                                   "claims": claims, "sure": not sales and not self._is_connected(w) and self._settled_money(w, p.network, read[p.network][2], out)}
         if old:
             was = json.loads(old["details"])
             details |= {"sent": sent[2], "tries": int(was.get("tries") or 1) + 1, "earlier": [*(was.get("earlier") or []), *_hashes(old)]}
@@ -762,7 +773,7 @@ class Wallets(ConnectedMixin, CoinsMixin):
                              "WHERE tx_id=%s AND status='submitted' AND tx_hash=%s",
                              (p.network, d["usdc"], json.dumps(details, sort_keys=True), sent[0], sent[1].nonce, sent[1].raw, sent[1].tx_hash, _now(),
                               old["tx_id"], old["tx_hash"])).rowcount:
-                raise WalletError(409, "changed", "another pass has this payment")
+                raise RuntimeError("another pass has this payment")          # and nothing of this one stays
             self._send(p.network, sent)
             return self.tx_view(c.fetchone("SELECT * FROM wallet_transactions WHERE tx_id=%s", (old["tx_id"],)))      # type: ignore[arg-type]
         tx = self._record(w, "debit", "submitted", reference, p.network, d["usdc"], cents, dest, details, sent=sent)
@@ -773,6 +784,19 @@ class Wallets(ConnectedMixin, CoinsMixin):
         append_audit("wallet_debit", {"wallet_id": w["wallet_id"], "tx_id": tx, "amount": amount, "reference": reference, "to": dest},
                      tenant_id=w["tenant_id"])
         return self.tx_view(row)
+
+    def _settled_money(self, w: dict[str, Any], network: str, at: int | None, out: int) -> bool:
+        """The dollars for this payment are there in blocks that the network won't take back. ``at``: the block they were read
+        at; None: from what is remembered, which is settled already."""
+        if at is None:
+            return True
+        usdc = self._network(network)["usdc"]
+        try:
+            block = max(self._floor(w, network), at - self.gw.depth(network))
+            have = self._ask(network, lambda: self.gw.balance(network, usdc, w["address"], block))
+        except Exception:  # noqa: BLE001 - then it isn't sure
+            return False
+        return have - self._promised(w, network).get(usdc.lower(), 0) >= out
 
     def _found(self, w: dict[str, Any], reference: str, network: str, cents: int, to: str | None) -> dict[str, Any]:
         d = self._network(network)
@@ -1014,13 +1038,15 @@ class Wallets(ConnectedMixin, CoinsMixin):
             self._again(db, r, first)
         elif state == "failed" and self._replan(db, r, upto[0]):
             return "open"
+        if state == "failed" and r["type"] == "debit" and r["status"] == "submitted" and (there := self._made_elsewhere(db, r)):
+            return there
         if state not in ("confirmed", "failed"):
             return state
         with db.transaction("*") as c:
             now = _now()
             details = json.dumps({**json.loads(r["details"]), "block": upto[0]}, sort_keys=True)       # ``_floor``
-            n = c.execute("UPDATE wallet_transactions SET status=%s, reason=%s, updated_at=%s, details=%s WHERE tx_id=%s AND status=%s",
-                          (state, reason, now, details, r["tx_id"], r["status"])).rowcount
+            n = c.execute("UPDATE wallet_transactions SET status=%s, reason=%s, updated_at=%s, details=%s WHERE tx_id=%s AND status=%s AND tx_hash=%s",
+                          (state, reason, now, details, r["tx_id"], r["status"], r["tx_hash"])).rowcount    # what was judged, not what another pass sent since
             if n:                                            # its set-up too: a balance from before that block counts as old
                 self._touched.add((r["wallet_id"], r["network"]))
             if n and r["reference"].startswith("connect:") and r["type"] == "create":
@@ -1028,6 +1054,23 @@ class Wallets(ConnectedMixin, CoinsMixin):
             if n and r["type"] != "create":
                 self._event({**r, "status": state, "reason": reason, "updated_at": now}, f"wallet.{r['type']}.{state}")
         return state
+
+    def _made_elsewhere(self, db: Any, r: dict[str, Any]) -> str | None:
+        """Before a payment is called failed: a restored database may not know that it was made again on another network."""
+        with db.transaction("*"):
+            w = self._row(r["wallet_id"], None)
+        did = chain.debit_id(r["wallet_id"], r["reference"])
+        for n in self.gw.networks():
+            if n == r["network"] or not self._contract(w, n) or not self.gw.says(n, self._contract(w, n), self._debited(w, did)):
+                continue
+            block = self.gw.at(n, 0)
+            with db.transaction("*") as c:
+                now, x = _now(), json.loads(r["details"])
+                if c.execute("UPDATE wallet_transactions SET status='confirmed', reason='found_on_chain', network=%s, details=%s, updated_at=%s WHERE tx_id=%s "
+                             "AND status='submitted' AND tx_hash=%s", (n, json.dumps({**x, "block": block}, sort_keys=True), now, r["tx_id"], r["tx_hash"])).rowcount:
+                    self._event({**r, "status": "confirmed", "reason": "found_on_chain", "network": n, "updated_at": now}, "wallet.debit.confirmed")
+            return "confirmed"
+        return None
 
     def _replan(self, db: Any, r: dict[str, Any], block: int) -> bool:
         """A payment that sells a coin can be turned back in the block: the market moved in the seconds in between, or its
@@ -1044,15 +1087,15 @@ class Wallets(ConnectedMixin, CoinsMixin):
                 if row is None or row["status"] != "submitted" or row["tx_hash"] != r["tx_hash"]:
                     return True                              # another pass has it
                 cents = int(r["amount"])
-                self._decide(w, chain.debit_id(w["wallet_id"], r["reference"]), cents, _text(cents, 6), r["reference"], r["counterparty"], (row, block))
+                try:
+                    self._decide(w, chain.debit_id(w["wallet_id"], r["reference"]), cents, _text(cents, 6), r["reference"], r["counterparty"], (row, block))
+                except WalletError as exc:                   # a network didn't answer, or the wallet is being set up there, which must stay ordered
+                    logger.warning("payment %s was turned back and not planned again yet: %s", r["tx_id"], exc)
+                    return True
             logger.warning("payment %s was turned back on %s and is on its way again", r["tx_id"], r["network"])
-            return True
-        except CannotPay as exc:
-            logger.warning("payment %s was turned back on %s, and can't be made again: %s", r["tx_id"], r["network"], exc)
-            return False
-        except WalletError as exc:                           # a network didn't answer: at the next pass
-            logger.warning("payment %s was turned back and not planned again yet: %s", r["tx_id"], exc)
-            return True
+        except CannotPay as exc:                             # not now: a coin that just moved has no price for a while
+            logger.warning("payment %s was turned back on %s, and can't be made again yet: %s", r["tx_id"], r["network"], exc)
+        return True
 
     def _holes(self, db: Any, network: str, sender: str, first: int, end: int) -> list[int]:
         """Numbers in this range that no transaction of ours has, or will have: looked up while nobody can take one."""
