@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "Markets: a sale after a loan's end is logged",
+  "note": "Markets: a coin that rarely trades is priced when two exchanges quote the same (XPL)",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",
