@@ -58,7 +58,7 @@ def test_a_coin_pays_through_the_networks_own_pools(name: str, sqlite: World, mo
         monkeypatch.setenv("CRI_WALLETS_PRICE_KEY", hex(net.key["price_signer"]))
         dec = f["usdc_decimals"]
         net.record.update(usdc_decimals=dec, start_block=int(rpc.request(chain_tests.RPC, "eth_blockNumber", []), 16),
-                          sell={"adapter": net.adapter, "router": f["router"], "quoter": f["quoter"], "via": f["via"]},
+                          sell={"adapter": net.adapter, "router": f["router"], "quoter": f["quoter"], "via": f["via"], **{k: f[k] for k in ("legacy", "fees") if k in f}},
                           tokens=[{"symbol": "USDC", "token": f["usdc"], "decimals": dec}, {"symbol": f["coin"], "token": C.NATIVE, "decimals": 18, "least": 10**15, "price": f["coin"]}])
         service = Wallets(Real(f["rpc"]))
         monkeypatch.setattr(prices, "LOOK_TIME", 240.0)                          # public nodes are slow, and every route is new

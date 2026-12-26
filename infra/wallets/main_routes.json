@@ -253,13 +253,20 @@
    "usdc_decimals": 6,
    "wrapped_native": "0x4200000000000000000000000000000000000006",
    "coin": "ETH",
-   "router": "0x177778F19E89dD1012BdBe603F144088A95C4B53",
-   "quoter": "0x96b572D2d880cf2Fa2563651BD23ADE6f5516652",
+   "router": "0x63951637d667f23D5251DEdc0f9123D22d8595be",
+   "quoter": "0x3FA596fAC2D6f7d16E01984897Ac04200Cb9cA05",
    "via": [
     "0x0200C29006150606B650577BBE7B6248F58470c1"
    ],
    "tokens": [],
-   "thin": true
+   "legacy": true,
+   "fees": [
+    1,
+    50,
+    100,
+    200
+   ],
+   "note": "Velodrome Slipstream: the path holds tick spacings, not fees. Addresses from a third party's guide, checked here by a real sale on a copy of the network; compare them with Velodrome's own list before a hub uses them."
   },
   "xlayer": {
    "rpc": "https://rpc.xlayer.tech",
