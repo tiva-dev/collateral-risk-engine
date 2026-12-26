@@ -2,5 +2,5 @@
   "environment": "staging",
   "action": "plan",
   "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app",
-  "note": "26 Dec 2026, plan: alarms for the on-chain keeper (markets_alarm, silent watcher). The key vault stays off."
+  "note": "26 Dec 2026, plan again: the key readers as renames. Alarms for the on-chain keeper; the key vault stays off."
 }
