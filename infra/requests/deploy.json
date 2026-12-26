@@ -4,7 +4,7 @@
   "run_jobs": [],
   "src1_e2e": true,
   "report_only": false,
-  "note": "Tiva wallets: any coin can pay, coin deposits, fixes from the agents' review (migrations 30, 31)",
+  "note": "Tiva wallets: the third round's fixes",
   "lombard_members": [
     {
       "tenant_id": "tiva-finance-demo",
