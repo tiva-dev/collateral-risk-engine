@@ -29,6 +29,7 @@ from app.platform import webhooks
 from app.platform.audit import append_audit
 from app.platform.db import current_connection
 from app.wallets import chain, hubwatch, spendable
+from app.wallets.coins import CoinsMixin
 from app.wallets.connected import ConnectedMixin
 from app.wallets.gateway import Gateway, GatewayError, NotSetUp, Signed
 
@@ -133,7 +134,7 @@ class Lane:
         return x.result(timeout=max(0.0, start + most - time.monotonic()))
 
 
-class Wallets(ConnectedMixin):
+class Wallets(ConnectedMixin, CoinsMixin):
     def __init__(self, gateway: Gateway | None = None) -> None:
         self.gw = gateway or Gateway()
         self._counted: dict[tuple[str, str], float] = {}    # when the operator's number was last compared with the network's
@@ -891,7 +892,7 @@ class Wallets(ConnectedMixin):
             details = json.dumps({**json.loads(r["details"]), "block": upto[0]}, sort_keys=True)       # ``_floor``
             n = c.execute("UPDATE wallet_transactions SET status=%s, reason=%s, updated_at=%s, details=%s WHERE tx_id=%s AND status=%s",
                           (state, reason, now, details, r["tx_id"], r["status"])).rowcount
-            if n and r["type"] != "create":
+            if n:                                            # its set-up too: a balance from before that block counts as old
                 self._touched.add((r["wallet_id"], r["network"]))
             if n and r["reference"].startswith("connect:") and r["type"] == "create":
                 self._event({**r, "status": state, "reason": reason, "updated_at": now}, f"wallet.connection.{state}")
@@ -953,6 +954,7 @@ class Wallets(ConnectedMixin):
                         break
             self._failures[n] = 0
             self._try_missed(db, n, out, got)
+            self._coins(db, n, until, out, got)
         except Exception as exc:  # noqa: BLE001 - this network's trouble, not the others'
             self._failures[n] = self._failures.get(n, 0) + 1
             size = self._range.get(n, SCAN_BLOCKS)
@@ -999,7 +1001,7 @@ class Wallets(ConnectedMixin):
                 return False                                 # another pass did this range
             self._store(n, found, ours, out, got)
             c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,%s) ON CONFLICT (network) DO UPDATE SET block=excluded.block", (key, last))
-            known = c.fetchall("SELECT * FROM wallet_transactions WHERE network=%s AND type='deposit' AND status='confirmed' AND created_at>%s",
+            known = c.fetchall("SELECT * FROM wallet_transactions WHERE network=%s AND type='deposit' AND status='confirmed' AND tx_hash<>'' AND created_at>%s",
                                (n, (datetime.now(UTC) - timedelta(days=1)).isoformat())) if again else []
         here = {x["tx_hash"] for x in found}
         for r in known:
@@ -1100,6 +1102,8 @@ class Wallets(ConnectedMixin):
         dec = listed.get(x["token"].lower())
         if dec is None:
             return 0                                        # anyone can send junk tokens: only listed ones are recorded
+        if self._in_first_look(w, network, x["token"], int(x["block"])):
+            return 0
         for old in c.fetchall("SELECT tx_id, reference FROM wallet_transactions WHERE wallet_id=%s AND type='deposit' AND tx_hash=%s AND token=%s "
                               "AND amount=%s", (w["wallet_id"], x["tx_hash"], x["token"], str(x["amount"]))):
             if int(old["reference"].rsplit(":", 1)[1]) not in logs:            # the same one, in another place of another block

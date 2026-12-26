@@ -68,7 +68,8 @@ class Net:
         first = self.deploy()
         assert self.deploy() == first, "a second run changed something"
         self.record: dict[str, Any] = {"rpc": RPC, "chain_id": CHAIN_ID, "hub": first["hub"], "usdc": first["usdc"], "usdc_decimals": 6, "wrapped_native": C.NATIVE,
-                       "master": first["master"], "connected": first["connected"], "start_block": 0, "depth": 2, "tokens": [{"symbol": "USDC", "token": first["usdc"], "decimals": 6}]}
+                       "master": first["master"], "connected": first["connected"], "start_block": 0, "depth": 2, "tokens": [{"symbol": "USDC", "token": first["usdc"], "decimals": 6},
+                                                 {"symbol": "ETH", "token": C.NATIVE, "decimals": 18, "least": 10**15}]}
         patch.setattr(C, "networks", lambda: {"rehearsal": self.record})
 
     def at(self, who: str) -> str:
@@ -98,6 +99,9 @@ class Net:
     def pay(self, to: str, dollars: float) -> None:
         self.send("owner", self.record["usdc"], "mint(address,uint256)", to, int(dollars * 1e6))
 
+    def give(self, to: str, coin: str) -> None:
+        subprocess.run(["cast", "send", to, "--value", coin, "--rpc-url", self.url, "--private-key", f"0x{self.key['payer']:064x}"], check=True, capture_output=True)
+
     def usdc(self, who: str) -> float:
         return rpc.balance_of(RPC, self.record["usdc"], who) / 1e6
 
@@ -122,7 +126,7 @@ def net() -> Iterator[Net]:
 
 @pytest.fixture
 def world(sqlite: World, net: Net) -> World:
-    routes.use(Wallets(Gateway()))
+    routes.use(Wallets(Gateway()))                                               # with the looks at balances on
     sqlite.tick()                                                                # sets where scanning starts
     return sqlite
 
@@ -289,7 +293,7 @@ def test_a_payment_is_decided_well_under_a_second_on_a_slow_network(world: World
     finally:
         net.lag = 0.0
     print(f"REHEARSAL at 150 ms an answer, payments took {', '.join(f'{t * 1000:.0f}' for t in took)} ms", flush=True)
-    assert max(took) < 0.9
+    assert max(took) < 0.75                                                      # the first one too
     passes(w, net)
     assert net.usdc(one["address"]) == 70
 
@@ -302,3 +306,39 @@ def test_a_change_to_the_hub_is_told_once(world: World, net: Net, capsys: pytest
     out = [json.loads(x) for x in capsys.readouterr().out.splitlines() if "wallets_alarm" in x]
     assert len(out) == 1 and len(out[0]["say"]) == 1
     assert "URGENT: a new guardian" in out[0]["say"][0] and net.at("payer") in out[0]["say"][0]
+
+
+def test_the_networks_own_coin_and_money_that_came_before_the_wallet(world: World, net: Net) -> None:
+    w = world
+    ref = C.onchain_ref("a", "early")
+    early = C.wallet_address(net.record["hub"], net.at("user"), ref)
+    net.pay(early, 12)                                                           # before anyone asked for this wallet
+    passes(w, net, 2)
+    one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "early", "owner": net.at("user")}, 201)
+    assert one["address"] == early
+
+    def came() -> list[tuple[str, str]]:
+        rows = w.call("a", "GET", f"/wallets/v1/transactions?wallet_id={one['wallet_id']}&type=deposit")["transactions"]
+        return [(r["token"], r["amount"]) for r in reversed(rows)]
+    passes(w, net)
+    assert came() == [(net.record["usdc"], "12.000000")] and Gateway().deployed("rehearsal", early)
+    net.pay(early, 3)
+    net.give(early, "2ether")
+    passes(w, net)
+    assert sorted(came()) == sorted([(net.record["usdc"], "12.000000"), (net.record["usdc"], "3.000000"), (C.NATIVE, "2." + "0" * 18)])
+
+    t = w.call("a", "POST", f"/wallets/v1/wallets/{one['wallet_id']}/transfers", {"network": "rehearsal", "token": "ETH", "amount": "0.5", "to": net.at("holder")})
+    m = t["typed_data"]["message"]
+    digest = C.transfer_digest(CHAIN_ID, early, m["token"], int(m["amount"]), m["to"], int(m["nonce"]), int(m["deadline"]))
+    assert w.call("a", "POST", f"/wallets/v1/transfers/{t['tx_id']}/signature", {"signature": "0x" + C.sign(net.key["user"], digest).hex()})["status"] == "submitted"
+    passes(w, net, 6)
+    assert len(came()) == 3                                                      # half an ether out is not a deposit, nor hides one
+
+    treasury = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "treasury", "ref": "coin-t", "owner": net.at("user")}, 201)
+    child = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "child", "ref": "coin-c", "parent_id": treasury["wallet_id"]}, 201)
+    passes(w, net, 2)
+    net.give(child["address"], "1ether")
+    passes(w, net, 9)
+    assert int(rpc.request(RPC, "eth_getBalance", [treasury["address"], "latest"]), 16) == 10**18
+    rows = w.call("a", "GET", f"/wallets/v1/transactions?wallet_id={treasury['wallet_id']}&type=deposit")["transactions"]
+    assert rows == []                                                            # the partner heard of it at the child

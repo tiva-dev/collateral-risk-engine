@@ -80,6 +80,21 @@ CREATE TABLE IF NOT EXISTS wallet_known (
 );
 """
 
+# A balance as last looked at, to see deposits that leave no log (app/wallets/coins.py). For a token only the first look.
+M30 = """
+CREATE TABLE IF NOT EXISTS wallet_seen (
+  wallet_id TEXT NOT NULL REFERENCES wallet_accounts(wallet_id),
+  tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+  network TEXT NOT NULL,
+  token TEXT NOT NULL,
+  units TEXT NOT NULL,
+  block INTEGER NOT NULL,
+  first_block INTEGER NOT NULL,
+  PRIMARY KEY (wallet_id, network, token)
+);
+CREATE INDEX IF NOT EXISTS wallet_seen_oldest ON wallet_seen(network, token, block);
+"""
+
 
 def rls(tables: tuple[str, ...] = ("wallet_accounts", "wallet_transactions")) -> str:
     return "".join(f"""

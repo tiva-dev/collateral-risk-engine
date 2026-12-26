@@ -199,6 +199,8 @@ def w():
                          lending_permitted=False, execution_permitted=False, webhook_allow_http=False)
     fake = FakeChain()
     routes.use(Wallets(fake))                                               # type: ignore[arg-type]
+    # ``fund`` sets a balance without a deposit; the tests of deposits seen in the balance switch the looks on
+    routes.service()._coins = lambda *x: None                               # type: ignore[method-assign]
     yield World(TestClient(create_app_for(s, db)), db, keys, fake)
     routes.use(None)
     db.close()
@@ -1292,3 +1294,93 @@ def test_a_known_balance_on_a_network_that_is_down_leaves_the_others(w: World, m
     monkeypatch.setattr(w.chain, "balance", lambda n, t, h, b, real=w.chain.balance: real(n, t, h, b) if n == "arbitrum" else (_ for _ in ()).throw(OSError()))
     monkeypatch.setattr(w.chain, "estimate", lambda n, *x, real=w.chain.estimate: real(n, *x) if n == "arbitrum" else (_ for _ in ()).throw(OSError()))
     assert w.debit(a, "20", "t2")["network"] == "arbitrum"
+
+
+# ---------------------------------------------------------------------------- deposits that leave no log (26 Dec 2026)
+
+ETHER = 10**18
+
+
+@pytest.fixture()
+def coin(w: World, monkeypatch: pytest.MonkeyPatch) -> World:
+    nets = {"base": {**NETS["base"], "tokens": [*NETS["base"]["tokens"], {"symbol": "ETH", "token": chain.NATIVE, "decimals": 18, "least": ETHER // 1000}]}}
+    monkeypatch.setattr(w.chain, "networks", lambda: nets)
+    del routes.service()._coins
+    return w
+
+
+def _came_in(w: World, a: dict[str, Any]) -> list[tuple[str, str]]:
+    rows = w.call("a", "GET", f"/wallets/v1/transactions?wallet_id={a['wallet_id']}&type=deposit")
+    return [(r["token"], r["amount"]) for r in reversed(rows["transactions"])]
+
+
+def _pass(w: World, blocks: int = 20) -> None:
+    w.chain.block += blocks
+    w.tick()
+
+
+def test_a_networks_own_coin_is_recorded_once_for_each_time_it_comes(coin: World):
+    w, a = coin, coin.wallet()
+    _pass(w)
+    assert _came_in(w, a) == []
+    w.fund(a, chain.NATIVE, 1)
+    _pass(w)
+    _pass(w)
+    assert _came_in(w, a) == [(chain.NATIVE, "1." + "0" * 18)]
+    w.fund(a, chain.NATIVE, 3)
+    _pass(w)
+    assert [x[1][:2] for x in _came_in(w, a)] == ["1.", "2."]
+
+
+def test_what_was_there_before_the_wallet_is_recorded_once(coin: World):
+    w = coin
+    a = w.wallet(deploy=False)
+    w.fund(a, USDC, 70)
+    w.chain.logs.append({"n": "base", "block": 130, "token": USDC, "from": SHOP, "to": a["address"], "amount": 20_000_000, "tx_hash": "0xl", "log": 0})
+    w.chain.block = 120                                                      # 50 before, with nobody watching; 20 come in block 130
+    w.fund(a, USDC, 50)
+    w.tick()
+    w.fund(a, USDC, 70)
+    for _ in range(4):
+        _pass(w)
+    assert sorted(x[1] for x in _came_in(w, a)) == ["20.000000", "50.000000"]
+    with w.db.transaction("*") as c:                                         # every block read again, as the second look does
+        c.execute("DELETE FROM wallet_scan")
+    w.chain.logs.append({"n": "base", "block": 5, "token": USDC, "from": SHOP, "to": a["address"], "amount": 50_000_000, "tx_hash": "0xe", "log": 0})
+    _pass(w)
+    assert len(_came_in(w, a)) == 2                                          # the 50 are in block 5, and counted already
+
+
+def _row_of(w: World, a: dict[str, Any], typ: str, block: int, amount: int, **k: Any) -> None:
+    s = routes.service()
+    with w.db.transaction("*"):
+        s._record(s._row(a["wallet_id"], None), typ, "confirmed", f"x{block}{typ}", "base", k.get("token", chain.NATIVE), amount, k.get("to", SHOP),
+                  {"decimals": 18, "block": block, **k.get("details", {})}, tx_hash=f"0x{block}{typ}")
+
+
+def test_our_own_transactions_are_not_deposits_and_hide_none(coin: World):
+    w, a = coin, coin.wallet()
+    w.fund(a, chain.NATIVE, 5)
+    _pass(w)
+    at = w.chain.block
+    w.fund(a, chain.NATIVE, 4)                                       # two left, one came
+    _row_of(w, a, "transfer", at + 3, 2 * ETHER)
+    w.chain.mined_[f"0x{at + 3}transfer"] = at + 2
+    _pass(w)
+    assert [x[1][:2] for x in _came_in(w, a)] == ["5.", "1."]
+    at = w.chain.block
+    w.fund(a, chain.NATIVE, 6)                                       # a child swept two into it: its partner heard of them there
+    child = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "c", "owner": USER}, 201)
+    _row_of(w, child, "sweep", at + 3, 2 * ETHER, to=a["address"])
+    w.chain.mined_[f"0x{at + 3}sweep"] = at + 2
+    _pass(w)
+    assert len(_came_in(w, a)) == 2
+    at = w.chain.block
+    w.fund(a, chain.NATIVE, 7)                                       # a sale of the coin, of which some was wrapped already
+    _row_of(w, a, "debit", at + 3, 100, token=USDC, details={"claims": {chain.NATIVE: str(ETHER)}})
+    w.chain.mined_[f"0x{at + 3}debit"] = at + 2
+    _pass(w)
+    assert len(_came_in(w, a)) == 2                                          # nothing is claimed that can't be known
+    w.fund(a, chain.NATIVE, 8)
+    _pass(w)
+    assert len(_came_in(w, a)) == 3                                          # and it goes on from there
