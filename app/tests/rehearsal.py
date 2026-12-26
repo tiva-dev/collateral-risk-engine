@@ -232,7 +232,7 @@ class Chain:
         self.down = False
         for s, p in START.items():
             self.send("owner", self.oracle[s], "set(uint256)", int(p * 1e6) * 10 ** (36 - DECIMALS[s]))
-        for cache in (keeper._compared, keeper._done, keeper._wanted_now, Q._known, rpc._waiting, alarms._since):
+        for cache in (keeper._compared, keeper._done, keeper._wanted_now, Q._known, rpc._waiting, rpc._sent, alarms._since):
             cache.clear()
 
     def stop(self) -> None:

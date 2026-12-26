@@ -21,6 +21,8 @@ GAS_CEILING_GWEI = {1: 300, 11155111: 300}      # what we pay at most, whatever 
 DEFAULT_CEILING_GWEI = 2_000
 STUCK_AFTER = 600                    # seconds: then the next transaction replaces the one everything waits behind
 _waiting: dict[tuple[int, str], tuple[int, float]] = {}
+LAG = 60                             # seconds a node behind a public RPC may not know yet what we sent through another one
+_sent: dict[tuple[int, str], tuple[int, float]] = {}         # the last number we used, and when
 _one_at_a_time = threading.Lock()
 _locks: dict[tuple[int, str], threading.Lock] = {}
 
@@ -158,6 +160,9 @@ def _send(rpc: str, chain_id: int, key: int, sender: str, to: str, data: bytes, 
     price = gas_price(rpc, chain_id)
     nonce = int(request(rpc, "eth_getTransactionCount", [sender, "pending"]), 16)
     mined = int(request(rpc, "eth_getTransactionCount", [sender, "latest"]), 16)
+    last = _sent.get((chain_id, sender))
+    if last and time.time() - last[1] < LAG:             # else a node that lags gives the same number twice, and the second
+        nonce = max(nonce, last[0] + 1)                  # transaction is refused, or takes the place of the first (a margin call)
     seen = _waiting.get((chain_id, sender))
     if nonce <= mined:
         _waiting.pop((chain_id, sender), None)
@@ -167,4 +172,6 @@ def _send(rpc: str, chain_id: int, key: int, sender: str, to: str, data: bytes, 
         nonce, price = mined, min(price * 3 // 2, gas_ceiling(chain_id))
         _waiting[(chain_id, sender)] = (mined, time.time())       # the next one waits behind this, and doesn't replace it
     raw = evm.sign_legacy_tx(key, nonce=nonce, gas_price=price, gas=gas, to=to, value=value, data=data, chain_id=chain_id)
-    return str(request(rpc, "eth_sendRawTransaction", ["0x" + raw.hex()]))
+    out = str(request(rpc, "eth_sendRawTransaction", ["0x" + raw.hex()]))
+    _sent[(chain_id, sender)] = (nonce, time.time())
+    return out
