@@ -65,7 +65,7 @@ class Net:
             rpc.request(RPC, "anvil_setBalance", [evm.address_of(k), hex(10**21)])
         first = self.deploy()
         assert self.deploy() == first, "a second run changed something"
-        self.record = {"rpc": RPC, "chain_id": CHAIN_ID, "hub": first["hub"], "usdc": first["usdc"], "usdc_decimals": 6, "wrapped_native": C.NATIVE,
+        self.record: dict[str, Any] = {"rpc": RPC, "chain_id": CHAIN_ID, "hub": first["hub"], "usdc": first["usdc"], "usdc_decimals": 6, "wrapped_native": C.NATIVE,
                        "master": first["master"], "start_block": 0, "depth": 2, "tokens": [{"symbol": "USDC", "token": first["usdc"], "decimals": 6}]}
         patch.setattr(C, "networks", lambda: {"rehearsal": self.record})
 
