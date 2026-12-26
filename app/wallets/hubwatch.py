@@ -106,6 +106,8 @@ def _one(gw: Any, db: Any, n: str, d: dict[str, Any], st: dict[str, Any]) -> int
                 c.execute("INSERT INTO wallet_scan (network, block) VALUES (%s,%s) ON CONFLICT (network) DO UPDATE SET block=excluded.block", (key, last))
             if last == head:
                 st["since"] = time.time()                    # up to date, though a fast network has new blocks again
+            if last - first + 1 < st["blocks"]:
+                continue                                     # fewer were asked: that says nothing about the limit
             st["good"] = st["blocks"]
             st["blocks"] = min(BLOCKS if time.time() > st.get("until", 0.0) else st["top"], st["blocks"] * 2)
     except Exception as exc:  # noqa: BLE001 - this network's trouble, not the others'
