@@ -59,6 +59,22 @@ Because a new operator or price signer also waits two days, a spare of each must
 
 USDC is spent first, then the user's chosen order, then the cheapest to sell. One payment uses one network, and the money lands in the Master wallet's address there.
 
+## Paying with any coin
+
+The payment goes out in USDC, and in the same transaction just enough of the coin is sold to cover it. If the sale brings too little, nothing happens at all. What a coin can pay for is worked out ahead by the worker, every 20 seconds where someone holds coins (`app/wallets/prices.py`):
+
+- **Price:** from an exchange, for coins that have one. Otherwise from the network's own pools.
+- **What the pools really pay** for 100, 1,000, 10,000 and 50,000 dollars' worth, and by which route. The best route is looked for again every hour.
+- **How much it moves:** the wilder of the last day and the last hour. A coin that no exchange lists has to be watched for a day before it can pay in full.
+
+A price older than a minute counts as none, and so does one where the exchange and the pools are more than 3% apart. If a sale is refused at the last moment, the payment is made from the owner's other coins on that network or another.
+
+The worker signs each price with a key of its own, `CRI_WALLETS_PRICE_KEY`, and the contract refuses a sale that brings more than 5% less than a signed price. The service that takes payments never has that key.
+
+A network's record says how to sell there: `sell` with the adapter, the router, the quoter and the tokens a route may pass through. A coin's `price` is its name on the exchanges.
+
+On copies of the main networks, with their real pools, a wallet holding only the network's own coin paid 25 dollars on Ethereum, Arbitrum, Optimism, Base, Polygon, Avalanche, BNB Chain, Unichain and Monad (`app/tests/test_wallets_fork.py`, 26 December 2026). Of 200 dollars in the coin, 195 to 196 could be spent at once.
+
 ## Connected wallets
 
 The user approves `ConnectedWallets` for the tokens they want to spend and signs once per network with a daily limit. The limit covers the payments and whatever sales lose to their price, by UTC date. Nobody can lock money in someone else's wallet, so if it has moved by the time of the tap, the payment is declined.
@@ -106,9 +122,9 @@ Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.d
 ## Not done yet
 
 1. Deploy to the test networks, with the operator's and price keys as new secrets. The script is ready (`wallets/script/DeployWallets.s.sol`). On a private chain it sets up a network, and the service then takes a deposit, a payment, an owner's transfer and a sweep through the real contracts; a removed operator key can pay nothing (`app/tests/test_wallets_chain.py`).
-2. Live prices, depth and sale routes for assets other than USDC. Until then the API counts only USDC as spendable.
+2. Done on 26 December 2026: live prices, depth and sale routes, so that any coin can pay (see "Paying with any coin"). Still to come: routes on pools other than Uniswap v3's kind, and tokenized stocks.
 3. Done on 26 December 2026: the API for connected wallets.
-4. Done on 26 December 2026: fast payments. The balance last read is kept, and only Tiva's transactions take money out of a Tiva wallet, so it can only be too low. A payment that its USDC covers is decided from it, and the network only checks it. With 150 ms for every answer a payment takes about 0.35 s, the first one included. When the network's fee and our transaction number have to be looked up as well, it is up to 0.8 s. A payment from a connected wallet, or one that sells an asset, still reads the network first.
+4. Done on 26 December 2026: fast payments. The balance last read is kept, and only Tiva's transactions take money out of a Tiva wallet, so it can only be too low. A payment that its USDC covers is decided from it, and the network only checks it. With 150 ms for every answer a payment takes about 0.35 s, the first one included. When the network's fee and our transaction number have to be looked up as well, it is up to 0.8 s. A payment from a connected wallet, or one that sells a coin, still reads the network first and takes about 0.8 s.
 5. Done on 26 December 2026: deposits of a network's own coin, and money sent to an address before its wallet was created with us. They leave no log, so they are seen in the balance: each look is remembered with its block, and a rise that our own transactions don't explain is a deposit (`app/wallets/coins.py`). It has no sender and no transaction hash. If the coin was also sold for a payment between two looks, the balance is right but a deposit in that minute gets no entry. One pass looks at 300 wallets a network, the longest unseen first, so with many wallets such a deposit takes longer to show. More than that needs one question for many balances.
 6. Known limits: an NFT sent to a wallet can't be taken out. Deposits under a dollar, and of tokens without a minimum (`least`) in the network's record, are recorded, but don't set up a contract or get swept. A network added later starts with the hub's first owner, so that key must stay safe even after it is replaced.
 7. A signature of more than a few hundred bytes (large multisigs) can make a transfer fail for want of gas; it is then `failed` and nothing leaves.

@@ -16,7 +16,7 @@ from app.wallets import chain
 logger = logging.getLogger("cri.wallets")
 
 LOOKS = 300                          # balances of the coin read in one pass on one network, the longest unseen first
-FIRST = 200                          # wallets seen for the first time in one pass on one network
+FIRST = 200                          # wallets seen for the first time in one pass on one network, for each token
 
 
 class CoinsMixin:
@@ -26,9 +26,11 @@ class CoinsMixin:
         d = self._network(n)                                                                  # type: ignore[attr-defined]
         with db.transaction("*") as c:
             at = c.fetchone("SELECT block FROM wallet_scan WHERE network=%s", (n,))
-            new = c.fetchall("SELECT w.wallet_id, t.token FROM wallet_accounts w CROSS JOIN (" + " UNION ALL ".join("SELECT CAST(%s AS TEXT) AS token" for _ in d["tokens"])
-                             + ") t WHERE w.kind<>'connected' AND NOT EXISTS (SELECT 1 FROM wallet_seen s WHERE s.wallet_id=w.wallet_id AND s.network=%s "
-                             "AND s.token=t.token) ORDER BY w.created_at LIMIT %s", (*(t["token"] for t in d["tokens"]), n, FIRST)) if at else []
+            new: list[dict[str, Any]] = []
+            for t in d["tokens"] if at else []:
+                new += [{**r, "token": t["token"]} for r in c.fetchall(
+                    "SELECT w.wallet_id FROM wallet_accounts w WHERE w.kind<>'connected' AND NOT EXISTS (SELECT 1 FROM wallet_seen s WHERE "
+                    "s.wallet_id=w.wallet_id AND s.network=%s AND s.token=%s) ORDER BY w.created_at LIMIT %s", (n, t["token"], FIRST))]
             coin = c.fetchall("SELECT s.* FROM wallet_seen s WHERE s.network=%s AND s.token=%s ORDER BY s.block LIMIT %s", (n, chain.NATIVE, LOOKS))
         if at:                                               # up to where deposits were scanned, and no further: the scan does the rest
             jobs: list[tuple[dict[str, Any], int, int | None]] = [(r, int(at["block"]), None) for r in new]
