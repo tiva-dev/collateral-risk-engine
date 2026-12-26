@@ -169,7 +169,7 @@ class Prices:
         except Exception:  # noqa: BLE001 - then the other exchange
             logger.info("%s: no price from the first exchange", symbol)
         hit = self._second.get(symbol)                       # it takes one question a second: not every coin at every look
-        if hit and time.time() - hit.at < 2 * EVERY:
+        if hit and time.time() - hit.at < 1.5 * EVERY:
             return hit
         end = time.monotonic() + EXCHANGE_TIME
         with self._slowly:
@@ -214,7 +214,11 @@ class Prices:
             except Exception as exc:  # noqa: BLE001 - this token has no fresh price then, and can't pay
                 self._say(n, t["symbol"], str(exc)[:200])
         at = time.time()                                     # before the pools are asked: a price is never younger than it says
-        paid = self.gw.pool_quotes(n, [(path, u) for *_, path, units in jobs for u in units])
+        asks = [(path, u) for *_, path, units in jobs for u in units]
+        paid = self.gw.pool_quotes(n, asks)
+        missed = [i for i, x in enumerate(paid) if x is None]           # one coin's large sale can use up the gas of the others' questions
+        for i, x in zip(missed, self.gw.pool_quotes(n, [asks[i] for i in missed]), strict=True):
+            paid[i] = x
         done = 0
         for i, (t, out, path, units) in enumerate(jobs):
             try:

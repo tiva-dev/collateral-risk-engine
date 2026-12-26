@@ -1700,3 +1700,154 @@ def test_a_turned_back_receipt_counts_only_when_its_number_is_used(monkeypatch: 
     g = _gateway(monkeypatch, lambda m, p: {"blockNumber": hex(90), "status": "0x0"} if m == "eth_getTransactionReceipt" else "0x" + "0" * 64)
     assert g.outcome("base", ["0xh"], 7, (100, 7), (SHOP, b"", None)) == "open"
     assert g.outcome("base", ["0xh"], 7, (100, 8), (SHOP, b"", None)) == "failed"
+
+
+# ---------------------------------------------------------------------------- the third round, on the fixes of the second
+
+def _aged(w: World, seconds: float) -> None:
+    from datetime import UTC, datetime, timedelta
+    with w.db.transaction("*") as c:
+        c.execute("UPDATE wallet_transactions SET updated_at=%s", ((datetime.now(UTC) - timedelta(seconds=seconds)).isoformat(),))
+
+
+def test_a_payment_settling_while_another_is_decided_is_not_forgotten(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    a, s = w.wallet(), routes.service()
+    w.fund(a, USDC, 100)
+    _known(w, a)
+    one = w.debit(a, "60", "one")
+    floor, hit = s._floor, [False]
+
+    def settles(row: dict[str, Any], n: str) -> int:
+        out = floor(row, n)
+        if not hit[0]:                                                        # the worker, right after this was read
+            hit[0] = True
+            w.fund(a, USDC, 40)
+            with w.db.transaction("*") as c:
+                c.execute("UPDATE wallet_transactions SET status='confirmed', details=%s WHERE tx_id=%s", (json.dumps({"block": 500}), one["tx_id"]))
+        return out
+    monkeypatch.setattr(s, "_floor", settles)
+    with w.db.transaction("*"):
+        got = s._quick(s._row(a["wallet_id"], None), 50 * 10**6)
+    assert got is None
+
+
+@pytest.mark.parametrize("resent", [False, True])
+def test_a_payment_moves_to_another_network_only_from_a_deep_block(w: World, resent: bool) -> None:
+    a = w.wallet()
+    w.fund(a, WIKI, 1_000_000)
+    t = w.debit(a, "25", "tap")
+    first = t["tx_hash"]
+    if resent:                                                                # the same number at a higher price, and then the first one is mined
+        w.chain.latest = 0
+        _aged(w, 301)
+        w.tick()
+        assert _tx(w, t)["tx_hash"] != first
+    other = "arbitrum" if t["network"] == "base" else "base"
+    w.fund(a, WIKI, 0, t["network"])
+    w.fund(a, USDC, 100, other)
+    w.chain.state[first] = "failed"
+    w.tick()                                                                  # this node has no receipt: that says nothing
+    assert _tx(w, t)["network"] == t["network"]
+    w.chain.mined_[first] = w.chain.block - 3
+    w.tick()
+    assert _tx(w, t)["network"] == t["network"]
+    w.chain.block += 15
+    w.tick()
+    assert _tx(w, t)["network"] == other
+
+
+def test_a_network_that_is_down_holds_up_no_settling_elsewhere(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    ts = []
+    for i in range(4):
+        a = w.wallet(ref=f"u{i}")
+        w.fund(a, USDC, 100)
+        ts.append(w.debit(a, "10", "tap"))
+    for i, t in enumerate(ts):
+        w.chain.state[t["tx_hash"]] = "failed" if i < 2 else "confirmed"
+    real, down = w.chain.says, [True]
+
+    def says(n: str, *a: Any, **k: Any) -> bool:
+        if n == "arbitrum" and down[0]:
+            raise OSError("down")
+        return real(n, *a, **k)
+    monkeypatch.setattr(w.chain, "says", says)
+    w.tick()
+    assert [_tx(w, t)["status"] for t in ts] == ["submitted", "submitted", "confirmed", "confirmed"]
+    down[0] = False
+    w.tick()
+    assert [_tx(w, t)["status"] for t in ts[:2]] == ["failed", "failed"]
+
+
+def test_a_payment_found_elsewhere_counts_only_from_a_settled_block(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = w.wallet()
+    w.fund(a, USDC, 100)
+    t = w.debit(a, "10", "tap")
+    real, newest = w.chain.says, [True]
+    monkeypatch.setattr(w.chain, "says", lambda n, to, data, block="latest": (not newest[0] or block == "latest") if n != t["network"] else real(n, to, data, block))
+    w.chain.state[t["tx_hash"]] = "failed"
+    w.tick()
+    assert _tx(w, t)["status"] == "submitted"
+    newest[0] = False
+    w.tick()
+    r = _tx(w, t)
+    assert (r["status"], r["reason"], r["tx_hash"], r["nonce"]) == ("confirmed", "found_on_chain", "", None)      # the other network's were not this payment's
+
+
+def test_a_payment_that_waits_takes_no_market_from_others(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w.chain, "market", lambda n, t, amount: S.Asset(n, t["symbol"], t["token"], amount, 0.002, 1, 3_000.0, 0.10))
+    bad, good = w.wallet(ref="bad"), w.wallet(ref="good")
+    for x in (bad, good):
+        w.fund(x, WIKI, 1_000_000)
+    t = w.debit(bad, "1350", "tap")
+    assert w.debit(good, "300", "now")["reason"] == "market_busy"
+    w.fund(bad, WIKI, 0)                                                      # moved away, so it is turned back
+    w.chain.state[t["tx_hash"]] = "failed"
+    w.tick()
+    assert _tx(w, t)["status"] == "submitted" and w.debit(good, "300", "tap")["status"] == "submitted"
+
+
+def test_the_hub_watch_keeps_up_at_a_providers_limit_and_on_a_fast_network(w: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from app.wallets import hubwatch
+    now = [1_000_000.0]
+    monkeypatch.setattr(hubwatch.time, "time", lambda: now[0])
+
+    class Fast:                                                               # four blocks a second, and a hundred at most in one question
+        def networks(self) -> dict[str, Any]:
+            return {"fast": {"start_block": 4_000_000 - 40}}
+
+        def head(self, n: str) -> int:
+            now[0] += 0.15
+            return int(now[0] * 4)
+
+        def depth(self, n: str) -> int:
+            return 40
+
+        def hub_logs(self, n: str, topics: list[str], first: int, last: int) -> list[Any]:
+            now[0] += 0.15
+            if last - first + 1 > 100:
+                raise RuntimeError("block range too large")
+            return []
+    st: dict[str, Any] = {}
+    for minute in range(60):
+        now[0] = 1_000_000.0 + 60 * minute
+        hubwatch.watch(Fast(), w.db, st)
+    with w.db.transaction("*") as c:
+        row = c.fetchone("SELECT block FROM wallet_scan WHERE network='fast:hub'")
+    assert row and now[0] * 4 - row["block"] < 400 and "haven't been read" not in capsys.readouterr().out
+
+
+def test_a_coin_without_a_signed_price_shows_its_worth_and_pays_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = Gateway()
+    monkeypatch.setattr(g, "networks", lambda: {"n": {"sell": {"adapter": SHOP}, "wrapped_native": SHOP}})
+    row = {"price": 2.0, "at": time.time(), "depth": 1e5, "daily_vol": 0.03, "fee": 0.001, "sig": "ab"}
+    for sig, pays in (("ab", True), ("", False)):
+        g.known = {("n", WIKI.lower()): {**row, "sig": sig}}
+        a = g.market("n", {"symbol": "WIKI", "token": WIKI}, 100)
+        assert a is not None and a.price == 2 and (S.spendable(a) > 0) == pays
+
+
+def test_the_total_is_what_payments_can_really_take(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    six = [S.Asset("n", f"C{i}", f"0x{i}", 100, 1.0, 1, 1e6, 0.02 + i / 1_000, 0.0) for i in range(6)]
+    most = S.most(six)["n"]
+    assert 390 < most < 400                                                   # one payment sells at most four coins
+    assert S.plan(most * 0.9999, six).approved and not S.plan(most * 1.001, six).approved

@@ -116,7 +116,8 @@ class Gateway:
         r = self.known.get((network, prices.sold_as(d, token["token"]).lower())) if d.get("sell") else None
         if r is None:
             return None
-        return Asset(network, token["symbol"], token["token"], amount, float(r["price"]), time.time() - float(r["at"]), float(r["depth"]),
+        return Asset(network, token["symbol"], token["token"], amount, float(r["price"]), time.time() - float(r["at"]),
+                     float(r["depth"]) if r["sig"] else 0.0,             # without a signed price it can't be sold, whatever it is worth
                      float(r["daily_vol"]), float(r["fee"]))
 
     def route(self, network: str, token: str, amount_in: int) -> dict[str, Any]:

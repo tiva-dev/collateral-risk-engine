@@ -121,41 +121,52 @@ def ltv(a: Asset) -> float:
     return spendable(a) / value if value > 0 else 0.0
 
 
+def _in_turn(assets: list[Asset], order: list[str] | None) -> list[tuple[Asset, float]]:
+    """One network's balances as a payment uses them, each with what it covers after the ones before it: USDC first, then the
+    owner's chosen ``order`` of symbols, then the cheapest to sell. Two that are sold into one market share it."""
+    rank = {s.upper(): i for i, s in enumerate(order or [])}
+    here = sorted(((a, s) for a in assets if (s := spendable(a)) > 0),
+                  key=lambda x: (not x[0].is_usdc, rank.get(x[0].symbol.upper(), len(rank)), 1 - ltv(x[0]), -x[1], x[0].symbol))
+    out: list[tuple[Asset, float]] = []
+    used: dict[str, float] = {}
+    for a, s in here:
+        if a.pool and used.get(a.pool):
+            a = replace(a, sold=a.sold + used[a.pool])
+            s = spendable(a)
+        if s > 0 and len(out) < MAX_ASSETS:
+            out.append((a, s))
+            if a.pool:
+                used[a.pool] = used.get(a.pool, 0.0) + gross(a, s)
+    return out
+
+
+def most(assets: list[Asset], order: list[str] | None = None) -> dict[str, float]:
+    """Per network, the largest payment that ``plan`` would make there."""
+    return {net: sum(s for _, s in _in_turn([a for a in assets if a.network == net], order)) for net in {a.network for a in assets}}
+
+
 def plan(amount: float, assets: list[Asset], order: list[str] | None = None) -> Plan:
     """Which network and balances pay ``amount`` dollars. One payment is one transaction on one network, and the
-    money lands in the Master wallet's address there. USDC first, then the owner's chosen ``order`` of symbols,
-    then the cheapest to sell. Of the networks that can pay, the one that sells least."""
+    money lands in the Master wallet's address there. Of the networks that can pay, the one that sells least."""
     if not (amount > 0 and math.isfinite(amount)):
         raise ValueError("the amount must be positive")
-    rank = {s.upper(): i for i, s in enumerate(order or [])}
     best: tuple[float, float, str, list[Use]] | None = None
     for net in sorted({a.network for a in assets}):
-        here = [(a, spendable(a)) for a in assets if a.network == net]
-        here = sorted(((a, s) for a, s in here if s > 0),
-                      key=lambda x: (not x[0].is_usdc, rank.get(x[0].symbol.upper(), len(rank)), 1 - ltv(x[0]), -x[1], x[0].symbol))
         uses: list[Use] = []
         left, sold, lost = amount, 0.0, 0.0
-        used: dict[str, float] = {}
-        for a, s in here:
-            if a.pool and used.get(a.pool):
-                a = replace(a, sold=a.sold + used[a.pool])
-                s = spendable(a)
-                if s <= 0:
-                    continue
-            if left <= 1e-9 or len(uses) == MAX_ASSETS:
+        for a, s in _in_turn([a for a in assets if a.network == net], order):
+            if left <= 1e-9:
                 break
-            covers = min(s, left)
+            covers = min(s, left)                            # only the last one covers less than it could, so the others' shares hold
             if a.is_usdc:
                 uses.append(Use(a, covers, 0.0))
             else:
                 dollars = gross(a, covers)
                 uses.append(Use(a, covers, min(a.amount - a.reserved, dollars / a.price), dollars))
-                used[a.pool] = used.get(a.pool, 0.0) + dollars
                 sold, lost = sold + covers, lost + dollars - covers
             left -= covers
         if left <= 1e-9 and (best is None or (sold, lost) < best[:2]):
             best = (sold, lost, net, uses)
     if best is None:
-        total = sum(together(assets))
-        return Plan(False, reason="spread_across_networks" if total >= amount else "insufficient_funds")
+        return Plan(False, reason="spread_across_networks" if sum(most(assets, order).values()) >= amount else "insufficient_funds")
     return Plan(True, best[2], best[3])
