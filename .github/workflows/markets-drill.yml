@@ -1,0 +1,75 @@
+name: Lombard Markets key drill (test network)
+
+# The price key's right is taken away on one test network, as its owner would after a theft (docs/operations/
+# MARKETS_REHEARSAL.md). The running service must be refused, say so, raise the alarm that is emailed, and go on by itself
+# once it has the right again. The right is always given back, also when a step fails. Test networks only.
+on:
+  push:
+    branches: [consolidated/institutional]
+    paths: ["infra/requests/markets_drill.json"]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: markets-drill
+  cancel-in-progress: false
+
+jobs:
+  price-key:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - id: ops
+        run: echo "number=$(cat infra/terraform/OPS_PROJECT_NUMBER)" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2
+        with:
+          workload_identity_provider: projects/${{ steps.ops.outputs.number }}/locations/global/workloadIdentityPools/github/providers/cri-repo
+          service_account: cri-deployer@tiva-cri-stg-cda9.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
+        with:
+          version: v1.5.1
+      - name: Take the price key's right away, wait for the alarm, give it back
+        run: |
+          set -uo pipefail
+          R=infra/requests/markets_drill.json; T=infra/markets/testnets.json
+          n=$(jq -r .network $R); sym=$(jq -r .symbol $R); REC=app/onchain/networks/$n.json
+          RPC=$(jq -er --arg n "$n" '.[$n].rpc' $T) || { echo "::error::not a test network"; exit 1; }
+          [ "$(cast chain-id --rpc-url $RPC)" = "$(jq -r --arg n "$n" '.[$n].chain_id' $T)" ] || { echo "::error::chain id"; exit 1; }
+          O=$(jq -r --arg s "$sym" 'first(.assets[]|select(.symbol==$s)|.oracle)' $REC)
+          SERVICE=$(jq -r .price_updater infra/markets/testnet.json)
+          PRIVATE_KEY=$(gcloud secrets versions access latest --secret markets-testnet-deployer-key --project tiva-cri-stg-cda9)
+          echo "::add-mask::$PRIVATE_KEY"
+          A=$(cast wallet address --private-key "$PRIVATE_KEY")
+          price() { cast call $O "latest()(uint256,uint256)" --rpc-url $RPC | head -1 | cut -d' ' -f1; }
+          tx() { for i in 1 2 3 4; do cast send $O "$@" --rpc-url $RPC --private-key "$PRIVATE_KEY" --json | jq -r .status | grep -q 0x1 && return 0; sleep 10; done; return 1; }
+          back() { tx "setUpdater(address)" $SERVICE; }
+          [ "$(cast call $O 'updater()(address)' --rpc-url $RPC | tr A-F a-f)" = "$(echo $SERVICE | tr A-F a-f)" ] || { echo "::error::the service isn't the updater to begin with"; exit 1; }
+          BEFORE=$(price); FROM=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "DRILL $n $sym: price before $BEFORE"
+          trap back EXIT
+          tx "setUpdater(address)" $A || exit 1
+          LOW=$(python3 -c "print($BEFORE * 97 // 100)")
+          tx "set(uint256)" $LOW || exit 1                          # 3% off, so a new price is due in every pass
+          echo "DRILL right taken away at $(date -u +%H:%M:%S), price set 3% low"
+          logs() { gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"cri-watcher\" AND timestamp>=\"$FROM\" AND ($1)" --project tiva-cri-stg-cda9 --limit=200 --format=json; }
+          ALARM=""
+          for i in $(seq 1 44); do
+            sleep 30
+            ALARM=$(logs 'jsonPayload.watcher="markets_alarm"' | jq -r '[.[]|.timestamp[11:19] + " " + (.jsonPayload.say|join(" | "))]|first // empty')
+            [ -n "$ALARM" ] && break
+          done
+          echo "DRILL refusals logged: $(logs "\"$n: price of $sym not pushed\"" | jq length)"
+          logs "\"$n: price of $sym not pushed\"" | jq -r '[.[].jsonPayload.errors[]?]|first // empty' | cut -c1-300 | sed 's/^/DRILL the service said: /'
+          echo "DRILL alarm: ${ALARM:-none in 22 minutes}" | cut -c1-500
+          STILL=$(price); echo "DRILL price during the drill: $([ "$STILL" = "$LOW" ] && echo unchanged || echo "CHANGED to $STILL")"
+          trap - EXIT; back || { echo "::error::the right was NOT given back"; exit 1; }
+          echo "DRILL right given back at $(date -u +%H:%M:%S)"
+          for i in $(seq 1 20); do sleep 15; NOW=$(price); [ "$NOW" != "$LOW" ] && break; done
+          echo "DRILL price after: $NOW at $(date -u +%H:%M:%S)"
+          [ -n "$ALARM" ] && [ "$STILL" = "$LOW" ] && [ "$NOW" != "$LOW" ] || { echo "::error::the drill did not pass"; exit 1; }
+          echo "DRILL passed"

@@ -4,7 +4,8 @@ name: Lombard Markets price feeds
 on:
   push:
     branches: ["**"]
-    paths: ["research/markets/chainlink_feeds.py", ".github/workflows/markets-feeds.yml"]
+    paths: ["research/markets/chainlink_feeds.py", "research/markets/feeds_fork.py", "contracts/test/ForkFeeds.t.sol", "contracts/src/ChainlinkOracle.sol",
+            "infra/markets/chainlink_main.json", ".github/workflows/markets-feeds.yml"]
   workflow_dispatch:
 
 permissions:
@@ -17,3 +18,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - run: python3 -I research/markets/chainlink_feeds.py
+
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
+        with:
+          version: v1.5.1
+      - name: Dependencies (pinned)
+        working-directory: contracts
+        run: |
+          forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
+          forge install foundry-rs/forge-std@v1.9.4 --no-git
+          forge build
+      - name: ChainlinkOracle with the real feeds, on a copy of each main network
+        run: python3 -I research/markets/feeds_fork.py
