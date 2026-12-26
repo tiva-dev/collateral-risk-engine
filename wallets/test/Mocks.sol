@@ -96,3 +96,68 @@ contract BadAdapter is ISaleAdapter {
         (ok,) = target.call(callback);
     }
 }
+
+/// Uniswap's quoter and router in one, as the wallet service calls them. A route is one constant-product pool of dollars,
+/// named by its whole path; the dollars paid out are the contract's own.
+contract Pools {
+    struct Params {
+        bytes path;
+        address recipient;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+    }
+
+    mapping(bytes32 => uint256[2]) public pool;
+    uint256 public skimBps;
+
+    function set(bytes calldata path, uint256 tokens, uint256 dollars) external {
+        pool[keccak256(path)] = [tokens, dollars];
+    }
+
+    /// The router pays this much less than the quoter says: a price that moved in between.
+    function skim(uint256 bps) external {
+        skimBps = bps;
+    }
+
+    function quoteExactInput(bytes memory path, uint256 amountIn)
+        public
+        view
+        returns (uint256 out, uint160[] memory after_, uint32[] memory ticks, uint256 gas)
+    {
+        uint256[2] memory p = pool[keccak256(path)];
+        require(p[0] != 0, "no pool");
+        amountIn = amountIn * 9995 / 10_000;
+        out = p[1] * amountIn / (p[0] + amountIn);
+        (after_, ticks, gas) = (new uint160[](1), new uint32[](1), 0);
+    }
+
+    function exactInput(Params calldata s) external payable returns (uint256 out) {
+        (out,,,) = quoteExactInput(s.path, s.amountIn);
+        out = out * (10_000 - skimBps) / 10_000;
+        require(out >= s.amountOutMinimum, "too little");
+        ERC20(address(bytes20(s.path[:20]))).transferFrom(msg.sender, address(this), s.amountIn);
+        ERC20(address(bytes20(s.path[s.path.length - 20:]))).transfer(s.recipient, out);
+    }
+}
+
+/// Multicall3's aggregate3.
+contract Many {
+    struct Call {
+        address target;
+        bool allowFailure;
+        bytes callData;
+    }
+
+    struct Result {
+        bool success;
+        bytes returnData;
+    }
+
+    function aggregate3(Call[] calldata calls) external payable returns (Result[] memory r) {
+        r = new Result[](calls.length);
+        for (uint256 i; i < calls.length; ++i) {
+            (r[i].success, r[i].returnData) = calls[i].target.call(calls[i].callData);
+            require(r[i].success || calls[i].allowFailure, "failed");
+        }
+    }
+}

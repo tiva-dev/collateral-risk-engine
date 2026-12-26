@@ -20,7 +20,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from app.onchain import evm, rpc
+from app.onchain import evm, quotes, rpc
 from app.tests.test_wallets import World
 from app.tests.test_wallets import w as sqlite_world
 from app.wallets import chain as C
@@ -38,18 +38,23 @@ pytestmark = pytest.mark.skipif(not (shutil.which("anvil") and shutil.which("for
 
 
 class Net:
-    def __init__(self, patch: pytest.MonkeyPatch) -> None:
+    """A private chain with the contracts on it. ``fork``: a copy of a main network instead of an empty one, with its real
+    dollar, coin and pools (app/tests/test_wallets_fork.py)."""
+
+    def __init__(self, patch: pytest.MonkeyPatch, fork: dict[str, Any] | None = None) -> None:
         self.key = {r: secrets.randbits(250) + 1 for r in ROLES}
         self.lag = 0.0                                                           # seconds each question to the network takes
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        self.proc = subprocess.Popen(["anvil", "--port", str(port), "--chain-id", str(CHAIN_ID), "--silent"])
+        self.proc = subprocess.Popen(["anvil", "--port", str(port), "--chain-id", str(CHAIN_ID), "--silent", *(["--fork-url", fork["rpc"]] if fork else [])])
         real = urllib.request.urlopen
 
         def urlopen(req: Any, timeout: float = 20, **kw: Any) -> Any:
             url = req if isinstance(req, str) else req.full_url
+            if fork and url.startswith((fork["rpc"], "https://api.exchange.coinbase.com/", "https://api.kraken.com/")):
+                return real(req, timeout=timeout, **kw)
             if not url.startswith(RPC):
                 raise urllib.error.URLError(f"the rehearsal reaches nothing outside: {url}")
             time.sleep(self.lag)
@@ -57,7 +62,7 @@ class Net:
 
         patch.setattr(urllib.request, "urlopen", urlopen)
         patch.setenv("CRI_WALLETS_OPERATOR_KEY", hex(self.key["operator"]))
-        for _ in range(100):
+        for _ in range(600 if fork else 100):
             try:
                 rpc.request(RPC, "eth_chainId", [])
                 break
@@ -65,25 +70,43 @@ class Net:
                 time.sleep(0.1)
         for k in self.key.values():
             rpc.request(RPC, "anvil_setBalance", [evm.address_of(k), hex(10**21)])
+        self.given = {"USDC": fork["usdc"]} if fork else {}
+        if fork:
+            self.weth, self.pools = fork["wrapped_native"], fork["router"]
+        else:
+            subprocess.run(["forge", "build", "test/Mocks.sol", *self.compiler()], cwd=WALLETS, capture_output=True, text=True, timeout=1500, check=True)
+            self.weth, self.pools, self.many = self.make("Wrapped"), self.make("Pools"), self.make("Many")
+            self.wiki = self.make("Token", "constructor(string,uint8)", "WIKI", "18")
         first = self.deploy()
         assert self.deploy() == first, "a second run changed something"
-        self.record: dict[str, Any] = {"rpc": RPC, "chain_id": CHAIN_ID, "hub": first["hub"], "usdc": first["usdc"], "usdc_decimals": 6, "wrapped_native": C.NATIVE,
+        self.record: dict[str, Any] = {"rpc": RPC, "chain_id": CHAIN_ID, "hub": first["hub"], "usdc": first["usdc"], "usdc_decimals": 6, "wrapped_native": self.weth,
                        "master": first["master"], "connected": first["connected"], "start_block": 0, "depth": 2, "tokens": [{"symbol": "USDC", "token": first["usdc"], "decimals": 6},
                                                  {"symbol": "ETH", "token": C.NATIVE, "decimals": 18, "least": 10**15}]}
+        self.adapter = first["adapter"]
         patch.setattr(C, "networks", lambda: {"rehearsal": self.record})
 
     def at(self, who: str) -> str:
         return evm.address_of(self.key[who])
 
+    def compiler(self) -> list[str]:
+        solc = os.environ.get("REHEARSAL_SOLC")
+        return ["--offline", "--use", solc] if solc else []
+
+    def make(self, name: str, *args: str) -> str:
+        """One of the contracts' own test mocks."""
+        code = json.loads((WALLETS / f"out/Mocks.sol/{name}.json").read_text())["bytecode"]["object"]
+        out = subprocess.run(["cast", "send", "--json", "--rpc-url", self.url, "--private-key", f"0x{self.key['payer']:064x}", "--create", code, *args],
+                             capture_output=True, text=True, check=True)
+        return evm.checksum(json.loads(out.stdout)["contractAddress"])
+
     def deploy(self) -> dict[str, str]:
         env = {**os.environ, "CHAIN_ID": str(CHAIN_ID), "PRIVATE_KEY": hex(self.key["owner"]), "MASTER_REF": "0x" + C.onchain_ref("tiva", "master").hex(),
-               **{r.upper(): self.at(r) for r in ROLES[1:6]}}
-        solc = os.environ.get("REHEARSAL_SOLC")
+               **{r.upper(): self.at(r) for r in ROLES[1:6]}, "ROUTER": self.pools, "WRAPPED_NATIVE": self.weth, **self.given}
         out = subprocess.run(["forge", "script", "script/DeployWallets.s.sol", "--tc", "DeployWallets", "--rpc-url", self.url, "--broadcast",
-                              *(["--offline", "--use", solc] if solc else [])],
+                              *self.compiler()],
                              cwd=WALLETS, env=env, capture_output=True, text=True, timeout=1500, check=False)
         got = dict(re.findall(r"WALLETSDEPLOY (\w+) (0x[0-9a-fA-F]{40})", out.stdout))
-        assert set(got) == {"usdc", "hub", "implementation", "connected", "master"}, (out.stdout + out.stderr)[-3000:]
+        assert set(got) == {"usdc", "hub", "implementation", "connected", "master", "adapter"}, (out.stdout + out.stderr)[-3000:]
         return got
 
     def send(self, who: str, to: str, sig: str, *args: Any) -> str:
@@ -101,6 +124,10 @@ class Net:
 
     def give(self, to: str, coin: str) -> None:
         subprocess.run(["cast", "send", to, "--value", coin, "--rpc-url", self.url, "--private-key", f"0x{self.key['payer']:064x}"], check=True, capture_output=True)
+
+    def pool(self, token: str, fee: int, tokens: int, dollars: int) -> None:
+        path = token.lower() + fee.to_bytes(3, "big").hex() + self.record["usdc"][2:].lower()
+        self.send("payer", self.pools, "set(bytes,uint256,uint256)", path, tokens * 10**18, dollars * 10**6)
 
     def usdc(self, who: str) -> float:
         return rpc.balance_of(RPC, self.record["usdc"], who) / 1e6
@@ -342,3 +369,112 @@ def test_the_networks_own_coin_and_money_that_came_before_the_wallet(world: Worl
     assert int(rpc.request(RPC, "eth_getBalance", [treasury["address"], "latest"]), 16) == 10**18
     rows = w.call("a", "GET", f"/wallets/v1/transactions?wallet_id={treasury['wallet_id']}&type=deposit")["transactions"]
     assert rows == []                                                            # the partner heard of it at the child
+
+
+# ---------------------------------------------------------------------------- paying with something else than USDC
+
+@pytest.fixture
+def market(world: World, net: Net, monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """Two pools: ether, which an exchange also prices, and a memecoin that only its pool prices, watched for a day."""
+    said = {"ETH": 4_000.0}
+    monkeypatch.setattr(quotes, "live_coin", lambda s, now: quotes.Quote(said[s], now) if s in said else None)
+    monkeypatch.setattr(quotes, "second_source", lambda *a, **k: None)
+    monkeypatch.setenv("CRI_WALLETS_PRICE_KEY", hex(net.key["price_signer"]))
+    monkeypatch.setitem(net.record, "sell", {"adapter": net.adapter, "router": net.pools, "quoter": net.pools, "multicall": net.many})
+    monkeypatch.setitem(net.record, "tokens", [net.record["tokens"][0], {**net.record["tokens"][1], "price": "ETH"},
+                                               {"symbol": "WIKI", "token": net.wiki, "decimals": 18, "least": 10**18}])
+    net.pay(net.pools, 10_000_000)
+    net.pool(net.weth, 500, 2_000, 8_000_000)
+    net.pool(net.wiki, 3_000, 2_000_000_000, 4_000_000)                    # $0.002 each
+    routes.service().prices.rounds = 1
+    now = int(time.time())
+    with world.db.transaction("*") as c:
+        for i in range(1_440):
+            c.execute("INSERT INTO wallet_price_history (network, token, at, price) VALUES (%s,%s,%s,%s)",
+                      ("rehearsal", net.wiki.lower(), now - 60 * (1_440 - i), 0.002 * (1 + 0.002 * (i % 2))))
+    return said
+
+
+def _with(w: World, net: Net, ref: str, dollars: float = 0, eth: str = "", wiki: int = 0) -> dict[str, Any]:
+    one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": ref, "owner": net.at("user")}, 201)
+    if dollars:
+        net.pay(one["address"], dollars)
+    if eth:
+        net.give(one["address"], eth)
+    if wiki:
+        net.send("payer", net.wiki, "mint(address,uint256)", one["address"], wiki * 10**18)
+    passes(w, net)
+    return w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
+
+
+def test_ether_pays_like_dollars(world: World, net: Net, market: dict[str, float]) -> None:
+    w, master = world, net.usdc(net.record["master"])
+    one = _with(w, net, "eth", eth="1ether")
+    assert one["value_usd"] == 4_000
+    assert 0.97 * 4_000 < one["spendable_usd"] < 4_000, one                       # nearly all of it
+    paid = w.debit(one, "1000", "tv")
+    assert paid["status"] == "submitted", paid
+    passes(w, net)
+    assert w.debit(one, "1000", "tv")["status"] == "confirmed"
+    assert net.usdc(net.record["master"]) == pytest.approx(master + 1_000)
+    left = w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
+    assert 2_950 < left["value_usd"] < 3_001 and 0 <= net.usdc(one["address"]) < 25     # the change is the owner's
+    assert w.debit(one, "3500", "too-much")["status"] == "declined"
+
+
+def test_a_memecoin_pays_and_only_what_its_market_can_take(world: World, net: Net, market: dict[str, float]) -> None:
+    w = world
+    one = _with(w, net, "wiki", dollars=20, wiki=1_000_000)
+    assert one["value_usd"] == pytest.approx(2_020, rel=0.01) and one["spendable_usd"] > 1_900, one
+    assert w.debit(one, "120", "shoes")["status"] == "submitted"
+    passes(w, net)
+    left = w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
+    assert left["value_usd"] == pytest.approx(1_900, rel=0.01)
+    whale = _with(w, net, "whale", wiki=1_000_000_000)                            # two million dollars by its price
+    assert whale["value_usd"] > 1_900_000 and whale["spendable_usd"] < 60_000, whale
+
+
+def test_a_sale_that_is_refused_is_made_from_the_rest(world: World, net: Net, market: dict[str, float]) -> None:
+    w = world
+    one = _with(w, net, "both", eth="0.1ether", wiki=1_000_000)
+    w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
+    net.pool(net.weth, 500, 2_000, 4_000_000)                                    # ether's pool is hit in the seconds after we looked
+    got = w.debit(one, "50", "tap")
+    assert got["status"] == "submitted", got
+    passes(w, net)
+    assert w.debit(one, "50", "tap")["status"] == "confirmed"
+    assert rpc.native_balance(RPC, one["address"]) == 10**17                     # not sold for half
+    seen = w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
+    with w.db.transaction("*") as c:
+        old = c.fetchone("SELECT at FROM wallet_prices WHERE token=%s", (net.weth.lower(),))["at"]
+        c.execute("UPDATE wallet_prices SET at=%s WHERE token=%s", (old - 61, net.weth.lower()))
+    row = next(b for b in w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")["balances"] if b["symbol"] == "ETH")
+    assert row["spendable_usd"] == 0, seen                                       # the exchange and the pool disagree, so no new price: it counts for nothing
+
+
+def test_a_price_nobody_at_tiva_signed_sells_nothing(world: World, net: Net, market: dict[str, float], monkeypatch: pytest.MonkeyPatch) -> None:
+    w = world
+    one = _with(w, net, "forged", eth="0.1ether")
+    monkeypatch.setenv("CRI_WALLETS_PRICE_KEY", hex(net.key["payer"]))
+    with w.db.transaction("*") as c:
+        c.execute("DELETE FROM wallet_prices", ())
+    passes(w, net, 1)
+    got = w.debit(one, "50", "tap")
+    assert got["status"] == "declined" and got["reason"] == "refused_by_network", got
+    assert rpc.native_balance(RPC, one["address"]) == 10**17
+
+
+def test_a_payment_that_sells_is_decided_within_a_second_too(world: World, net: Net, market: dict[str, float]) -> None:
+    w = world
+    one = _with(w, net, "fast-eth", eth="1ether")
+    net.lag, took = 0.15, []
+    try:
+        for i in range(3):
+            began = time.perf_counter()
+            assert w.debit(one, "10", f"sell-{i}")["status"] == "submitted"
+            took.append(time.perf_counter() - began)
+    finally:
+        net.lag = 0.0
+    print(f"REHEARSAL at 150 ms an answer, payments with a sale took {', '.join(f'{t * 1000:.0f}' for t in took)} ms", flush=True)
+    assert max(took) < 1.0
+    passes(w, net)

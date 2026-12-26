@@ -1,0 +1,41 @@
+name: Tiva wallet sale routes
+
+# On a copy of each main network, a wallet pays with the network's own coin through its real pools (app/tests/test_wallets_fork.py).
+# Reads only: nothing reaches a main network, and there are no keys of ours.
+on:
+  push:
+    branches: ["**"]
+    paths: ["app/wallets/prices.py", "app/wallets/spendable.py", "infra/wallets/main_routes.json", "app/tests/test_wallets_fork.py", ".github/workflows/wallets-routes.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  routes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        network: [ethereum, arbitrum, optimism, base, polygon, avalanche, bnb, unichain, monad, ink, xlayer]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
+        with:
+          version: v1.5.1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - name: Dependencies (pinned)
+        run: |
+          (cd wallets && forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git && forge install foundry-rs/forge-std@v1.9.4 --no-git)
+          python -m pip install --require-hashes -r requirements.lock && python -m pip install -r requirements-dev.txt
+      - name: A coin pays through the network's own pools
+        env:
+          WALLETS_FORK: ${{ matrix.network }}
+        run: |
+          set -o pipefail
+          python -m pytest -s -rs app/tests/test_wallets_fork.py | tee fork.log
+          if grep -q "skipped" fork.log; then echo "::error::it did not run"; exit 1; fi

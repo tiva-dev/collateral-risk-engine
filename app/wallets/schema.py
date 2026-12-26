@@ -95,6 +95,31 @@ CREATE TABLE IF NOT EXISTS wallet_seen (
 CREATE INDEX IF NOT EXISTS wallet_seen_oldest ON wallet_seen(network, token, block);
 """
 
+# What each token can be sold for on each network, and by which route, as the worker last worked it out and signed it
+# (app/wallets/prices.py). Market data: no partner's, so not under row-level security.
+M31 = """
+CREATE TABLE IF NOT EXISTS wallet_prices (
+  network TEXT NOT NULL,
+  token TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  price DOUBLE PRECISION NOT NULL,
+  depth DOUBLE PRECISION NOT NULL,
+  fee DOUBLE PRECISION NOT NULL,
+  daily_vol DOUBLE PRECISION NOT NULL,
+  path TEXT NOT NULL,
+  per_unit TEXT NOT NULL,
+  sig TEXT NOT NULL,
+  PRIMARY KEY (network, token)
+);
+CREATE TABLE IF NOT EXISTS wallet_price_history (
+  network TEXT NOT NULL,
+  token TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  price DOUBLE PRECISION NOT NULL,
+  PRIMARY KEY (network, token, at)
+);
+"""
+
 
 def rls(tables: tuple[str, ...] = ("wallet_accounts", "wallet_transactions")) -> str:
     return "".join(f"""

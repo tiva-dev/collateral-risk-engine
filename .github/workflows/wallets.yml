@@ -4,7 +4,7 @@ name: Tiva wallet contracts
 on:
   push:
     branches: ["**"]
-    paths: ["wallets/**", "app/wallets/**", "app/onchain/rpc.py", "app/onchain/evm.py", "app/tests/test_wallets_chain.py", ".github/workflows/wallets.yml"]
+    paths: ["wallets/**", "app/wallets/**", "app/onchain/rpc.py", "app/onchain/evm.py", "app/tests/test_wallets_chain.py", "app/tests/test_wallets.py", ".github/workflows/wallets.yml"]
   workflow_dispatch:
 
 permissions:

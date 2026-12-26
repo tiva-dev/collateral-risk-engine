@@ -7,13 +7,14 @@ import time
 from typing import Any, NamedTuple
 
 from app.onchain import evm, rpc
-from app.wallets import chain
+from app.wallets import chain, prices
 from app.wallets.spendable import Asset
 
 # Blocks on top of one before what it says counts: some seconds' worth, because the nodes behind one address
 # don't all have the last few. A network's record can say its own (``depth``).
 DEPTHS = {1: 6, 11155111: 6, 42161: 40, 421614: 40}
 DEPTH = 10
+MULTICALL = "0xcA11bde05977b3631167028862bE2a173976CA11"        # at the same address on nearly every network
 LEAST_GAS = 45_000                   # no call to a wallet costs less: an estimate below it was made where the wallet isn't yet
 DEBITED_TOPIC = "0x" + evm.keccak256(b"Debited(bytes32,address,uint256)").hex()
 CONNECTED_DEBITED_TOPIC = "0x" + evm.keccak256(b"Debited(bytes32,address,address,uint256)").hex()
@@ -48,6 +49,7 @@ def _key(name: str) -> int:
 class Gateway:
     def __init__(self) -> None:
         self._prices: dict[str, tuple[int, float]] = {}
+        self.known: dict[tuple[str, str], dict[str, Any]] = {}     # what each token can be sold for, as the worker last wrote it
 
     def networks(self) -> dict[str, dict[str, Any]]:
         return chain.networks()
@@ -110,11 +112,37 @@ class Gateway:
 
     def market(self, network: str, token: dict[str, Any], amount: float) -> Asset | None:
         """The live price, depth and volatility of a listed token. None: not known, so not spendable."""
-        return None
+        d = self.networks()[network]
+        r = self.known.get((network, prices.sold_as(d, token["token"]).lower())) if d.get("sell") else None
+        if r is None:
+            return None
+        return Asset(network, token["symbol"], token["token"], amount, float(r["price"]), time.time() - float(r["at"]), float(r["depth"]),
+                     float(r["daily_vol"]), float(r["fee"]))
 
     def route(self, network: str, token: str, amount_in: int) -> dict[str, Any]:
         """How to sell it: {adapter, data, price (contract units), at, sig}."""
-        raise NotSetUp("no sale route on this network yet")
+        d, r = self.networks()[network], self.known.get((network, token.lower()))
+        if r is None or not d.get("sell"):
+            raise NotSetUp("no sale route on this network yet")
+        return {"adapter": d["sell"]["adapter"], "data": prices.sale_data(d, bytes.fromhex(r["path"]), amount_in, time.time()),
+                "price": int(r["per_unit"]), "at": int(r["at"]), "sig": bytes.fromhex(r["sig"])}
+
+    def pool_quotes(self, network: str, asks: list[tuple[bytes, int]]) -> list[int | None]:
+        """What the network's pools pay for each (route, amount) now. None: that route can't."""
+        d = self.networks()[network]
+        s, out = d["sell"], []                               # type: ignore[var-annotated]
+        for i in range(0, len(asks), prices.AT_ONCE):
+            raw = rpc.call(d["rpc"], s.get("multicall") or MULTICALL, prices.many_calldata(s["quoter"], [prices.quote_calldata(*a) for a in asks[i:i + prices.AT_ONCE]]))
+            got = prices.many_results(raw)
+            if len(got) != len(asks[i:i + prices.AT_ONCE]):
+                raise RuntimeError(f"{network}: no answer from the pools")
+            out += [int.from_bytes(x[:32], "big") if x and len(x) >= 32 else None for x in got]
+        return out
+
+    def sign_price(self, network: str, token: str, per_unit: int, at: int) -> bytes:
+        """The worker only: the payment service doesn't have this key."""
+        d = self.networks()[network]
+        return chain.sign(_key("CRI_WALLETS_PRICE_KEY"), chain.price_digest(d["chain_id"], d["hub"], token, per_unit, at))
 
     # ------------------------------------------------------------ writes
 

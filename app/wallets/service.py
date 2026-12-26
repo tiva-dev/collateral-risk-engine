@@ -28,7 +28,7 @@ from app.onchain import evm
 from app.platform import webhooks
 from app.platform.audit import append_audit
 from app.platform.db import current_connection
-from app.wallets import chain, hubwatch, spendable
+from app.wallets import chain, hubwatch, prices, spendable
 from app.wallets.coins import CoinsMixin
 from app.wallets.connected import ConnectedMixin
 from app.wallets.gateway import Gateway, GatewayError, NotSetUp, Signed
@@ -148,6 +148,7 @@ class Wallets(ConnectedMixin, CoinsMixin):
         self._range: dict[str, int] = {}                    # blocks this network's provider answers for at once,
         self._refused: dict[str, tuple[int, float]] = {}    # and the size it last refused, and when
         self._there: set[tuple[str, str]] = set()           # wallets seen on a network: a contract stays
+        self.prices = prices.Prices(gateway)
         self._touched: set[tuple[str, str]] = set()         # (wallet, network) whose balance changed: read again by the worker
 
     # ------------------------------------------------------------ records
@@ -288,15 +289,18 @@ class Wallets(ConnectedMixin, CoinsMixin):
         """(token, balance, free, asset): the asset is None when it can't be spent now. Reads only the chain, all of it
         at block ``at``."""
         d = self._network(network)
+
+        def balance(t: dict[str, Any]) -> int:
+            if w["kind"] != "connected":
+                return int(self.gw.balance(network, t["token"], w["address"], at))
+            if t["token"] == chain.NATIVE:
+                return 0
+            have = self.gw.allowance(network, t["token"], w["address"], d["connected"], at)      # what the user approved, if they have it
+            return min(have, self.gw.balance(network, t["token"], w["address"], at)) if have else 0
         out = []
-        for t in d["tokens"]:
-            if w["kind"] == "connected":                     # what the user approved, if they have it
-                if t["token"] == chain.NATIVE:
-                    continue
-                have = self.gw.allowance(network, t["token"], w["address"], d["connected"], at)
-                have = min(have, self.gw.balance(network, t["token"], w["address"], at)) if have else 0
-            else:
-                have = self.gw.balance(network, t["token"], w["address"], at)
+        with ThreadPoolExecutor(max_workers=min(8, len(d["tokens"]))) as pool:                    # side by side: a payment waits for this
+            held = list(pool.map(balance, d["tokens"]))
+        for t, have in zip(d["tokens"], held, strict=True):
             free = max(0, have - promised.get(t["token"].lower(), 0))
             if not have:
                 continue
@@ -329,6 +333,7 @@ class Wallets(ConnectedMixin, CoinsMixin):
     def balances(self, wallet_id: str, tenant_id: str | None) -> dict[str, Any]:
         w = self._row(wallet_id, tenant_id)
         rows, total, value, unread = [], 0.0, 0.0, []
+        self._load_prices()
         promised = {n: self._promised(w, n) for n in self.gw.networks()}
         floor = {n: self._floor(w, n) for n in self.gw.networks()}
         mine = self._signed_here(w) if self._is_connected(w) else {}
@@ -551,6 +556,7 @@ class Wallets(ConnectedMixin, CoinsMixin):
                 if exc.code != "networks_unavailable":
                     raise
 
+        self._load_prices()
         mine = self._signed_here(w) if self._is_connected(w) else {}
         why: dict[str, str] = {}
         restored = _restored()
@@ -604,15 +610,30 @@ class Wallets(ConnectedMixin, CoinsMixin):
         if not p.approved:
             return self._decline(w, reference, cents, "over_daily_limit" if "over_daily_limit" in why.values() else
                                  "not_connected" if self._is_connected(w) and len(why) == len(read) else p.reason)
-        try:
-            return self._pay(w, read, p, did, cents, amount, reference, to)
-        except GatewayError as exc:
-            at, asked = self._contract(w, p.network), self._debited(w, did)
-            if self._ask(p.network, lambda: self.gw.says(p.network, at, asked)):
-                return self._found(w, reference, p.network, cents, to)
-            if self._ask(p.network, lambda: self.gw.says(p.network, at, asked, "pending")):
-                raise WalletError(503, "networks_unavailable", "this payment is being made already; ask again in a minute") from exc
-            return self._decline(w, reference, cents, "refused_by_network", str(exc))
+        failed: set[tuple[str, str]] = set()                 # what could not be sold after all
+        while True:
+            try:
+                return self._pay(w, read, p, did, cents, amount, reference, to)
+            except GatewayError as exc:
+                if self._made(w, p.network, did):
+                    return self._found(w, reference, p.network, cents, to)
+                sold = {(p.network, u.asset.token) for u in p.uses if u.sell}
+                failed |= sold
+                again = spendable.plan(float(Decimal(cents).scaleb(-6)), [a for rows, *_ in read.values() for *_, a in rows if a and (a.network, a.token) not in failed],
+                                       json.loads(w["spend_order"]))
+                if not sold or len(failed) > spendable.MAX_ASSETS or not again.approved:
+                    return self._decline(w, reference, cents, "refused_by_network", str(exc))
+                logger.warning("wallet %s: a sale on %s was refused, paying with the rest: %s", wallet_id, p.network, str(exc)[:200])
+                p = again
+
+    def _made(self, w: dict[str, Any], network: str, did: bytes) -> bool:
+        """Whether the wallet itself says it made this payment. One still on its way is no answer yet."""
+        at, asked = self._contract(w, network), self._debited(w, did)
+        if self._ask(network, lambda: self.gw.says(network, at, asked)):
+            return True
+        if self._ask(network, lambda: self.gw.says(network, at, asked, "pending")):
+            raise WalletError(503, "networks_unavailable", "this payment is being made already; ask again in a minute")
+        return False
 
     def _on_the_way(self, w: dict[str, Any], network: str, landed: set[str]) -> int:
         """USDC units of a connected wallet's payments that its daily limit on the network doesn't show yet."""
@@ -640,7 +661,8 @@ class Wallets(ConnectedMixin, CoinsMixin):
                 # the plan is in floating point: never more than there is
                 units = min(int(Decimal(repr(u.sell)).scaleb(dec, EXACT)), free[u.asset.token.lower()])
                 token = d["wrapped_native"] if u.asset.token == chain.NATIVE else u.asset.token
-                sales.append({"token": token, "amount_in": units, **self.gw.route(p.network, token, units)})
+                least = int(Decimal(repr(u.covers)).scaleb(int(d["usdc_decimals"]), EXACT))       # nobody can squeeze a sale under what it must cover
+                sales.append({"token": token, "amount_in": units, "min_out": least, **self.gw.route(p.network, token, units)})
                 claims[u.asset.token] = str(units)
         data = (chain.connected_debit_calldata(did, w["address"], dest, out, from_usdc, sales) if self._is_connected(w)
                 else chain.debit_calldata(did, dest, out, sales))
@@ -814,9 +836,21 @@ class Wallets(ConnectedMixin, CoinsMixin):
     def tick(self, db: Any) -> tuple[dict[str, int], dict[str, int]]:
         """The worker's pass: settle what was sent, then record deposits, set wallets up and sweep. Each step on a
         wallet is its own short transaction, and networks are read outside any."""
-        settled, seen = self.reconcile(db), self.scan(db)
-        self._refresh(db)
-        return settled, {**seen, **{k: v for k, v in hubwatch.watch(self.gw, db).items() if v}}
+        with ThreadPoolExecutor(max_workers=1) as pool:      # beside the rest: prices can't wait for a slow network
+            priced = pool.submit(self.prices.run, db)
+            settled, seen = self.reconcile(db), self.scan(db)
+            self._refresh(db)
+            seen |= {k: v for k, v in hubwatch.watch(self.gw, db).items() if v}
+            try:
+                n = priced.result()
+            except Exception:
+                logger.exception("prices not worked out")
+                n = 0
+        return settled, {**seen, **({"prices": n} if n else {})}
+
+    def _load_prices(self) -> None:
+        if any(d.get("sell") for d in self.gw.networks().values()):
+            self.gw.known = prices.latest()
 
     def _done_view(self, r: dict[str, Any]) -> tuple[str, bytes, bytes | None] | None:
         """What the wallet itself can say about this transaction: that it was made, and that its owner voided it."""
