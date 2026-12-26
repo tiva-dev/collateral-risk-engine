@@ -23,7 +23,7 @@ sys.path.insert(0, ".")
 from app.onchain import evm, rpc
 from app.onchain.deployments import DEPLOYMENTS
 
-API = "https://uselombard.io/markets/v1"
+API = os.environ.get("MARKETS_API", "https://uselombard.io") + "/markets/v1"      # staging has the networks and their keeper
 SAY = "LIVELOAN"
 
 
@@ -94,7 +94,10 @@ def open_loan(req: dict[str, Any]) -> None:
 
     def mint(what: str, to: str, units: int, say: str) -> None:
         send(d, key, what, rpc.selector("mint(address,uint256)") + evm.encode((to, "address"), (units, "uint256")), say)
-    mint(token, vault, int(float(req["collateral"]) * 10**dec), f"{req['collateral']} test {req['symbol']} into the vault")
+    if word(d, token, "balanceOf(address)", (vault, "address")) < float(req["collateral"]) * 10**dec:
+        mint(token, vault, int(float(req["collateral"]) * 10**dec), f"{req['collateral']} test {req['symbol']} into the vault")
+    held = word(d, token, "balanceOf(address)", (vault, "address")) / 10**dec
+    print(SAY, "in the vault:", held, req["symbol"])
     lend = int(float(req["lend"]) * 1e6)
     mint(usd, me, lend, "test dollars for the lender")
     mint(usd, keeper, 2 * lend, "test dollars for the test buyer")       # it stands in for a market maker, and pays with its own
