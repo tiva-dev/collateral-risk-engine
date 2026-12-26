@@ -164,6 +164,6 @@
       "sig": "latest()(uint256,uint256)"
     }
   ],
-  "watcher_hours": 6,
-  "note": "25 Dec 2026: the six-hour price updates on all 16 networks."
+  "watcher_hours": 1,
+  "note": "26 Dec 2026: the new watcher, its pushes, errors and alarms."
 }

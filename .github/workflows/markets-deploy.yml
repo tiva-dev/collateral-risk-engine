@@ -160,6 +160,8 @@ jobs:
                   kinds["cut short"] += 1
                   continue
               kinds[p.get("watcher", "?")] += 1
+              if p.get("watcher") == "markets_alarm":
+                  print("WATCHER ALARM", r["timestamp"][:19], json.dumps(p.get("say")))
               for x in p.get("pushed") or []:
                   print("WATCHER pushed", r["timestamp"][:19], json.dumps(x, sort_keys=True))
               for e in p.get("errors") or ([p["error"]] if p.get("error") else []):
