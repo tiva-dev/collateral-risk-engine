@@ -39,6 +39,9 @@ jobs:
             echo "::add-mask::$PRIVATE_KEY"
             export PRIVATE_KEY
           fi
+          MARKETS_API=$(gcloud run services describe cri-api --project tiva-cri-stg-cda9 --region europe-west1 --format='value(status.url)')
+          export MARKETS_API
+          echo "LIVELOAN api $(curl -s -o /dev/null -w '%{http_code}' "$MARKETS_API/markets/v1/networks")"
           python3 -I research/markets/live_loan.py $R
       - name: What the keeper said about loans on this network
         if: always()
