@@ -37,5 +37,5 @@ jobs:
           WALLETS_FORK: ${{ matrix.network }}
         run: |
           set -o pipefail
-          python -m pytest -s -rs app/tests/test_wallets_fork.py | tee fork.log
+          python -m pytest -s -rs --log-cli-level=WARNING app/tests/test_wallets_fork.py | tee fork.log
           if grep -q "skipped" fork.log; then echo "::error::it did not run"; exit 1; fi

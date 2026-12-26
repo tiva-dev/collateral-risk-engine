@@ -122,8 +122,8 @@ class Net:
     def pay(self, to: str, dollars: float) -> None:
         self.send("owner", self.record["usdc"], "mint(address,uint256)", to, int(dollars * 1e6))
 
-    def give(self, to: str, coin: str) -> None:
-        subprocess.run(["cast", "send", to, "--value", coin, "--rpc-url", self.url, "--private-key", f"0x{self.key['payer']:064x}"], check=True, capture_output=True)
+    def give(self, to: str, coin: float) -> None:
+        rpc.request(RPC, "anvil_setBalance", [to, hex(rpc.native_balance(RPC, to) + int(coin * 1e18))])
 
     def pool(self, token: str, fee: int, tokens: int, dollars: int) -> None:
         path = token.lower() + fee.to_bytes(3, "big").hex() + self.record["usdc"][2:].lower()
@@ -350,7 +350,7 @@ def test_the_networks_own_coin_and_money_that_came_before_the_wallet(world: Worl
     passes(w, net)
     assert came() == [(net.record["usdc"], "12.000000")] and Gateway().deployed("rehearsal", early)
     net.pay(early, 3)
-    net.give(early, "2ether")
+    net.give(early, 2)
     passes(w, net)
     assert sorted(came()) == sorted([(net.record["usdc"], "12.000000"), (net.record["usdc"], "3.000000"), (C.NATIVE, "2." + "0" * 18)])
 
@@ -395,7 +395,7 @@ def market(world: World, net: Net, monkeypatch: pytest.MonkeyPatch) -> dict[str,
     return said
 
 
-def _with(w: World, net: Net, ref: str, dollars: float = 0, eth: str = "", wiki: int = 0) -> dict[str, Any]:
+def _with(w: World, net: Net, ref: str, dollars: float = 0, eth: float = 0, wiki: int = 0) -> dict[str, Any]:
     one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": ref, "owner": net.at("user")}, 201)
     if dollars:
         net.pay(one["address"], dollars)
@@ -409,7 +409,7 @@ def _with(w: World, net: Net, ref: str, dollars: float = 0, eth: str = "", wiki:
 
 def test_ether_pays_like_dollars(world: World, net: Net, market: dict[str, float]) -> None:
     w, master = world, net.usdc(net.record["master"])
-    one = _with(w, net, "eth", eth="1ether")
+    one = _with(w, net, "eth", eth=1)
     assert one["value_usd"] == 4_000
     assert 0.97 * 4_000 < one["spendable_usd"] < 4_000, one                       # nearly all of it
     paid = w.debit(one, "1000", "tv")
@@ -436,7 +436,7 @@ def test_a_memecoin_pays_and_only_what_its_market_can_take(world: World, net: Ne
 
 def test_a_sale_that_is_refused_is_made_from_the_rest(world: World, net: Net, market: dict[str, float]) -> None:
     w = world
-    one = _with(w, net, "both", eth="0.1ether", wiki=1_000_000)
+    one = _with(w, net, "both", eth=0.1, wiki=1_000_000)
     w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
     net.pool(net.weth, 500, 2_000, 4_000_000)                                    # ether's pool is hit in the seconds after we looked
     got = w.debit(one, "50", "tap")
@@ -454,7 +454,7 @@ def test_a_sale_that_is_refused_is_made_from_the_rest(world: World, net: Net, ma
 
 def test_a_price_nobody_at_tiva_signed_sells_nothing(world: World, net: Net, market: dict[str, float], monkeypatch: pytest.MonkeyPatch) -> None:
     w = world
-    one = _with(w, net, "forged", eth="0.1ether")
+    one = _with(w, net, "forged", eth=0.1)
     monkeypatch.setenv("CRI_WALLETS_PRICE_KEY", hex(net.key["payer"]))
     with w.db.transaction("*") as c:
         c.execute("DELETE FROM wallet_prices", ())
@@ -466,7 +466,7 @@ def test_a_price_nobody_at_tiva_signed_sells_nothing(world: World, net: Net, mar
 
 def test_a_payment_that_sells_is_decided_within_a_second_too(world: World, net: Net, market: dict[str, float]) -> None:
     w = world
-    one = _with(w, net, "fast-eth", eth="1ether")
+    one = _with(w, net, "fast-eth", eth=1)
     net.lag, took = 0.15, []
     try:
         for i in range(3):

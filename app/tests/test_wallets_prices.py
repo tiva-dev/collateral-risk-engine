@@ -1,0 +1,142 @@
+"""The figures behind what a coin can pay for (app/wallets/prices.py), without a network."""
+from __future__ import annotations
+
+import math
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.onchain import evm, quotes, rpc
+from app.wallets import chain as C
+from app.wallets import prices as P
+
+HUB, USDC, WETH, MEME, MID = ("0x" + c * 40 for c in "12345")
+NOW = 1_800_000_000.0
+
+
+def history(minutes: int, step: float, price: float = 100.0) -> list[tuple[float, float]]:
+    return [(NOW - 60 * (minutes - i), price * (1 + step * (i % 2))) for i in range(minutes)]
+
+
+def test_volatility_is_the_wilder_of_the_day_and_the_hour() -> None:
+    calm = P.daily_vol(history(1_440, 0.0), NOW, True)
+    assert calm == P.FLOOR_VOL
+    v = P.daily_vol(history(1_440, 0.001), NOW, True)
+    assert v == pytest.approx(0.001 * math.sqrt(1_440), rel=0.02)
+    crash = [*history(1_440, 0.0)[:-3], (NOW - 120, 80.0), (NOW - 60, 80.0)]
+    assert P.daily_vol(crash, NOW, True) > 1.0                                    # a fall of a fifth just now: nothing for a while
+
+
+def test_a_coin_nobody_watched_yet_counts_as_nervous() -> None:
+    assert P.daily_vol([], NOW, True) == P.START_VOL and P.daily_vol(history(60, 0.0), NOW, False) == P.NEW_VOL
+    assert P.daily_vol([(NOW - 0.9 * 86_400, 100.0), (NOW, 100.0)], NOW, False) == P.NEW_VOL     # a day with two prices is no day
+
+
+def test_depth_is_the_steepest_of_the_sizes_and_never_beyond_what_was_asked() -> None:
+    def pool(x: float) -> float:                                                 # $1m a side, a dollar each
+        return 1e6 * x / (1e6 + x)
+    depth, rate = P.depth_and_rate([(s, pool(s)) for s in P.SIZES])
+    assert rate == pytest.approx(1, rel=1e-3) and 18_000 < depth < 22_000
+    assert P.depth_and_rate([(s, s) for s in P.SIZES])[0] == 100_000             # endless as far as we saw: twice the largest
+    cliff = [(100.0, 100.0), (1_000.0, 1_000.0), (10_000.0, 5_000.0), (50_000.0, 5_000.0)]
+    assert P.depth_and_rate(cliff)[0] == pytest.approx(400)
+    assert P.depth_and_rate([(100.0, 100.0), (1_000.0, None), (10_000.0, 9_000.0), (50_000.0, None)])[0] == 200
+    assert P.depth_and_rate([(100.0, None)]) == (0.0, 0.0) == P.depth_and_rate([])
+
+
+def test_many_questions_in_one_call_and_their_answers() -> None:
+    calls = [b"\x01\x02", b"\x03" * 40]
+    raw = P.many_calldata(MID, calls)
+    assert raw[:4].hex() == "82ad56cb"                                           # Multicall3's aggregate3
+    items = [evm.encode((1, "uint256"), (64, "uint256")) + C._dyn(b"\x07" * 32), evm.encode((0, "uint256"), (64, "uint256")) + C._dyn(b"why")]
+    back = evm.encode((32, "uint256"), (2, "uint256"), (64, "uint256"), (64 + len(items[0]), "uint256")) + b"".join(items)
+    assert P.many_results(back) == [b"\x07" * 32, None]
+
+
+# ---------------------------------------------------------------------------- the worker, on made-up pools
+
+class Pools:
+    def __init__(self) -> None:
+        self.price = {WETH: 4_000.0, MEME: 0.002}
+        self.asked = 0
+        self.record: dict[str, Any] = {"chain_id": 1, "hub": HUB, "usdc": USDC, "usdc_decimals": 6, "wrapped_native": WETH, "sell": {"adapter": MID, "router": MID, "quoter": MID},
+                                       "tokens": [{"symbol": "USDC", "token": USDC, "decimals": 6}, {"symbol": "ETH", "token": C.NATIVE, "decimals": 18, "price": "ETH"},
+                                                  {"symbol": "WETH", "token": WETH, "decimals": 18, "price": "ETH"}, {"symbol": "MEME", "token": MEME, "decimals": 18}]}
+
+    def networks(self) -> dict[str, dict[str, Any]]:
+        return {"net": self.record}
+
+    def pool_quotes(self, n: str, asks: list[tuple[bytes, int]]) -> list[int | None]:
+        self.asked += 1
+        out: list[int | None] = []
+        for path, units in asks:
+            token, fee = "0x" + path[:20].hex(), int.from_bytes(path[20:23], "big")
+            known = {WETH: (500, 43), MEME: (3_000, 66)}[token]                   # ether straight for dollars, the memecoin by way of ether
+            good = (fee, len(path)) == known and (len(path) == 43 or int.from_bytes(path[43:46], "big") == 500)
+            out.append(int(self.price[token] * units / 1e18 * 0.999 * 1e6) if good and self.price[token] else None)
+        return out
+
+    def sign_price(self, n: str, token: str, per_unit: int, at: int) -> bytes:
+        return b"\x01" * 65
+
+
+@pytest.fixture
+def looked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[P.Prices, Pools, Any, dict[str, float]]:
+    from app.platform.db import Database
+    from app.platform.schema import migrate
+    said = {"ETH": 4_000.0}
+    monkeypatch.setattr(quotes, "live_coin", lambda s, now: quotes.Quote(said[s], now) if said.get(s) else None)
+    monkeypatch.setattr(quotes, "second_source", lambda *a: None)
+    db = Database(f"sqlite:///{tmp_path / 'cri.sqlite3'}")
+    migrate(db)
+    pools = Pools()
+    return P.Prices(pools), pools, db, said
+
+
+def rows(db: Any) -> dict[str, dict[str, Any]]:
+    with db.transaction("*"):
+        return {t: r for (_, t), r in P.latest().items()}
+
+
+def test_prices_routes_and_what_goes_wrong(looked: tuple[P.Prices, Pools, Any, dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+    p, pools, db, said = looked
+    assert p.look(db) == 2                                                       # the coin and its wrapped form are one
+    got = rows(db)
+    assert set(got) == {WETH, MEME}
+    assert got[WETH]["price"] == 4_000 and got[WETH]["fee"] == pytest.approx(0.001, abs=1e-6)
+    assert got[MEME]["price"] == pytest.approx(0.002 * 0.999) and got[MEME]["fee"] == 0
+    assert got[WETH]["path"] == WETH[2:] + "0001f4" + USDC[2:] and got[MEME]["path"] == MEME[2:] + "000bb8" + WETH[2:] + "0001f4" + USDC[2:]
+    assert int(got[WETH]["per_unit"]) == pytest.approx(4_000e6 / 1e18 * 1e36, rel=1e-9)
+
+    before = pools.asked
+    assert p.look(db) == 0 and pools.asked == before                             # nobody holds any: not again for five minutes
+    p._used.add("net")
+    clock = [time.time()]
+    monkeypatch.setattr(P.time, "time", lambda: clock[0])
+
+    def later(seconds: float = 20) -> dict[str, dict[str, Any]]:
+        clock[0] += seconds
+        p.look(db)
+        return {t: r for t, r in rows(db).items() if r["at"] == int(clock[0])}
+    assert set(later()) == {WETH, MEME}
+    said["ETH"] = 5_000.0                                                        # the exchange and the pools disagree
+    assert set(later()) == {MEME}
+    said.clear()                                                                 # no exchange answers
+    assert set(later()) == {MEME}
+    said["ETH"] = 4_000.0
+    pools.price[MEME] = 0.0                                                      # its pool is empty
+    assert set(later()) == {WETH}
+    pools.price[MEME] = 0.001                                                    # back, at half
+    assert later()[MEME]["daily_vol"] > 1                                        # and nothing to pay with until it is calm
+
+
+def test_a_sale_goes_through_the_adapter_and_comes_back_to_it() -> None:
+    d = {"sell": {"adapter": HUB, "router": MID}}
+    path = bytes.fromhex(WETH[2:] + "0001f4" + USDC[2:])
+    new, old = P.sale_data(d, path, 5, NOW), P.sale_data({"sell": {**d["sell"], "legacy": True}}, path, 5, NOW)
+    call = new[96:]
+    assert call[:4] == rpc.selector("exactInput((bytes,address,uint256,uint256))") and call[4 + 64:4 + 96] == evm.encode((HUB, "address"))
+    assert old[96:100] == rpc.selector("exactInput((bytes,address,uint256,uint256,uint256))") and evm.encode((int(NOW) + 600, "uint256")) in old
+    assert path in new and path in old

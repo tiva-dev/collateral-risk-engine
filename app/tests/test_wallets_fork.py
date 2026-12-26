@@ -77,7 +77,7 @@ def test_a_coin_pays_through_the_networks_own_pools(name: str, sqlite: World, mo
                   f"  hops {(len(r['path']) // 2 - 20) // 23}", flush=True)
         price = rows[f["wrapped_native"].lower()]["price"]
         one = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "user", "ref": "fork", "owner": net.at("user")}, 201)
-        net.give(one["address"], f"{int(200 / price * 1e18)}wei")
+        net.give(one["address"], 200 / price)
         chain_tests.passes(w, net)
         seen = w.call("a", "GET", f"/wallets/v1/wallets/{one['wallet_id']}")
         paid = w.debit(one, "25", "coffee")
