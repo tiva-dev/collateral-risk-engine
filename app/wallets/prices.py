@@ -59,7 +59,7 @@ def latest() -> dict[tuple[str, str], dict[str, Any]]:
 def moved(points: list[tuple[float, float]], since: float) -> float:
     """How much it really moved from then on, as daily volatility."""
     p = [x for x in points if x[0] >= since]
-    span = p[-1][0] - p[0][0] if len(p) > 1 else 0.0
+    span = max(p[-1][0] - p[0][0], EVERY) if len(p) > 1 else 0.0        # two looks within a second would make a breath a storm
     return math.sqrt(sum(math.log(b[1] / a[1]) ** 2 for a, b in pairwise(p)) / span * DAY) if span > 0 else 0.0
 
 
