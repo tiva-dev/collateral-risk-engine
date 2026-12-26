@@ -4,166 +4,46 @@
   "assets": {},
   "inspect": [
     {
-      "network": "arbitrum-sepolia",
-      "to": "0x49d705Bb2822D6cc44391bb10612e1d6c8d44264",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "arbitrum-sepolia",
-      "to": "0x365e8CA90F3C62dc9A67a3D73E06557B82B3A799",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "arc-testnet",
-      "to": "0xF14E5f8A312c88e998642f279c70CEF97995A4D2",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "arc-testnet",
-      "to": "0xcBb62e98c67FC61AFF71Bbc8Cd3a655aD8Ba0198",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "avalanche-fuji",
-      "to": "0xE6E73b75009705F85983ce1D2B3BF00E81f61A2D",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "avalanche-fuji",
-      "to": "0x445519FA562c9A225C2BDF8E4c9b119c5602364C",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "base-sepolia",
-      "to": "0x799005f68342f972951EFAb49e5476c8D3e4528A",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "base-sepolia",
-      "to": "0xceBE95DFb4fF0bdE59F395fFE756AaE85F0E7523",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "bnb-testnet",
-      "to": "0x034B695ACA55781E02A81A8DefAA7E3D3Fe3FFC0",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "bnb-testnet",
-      "to": "0xf63b6351CEb9CF181e5DAaf33c8fC86D61E6D353",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "ethereum-sepolia",
+      "network": "optimism-sepolia",
       "to": "0x4DCA5D73bf1C8637344D26065e3C3B90eEd22e6a",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "ethereum-sepolia",
-      "to": "0x8721Ca27743D150B1f44964DE6C46467EDAc5DC2",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "ink-sepolia",
-      "to": "0xD93d4ED5938737fd7A473f4dEB7d68d893766280",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "ink-sepolia",
-      "to": "0xBf41Aa8F5cC1700918f879620eA0Ab3a454e8f20",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "monad-testnet",
-      "to": "0xf5a550e05B474Da2942B32BB6d695bc661CeAD13",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "monad-testnet",
-      "to": "0x6C636e1F9e5991618F46A74EFE500f6bd54156Cb",
-      "sig": "latest()(uint256,uint256)"
+      "sig": "balanceOf(address)(uint256)",
+      "args": [
+        "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+      ]
     },
     {
       "network": "optimism-sepolia",
-      "to": "0xD93d4ED5938737fd7A473f4dEB7d68d893766280",
-      "sig": "latest()(uint256,uint256)"
+      "to": "0x4DCA5D73bf1C8637344D26065e3C3B90eEd22e6a",
+      "sig": "balanceOf(address)(uint256)",
+      "args": [
+        "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a"
+      ]
     },
     {
       "network": "optimism-sepolia",
-      "to": "0xBf41Aa8F5cC1700918f879620eA0Ab3a454e8f20",
-      "sig": "latest()(uint256,uint256)"
+      "to": "0x7440b5a4DA94fdF031f70403A4424665daFFD62B",
+      "sig": "balanceOf(address)(uint256)",
+      "args": [
+        "0x7b868a5EDd5e94a0Fe3c20f1A95AD2645d92323a"
+      ]
     },
     {
-      "network": "plasma-testnet",
-      "to": "0x799005f68342f972951EFAb49e5476c8D3e4528A",
-      "sig": "latest()(uint256,uint256)"
+      "network": "optimism-sepolia",
+      "to": "0x7440b5a4DA94fdF031f70403A4424665daFFD62B",
+      "sig": "balanceOf(address)(uint256)",
+      "args": [
+        "0x3Ff5D0c6EDEB9B43CC17e458F1DCB0368C8f728D"
+      ]
     },
     {
-      "network": "plasma-testnet",
-      "to": "0xceBE95DFb4fF0bdE59F395fFE756AaE85F0E7523",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "polygon-amoy",
-      "to": "0x1BF5D1F6E80009065836B102f919E12B35737B64",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "polygon-amoy",
-      "to": "0xeCb3f3E615C17824D21ff578565b9a12676b7609",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "robinhood-testnet",
-      "to": "0xC2ca043f8830a2fadb56Fb96858feB80C40eaDF6",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "robinhood-testnet",
-      "to": "0xB657b5FC6E53e6Df4C04a43C9EfdA722338e6dc1",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "stable-testnet",
-      "to": "0x27ffFbaE694E26eB81cd31f16fB43d99abc9584c",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "stable-testnet",
-      "to": "0x34f17342852646932C9f123B483C3FD87B3fc36A",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "tempo-testnet",
-      "to": "0x6de9A7630287621039405da18AfdDFf16A45BE38",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "tempo-testnet",
-      "to": "0xD76dA505fb79Ad85969bDFeCF973566a693821a8",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "unichain-sepolia",
-      "to": "0x49d705Bb2822D6cc44391bb10612e1d6c8d44264",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "unichain-sepolia",
-      "to": "0x365e8CA90F3C62dc9A67a3D73E06557B82B3A799",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "xlayer-testnet",
-      "to": "0x98D97d4b33c198a7fBf9E9C90f70650Bcb52FD7F",
-      "sig": "latest()(uint256,uint256)"
-    },
-    {
-      "network": "xlayer-testnet",
-      "to": "0xf5561CA2c47Aeb0966F73d1198b0DF3E8885C1D1",
-      "sig": "latest()(uint256,uint256)"
+      "network": "optimism-sepolia",
+      "to": "0x7440b5a4DA94fdF031f70403A4424665daFFD62B",
+      "sig": "balanceOf(address)(uint256)",
+      "args": [
+        "0x35782DeF85081549d29acB22471a3348BAc51BFF"
+      ]
     }
   ],
   "watcher_hours": 1,
-  "note": "after the last wallets deploy"
+  "note": "What the vault, lender and keeper hold after the live sale"
 }
