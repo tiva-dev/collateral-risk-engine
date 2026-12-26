@@ -12,6 +12,8 @@ from typing import Any, NamedTuple
 
 MAX_ACT_AGE = 900            # seconds: the keeper calls and sells only on a price seen in the last 15 minutes
 MAX_SPREAD = 0.01            # a wider bid and ask say nothing about the price between them
+QUIET, QUIET_FOR = 300, 6 * 3_600        # seconds since a coin's last trade: from when, and until when, two live quotes can stand in for one
+SAME = 0.01                  # how close those two have to be
 AGREE = 0.03                 # how far two sources may be apart (a tokenized share also carries its reinvested dividends)
 
 
@@ -29,11 +31,18 @@ def unix(iso: str) -> float:
 
 
 def live_coin(symbol: str, now: float) -> Quote | None:
-    """A coin the watcher isn't streaming, from Coinbase's ticker."""
+    """A coin the watcher isn't streaming, from Coinbase's ticker, dated by its last trade. A small coin can go half an hour
+    without one at a weekend while its bid and ask stand. If another exchange's bid and ask, live too, say the same within
+    a hundredth, the price is of now, or of a minute ago, which is how long that second answer is kept."""
     from app.historical_data.crypto_venues import coinbase_quote
     q = coinbase_quote(symbol)
     bid, ask = float(q["bid"]), float(q["ask"])
-    return Quote((bid + ask) / 2, min(now, unix(q["quoted_at"])) if q.get("quoted_at") else now) if tight(bid, ask) else None
+    if not tight(bid, ask):
+        return None
+    mid, at = (bid + ask) / 2, min(now, unix(q["quoted_at"])) if q.get("quoted_at") else now
+    if QUIET < now - at < QUIET_FOR and (other := second_source("CRYPTO", symbol, now)) and abs(mid / other - 1) <= SAME:
+        at = now - 60
+    return Quote(mid, at)
 
 
 _second: dict[tuple[str, str], tuple[float, float | None]] = {}
