@@ -1,6 +1,6 @@
 {
   "environment": "staging",
-  "action": "apply",
+  "action": "plan",
   "probe_url": "https://cri-api-f7qusjye7a-ew.a.run.app",
-  "note": "26 Dec 2026, apply again: the two alerts, now that Google knows their metrics."
+  "note": "26 Dec 2026, plan: the on-chain alarm also carries changes to the wallet hub."
 }
