@@ -16,6 +16,8 @@ DEPTHS = {1: 6, 11155111: 6, 42161: 40, 421614: 40}
 DEPTH = 10
 LEAST_GAS = 45_000                   # no call to a wallet costs less: an estimate below it was made where the wallet isn't yet
 DEBITED_TOPIC = "0x" + evm.keccak256(b"Debited(bytes32,address,uint256)").hex()
+CONNECTED_DEBITED_TOPIC = "0x" + evm.keccak256(b"Debited(bytes32,address,address,uint256)").hex()
+PRICE_FOR = 10.0                     # seconds a network's gas price is used again: a payment then waits for one answer less
 DEAREST = 3                          # times the network's price of the moment: past that, the price isn't what holds it up
 TRANSFER_TOPIC = "0x" + evm.keccak256(b"Transfer(address,address,uint256)").hex()
 
@@ -44,6 +46,9 @@ def _key(name: str) -> int:
 
 
 class Gateway:
+    def __init__(self) -> None:
+        self._prices: dict[str, tuple[int, float]] = {}
+
     def networks(self) -> dict[str, dict[str, Any]]:
         return chain.networks()
 
@@ -75,6 +80,24 @@ class Gateway:
                     raise
                 time.sleep(0.2 * (attempt + 1))
         raise AssertionError("unreachable")
+
+    def allowance(self, network: str, token: str, holder: str, spender: str, block: int) -> int:
+        data = rpc.selector("allowance(address,address)") + evm.encode((holder, "address"), (spender, "address"))
+        return int(self._view(network, token, data, block)[:66], 16)
+
+    def connection(self, network: str, user: str, block: int) -> tuple[int, int, int, int]:
+        """What the user signed, as ConnectedWallets has it: (daily limit, spent on ``day``, day, nonce). Limit zero: not connected."""
+        out = self._view(network, str(self.networks()[network]["connected"]), rpc.selector("connection(address)") + evm.encode((user, "address")), block)
+        if len(out) < 2 + 4 * 64:
+            raise RuntimeError(f"{network}: no answer about the connection")
+        limit, spent, day, nonce = (int(out[2 + 64 * i:66 + 64 * i], 16) for i in range(4))
+        return limit, spent, day, nonce
+
+    def _view(self, network: str, to: str, data: bytes, block: int) -> str:
+        out = str(rpc.request(self.networks()[network]["rpc"], "eth_call", [{"to": to, "data": "0x" + data.hex()}, hex(block)]))
+        if len(out) < 66:
+            raise RuntimeError(f"{network}: an empty answer from {to}")
+        return out
 
     def decimals(self, network: str, token: str) -> int:
         d = self.networks()[network]
@@ -110,12 +133,17 @@ class Gateway:
                 if not block or not re.search(r"param|argument|unsupported", str(exc), re.IGNORECASE):
                     raise
                 got = rpc.request(d["rpc"], "eth_estimateGas", ask)              # a node that takes no block here
-            if data and int(got, 16) < LEAST_GAS:
+            shared = {str(d.get(k) or "").lower() for k in ("hub", "connected")}     # there since the network was set up
+            if data and to.lower() not in shared and int(got, 16) < LEAST_GAS:
                 raise RuntimeError(f"{int(got, 16)} gas: this node doesn't have the wallet yet")
             gas = rpc.gas_limit(int(got, 16))
         except rpc.Reverted as exc:
             raise GatewayError(str(exc)[:300]) from exc
-        return gas, rpc.gas_price(d["rpc"], int(d["chain_id"]))
+        price, at = self._prices.get(network, (0, float("-inf")))
+        if time.monotonic() - at > PRICE_FOR:
+            price = rpc.gas_price(d["rpc"], int(d["chain_id"]))
+            self._prices[network] = (price, time.monotonic())
+        return gas, price
 
     def count(self, network: str, block: str = "pending") -> int:
         """The operator's transactions so far: in blocks (``latest``), or with those that wait (``pending``)."""
@@ -192,11 +220,13 @@ class Gateway:
             return False
         return done[2] is None or not self.says(network, done[0], done[2], hex(block))
 
-    def paid(self, network: str, wallet: str, did: bytes) -> int:
-        """What the wallet paid under this id, from its own log. Raises if the provider doesn't say."""
+    def paid(self, network: str, wallet: str, did: bytes, user: str | None = None) -> int:
+        """What was paid under this id, from the contract's own log. ``user``: whose, where ``wallet`` is ConnectedWallets,
+        which serves everybody. Raises if the provider doesn't say."""
         d = self.networks()[network]
         logs = rpc.request(d["rpc"], "eth_getLogs", [{"address": wallet, "fromBlock": hex(int(d["start_block"])), "toBlock": "latest",
-                                                      "topics": [DEBITED_TOPIC, "0x" + did.hex()]}])
+                                                      "topics": [CONNECTED_DEBITED_TOPIC, "0x" + did.hex(), "0x" + "0" * 24 + user[2:].lower()] if user
+                                                      else [DEBITED_TOPIC, "0x" + did.hex()]}])
         if not logs:
             raise RuntimeError("the payment is made, and this node has no log of it")
         return int(logs[0]["data"][:66], 16)
@@ -204,6 +234,13 @@ class Gateway:
     def never(self, network: str, sender: str, block: int, done: tuple[str, bytes, bytes | None] | None) -> bool:
         """A transaction from this sender can't happen any more: the hub doesn't list it, and it hasn't happened."""
         return not self.says(network, self.networks()[network]["hub"], chain.operator_calldata(sender), hex(block)) and not self._made(network, done, block)
+
+    # ------------------------------------------------------------ the hub's own changes
+
+    def hub_logs(self, network: str, topics: list[str], first: int, last: int) -> list[dict[str, Any]]:
+        d = self.networks()[network]
+        return [x for x in rpc.request(d["rpc"], "eth_getLogs", [{"address": d["hub"], "fromBlock": hex(first), "toBlock": hex(last), "topics": [topics]}])
+                if not x.get("removed")]
 
     # ------------------------------------------------------------ deposits
 

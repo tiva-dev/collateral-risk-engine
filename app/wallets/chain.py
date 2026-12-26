@@ -13,6 +13,7 @@ EVERYTHING = 2**256 - 1
 PROXY_HASH = evm.keccak256(bytes.fromhex("67363d3d37363d34f03d5260086018f3"))
 TRANSFER_TYPE = b"Transfer(address token,uint256 amount,address to,uint256 nonce,uint256 deadline)"
 PRICE_TYPE = b"Price(address token,uint256 price,uint64 at)"
+CONNECT_TYPE = b"Connect(address user,uint256 dailyLimit,uint256 nonce,uint256 deadline)"
 
 
 @cache
@@ -77,6 +78,20 @@ def transfer_digest(chain_id: int, wallet: str, token: str, amount: int, to: str
     return evm.typed_digest(evm.domain_separator("Tiva Wallet", "1", chain_id, wallet), body)
 
 
+def connect_typed_data(chain_id: int, connected: str, user: str, daily_limit: int, nonce: int, deadline: int) -> dict[str, Any]:
+    fields = {"EIP712Domain": [("name", "string"), ("version", "string"), ("chainId", "uint256"), ("verifyingContract", "address")],
+              "Connect": [("user", "address"), ("dailyLimit", "uint256"), ("nonce", "uint256"), ("deadline", "uint256")]}
+    return {"domain": {"name": "Tiva Connected Wallets", "version": "1", "chainId": chain_id, "verifyingContract": connected},
+            "primaryType": "Connect", "types": {k: [{"name": n, "type": t} for n, t in v] for k, v in fields.items()},
+            "message": {"user": user, "dailyLimit": str(daily_limit), "nonce": str(nonce), "deadline": str(deadline)}}
+
+
+def connect_digest(chain_id: int, connected: str, user: str, daily_limit: int, nonce: int, deadline: int) -> bytes:
+    body = evm.keccak256(evm.keccak256(CONNECT_TYPE) + evm.encode(
+        (user, "address"), (daily_limit, "uint256"), (nonce, "uint256"), (deadline, "uint256")))
+    return evm.typed_digest(evm.domain_separator("Tiva Connected Wallets", "1", chain_id, connected), body)
+
+
 def price_digest(chain_id: int, hub: str, token: str, price: int, at: int) -> bytes:
     body = evm.keccak256(evm.keccak256(PRICE_TYPE) + evm.encode((token, "address"), (price, "uint256"), (at, "uint64")))
     return evm.typed_digest(evm.domain_separator("Tiva Wallets", "1", chain_id, hub), body)
@@ -96,15 +111,43 @@ def _sale(s: dict[str, Any]) -> bytes:
                        (s["adapter"], "address"), (192, "uint256"), (192 + len(data), "uint256")) + data + quote)
 
 
-def debit_calldata(did: bytes, to: str, amount: int, sales: list[dict[str, Any]]) -> bytes:
+def _sales(sales: list[dict[str, Any]]) -> bytes:
     items = [_sale(s) for s in sales]
     heads, at = b"", 32 * len(items)
     for i in items:
         heads += evm.encode((at, "uint256"))
         at += len(i)
+    return evm.encode((len(items), "uint256")) + heads + b"".join(items)
+
+
+def debit_calldata(did: bytes, to: str, amount: int, sales: list[dict[str, Any]]) -> bytes:
     return (rpc.selector("debit(bytes32,address,uint256,(address,uint256,uint256,address,bytes,(uint256,uint64,bytes))[])")
-            + evm.encode((did, "bytes32"), (to, "address"), (amount, "uint256"), (128, "uint256"), (len(items), "uint256"))
-            + heads + b"".join(items))
+            + evm.encode((did, "bytes32"), (to, "address"), (amount, "uint256"), (128, "uint256")) + _sales(sales))
+
+
+def connected_debit_calldata(did: bytes, user: str, to: str, amount: int, from_usdc: int, sales: list[dict[str, Any]]) -> bytes:
+    """ConnectedWallets.debit: from a wallet the user already had."""
+    return (rpc.selector("debit(bytes32,address,address,uint256,uint256,(address,uint256,uint256,address,bytes,(uint256,uint64,bytes))[])")
+            + evm.encode((did, "bytes32"), (user, "address"), (to, "address"), (amount, "uint256"), (from_usdc, "uint256"), (192, "uint256"))
+            + _sales(sales))
+
+
+def connect_calldata(user: str, daily_limit: int, nonce: int, deadline: int, sig: bytes) -> bytes:
+    return (rpc.selector("connect(address,uint128,uint64,uint256,bytes)")
+            + evm.encode((user, "address"), (daily_limit, "uint256"), (nonce, "uint64"), (deadline, "uint256"), (160, "uint256")) + _dyn(sig))
+
+
+def disconnect_calldata(through_nonce: int) -> bytes:
+    """The user sends this one themselves; it works at once."""
+    return rpc.selector("disconnect(uint64)") + evm.encode((through_nonce, "uint64"))
+
+
+def approve_calldata(spender: str, amount: int) -> bytes:
+    return rpc.selector("approve(address,uint256)") + evm.encode((spender, "address"), (amount, "uint256"))
+
+
+def connected_debited_calldata(user: str, did: bytes) -> bytes:
+    return rpc.selector("debited(address,bytes32)") + evm.encode((user, "address"), (did, "bytes32"))
 
 
 def transfer_calldata(token: str, amount: int, to: str, nonce: int, deadline: int, sig: bytes) -> bytes:

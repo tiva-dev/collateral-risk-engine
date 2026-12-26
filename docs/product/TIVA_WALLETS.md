@@ -61,7 +61,12 @@ USDC is spent first, then the user's chosen order, then the cheapest to sell. On
 
 ## Connected wallets
 
-The user approves `ConnectedWallets` for the tokens they want to spend and signs once with a daily limit. The limit covers the payments and whatever sales lose to their price, by UTC date. Nobody can lock money in someone else's wallet, so if it has moved by the time of the tap, the payment is declined. The contract is built. The API for it is not.
+The user approves `ConnectedWallets` for the tokens they want to spend and signs once per network with a daily limit. The limit covers the payments and whatever sales lose to their price, by UTC date. Nobody can lock money in someone else's wallet, so if it has moved by the time of the tap, the payment is declined.
+
+- An address alone is worth nothing. A payment needs the user's signature on the network, made for that very wallet record. If two partners register the same address, only the one the user signed for last can spend.
+- `POST /wallets/{id}/disconnect` stops payments at once on every network, at no cost to the user. To end it on the network too, the user sends the transaction the API gives.
+- Tiva pays the network fee for connecting, so a wallet can be connected at most ten times a day.
+- The user's own receipts are not recorded, and Tiva can't start a transfer from such a wallet.
 
 ## API
 
@@ -69,17 +74,20 @@ Partners use their existing Tiva API key. Every POST needs an `Idempotency-Key`.
 
 | Call | What it does |
 |---|---|
-| `POST /wallets/v1/wallets` | Create a user wallet, a treasury or a child. |
+| `POST /wallets/v1/wallets` | Create a user wallet, a treasury or a child, or add a connected wallet. |
 | `GET /wallets/v1/wallets` | List all wallets, by kind or parent. |
 | `GET /wallets/v1/wallets/{id}` | One wallet: balances on every network and what it can pay for now. |
 | `POST /wallets/v1/wallets/{id}/transfers` | Start a transfer out. Returns what the owner signs. |
 | `POST /wallets/v1/transfers/{tx}/signature` | Submit the owner's signature. |
 | `GET /wallets/v1/transactions` | Every debit, transfer, deposit and sweep, newest first. |
+| `POST /wallets/v1/wallets/{id}/connections` | A wallet of kind `connected`: returns what the user signs and the approvals to send. |
+| `POST /wallets/v1/connections/{tx}/signature` | Submit that signature. |
+| `POST /wallets/v1/wallets/{id}/disconnect` | Stop payments from it at once. |
 | `GET /wallets/v1/networks` | Networks and tokens. |
 
 Only Tiva can call `POST /admin/wallets/{id}/debits`, to create a Master wallet, and to switch a wallet's transfers on or off.
 
-Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.debit.submitted`, `.confirmed`, `.failed`, `.declined`, and the same for transfers and sweeps.
+Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.debit.submitted`, `.confirmed`, `.failed`, `.declined`, and the same for transfers and sweeps. Also `wallet.connection.confirmed` and `.failed`.
 
 ## What keeps payments right
 
@@ -99,10 +107,10 @@ Webhooks use the existing signed delivery: `wallet.deposit.confirmed`, `wallet.d
 
 1. Deploy to the test networks, with the operator's and price keys as new secrets. The script is ready (`wallets/script/DeployWallets.s.sol`). On a private chain it sets up a network, and the service then takes a deposit, a payment, an owner's transfer and a sweep through the real contracts; a removed operator key can pay nothing (`app/tests/test_wallets_chain.py`).
 2. Live prices, depth and sale routes for assets other than USDC. Until then the API counts only USDC as spendable.
-3. The API for connected wallets.
-4. Balances kept in memory. Today a debit reads each network first, which is too slow for a card's one-second limit.
+3. Done on 26 December 2026: the API for connected wallets.
+4. Done on 26 December 2026: fast payments. The balance last read is kept, and only Tiva's transactions take money out of a Tiva wallet, so it can only be too low. A payment that its USDC covers is decided from it, and the network only checks it. With 150 ms for every answer a payment takes about 0.35 s, and 0.8 s when the network's fee and our transaction number are looked up as well. A payment from a connected wallet, or one that sells an asset, still reads the network first.
 5. Deposits of a network's own coin show in the balance but aren't recorded as transactions, and aren't swept automatically. The same goes for money sent to an address before its wallet was created with us.
 6. Known limits: an NFT sent to a wallet can't be taken out. Deposits under a dollar, and of tokens without a minimum (`least`) in the network's record, are recorded, but don't set up a contract or get swept. A network added later starts with the hub's first owner, so that key must stay safe even after it is replaced.
 7. A signature of more than a few hundred bytes (large multisigs) can make a transfer fail for want of gas; it is then `failed` and nothing leaves.
-8. Alerts for the hub's events, `GuardianProposed` above all.
+8. Done on 26 December 2026: every change to the hub is read each minute and goes out as an alarm, `GuardianProposed` and a proposed owner marked URGENT. The email starts with the next infrastructure update on staging.
 9. Card payments on top, an outside firm's audit, and legal review.

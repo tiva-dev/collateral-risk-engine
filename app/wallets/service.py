@@ -28,7 +28,8 @@ from app.onchain import evm
 from app.platform import webhooks
 from app.platform.audit import append_audit
 from app.platform.db import current_connection
-from app.wallets import chain, spendable
+from app.wallets import chain, hubwatch, spendable
+from app.wallets.connected import ConnectedMixin
 from app.wallets.gateway import Gateway, GatewayError, NotSetUp, Signed
 
 logger = logging.getLogger("cri.wallets")
@@ -132,7 +133,7 @@ class Lane:
         return x.result(timeout=max(0.0, start + most - time.monotonic()))
 
 
-class Wallets:
+class Wallets(ConnectedMixin):
     def __init__(self, gateway: Gateway | None = None) -> None:
         self.gw = gateway or Gateway()
         self._counted: dict[tuple[str, str], float] = {}    # when the operator's number was last compared with the network's
@@ -145,6 +146,8 @@ class Wallets:
         self._gone: dict[str, float] = {}                   # deposits not found any more, and since when
         self._range: dict[str, int] = {}                    # blocks this network's provider answers for at once,
         self._refused: dict[str, tuple[int, float]] = {}    # and the size it last refused, and when
+        self._there: set[tuple[str, str]] = set()           # wallets seen on a network: a contract stays
+        self._touched: set[tuple[str, str]] = set()         # (wallet, network) whose balance changed: read again by the worker
 
     # ------------------------------------------------------------ records
 
@@ -193,8 +196,13 @@ class Wallets:
                 raise WalletError(422, "bad_parent", "only a child has a parent")
             owner, auto_sweep = _address(owner or "", "owner"), False
             address = chain.wallet_address(self._hub(), owner, chain.onchain_ref(tenant_id, ref))
+        elif kind == "connected":                            # the user's own: nothing is set up, and nothing works until they sign
+            if parent_id or not owner:
+                raise WalletError(422, "bad_connected", "a connected wallet takes owner, its address, and no parent")
+            address, auto_sweep = _address(owner, "owner"), False
+            owner = address
         else:
-            raise WalletError(422, "bad_kind", "kind: user, treasury or child")
+            raise WalletError(422, "bad_kind", "kind: user, treasury, child or connected")
         c.advisory_lock(f"wallet-ref:{tenant_id}:{ref}")
         if c.fetchone("SELECT 1 FROM wallet_accounts WHERE tenant_id=%s AND ref=%s", (tenant_id, ref)):
             raise WalletError(409, "ref_taken", "this ref already has a wallet")
@@ -281,7 +289,13 @@ class Wallets:
         d = self._network(network)
         out = []
         for t in d["tokens"]:
-            have = self.gw.balance(network, t["token"], w["address"], at)
+            if w["kind"] == "connected":                     # what the user approved, if they have it
+                if t["token"] == chain.NATIVE:
+                    continue
+                have = self.gw.allowance(network, t["token"], w["address"], d["connected"], at)
+                have = min(have, self.gw.balance(network, t["token"], w["address"], at)) if have else 0
+            else:
+                have = self.gw.balance(network, t["token"], w["address"], at)
             free = max(0, have - promised.get(t["token"].lower(), 0))
             if not have:
                 continue
@@ -316,10 +330,25 @@ class Wallets:
         rows, total, value, unread = [], 0.0, 0.0, []
         promised = {n: self._promised(w, n) for n in self.gw.networks()}
         floor = {n: self._floor(w, n) for n in self.gw.networks()}
-        for n, assets in self._everywhere(lambda n: self._assets(w, n, promised[n], self.gw.at(n, floor[n]))).items():
-            if isinstance(assets, Exception):
+        mine = self._signed_here(w) if self._is_connected(w) else {}
+        links = []
+
+        def one(n: str) -> tuple[list[Any], dict[str, Any] | None, int]:
+            at = self.gw.at(n, floor[n])
+            link = self._room(w, n, at, mine)[1] if self._is_connected(w) else None
+            return self._assets(w, n, promised[n], at) if link is None or link["connected"] else [], link, at
+        for n, got in self._everywhere(one).items():
+            if isinstance(got, Exception):
                 unread.append(n)                            # said, not hidden: the total is without this network
                 continue
+            assets, link, at = got
+            if link is None:
+                self._know(w, n, self._usdc_in(n, assets), at)
+            else:
+                dec = int(self._network(n)["usdc_decimals"])
+                links.append({"network": n, "connected": link["connected"], **({"daily_limit": _text(link["daily_limit"], dec),
+                              "spent_today": _text(link["spent_today"], dec), "disconnect": {"to": self._network(n)["connected"],
+                              "data": "0x" + chain.disconnect_calldata(link["nonce"]).hex()}} if link["connected"] else {})})
             for t, have, free, a in assets:
                 s = spendable.spendable(a) if a else 0.0
                 total += s
@@ -328,7 +357,65 @@ class Wallets:
                              "available": _text(free, int(t["decimals"])), "price_usd": a.price if a else None,
                              "spendable_usd": round(s, 2)})
         return {**self.view(w), "balances": rows, "value_usd": round(value, 2), "spendable_usd": round(total, 2),
-                "networks_not_read": unread}
+                "networks_not_read": unread, **({"connections": links} if self._is_connected(w) else {})}
+
+    # ------------------------------------------------------------ balances known without asking
+
+    def _usdc_in(self, network: str, assets: list[tuple[dict[str, Any], int, int, spendable.Asset | None]]) -> int:
+        usdc = self._network(network)["usdc"].lower()
+        return next((have for t, have, *_ in assets if t["token"].lower() == usdc), 0)
+
+    def _know(self, w: dict[str, Any], network: str, usdc: int, block: int) -> None:
+        """Remember a balance read at ``block``, for a wallet whose contract is there. An older reading changes nothing."""
+        if self._is_connected(w) or (network, w["address"]) not in self._there:
+            return
+        current_connection().execute(
+            "INSERT INTO wallet_known (wallet_id, tenant_id, network, usdc, block) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (wallet_id, network) "
+            "DO UPDATE SET usdc=excluded.usdc, block=excluded.block WHERE excluded.block>wallet_known.block",
+            (w["wallet_id"], w["tenant_id"], network, str(usdc), block))
+
+    def _quick(self, w: dict[str, Any], cents: int) -> tuple[dict[str, Any], spendable.Plan] | None:
+        """A plan from the balances known, when USDC alone pays on one network. Only Tiva's own transactions take money out
+        of a Tiva wallet, so a balance from the last settled block on, less what is promised, can only be too low."""
+        if self._is_connected(w) or _restored():
+            return None
+        best: tuple[int, str, dict[str, Any], int] | None = None
+        for r in current_connection().fetchall("SELECT network, usdc, block FROM wallet_known WHERE wallet_id=%s", (w["wallet_id"],)):
+            n, d = r["network"], self.gw.networks().get(r["network"])
+            if d is None or int(r["block"]) < self._floor(w, n):
+                continue
+            free = int(r["usdc"]) - self._promised(w, n).get(d["usdc"].lower(), 0)
+            if free >= cents * 10 ** int(d["usdc_decimals"]) // 10**6 and (best is None or free > best[0]):
+                best = (free, n, d, int(r["usdc"]))
+        if best is None:
+            return None
+        free, n, d, have = best
+        t = next((t for t in d["tokens"] if t["token"].lower() == d["usdc"].lower()), {"symbol": "USDC", "token": d["usdc"], "decimals": d["usdc_decimals"]})
+        a = spendable.Asset(n, t["symbol"], t["token"], float(Decimal(free).scaleb(-int(d["usdc_decimals"]), EXACT)), 1.0, is_usdc=True)
+        p = spendable.plan(float(Decimal(cents).scaleb(-6)), [a], [])
+        return ({n: ([(t, have, free, a)], False, None)}, p) if p.approved else None
+
+    def _refresh(self, db: Any) -> None:
+        """The worker, after a payment settled or a deposit came in: read those balances again."""
+        for wallet_id, n in list(self._touched):
+            try:
+                with db.transaction("*"):
+                    w = self._row(wallet_id, None)
+                    floor = self._floor(w, n)
+                if self._is_connected(w) or n not in self.gw.networks():
+                    self._touched.discard((wallet_id, n))
+                    continue
+                if (n, w["address"]) not in self._there:
+                    if not self.gw.deployed(n, w["address"]):
+                        continue                             # being set up: the next pass
+                    self._there.add((n, w["address"]))
+                at = self.gw.at(n, floor)
+                usdc = self.gw.balance(n, self._network(n)["usdc"], w["address"], at)
+                with db.transaction("*"):
+                    self._know(w, n, usdc, at)
+                self._touched.discard((wallet_id, n))
+            except Exception as exc:  # noqa: BLE001 - then the next payment asks the network
+                logger.info("balance of %s on %s not read again: %s", wallet_id, n, str(exc)[:200])
 
     # ------------------------------------------------------------ sending
 
@@ -405,7 +492,10 @@ class Wallets:
         """Returns only if the wallet is there. If not, it is ordered and this raises ``wallet_deploying``: a call to an
         address with no contract succeeds and does nothing, so a payment must never be sent before the wallet exists.
         Wallets are set up as soon as a deposit is seen, so this is rare at the moment of a payment."""
+        if (network, w["address"]) in self._there:
+            return
         if self._ask(network, lambda: self.gw.deployed(network, w["address"])):
+            self._there.add((network, w["address"]))
             return
         c = current_connection()
         ref = f"create:{network}"
@@ -448,7 +538,20 @@ class Wallets:
         if to:
             _address(to, "to")
         did = chain.debit_id(wallet_id, reference)
+        if quick := self._quick(w, cents):                   # decided from what we know; the network only checks it
+            try:
+                return self._pay(w, *quick, did, cents, amount, reference, to)
+            except GatewayError as exc:                      # not what we thought: look, and decide again
+                logger.warning("wallet %s: a payment from its known balance was refused: %s", wallet_id, str(exc)[:200])
+                c.execute("DELETE FROM wallet_known WHERE wallet_id=%s", (wallet_id,))
+            except (OSError, RuntimeError) as exc:           # that network doesn't answer: another may. Nothing is recorded yet
+                logger.warning("wallet %s: %s didn't answer: %s", wallet_id, quick[1].network, str(exc)[:200])
+            except WalletError as exc:
+                if exc.code != "networks_unavailable":
+                    raise
 
+        mine = self._signed_here(w) if self._is_connected(w) else {}
+        why: dict[str, str] = {}
         restored = _restored()
         sender = self.gw.operator() if restored else ""
         ours: dict[str, list[int]] = {}
@@ -458,12 +561,23 @@ class Wallets:
         def look(landed: dict[str, tuple[str, int]]) -> tuple[dict[str, Any], spendable.Plan]:
             promised = {n: self._promised(w, n, set(landed)) for n in self.gw.networks()}
             floor = {n: max(self._floor(w, n), *(b for x, b in landed.values() if x == n), 0) for n in self.gw.networks()}
+            taken = {n: self._on_the_way(w, n, set(landed)) if self._is_connected(w) else 0 for n in self.gw.networks()}
 
             def one(n: str) -> tuple[list[Any], bool, int]:
                 if restored and self._unknown(n, ours.get(n, [])):
                     raise RuntimeError(f"payments on {n} are not in a block yet, and not in our records")
                 at = self.gw.at(n, floor[n])
-                return self._assets(w, n, promised[n], at), self.gw.says(n, w["address"], chain.debited_calldata(did)), at
+                if self._is_connected(w):
+                    room = self._room(w, n, at, mine)[0]
+                    if room < 0:
+                        why[n] = "not_connected"
+                        return [], False, at
+                    paid = self.gw.says(n, self._contract(w, n), self._debited(w, did))
+                    if room - taken[n] < cents * 10 ** int(self._network(n)["usdc_decimals"]) // 10**6:
+                        why[n] = "over_daily_limit"
+                        return [], paid, at
+                    return self._assets(w, n, promised[n], at), paid, at
+                return self._assets(w, n, promised[n], at), self.gw.says(n, w["address"], self._debited(w, did)), at
             read = self._everywhere(one)
             ok = {n: x for n, x in read.items() if not isinstance(x, Exception)}
             if not ok or (len(ok) < len(read) and restored):
@@ -473,6 +587,8 @@ class Wallets:
             p = spendable.plan(float(Decimal(cents).scaleb(-6)), assets, json.loads(w["spend_order"]))
             if not p.approved and len(ok) < len(read):       # the money may be where we couldn't look: that is no answer
                 raise WalletError(503, "networks_unavailable", "not every network could be read, and those that could don't have enough")
+            for n, (rows, _, at) in ok.items():
+                self._know(w, n, self._usdc_in(n, rows), at)
             return ok, p
         read, p = look({})
         for n, (_, paid, _) in read.items():
@@ -485,29 +601,49 @@ class Wallets:
             if unread and not p.approved:
                 raise WalletError(503, "networks_unavailable", "it can't be read whether an earlier payment has left already; try again")
         if not p.approved:
-            return self._decline(w, reference, cents, p.reason)
-        d = self._network(p.network)
-        dest = _address(to, "to") if to else d["master"]
-        out = cents * 10 ** int(d["usdc_decimals"]) // 10**6
-        self._ensure_deployed(w, p.network)
-        free = {t["token"].lower(): f for t, _, f, _ in read[p.network][0]}
+            return self._decline(w, reference, cents, "over_daily_limit" if "over_daily_limit" in why.values() else
+                                 "not_connected" if self._is_connected(w) and len(why) == len(read) else p.reason)
         try:
-            sales, claims = [], {d["usdc"]: str(out)}
-            for u in p.uses:
-                if u.sell:
-                    dec = self.gw.decimals(p.network, u.asset.token)
-                    # the plan is in floating point: never more than there is
-                    units = min(int(Decimal(repr(u.sell)).scaleb(dec, EXACT)), free[u.asset.token.lower()])
-                    token = d["wrapped_native"] if u.asset.token == chain.NATIVE else u.asset.token
-                    sales.append({"token": token, "amount_in": units, **self.gw.route(p.network, token, units)})
-                    claims[u.asset.token] = str(units)
-            sent = self._sign(p.network, w["address"], chain.debit_calldata(did, dest, out, sales), read[p.network][2])
+            return self._pay(w, read, p, did, cents, amount, reference, to)
         except GatewayError as exc:
-            if self._ask(p.network, lambda: self.gw.says(p.network, w["address"], chain.debited_calldata(did))):
+            at, asked = self._contract(w, p.network), self._debited(w, did)
+            if self._ask(p.network, lambda: self.gw.says(p.network, at, asked)):
                 return self._found(w, reference, p.network, cents, to)
-            if self._ask(p.network, lambda: self.gw.says(p.network, w["address"], chain.debited_calldata(did), "pending")):
+            if self._ask(p.network, lambda: self.gw.says(p.network, at, asked, "pending")):
                 raise WalletError(503, "networks_unavailable", "this payment is being made already; ask again in a minute") from exc
             return self._decline(w, reference, cents, "refused_by_network", str(exc))
+
+    def _on_the_way(self, w: dict[str, Any], network: str, landed: set[str]) -> int:
+        """USDC units of a connected wallet's payments that its daily limit on the network doesn't show yet."""
+        rows = current_connection().fetchall("SELECT tx_id, amount FROM wallet_transactions WHERE wallet_id=%s AND network=%s AND type='debit' AND "
+                                             "status='submitted'", (w["wallet_id"], network))
+        return sum(int(r["amount"]) for r in rows if r["tx_id"] not in landed) * 10 ** int(self._network(network)["usdc_decimals"]) // 10**6
+
+    def _pay(self, w: dict[str, Any], read: dict[str, Any], p: spendable.Plan, did: bytes, cents: int, amount: str, reference: str,
+             to: str | None) -> dict[str, Any]:
+        """Sign, record and send what was planned. GatewayError: the contract refused it, and nothing was recorded."""
+        c, d = current_connection(), self._network(p.network)
+        dest = _address(to, "to") if to else d["master"]
+        out = cents * 10 ** int(d["usdc_decimals"]) // 10**6
+        if not self._is_connected(w):
+            self._ensure_deployed(w, p.network)
+            rows, _, at = read[p.network]
+            if at is not None:                               # read before we knew that the wallet is there
+                self._know(w, p.network, self._usdc_in(p.network, rows), at)
+        free = {t["token"].lower(): f for t, _, f, _ in read[p.network][0]}
+        from_usdc = min(out, free.get(d["usdc"].lower(), 0)) if self._is_connected(w) else out
+        sales, claims = [], {d["usdc"]: str(from_usdc)}
+        for u in p.uses:
+            if u.sell:
+                dec = self.gw.decimals(p.network, u.asset.token)
+                # the plan is in floating point: never more than there is
+                units = min(int(Decimal(repr(u.sell)).scaleb(dec, EXACT)), free[u.asset.token.lower()])
+                token = d["wrapped_native"] if u.asset.token == chain.NATIVE else u.asset.token
+                sales.append({"token": token, "amount_in": units, **self.gw.route(p.network, token, units)})
+                claims[u.asset.token] = str(units)
+        data = (chain.connected_debit_calldata(did, w["address"], dest, out, from_usdc, sales) if self._is_connected(w)
+                else chain.debit_calldata(did, dest, out, sales))
+        sent = self._sign(p.network, self._contract(w, p.network), data, read[p.network][2])
         details = {"uses": [{"symbol": u.asset.symbol, "covers_usd": round(u.covers, 6), "sold": u.sell} for u in p.uses],
                    "claims": claims}
         tx = self._record(w, "debit", "submitted", reference, p.network, d["usdc"], cents, dest, details, sent=sent)
@@ -515,13 +651,14 @@ class Wallets:
         row = c.fetchone("SELECT * FROM wallet_transactions WHERE tx_id=%s", (tx,))
         assert row is not None
         self._event(row, "wallet.debit.submitted")
-        append_audit("wallet_debit", {"wallet_id": wallet_id, "tx_id": tx, "amount": amount, "reference": reference, "to": dest},
+        append_audit("wallet_debit", {"wallet_id": w["wallet_id"], "tx_id": tx, "amount": amount, "reference": reference, "to": dest},
                      tenant_id=w["tenant_id"])
         return self.tx_view(row)
 
     def _found(self, w: dict[str, Any], reference: str, network: str, cents: int, to: str | None) -> dict[str, Any]:
         d = self._network(network)
-        paid = self._ask(network, lambda: self.gw.paid(network, w["address"], chain.debit_id(w["wallet_id"], reference)))
+        did, user = chain.debit_id(w["wallet_id"], reference), [w["address"]] if self._is_connected(w) else []
+        paid = self._ask(network, lambda: self.gw.paid(network, self._contract(w, network), did, *user))
         paid = paid * 10**6 // 10 ** int(d["usdc_decimals"])
         if paid != cents:                                    # said, not recorded: the caller has the wrong amount
             raise WalletError(409, "reference_reused", f"this reference has already paid {_text(paid, 6)} dollars")
@@ -562,6 +699,8 @@ class Wallets:
     def transfer(self, wallet_id: str, tenant_id: str, network: str, token: str, amount: str, to: str) -> dict[str, Any]:
         """Step one: what the owner's wallet must sign."""
         d, w = self._network(network), self._row(wallet_id, tenant_id)
+        if self._is_connected(w):
+            raise WalletError(422, "not_ours", "this wallet is the user's own: they send from it themselves")
         t = next((x for x in d["tokens"] if token.lower() in (x["symbol"].lower(), x["token"].lower())), None)
         if t is None:
             raise WalletError(422, "bad_token", "token: a symbol or address listed on this network")
@@ -674,12 +813,14 @@ class Wallets:
     def tick(self, db: Any) -> tuple[dict[str, int], dict[str, int]]:
         """The worker's pass: settle what was sent, then record deposits, set wallets up and sweep. Each step on a
         wallet is its own short transaction, and networks are read outside any."""
-        return self.reconcile(db), self.scan(db)
+        settled, seen = self.reconcile(db), self.scan(db)
+        self._refresh(db)
+        return settled, {**seen, **{k: v for k, v in hubwatch.watch(self.gw, db).items() if v}}
 
     def _done_view(self, r: dict[str, Any]) -> tuple[str, bytes, bytes | None] | None:
         """What the wallet itself can say about this transaction: that it was made, and that its owner voided it."""
         if r["type"] == "debit":
-            return r["address"], chain.debited_calldata(chain.debit_id(r["wallet_id"], r["reference"])), None
+            return self._contract(r, r["network"]), self._debited(r, chain.debit_id(r["wallet_id"], r["reference"])), None
         if r["type"] == "transfer":
             nonce = int(json.loads(r["details"])["nonce"])
             return r["address"], chain.used_nonce_calldata(nonce), chain.voided_calldata(nonce)
@@ -696,7 +837,7 @@ class Wallets:
         failed. One transaction's or one network's trouble is counted and stops nothing else."""
         out = {"confirmed": 0, "failed": 0, "open": 0, "unread": 0}
         with db.transaction("*") as c:
-            rows = c.fetchall("SELECT t.*, w.address FROM wallet_transactions t JOIN wallet_accounts w ON w.wallet_id=t.wallet_id "
+            rows = c.fetchall("SELECT t.*, w.address, w.kind FROM wallet_transactions t JOIN wallet_accounts w ON w.wallet_id=t.wallet_id "
                               "WHERE t.status='submitted' OR (t.status='failed' AND t.raw_tx<>'' AND (t.updated_at>%s OR "
                               "(t.reason='key_replaced' AND t.updated_at>%s))) "
                               "ORDER BY t.network, t.status DESC, t.nonce", ((datetime.now(UTC) - timedelta(days=1)).isoformat(),
@@ -750,6 +891,10 @@ class Wallets:
             details = json.dumps({**json.loads(r["details"]), "block": upto[0]}, sort_keys=True)       # ``_floor``
             n = c.execute("UPDATE wallet_transactions SET status=%s, reason=%s, updated_at=%s, details=%s WHERE tx_id=%s AND status=%s",
                           (state, reason, now, details, r["tx_id"], r["status"])).rowcount
+            if n and r["type"] != "create":
+                self._touched.add((r["wallet_id"], r["network"]))
+            if n and r["reference"].startswith("connect:") and r["type"] == "create":
+                self._event({**r, "status": state, "reason": reason, "updated_at": now}, f"wallet.connection.{state}")
             if n and r["type"] != "create":
                 self._event({**r, "status": state, "reason": reason, "updated_at": now}, f"wallet.{r['type']}.{state}")
         return state
@@ -962,6 +1107,7 @@ class Wallets:
                 return 0
         tx = self._record(w, "deposit", "confirmed", ref, network, x["token"], x["amount"], x["from"], {"decimals": dec, "block": x["block"]},
                           tx_hash=x["tx_hash"], reason="from_child" if from_child else "")
+        self._touched.add((w["wallet_id"], network))
         row = c.fetchone("SELECT * FROM wallet_transactions WHERE tx_id=%s", (tx,))
         assert row is not None
         if not from_child:                                   # the partner heard of that money when it reached the child

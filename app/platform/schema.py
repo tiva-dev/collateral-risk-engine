@@ -450,6 +450,9 @@ MIGRATIONS: list[tuple[int, str, dict[str, str]]] = [
     (28, "the wallet operator's transaction numbers; a sent transaction always has its number",
      {"postgres": _wallets.M28 + _wallets.M28_PG + _grants() + _intel.revoke() + _credits.revoke() + _billing.revoke() + _sources.revoke(),
       "sqlite": _wallets.M28}),
+    (29, "Tiva wallets: the balance last read, so that a payment is decided without waiting for the network",
+     {"postgres": _wallets.M29 + _wallets.rls(("wallet_known",)) + _grants() + _intel.revoke() + _credits.revoke() + _billing.revoke()
+      + _sources.revoke(), "sqlite": _wallets.M29}),
 ]
 
 
@@ -476,7 +479,7 @@ def _split(sql: str) -> list[str]:
 WATCH_ROLE = "cri_watch"
 NOT_FOR_WATCH = ("api_keys", "tenants", "product_key_roles", "platform_controls", "console_identities", "console_sessions", "product_members",
                  "product_member_invitations", "webhook_endpoints", "markets_lender_settings", "wallet_accounts", "wallet_scan",
-                 "wallet_transactions", "wallet_numbers", "idempotency_keys", "schema_migrations")
+                 "wallet_transactions", "wallet_numbers", "wallet_known", "idempotency_keys", "schema_migrations")
 # What the risk signer goes by, and its answers: the services that hold the price and keeper keys add jobs, and change
 # none; they write live quotes, which the signer checks against its own, and nothing else it takes prices from.
 WATCH_ADDS = {"product_jobs": "tenant_id, job_id, kind, loan_id, status, request, request_sha256, engine, created_by, created_at"}

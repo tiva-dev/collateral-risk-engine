@@ -1705,7 +1705,7 @@ resource "google_monitoring_alert_policy" "log_metrics" {
 resource "google_logging_metric" "markets_alarm" {
   project = var.project_id
   name    = "cri_markets_alarm"
-  filter  = "resource.type=\"cloud_run_revision\" AND jsonPayload.watcher=\"markets_alarm\""
+  filter  = "resource.type=\"cloud_run_revision\" AND (jsonPayload.watcher=\"markets_alarm\" OR jsonPayload.watcher=\"wallets_alarm\")"
   metric_descriptor {
     metric_kind = "DELTA"
     value_type  = "INT64"
@@ -1724,7 +1724,7 @@ resource "google_logging_metric" "watcher_status" {
 
 resource "google_monitoring_alert_policy" "markets_alarm" {
   project      = var.project_id
-  display_name = "CRI ${local.env}: markets alarm (prices, margin calls or sales)"
+  display_name = "CRI ${local.env}: on-chain alarm (prices, margin calls, sales, or a change to the wallet hub)"
   combiner     = "OR"
   conditions {
     display_name = "a trouble that lasts"
@@ -1741,7 +1741,7 @@ resource "google_monitoring_alert_policy" "markets_alarm" {
   }
   documentation {
     mime_type = "text/markdown"
-    content   = "The keeper's words are in the watcher's log: jsonPayload.watcher=\"markets_alarm\", field say. What to do for each: docs/operations/MARKETS_REHEARSAL.md."
+    content   = "The keeper's words are in the watcher's log: jsonPayload.watcher=\"markets_alarm\" or \"wallets_alarm\", field say. What to do for each: docs/operations/MARKETS_REHEARSAL.md, docs/product/TIVA_WALLETS.md."
   }
   notification_channels = local.channels
 }
