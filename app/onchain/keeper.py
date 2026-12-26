@@ -318,8 +318,12 @@ def _ensure_maker_allowance(d: dict[str, Any], key: int, loan_token: str, adapte
     me = evm.address_of(key)
     raw = rpc.call(d["rpc"], loan_token, rpc.selector("allowance(address,address)") + evm.encode((me, "address"), (adapter, "address")))
     if int.from_bytes(raw[:32], "big") < need:
-        rpc.send(d["rpc"], d["chain_id"], key, loan_token,
-                 rpc.selector("approve(address,uint256)") + evm.encode((adapter, "address"), (2**256 - 1, "uint256")))
+        tx = rpc.send(d["rpc"], d["chain_id"], key, loan_token,
+                      rpc.selector("approve(address,uint256)") + evm.encode((adapter, "address"), (2**256 - 1, "uint256")))
+        for _ in range(15):                              # in a block first, or the sale is refused for want of it
+            if rpc.request(d["rpc"], "eth_getTransactionReceipt", [tx]):
+                break
+            time.sleep(2)
 
 
 def maker_quotes(d: dict[str, Any], adapter: str, asset: str, loan_token: str, amount: int, now: float,
@@ -816,6 +820,12 @@ def tick(prices: dict[str, Quote]) -> dict[str, Any]:
             total["errors"].append(f"network {cid}: {type(exc).__name__}: {str(exc)[:200]}")
     total["errors"] += stopped_prices(time.time())
     return total
+
+
+def acted(out: dict[str, Any]) -> bool:
+    """A pass worth a line in the log: something was pushed, went wrong, was called or was sold, also after a loan's end."""
+    return bool(out.get("pushed") or out.get("errors") or out.get("allocated")
+                or any(r.get("margin_call_tx") or r.get("past_liquidation_level") or r.get("sale") for r in out.get("loans") or []))
 
 
 def stopped_prices(now: float) -> list[str]:
