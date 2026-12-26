@@ -164,6 +164,6 @@
       "sig": "latest()(uint256,uint256)"
     }
   ],
-  "watcher_hours": 2,
-  "note": "after the overnight run"
+  "watcher_hours": 1,
+  "note": "after the wallets deploy"
 }
