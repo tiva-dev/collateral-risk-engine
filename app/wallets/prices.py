@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import secrets
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from concurrent.futures import TimeoutError as Late
@@ -312,7 +313,7 @@ class Prices:
         deep = [depth_and_rate([(u / one, p / 10 ** int(d["usdc_decimals"]) if p else None) for u, p in zip(units, more[j * len(units):], strict=False)])[0]
                 for j in range(len(best))]
         j = next((j for j, x in enumerate(deep) if x >= ROOM), max(range(len(best)), key=lambda j: deep[j]))
-        self._paths[k] = (now, ways[best[j]], deep[j])
+        self._paths[k] = (now - secrets.randbelow(int(FIND / 2)), ways[best[j]], deep[j])     # not all coins looked for again in the same minute
         return ways[best[j]]
 
     def _first(self, n: str, d: dict[str, Any], t: dict[str, Any]) -> float:

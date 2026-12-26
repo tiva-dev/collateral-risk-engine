@@ -17,7 +17,7 @@ from app.tests import test_wallets_chain as chain_tests
 from app.tests.test_wallets import World
 from app.tests.test_wallets import w as sqlite_world
 from app.wallets import chain as C
-from app.wallets import routes
+from app.wallets import prices, routes
 from app.wallets import spendable as S
 from app.wallets.gateway import Gateway
 from app.wallets.service import Wallets
@@ -62,6 +62,7 @@ def test_a_coin_pays_through_the_networks_own_pools(name: str, sqlite: World, mo
                           tokens=[{"symbol": "USDC", "token": f["usdc"], "decimals": dec}, {"symbol": f["coin"], "token": C.NATIVE, "decimals": 18, "least": 10**15, "price": f["coin"]},
                                   *({**t, "least": 1} for t in f["tokens"])])
         service = Wallets(Real(f["rpc"]))
+        monkeypatch.setattr(prices, "LOOK_TIME", 240.0)                          # public nodes are slow, and every route is new
         routes.use(service)
         w.tick()
         service.prices.look(w.db)
