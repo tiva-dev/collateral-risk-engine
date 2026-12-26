@@ -364,7 +364,7 @@ def test_the_networks_own_coin_and_money_that_came_before_the_wallet(world: Worl
     treasury = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "treasury", "ref": "coin-t", "owner": net.at("user")}, 201)
     child = w.call("a", "POST", "/wallets/v1/wallets", {"kind": "child", "ref": "coin-c", "parent_id": treasury["wallet_id"]}, 201)
     passes(w, net, 2)
-    net.give(child["address"], "1ether")
+    net.give(child["address"], 1)
     passes(w, net, 9)
     assert int(rpc.request(RPC, "eth_getBalance", [treasury["address"], "latest"]), 16) == 10**18
     rows = w.call("a", "GET", f"/wallets/v1/transactions?wallet_id={treasury['wallet_id']}&type=deposit")["transactions"]

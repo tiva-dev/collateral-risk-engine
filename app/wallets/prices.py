@@ -33,7 +33,7 @@ APART = 0.03                         # an exchange and a pool further apart than
 FLOOR_VOL, START_VOL, NEW_VOL = 0.02, 0.10, 0.30    # daily: never less; before a day of prices; the same with no exchange
 FEES = (100, 500, 3_000, 10_000)
 FIND = 3_600.0                       # a better route is looked for this often
-AT_ONCE = 40                         # questions in one call
+AT_ONCE = 16                         # questions in one call; fewer when a node finds that too much work
 DAY = 86_400.0
 
 
@@ -122,15 +122,27 @@ class Prices:
 
     def _network(self, db: Any, n: str, d: dict[str, Any], outside: dict[str, float], now: float) -> int:
         self._last[n] = now
-        done, seen = 0, set()
+        seen: set[str] = set()
+        jobs: list[tuple[dict[str, Any], float | None, bytes, list[int]]] = []
         for t in d["tokens"]:
             token = sold_as(d, t["token"])
             if token in seen or token == chain.NATIVE or token.lower() == d["usdc"].lower():
                 continue
             seen.add(token)
             try:
-                done += self._token(db, n, d, {**t, "token": token}, outside.get(t["price"]) if t.get("price") else None, now)
+                jobs.append(self._ask(db, n, d, {**t, "token": token}, outside.get(t["price"]) if t.get("price") else None, now))
             except Exception as exc:  # noqa: BLE001 - this token has no fresh price then, and can't pay
+                self._say(n, t["symbol"], str(exc)[:200])
+        try:                                                 # all tokens' questions together: few calls
+            paid = self.gw.pool_quotes(n, [(path, u) for *_, path, units in jobs for u in units])
+        except Exception as exc:  # noqa: BLE001 - nothing on this network can be sold for now
+            self._say(n, "everything", str(exc)[:200])
+            return 0
+        done = 0
+        for i, (t, out, path, units) in enumerate(jobs):
+            try:
+                done += self._keep(db, n, d, t, out, path, units, paid[i * len(SIZES):(i + 1) * len(SIZES)], now)
+            except Exception as exc:  # noqa: BLE001
                 self._say(n, t["symbol"], str(exc)[:200])
         return done
 
@@ -139,7 +151,9 @@ class Prices:
             self._told[(n, symbol)] = time.time()
             logger.warning("%s on %s can't pay now: %s", symbol, n, why)
 
-    def _token(self, db: Any, n: str, d: dict[str, Any], t: dict[str, Any], out: float | None, now: float) -> int:
+    def _ask(self, db: Any, n: str, d: dict[str, Any], t: dict[str, Any], out: float | None, now: float
+             ) -> tuple[dict[str, Any], float | None, bytes, list[int]]:
+        """What to ask the pools about this token: the route, and the amounts."""
         if t.get("price") and out is None:
             raise RuntimeError("no exchange has a price")
         token, one = t["token"], 10 ** int(t["decimals"])
@@ -147,8 +161,11 @@ class Prices:
             old = c.fetchone("SELECT price FROM wallet_prices WHERE network=%s AND token=%s", (n, token.lower()))
         guess = out or (float(old["price"]) if old else self._first(n, d, t))
         path = self._path(n, d, t, guess, now)
-        units = [max(1, int(s / guess * one)) for s in SIZES]
-        paid = self.gw.pool_quotes(n, [(path, u) for u in units])
+        return t, out, path, [max(1, int(s / guess * one)) for s in SIZES]
+
+    def _keep(self, db: Any, n: str, d: dict[str, Any], t: dict[str, Any], out: float | None, path: bytes, units: list[int],
+              paid: list[int | None], now: float) -> int:
+        token, one = t["token"], 10 ** int(t["decimals"])
         depth, rate = depth_and_rate([(u / one, p / 10 ** int(d["usdc_decimals"]) if p else None) for u, p in zip(units, paid, strict=True)])
         if rate <= 0:
             self._paths.pop((n, token), None)                # another route next time
@@ -191,7 +208,11 @@ class Prices:
         if hit and now - hit[0] < FIND:
             return hit[1]
         ways = self._all_paths(d, t["token"])
-        paid = self.gw.pool_quotes(n, [(w, max(1, int(1_000 / guess * 10 ** int(t["decimals"])))) for w in ways])
+        amount = max(1, int(1_000 / guess * 10 ** int(t["decimals"])))
+        paid = self.gw.pool_quotes(n, [(w, amount) for w in ways])
+        missed = [i for i, x in enumerate(paid) if x is None]           # no such pool, or a thin one before it in the same call used up the gas
+        for i, x in zip(missed, self.gw.pool_quotes(n, [(ways[i], amount) for i in missed]), strict=True):
+            paid[i] = x
         best = max(range(len(ways)), key=lambda i: paid[i] or 0)
         if not paid[best]:
             raise RuntimeError("no pool buys a thousand dollars' worth")

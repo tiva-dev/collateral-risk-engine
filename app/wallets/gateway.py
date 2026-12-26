@@ -129,15 +129,25 @@ class Gateway:
 
     def pool_quotes(self, network: str, asks: list[tuple[bytes, int]]) -> list[int | None]:
         """What the network's pools pay for each (route, amount) now. None: that route can't."""
+        if len(asks) > prices.AT_ONCE:
+            return [x for i in range(0, len(asks), prices.AT_ONCE) for x in self.pool_quotes(network, asks[i:i + prices.AT_ONCE])]
+        if not asks:
+            return []
         d = self.networks()[network]
-        s, out = d["sell"], []                               # type: ignore[var-annotated]
-        for i in range(0, len(asks), prices.AT_ONCE):
-            raw = rpc.call(d["rpc"], s.get("multicall") or MULTICALL, prices.many_calldata(s["quoter"], [prices.quote_calldata(*a) for a in asks[i:i + prices.AT_ONCE]]))
-            got = prices.many_results(raw)
-            if len(got) != len(asks[i:i + prices.AT_ONCE]):
-                raise RuntimeError(f"{network}: no answer from the pools")
-            out += [int.from_bytes(x[:32], "big") if x and len(x) >= 32 else None for x in got]
-        return out
+        s = d["sell"]
+        try:
+            raw = rpc.call(d["rpc"], s.get("multicall") or MULTICALL, prices.many_calldata(s["quoter"], [prices.quote_calldata(*a) for a in asks]))
+        except RuntimeError as exc:
+            if "gas" not in str(exc).lower():
+                raise
+            if len(asks) == 1:
+                return [None]                                # a sale across that many price steps is no sale to make
+            half = len(asks) // 2
+            return self.pool_quotes(network, asks[:half]) + self.pool_quotes(network, asks[half:])
+        got = prices.many_results(raw)
+        if len(got) != len(asks):
+            raise RuntimeError(f"{network}: no answer from the pools")
+        return [int.from_bytes(x[:32], "big") if x and len(x) >= 32 else None for x in got]
 
     def sign_price(self, network: str, token: str, per_unit: int, at: int) -> bytes:
         """The worker only: the payment service doesn't have this key."""

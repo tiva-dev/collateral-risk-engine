@@ -41,11 +41,11 @@ class Real(Gateway):
         return {n: {**x, "rpc": self.url} for n, x in d.items()} if self.asking else d
 
     def pool_quotes(self, network: str, asks: list[tuple[bytes, int]]) -> list[int | None]:
-        self.asking = True
+        outer, self.asking = self.asking, True               # it calls itself with fewer
         try:
             return super().pool_quotes(network, asks)
         finally:
-            self.asking = False
+            self.asking = outer
 
 
 @pytest.mark.parametrize("name", [n for n in NETS if WANTED == "all" or n in WANTED.split(",")])
