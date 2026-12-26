@@ -236,12 +236,43 @@ def test_a_transaction_nobody_mines_is_replaced(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(rpc, "request", lambda url, m, p: hex(5 if p[1] == "latest" else 7) if m == "eth_getTransactionCount" else answers[m])
     monkeypatch.setattr(rpc.time, "time", lambda: clock["t"])
     monkeypatch.setattr(rpc, "_waiting", {})
+    monkeypatch.setattr(rpc, "_sent", {})
     sign = rpc.evm.sign_legacy_tx
     monkeypatch.setattr(rpc.evm, "sign_legacy_tx", lambda key, **k: used.append(k["nonce"]) or sign(key, **k))
     for t in (0.0, 300.0, 700.0):
         clock["t"] = t
         rpc.send("https://x", 1, 1, "0x" + "11" * 20, b"")
     assert used == [7, 7, 5]
+
+
+def test_a_lagging_node_does_not_give_a_number_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ethereum Sepolia, 25 and 26 Dec 2026: two prices in one pass, one of them "replacement transaction underpriced"."""
+    clock, refuse = {"t": 0.0}, {"on": False}
+    used: list[int] = []
+
+    def request(url: str, m: str, p: list[Any]) -> str:
+        if m == "eth_sendRawTransaction" and refuse["on"]:
+            raise RuntimeError("the node refused it")
+        return {"eth_estimateGas": hex(21_000), "eth_gasPrice": hex(10**9), "eth_sendRawTransaction": "0xh", "eth_getTransactionCount": hex(5)}[m]
+    monkeypatch.setattr(rpc, "request", request)
+    monkeypatch.setattr(rpc.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(rpc, "_waiting", {})
+    monkeypatch.setattr(rpc, "_sent", {})
+    sign = rpc.evm.sign_legacy_tx
+    monkeypatch.setattr(rpc.evm, "sign_legacy_tx", lambda key, **k: used.append(k["nonce"]) or sign(key, **k))
+
+    def send() -> None:
+        rpc.send("https://x", 1, 1, "0x" + "11" * 20, b"")
+    send()
+    send()                                                           # the node still says 5
+    refuse["on"] = True
+    with pytest.raises(RuntimeError):
+        send()
+    refuse["on"] = False
+    send()                                                           # a number that was never used is used
+    clock["t"] = rpc.LAG + 1.0
+    send()                                                           # a minute on, the node is right: ours were dropped
+    assert used == [5, 6, 7, 7, 5]
 
 
 def test_a_wide_quote_is_not_a_price() -> None:
@@ -351,6 +382,7 @@ def test_a_replacement_is_not_itself_replaced(monkeypatch: pytest.MonkeyPatch) -
     used: list[tuple[int, int]] = []
     clock = [1_000.0]
     monkeypatch.setattr(rpc, "_waiting", {})
+    monkeypatch.setattr(rpc, "_sent", {})
     monkeypatch.setattr(rpc.time, "time", lambda: clock[0])
     monkeypatch.setattr(evm, "sign_legacy_tx", lambda key, **k: used.append((k["nonce"], k["gas_price"])) or b"")
 
